@@ -9,1637 +9,726 @@ expected-from e55aa592
 5 step o now=1015000000 drained=0 pin=none
 6 step o now=1020000000 drained=0 pin=none
 7 step o now=1025000000 drained=0 pin=none
-8 read o now=1025000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-9 f2h o key=17/17/output snapshot=none now=1025000000 frame=0 -> nomap
-10 f2h o key=17/17/output snapshot=none now=1025000000 frame=0 -> nomap
-11 f2h o key=17/17/output snapshot=none now=1025000000 frame=8192 -> nomap
-12 f2h o key=17/17/output snapshot=none now=1025000000 frame=12991 -> nomap
-13 f2h o key=17/17/output snapshot=none now=1025000000 frame=12992 -> nomap
-14 f2h o key=17/17/output snapshot=none now=1025000000 frame=12993 -> nomap
-15 f2h o key=17/17/output snapshot=none now=1025000000 frame=12994 -> nomap
-16 h2f o key=17/17/output snapshot=none now=1025000000 host=1005000000 -> nomap
-17 h2f o key=17/17/output snapshot=none now=1025000000 host=1025000000 -> nomap
-18 h2f o key=17/17/output snapshot=none now=1025000000 host=1125000000 -> nomap
-19 step o now=1030000000 drained=0 pin=none
-20 step o now=1035000000 drained=0 pin=none
-21 step o now=1040000000 drained=0 pin=none
+8 step o now=1030000000 drained=0 pin=none
+9 step o now=1035000000 drained=0 pin=none
+10 step o now=1040000000 drained=0 pin=none
+11 read o now=1040000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+12 f2h o key=17/17/output snapshot=none now=1040000000 frame=0 -> nomap
+13 f2h o key=17/17/output snapshot=none now=1040000000 frame=0 -> nomap
+14 f2h o key=17/17/output snapshot=none now=1040000000 frame=8192 -> nomap
+15 f2h o key=17/17/output snapshot=none now=1040000000 frame=12991 -> nomap
+16 f2h o key=17/17/output snapshot=none now=1040000000 frame=12992 -> nomap
+17 f2h o key=17/17/output snapshot=none now=1040000000 frame=12993 -> nomap
+18 f2h o key=17/17/output snapshot=none now=1040000000 frame=12994 -> nomap
+19 h2f o key=17/17/output snapshot=none now=1040000000 host=1020000000 -> nomap
+20 h2f o key=17/17/output snapshot=none now=1040000000 host=1040000000 -> nomap
+21 h2f o key=17/17/output snapshot=none now=1040000000 host=1140000000 -> nomap
 22 step o now=1045000000 drained=0 pin=none
 23 step o now=1050000000 drained=0 pin=none
-24 read o now=1050000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-25 f2h o key=17/17/output snapshot=none now=1050000000 frame=0 -> nomap
-26 f2h o key=17/17/output snapshot=none now=1050000000 frame=0 -> nomap
-27 f2h o key=17/17/output snapshot=none now=1050000000 frame=8192 -> nomap
-28 f2h o key=17/17/output snapshot=none now=1050000000 frame=12991 -> nomap
-29 f2h o key=17/17/output snapshot=none now=1050000000 frame=12992 -> nomap
-30 f2h o key=17/17/output snapshot=none now=1050000000 frame=12993 -> nomap
-31 f2h o key=17/17/output snapshot=none now=1050000000 frame=12994 -> nomap
-32 h2f o key=17/17/output snapshot=none now=1050000000 host=1030000000 -> nomap
-33 h2f o key=17/17/output snapshot=none now=1050000000 host=1050000000 -> nomap
-34 h2f o key=17/17/output snapshot=none now=1050000000 host=1150000000 -> nomap
-35 step o now=1055000000 drained=0 pin=none
-36 step o now=1060000000 drained=0 pin=none
-37 step o now=1065000000 drained=0 pin=none
-38 step o now=1070000000 drained=0 pin=none
-39 step o now=1075000000 drained=0 pin=none
-40 read o now=1075000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-41 f2h o key=17/17/output snapshot=none now=1075000000 frame=0 -> nomap
-42 f2h o key=17/17/output snapshot=none now=1075000000 frame=0 -> nomap
-43 f2h o key=17/17/output snapshot=none now=1075000000 frame=8192 -> nomap
-44 f2h o key=17/17/output snapshot=none now=1075000000 frame=12991 -> nomap
-45 f2h o key=17/17/output snapshot=none now=1075000000 frame=12992 -> nomap
-46 f2h o key=17/17/output snapshot=none now=1075000000 frame=12993 -> nomap
-47 f2h o key=17/17/output snapshot=none now=1075000000 frame=12994 -> nomap
-48 h2f o key=17/17/output snapshot=none now=1075000000 host=1055000000 -> nomap
-49 h2f o key=17/17/output snapshot=none now=1075000000 host=1075000000 -> nomap
-50 h2f o key=17/17/output snapshot=none now=1075000000 host=1175000000 -> nomap
-51 step o now=1080000000 drained=0 pin=none
-52 step o now=1085000000 drained=0 pin=none
-53 step o now=1090000000 drained=0 pin=none
-54 step o now=1095000000 drained=0 pin=none
-55 step o now=1100000000 drained=0 pin=none
-56 read o now=1100000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-57 f2h o key=17/17/output snapshot=none now=1100000000 frame=0 -> nomap
-58 f2h o key=17/17/output snapshot=none now=1100000000 frame=0 -> nomap
-59 f2h o key=17/17/output snapshot=none now=1100000000 frame=8192 -> nomap
-60 f2h o key=17/17/output snapshot=none now=1100000000 frame=12991 -> nomap
-61 f2h o key=17/17/output snapshot=none now=1100000000 frame=12992 -> nomap
-62 f2h o key=17/17/output snapshot=none now=1100000000 frame=12993 -> nomap
-63 f2h o key=17/17/output snapshot=none now=1100000000 frame=12994 -> nomap
-64 h2f o key=17/17/output snapshot=none now=1100000000 host=1080000000 -> nomap
-65 h2f o key=17/17/output snapshot=none now=1100000000 host=1100000000 -> nomap
-66 h2f o key=17/17/output snapshot=none now=1100000000 host=1200000000 -> nomap
-67 step o now=1105000000 drained=0 pin=none
-68 step o now=1110000000 drained=0 pin=none
-69 step o now=1115000000 drained=0 pin=none
-70 step o now=1120000000 drained=0 pin=none
-71 step o now=1125000000 drained=0 pin=none
-72 read o now=1125000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-73 f2h o key=17/17/output snapshot=none now=1125000000 frame=0 -> nomap
-74 f2h o key=17/17/output snapshot=none now=1125000000 frame=0 -> nomap
-75 f2h o key=17/17/output snapshot=none now=1125000000 frame=8192 -> nomap
-76 f2h o key=17/17/output snapshot=none now=1125000000 frame=12991 -> nomap
-77 f2h o key=17/17/output snapshot=none now=1125000000 frame=12992 -> nomap
-78 f2h o key=17/17/output snapshot=none now=1125000000 frame=12993 -> nomap
-79 f2h o key=17/17/output snapshot=none now=1125000000 frame=12994 -> nomap
-80 h2f o key=17/17/output snapshot=none now=1125000000 host=1105000000 -> nomap
-81 h2f o key=17/17/output snapshot=none now=1125000000 host=1125000000 -> nomap
-82 h2f o key=17/17/output snapshot=none now=1125000000 host=1225000000 -> nomap
-83 step o now=1130000000 drained=0 pin=none
-84 step o now=1135000000 drained=0 pin=none
-85 step o now=1140000000 drained=0 pin=none
-86 step o now=1145000000 drained=0 pin=none
-87 step o now=1150000000 drained=0 pin=none
-88 read o now=1150000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-89 f2h o key=17/17/output snapshot=none now=1150000000 frame=0 -> nomap
-90 f2h o key=17/17/output snapshot=none now=1150000000 frame=0 -> nomap
-91 f2h o key=17/17/output snapshot=none now=1150000000 frame=8192 -> nomap
-92 f2h o key=17/17/output snapshot=none now=1150000000 frame=12991 -> nomap
-93 f2h o key=17/17/output snapshot=none now=1150000000 frame=12992 -> nomap
-94 f2h o key=17/17/output snapshot=none now=1150000000 frame=12993 -> nomap
-95 f2h o key=17/17/output snapshot=none now=1150000000 frame=12994 -> nomap
-96 h2f o key=17/17/output snapshot=none now=1150000000 host=1130000000 -> nomap
-97 h2f o key=17/17/output snapshot=none now=1150000000 host=1150000000 -> nomap
-98 h2f o key=17/17/output snapshot=none now=1150000000 host=1250000000 -> nomap
-99 step o now=1155000000 drained=0 pin=none
-100 step o now=1160000000 drained=0 pin=none
-101 step o now=1165000000 drained=0 pin=none
-102 step o now=1170000000 drained=0 pin=none
-103 obs o published
-104 step o now=1175000000 drained=1 pin=none
-104 fit o obs=103 outcome=error=WarmingUp map=none
-105 read o now=1175000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-106 f2h o key=17/17/output snapshot=none now=1175000000 frame=0 -> nomap
-107 f2h o key=17/17/output snapshot=none now=1175000000 frame=8192 -> nomap
-108 f2h o key=17/17/output snapshot=none now=1175000000 frame=16384 -> nomap
-109 f2h o key=17/17/output snapshot=none now=1175000000 frame=21183 -> nomap
-110 f2h o key=17/17/output snapshot=none now=1175000000 frame=21184 -> nomap
-111 f2h o key=17/17/output snapshot=none now=1175000000 frame=21185 -> nomap
-112 f2h o key=17/17/output snapshot=none now=1175000000 frame=21186 -> nomap
-113 h2f o key=17/17/output snapshot=none now=1175000000 host=1155000000 -> nomap
-114 h2f o key=17/17/output snapshot=none now=1175000000 host=1175000000 -> nomap
-115 h2f o key=17/17/output snapshot=none now=1175000000 host=1275000000 -> nomap
-116 step o now=1180000000 drained=0 pin=none
-117 step o now=1185000000 drained=0 pin=none
-118 step o now=1190000000 drained=0 pin=none
-119 step o now=1195000000 drained=0 pin=none
-120 step o now=1200000000 drained=0 pin=none
-121 read o now=1200000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-122 f2h o key=17/17/output snapshot=none now=1200000000 frame=0 -> nomap
-123 f2h o key=17/17/output snapshot=none now=1200000000 frame=8192 -> nomap
-124 f2h o key=17/17/output snapshot=none now=1200000000 frame=16384 -> nomap
-125 f2h o key=17/17/output snapshot=none now=1200000000 frame=21183 -> nomap
-126 f2h o key=17/17/output snapshot=none now=1200000000 frame=21184 -> nomap
-127 f2h o key=17/17/output snapshot=none now=1200000000 frame=21185 -> nomap
-128 f2h o key=17/17/output snapshot=none now=1200000000 frame=21186 -> nomap
-129 h2f o key=17/17/output snapshot=none now=1200000000 host=1180000000 -> nomap
-130 h2f o key=17/17/output snapshot=none now=1200000000 host=1200000000 -> nomap
-131 h2f o key=17/17/output snapshot=none now=1200000000 host=1300000000 -> nomap
-132 step o now=1205000000 drained=0 pin=none
-133 step o now=1210000000 drained=0 pin=none
-134 step o now=1215000000 drained=0 pin=none
-135 step o now=1220000000 drained=0 pin=none
-136 step o now=1225000000 drained=0 pin=none
-137 read o now=1225000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-138 f2h o key=17/17/output snapshot=none now=1225000000 frame=0 -> nomap
-139 f2h o key=17/17/output snapshot=none now=1225000000 frame=8192 -> nomap
-140 f2h o key=17/17/output snapshot=none now=1225000000 frame=16384 -> nomap
-141 f2h o key=17/17/output snapshot=none now=1225000000 frame=21183 -> nomap
-142 f2h o key=17/17/output snapshot=none now=1225000000 frame=21184 -> nomap
-143 f2h o key=17/17/output snapshot=none now=1225000000 frame=21185 -> nomap
-144 f2h o key=17/17/output snapshot=none now=1225000000 frame=21186 -> nomap
-145 h2f o key=17/17/output snapshot=none now=1225000000 host=1205000000 -> nomap
-146 h2f o key=17/17/output snapshot=none now=1225000000 host=1225000000 -> nomap
-147 h2f o key=17/17/output snapshot=none now=1225000000 host=1325000000 -> nomap
-148 step o now=1230000000 drained=0 pin=none
-149 step o now=1235000000 drained=0 pin=none
-150 step o now=1240000000 drained=0 pin=none
-151 step o now=1245000000 drained=0 pin=none
-152 step o now=1250000000 drained=0 pin=none
-153 read o now=1250000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-154 f2h o key=17/17/output snapshot=none now=1250000000 frame=0 -> nomap
-155 f2h o key=17/17/output snapshot=none now=1250000000 frame=8192 -> nomap
-156 f2h o key=17/17/output snapshot=none now=1250000000 frame=16384 -> nomap
-157 f2h o key=17/17/output snapshot=none now=1250000000 frame=21183 -> nomap
-158 f2h o key=17/17/output snapshot=none now=1250000000 frame=21184 -> nomap
-159 f2h o key=17/17/output snapshot=none now=1250000000 frame=21185 -> nomap
-160 f2h o key=17/17/output snapshot=none now=1250000000 frame=21186 -> nomap
-161 h2f o key=17/17/output snapshot=none now=1250000000 host=1230000000 -> nomap
-162 h2f o key=17/17/output snapshot=none now=1250000000 host=1250000000 -> nomap
-163 h2f o key=17/17/output snapshot=none now=1250000000 host=1350000000 -> nomap
-164 step o now=1255000000 drained=0 pin=none
-165 step o now=1260000000 drained=0 pin=none
-166 step o now=1265000000 drained=0 pin=none
-167 step o now=1270000000 drained=0 pin=none
-168 step o now=1275000000 drained=0 pin=none
-169 read o now=1275000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-170 f2h o key=17/17/output snapshot=none now=1275000000 frame=0 -> nomap
-171 f2h o key=17/17/output snapshot=none now=1275000000 frame=8192 -> nomap
-172 f2h o key=17/17/output snapshot=none now=1275000000 frame=16384 -> nomap
-173 f2h o key=17/17/output snapshot=none now=1275000000 frame=21183 -> nomap
-174 f2h o key=17/17/output snapshot=none now=1275000000 frame=21184 -> nomap
-175 f2h o key=17/17/output snapshot=none now=1275000000 frame=21185 -> nomap
-176 f2h o key=17/17/output snapshot=none now=1275000000 frame=21186 -> nomap
-177 h2f o key=17/17/output snapshot=none now=1275000000 host=1255000000 -> nomap
-178 h2f o key=17/17/output snapshot=none now=1275000000 host=1275000000 -> nomap
-179 h2f o key=17/17/output snapshot=none now=1275000000 host=1375000000 -> nomap
-180 step o now=1280000000 drained=0 pin=none
-181 step o now=1285000000 drained=0 pin=none
-182 step o now=1290000000 drained=0 pin=none
-183 step o now=1295000000 drained=0 pin=none
-184 step o now=1300000000 drained=0 pin=none
-185 read o now=1300000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-186 f2h o key=17/17/output snapshot=none now=1300000000 frame=0 -> nomap
-187 f2h o key=17/17/output snapshot=none now=1300000000 frame=8192 -> nomap
-188 f2h o key=17/17/output snapshot=none now=1300000000 frame=16384 -> nomap
-189 f2h o key=17/17/output snapshot=none now=1300000000 frame=21183 -> nomap
-190 f2h o key=17/17/output snapshot=none now=1300000000 frame=21184 -> nomap
-191 f2h o key=17/17/output snapshot=none now=1300000000 frame=21185 -> nomap
-192 f2h o key=17/17/output snapshot=none now=1300000000 frame=21186 -> nomap
-193 h2f o key=17/17/output snapshot=none now=1300000000 host=1280000000 -> nomap
-194 h2f o key=17/17/output snapshot=none now=1300000000 host=1300000000 -> nomap
-195 h2f o key=17/17/output snapshot=none now=1300000000 host=1400000000 -> nomap
-196 step o now=1305000000 drained=0 pin=none
-197 step o now=1310000000 drained=0 pin=none
-198 step o now=1315000000 drained=0 pin=none
-199 step o now=1320000000 drained=0 pin=none
-200 step o now=1325000000 drained=0 pin=none
-201 read o now=1325000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-202 f2h o key=17/17/output snapshot=none now=1325000000 frame=0 -> nomap
-203 f2h o key=17/17/output snapshot=none now=1325000000 frame=8192 -> nomap
-204 f2h o key=17/17/output snapshot=none now=1325000000 frame=16384 -> nomap
-205 f2h o key=17/17/output snapshot=none now=1325000000 frame=21183 -> nomap
-206 f2h o key=17/17/output snapshot=none now=1325000000 frame=21184 -> nomap
-207 f2h o key=17/17/output snapshot=none now=1325000000 frame=21185 -> nomap
-208 f2h o key=17/17/output snapshot=none now=1325000000 frame=21186 -> nomap
-209 h2f o key=17/17/output snapshot=none now=1325000000 host=1305000000 -> nomap
-210 h2f o key=17/17/output snapshot=none now=1325000000 host=1325000000 -> nomap
-211 h2f o key=17/17/output snapshot=none now=1325000000 host=1425000000 -> nomap
-212 step o now=1330000000 drained=0 pin=none
-213 step o now=1335000000 drained=0 pin=none
-214 step o now=1340000000 drained=0 pin=none
-215 obs o published
-216 step o now=1345000000 drained=1 pin=none
-216 fit o obs=215 outcome=ok rev=1 map=rev=1
-216 map o key=17/17/output rev=1 quality=BackendEstimate unc=none residual=3fd5555560000000 npf=40d4585555000000 offset=413e847fd5555580 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=29377 observed_at=1341833333 valid_until=1441833333 fs_per_frame=20833333313
-217 step o now=1350000000 drained=0 pin=none
-218 read o now=1350000000 map=17#1 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-219 f2h o key=17/17/output snapshot=17#1 now=1350000000 frame=0 -> 1002500000
-220 f2h o key=17/17/output snapshot=17#1 now=1350000000 frame=16384 -> 1343833333
-221 f2h o key=17/17/output snapshot=17#1 now=1350000000 frame=24576 -> 1514499999
-222 f2h o key=17/17/output snapshot=17#1 now=1350000000 frame=29375 -> 1614479166
-223 f2h o key=17/17/output snapshot=17#1 now=1350000000 frame=29376 -> 1614499999
-224 f2h o key=17/17/output snapshot=17#1 now=1350000000 frame=29377 -> 1614520833
-225 f2h o key=17/17/output snapshot=17#1 now=1350000000 frame=29378 -> error=OutsideWindow
-226 h2f o key=17/17/output snapshot=17#1 now=1350000000 host=1330000000 -> 15720
-227 h2f o key=17/17/output snapshot=17#1 now=1350000000 host=1350000000 -> 16680
-228 h2f o key=17/17/output snapshot=17#1 now=1350000000 host=1450000000 -> 21480
-229 step o now=1355000000 drained=0 pin=none
-230 step o now=1360000000 drained=0 pin=none
-231 step o now=1365000000 drained=0 pin=none
-232 step o now=1370000000 drained=0 pin=none
-233 step o now=1375000000 drained=0 pin=none
-234 read o now=1375000000 map=17#1 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-235 f2h o key=17/17/output snapshot=17#1 now=1375000000 frame=0 -> 1002500000
-236 f2h o key=17/17/output snapshot=17#1 now=1375000000 frame=16384 -> 1343833333
-237 f2h o key=17/17/output snapshot=17#1 now=1375000000 frame=24576 -> 1514499999
-238 f2h o key=17/17/output snapshot=17#1 now=1375000000 frame=29375 -> 1614479166
-239 f2h o key=17/17/output snapshot=17#1 now=1375000000 frame=29376 -> 1614499999
-240 f2h o key=17/17/output snapshot=17#1 now=1375000000 frame=29377 -> 1614520833
-241 f2h o key=17/17/output snapshot=17#1 now=1375000000 frame=29378 -> error=OutsideWindow
-242 h2f o key=17/17/output snapshot=17#1 now=1375000000 host=1355000000 -> 16920
-243 h2f o key=17/17/output snapshot=17#1 now=1375000000 host=1375000000 -> 17880
-244 h2f o key=17/17/output snapshot=17#1 now=1375000000 host=1475000000 -> 22680
-245 step o now=1380000000 drained=0 pin=none
-246 step o now=1385000000 drained=0 pin=none
-247 step o now=1390000000 drained=0 pin=none
-248 step o now=1395000000 drained=0 pin=none
-249 step o now=1400000000 drained=0 pin=none
-250 read o now=1400000000 map=17#1 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-251 f2h o key=17/17/output snapshot=17#1 now=1400000000 frame=0 -> 1002500000
-252 f2h o key=17/17/output snapshot=17#1 now=1400000000 frame=16384 -> 1343833333
-253 f2h o key=17/17/output snapshot=17#1 now=1400000000 frame=24576 -> 1514499999
-254 f2h o key=17/17/output snapshot=17#1 now=1400000000 frame=29375 -> 1614479166
-255 f2h o key=17/17/output snapshot=17#1 now=1400000000 frame=29376 -> 1614499999
-256 f2h o key=17/17/output snapshot=17#1 now=1400000000 frame=29377 -> 1614520833
-257 f2h o key=17/17/output snapshot=17#1 now=1400000000 frame=29378 -> error=OutsideWindow
-258 h2f o key=17/17/output snapshot=17#1 now=1400000000 host=1380000000 -> 18120
-259 h2f o key=17/17/output snapshot=17#1 now=1400000000 host=1400000000 -> 19080
-260 h2f o key=17/17/output snapshot=17#1 now=1400000000 host=1500000000 -> 23880
-261 step o now=1405000000 drained=0 pin=none
-262 step o now=1410000000 drained=0 pin=none
-263 step o now=1415000000 drained=0 pin=none
-264 step o now=1420000000 drained=0 pin=none
-265 step o now=1425000000 drained=0 pin=none
-266 read o now=1425000000 map=17#1 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-267 f2h o key=17/17/output snapshot=17#1 now=1425000000 frame=0 -> 1002500000
-268 f2h o key=17/17/output snapshot=17#1 now=1425000000 frame=16384 -> 1343833333
-269 f2h o key=17/17/output snapshot=17#1 now=1425000000 frame=24576 -> 1514499999
-270 f2h o key=17/17/output snapshot=17#1 now=1425000000 frame=29375 -> 1614479166
-271 f2h o key=17/17/output snapshot=17#1 now=1425000000 frame=29376 -> 1614499999
-272 f2h o key=17/17/output snapshot=17#1 now=1425000000 frame=29377 -> 1614520833
-273 f2h o key=17/17/output snapshot=17#1 now=1425000000 frame=29378 -> error=OutsideWindow
-274 h2f o key=17/17/output snapshot=17#1 now=1425000000 host=1405000000 -> 19320
-275 h2f o key=17/17/output snapshot=17#1 now=1425000000 host=1425000000 -> 20280
-276 h2f o key=17/17/output snapshot=17#1 now=1425000000 host=1525000000 -> 25080
-277 step o now=1430000000 drained=0 pin=none
-278 step o now=1435000000 drained=0 pin=none
-279 step o now=1440000000 drained=0 pin=none
-280 step o now=1445000000 drained=0 pin=none
-281 step o now=1450000000 drained=0 pin=none
-282 read o now=1450000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-283 f2h o key=17/17/output snapshot=none now=1450000000 frame=0 -> nomap
-284 f2h o key=17/17/output snapshot=none now=1450000000 frame=16384 -> nomap
-285 f2h o key=17/17/output snapshot=none now=1450000000 frame=24576 -> nomap
-286 f2h o key=17/17/output snapshot=none now=1450000000 frame=29375 -> nomap
-287 f2h o key=17/17/output snapshot=none now=1450000000 frame=29376 -> nomap
-288 f2h o key=17/17/output snapshot=none now=1450000000 frame=29377 -> nomap
-289 f2h o key=17/17/output snapshot=none now=1450000000 frame=29378 -> nomap
-290 h2f o key=17/17/output snapshot=none now=1450000000 host=1430000000 -> nomap
-291 h2f o key=17/17/output snapshot=none now=1450000000 host=1450000000 -> nomap
-292 h2f o key=17/17/output snapshot=none now=1450000000 host=1550000000 -> nomap
-293 step o now=1455000000 drained=0 pin=none
-294 step o now=1460000000 drained=0 pin=none
-295 step o now=1465000000 drained=0 pin=none
-296 step o now=1470000000 drained=0 pin=none
-297 step o now=1475000000 drained=0 pin=none
-298 read o now=1475000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-299 f2h o key=17/17/output snapshot=none now=1475000000 frame=0 -> nomap
-300 f2h o key=17/17/output snapshot=none now=1475000000 frame=16384 -> nomap
-301 f2h o key=17/17/output snapshot=none now=1475000000 frame=24576 -> nomap
-302 f2h o key=17/17/output snapshot=none now=1475000000 frame=29375 -> nomap
-303 f2h o key=17/17/output snapshot=none now=1475000000 frame=29376 -> nomap
-304 f2h o key=17/17/output snapshot=none now=1475000000 frame=29377 -> nomap
-305 f2h o key=17/17/output snapshot=none now=1475000000 frame=29378 -> nomap
-306 h2f o key=17/17/output snapshot=none now=1475000000 host=1455000000 -> nomap
-307 h2f o key=17/17/output snapshot=none now=1475000000 host=1475000000 -> nomap
-308 h2f o key=17/17/output snapshot=none now=1475000000 host=1575000000 -> nomap
-309 step o now=1480000000 drained=0 pin=none
-310 step o now=1485000000 drained=0 pin=none
-311 step o now=1490000000 drained=0 pin=none
-312 step o now=1495000000 drained=0 pin=none
-313 step o now=1500000000 drained=0 pin=none
-314 read o now=1500000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-315 f2h o key=17/17/output snapshot=none now=1500000000 frame=0 -> nomap
-316 f2h o key=17/17/output snapshot=none now=1500000000 frame=16384 -> nomap
-317 f2h o key=17/17/output snapshot=none now=1500000000 frame=24576 -> nomap
-318 f2h o key=17/17/output snapshot=none now=1500000000 frame=29375 -> nomap
-319 f2h o key=17/17/output snapshot=none now=1500000000 frame=29376 -> nomap
-320 f2h o key=17/17/output snapshot=none now=1500000000 frame=29377 -> nomap
-321 f2h o key=17/17/output snapshot=none now=1500000000 frame=29378 -> nomap
-322 h2f o key=17/17/output snapshot=none now=1500000000 host=1480000000 -> nomap
-323 h2f o key=17/17/output snapshot=none now=1500000000 host=1500000000 -> nomap
-324 h2f o key=17/17/output snapshot=none now=1500000000 host=1600000000 -> nomap
-325 step o now=1505000000 drained=0 pin=none
-326 step o now=1510000000 drained=0 pin=none
-327 obs o published
-328 step o now=1515000000 drained=1 pin=none
-328 fit o obs=327 outcome=ok rev=2 map=rev=2
-328 map o key=17/17/output rev=2 quality=BackendEstimate unc=none residual=3fd99999a0000000 npf=40d4585555666666 offset=413e847fb3333380 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=37568 observed_at=1512500000 valid_until=1612500000 fs_per_frame=20833333337
-329 step o now=1520000000 drained=0 pin=none
-330 step o now=1525000000 drained=0 pin=none
-331 read o now=1525000000 map=17#2 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-332 f2h o key=17/17/output snapshot=17#2 now=1525000000 frame=0 -> 1002500000
-333 f2h o key=17/17/output snapshot=17#2 now=1525000000 frame=24576 -> 1514500000
-334 f2h o key=17/17/output snapshot=17#2 now=1525000000 frame=32768 -> 1685166667
-335 f2h o key=17/17/output snapshot=17#2 now=1525000000 frame=37567 -> 1785145833
-336 f2h o key=17/17/output snapshot=17#2 now=1525000000 frame=37568 -> 1785166667
-337 f2h o key=17/17/output snapshot=17#2 now=1525000000 frame=37569 -> error=OutsideWindow
-338 f2h o key=17/17/output snapshot=17#2 now=1525000000 frame=37570 -> error=OutsideWindow
-339 h2f o key=17/17/output snapshot=17#2 now=1525000000 host=1505000000 -> 24120
-340 h2f o key=17/17/output snapshot=17#2 now=1525000000 host=1525000000 -> 25080
-341 h2f o key=17/17/output snapshot=17#2 now=1525000000 host=1625000000 -> 29880
-342 step o now=1530000000 drained=0 pin=none
-343 step o now=1535000000 drained=0 pin=none
-344 step o now=1540000000 drained=0 pin=none
-345 step o now=1545000000 drained=0 pin=none
-346 step o now=1550000000 drained=0 pin=none
-347 read o now=1550000000 map=17#2 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-348 f2h o key=17/17/output snapshot=17#2 now=1550000000 frame=0 -> 1002500000
-349 f2h o key=17/17/output snapshot=17#2 now=1550000000 frame=24576 -> 1514500000
-350 f2h o key=17/17/output snapshot=17#2 now=1550000000 frame=32768 -> 1685166667
-351 f2h o key=17/17/output snapshot=17#2 now=1550000000 frame=37567 -> 1785145833
-352 f2h o key=17/17/output snapshot=17#2 now=1550000000 frame=37568 -> 1785166667
-353 f2h o key=17/17/output snapshot=17#2 now=1550000000 frame=37569 -> error=OutsideWindow
-354 f2h o key=17/17/output snapshot=17#2 now=1550000000 frame=37570 -> error=OutsideWindow
-355 h2f o key=17/17/output snapshot=17#2 now=1550000000 host=1530000000 -> 25320
-356 h2f o key=17/17/output snapshot=17#2 now=1550000000 host=1550000000 -> 26280
-357 h2f o key=17/17/output snapshot=17#2 now=1550000000 host=1650000000 -> 31080
-358 step o now=1555000000 drained=0 pin=none
-359 step o now=1560000000 drained=0 pin=none
-360 step o now=1565000000 drained=0 pin=none
-361 step o now=1570000000 drained=0 pin=none
-362 step o now=1575000000 drained=0 pin=none
-363 read o now=1575000000 map=17#2 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-364 f2h o key=17/17/output snapshot=17#2 now=1575000000 frame=0 -> 1002500000
-365 f2h o key=17/17/output snapshot=17#2 now=1575000000 frame=24576 -> 1514500000
-366 f2h o key=17/17/output snapshot=17#2 now=1575000000 frame=32768 -> 1685166667
-367 f2h o key=17/17/output snapshot=17#2 now=1575000000 frame=37567 -> 1785145833
-368 f2h o key=17/17/output snapshot=17#2 now=1575000000 frame=37568 -> 1785166667
-369 f2h o key=17/17/output snapshot=17#2 now=1575000000 frame=37569 -> error=OutsideWindow
-370 f2h o key=17/17/output snapshot=17#2 now=1575000000 frame=37570 -> error=OutsideWindow
-371 h2f o key=17/17/output snapshot=17#2 now=1575000000 host=1555000000 -> 26520
-372 h2f o key=17/17/output snapshot=17#2 now=1575000000 host=1575000000 -> 27480
-373 h2f o key=17/17/output snapshot=17#2 now=1575000000 host=1675000000 -> 32280
-374 step o now=1580000000 drained=0 pin=none
-375 step o now=1585000000 drained=0 pin=none
-376 step o now=1590000000 drained=0 pin=none
-377 step o now=1595000000 drained=0 pin=none
-378 step o now=1600000000 drained=0 pin=none
-379 read o now=1600000000 map=17#2 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-380 f2h o key=17/17/output snapshot=17#2 now=1600000000 frame=0 -> 1002500000
-381 f2h o key=17/17/output snapshot=17#2 now=1600000000 frame=24576 -> 1514500000
-382 f2h o key=17/17/output snapshot=17#2 now=1600000000 frame=32768 -> 1685166667
-383 f2h o key=17/17/output snapshot=17#2 now=1600000000 frame=37567 -> 1785145833
-384 f2h o key=17/17/output snapshot=17#2 now=1600000000 frame=37568 -> 1785166667
-385 f2h o key=17/17/output snapshot=17#2 now=1600000000 frame=37569 -> error=OutsideWindow
-386 f2h o key=17/17/output snapshot=17#2 now=1600000000 frame=37570 -> error=OutsideWindow
-387 h2f o key=17/17/output snapshot=17#2 now=1600000000 host=1580000000 -> 27720
-388 h2f o key=17/17/output snapshot=17#2 now=1600000000 host=1600000000 -> 28680
-389 h2f o key=17/17/output snapshot=17#2 now=1600000000 host=1700000000 -> 33480
-390 step o now=1605000000 drained=0 pin=none
-391 step o now=1610000000 drained=0 pin=none
-392 step o now=1615000000 drained=0 pin=none
-393 step o now=1620000000 drained=0 pin=none
-394 step o now=1625000000 drained=0 pin=none
-395 read o now=1625000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-396 f2h o key=17/17/output snapshot=none now=1625000000 frame=0 -> nomap
-397 f2h o key=17/17/output snapshot=none now=1625000000 frame=24576 -> nomap
-398 f2h o key=17/17/output snapshot=none now=1625000000 frame=32768 -> nomap
-399 f2h o key=17/17/output snapshot=none now=1625000000 frame=37567 -> nomap
-400 f2h o key=17/17/output snapshot=none now=1625000000 frame=37568 -> nomap
-401 f2h o key=17/17/output snapshot=none now=1625000000 frame=37569 -> nomap
-402 f2h o key=17/17/output snapshot=none now=1625000000 frame=37570 -> nomap
-403 h2f o key=17/17/output snapshot=none now=1625000000 host=1605000000 -> nomap
-404 h2f o key=17/17/output snapshot=none now=1625000000 host=1625000000 -> nomap
-405 h2f o key=17/17/output snapshot=none now=1625000000 host=1725000000 -> nomap
-406 step o now=1630000000 drained=0 pin=none
-407 step o now=1635000000 drained=0 pin=none
-408 step o now=1640000000 drained=0 pin=none
-409 step o now=1645000000 drained=0 pin=none
-410 step o now=1650000000 drained=0 pin=none
-411 read o now=1650000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-412 f2h o key=17/17/output snapshot=none now=1650000000 frame=0 -> nomap
-413 f2h o key=17/17/output snapshot=none now=1650000000 frame=24576 -> nomap
-414 f2h o key=17/17/output snapshot=none now=1650000000 frame=32768 -> nomap
-415 f2h o key=17/17/output snapshot=none now=1650000000 frame=37567 -> nomap
-416 f2h o key=17/17/output snapshot=none now=1650000000 frame=37568 -> nomap
-417 f2h o key=17/17/output snapshot=none now=1650000000 frame=37569 -> nomap
-418 f2h o key=17/17/output snapshot=none now=1650000000 frame=37570 -> nomap
-419 h2f o key=17/17/output snapshot=none now=1650000000 host=1630000000 -> nomap
-420 h2f o key=17/17/output snapshot=none now=1650000000 host=1650000000 -> nomap
-421 h2f o key=17/17/output snapshot=none now=1650000000 host=1750000000 -> nomap
-422 step o now=1655000000 drained=0 pin=none
-423 step o now=1660000000 drained=0 pin=none
-424 step o now=1665000000 drained=0 pin=none
-425 step o now=1670000000 drained=0 pin=none
-426 step o now=1675000000 drained=0 pin=none
-427 read o now=1675000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-428 f2h o key=17/17/output snapshot=none now=1675000000 frame=0 -> nomap
-429 f2h o key=17/17/output snapshot=none now=1675000000 frame=24576 -> nomap
-430 f2h o key=17/17/output snapshot=none now=1675000000 frame=32768 -> nomap
-431 f2h o key=17/17/output snapshot=none now=1675000000 frame=37567 -> nomap
-432 f2h o key=17/17/output snapshot=none now=1675000000 frame=37568 -> nomap
-433 f2h o key=17/17/output snapshot=none now=1675000000 frame=37569 -> nomap
-434 f2h o key=17/17/output snapshot=none now=1675000000 frame=37570 -> nomap
-435 h2f o key=17/17/output snapshot=none now=1675000000 host=1655000000 -> nomap
-436 h2f o key=17/17/output snapshot=none now=1675000000 host=1675000000 -> nomap
-437 h2f o key=17/17/output snapshot=none now=1675000000 host=1775000000 -> nomap
-438 step o now=1680000000 drained=0 pin=none
-439 obs o published
-440 step o now=1685000000 drained=1 pin=none
-440 fit o obs=439 outcome=ok rev=3 map=rev=3
-440 map o key=17/17/output rev=3 quality=BackendEstimate unc=none residual=3fd99999c0000000 npf=40d4585555333333 offset=413e847fcccccd00 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=45761 observed_at=1683166666 valid_until=1783166666 fs_per_frame=20833333325
-441 step o now=1690000000 drained=0 pin=none
-442 step o now=1695000000 drained=0 pin=none
-443 step o now=1700000000 drained=0 pin=none
-444 read o now=1700000000 map=17#3 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-445 f2h o key=17/17/output snapshot=17#3 now=1700000000 frame=0 -> 1002500000
-446 f2h o key=17/17/output snapshot=17#3 now=1700000000 frame=32768 -> 1685166666
-447 f2h o key=17/17/output snapshot=17#3 now=1700000000 frame=40960 -> 1855833333
-448 f2h o key=17/17/output snapshot=17#3 now=1700000000 frame=45759 -> 1955812499
-449 f2h o key=17/17/output snapshot=17#3 now=1700000000 frame=45760 -> 1955833333
-450 f2h o key=17/17/output snapshot=17#3 now=1700000000 frame=45761 -> 1955854166
-451 f2h o key=17/17/output snapshot=17#3 now=1700000000 frame=45762 -> error=OutsideWindow
-452 h2f o key=17/17/output snapshot=17#3 now=1700000000 host=1680000000 -> 32520
-453 h2f o key=17/17/output snapshot=17#3 now=1700000000 host=1700000000 -> 33480
-454 h2f o key=17/17/output snapshot=17#3 now=1700000000 host=1800000000 -> 38280
-455 step o now=1705000000 drained=0 pin=none
-456 step o now=1710000000 drained=0 pin=none
-457 step o now=1715000000 drained=0 pin=none
-458 step o now=1720000000 drained=0 pin=none
-459 step o now=1725000000 drained=0 pin=none
-460 read o now=1725000000 map=17#3 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-461 f2h o key=17/17/output snapshot=17#3 now=1725000000 frame=0 -> 1002500000
-462 f2h o key=17/17/output snapshot=17#3 now=1725000000 frame=32768 -> 1685166666
-463 f2h o key=17/17/output snapshot=17#3 now=1725000000 frame=40960 -> 1855833333
-464 f2h o key=17/17/output snapshot=17#3 now=1725000000 frame=45759 -> 1955812499
-465 f2h o key=17/17/output snapshot=17#3 now=1725000000 frame=45760 -> 1955833333
-466 f2h o key=17/17/output snapshot=17#3 now=1725000000 frame=45761 -> 1955854166
-467 f2h o key=17/17/output snapshot=17#3 now=1725000000 frame=45762 -> error=OutsideWindow
-468 h2f o key=17/17/output snapshot=17#3 now=1725000000 host=1705000000 -> 33720
-469 h2f o key=17/17/output snapshot=17#3 now=1725000000 host=1725000000 -> 34680
-470 h2f o key=17/17/output snapshot=17#3 now=1725000000 host=1825000000 -> 39480
-471 step o now=1730000000 drained=0 pin=none
-472 step o now=1735000000 drained=0 pin=none
-473 step o now=1740000000 drained=0 pin=none
-474 step o now=1745000000 drained=0 pin=none
-475 step o now=1750000000 drained=0 pin=none
-476 read o now=1750000000 map=17#3 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-477 f2h o key=17/17/output snapshot=17#3 now=1750000000 frame=0 -> 1002500000
-478 f2h o key=17/17/output snapshot=17#3 now=1750000000 frame=32768 -> 1685166666
-479 f2h o key=17/17/output snapshot=17#3 now=1750000000 frame=40960 -> 1855833333
-480 f2h o key=17/17/output snapshot=17#3 now=1750000000 frame=45759 -> 1955812499
-481 f2h o key=17/17/output snapshot=17#3 now=1750000000 frame=45760 -> 1955833333
-482 f2h o key=17/17/output snapshot=17#3 now=1750000000 frame=45761 -> 1955854166
-483 f2h o key=17/17/output snapshot=17#3 now=1750000000 frame=45762 -> error=OutsideWindow
-484 h2f o key=17/17/output snapshot=17#3 now=1750000000 host=1730000000 -> 34920
-485 h2f o key=17/17/output snapshot=17#3 now=1750000000 host=1750000000 -> 35880
-486 h2f o key=17/17/output snapshot=17#3 now=1750000000 host=1850000000 -> 40680
-487 step o now=1755000000 drained=0 pin=none
-488 step o now=1760000000 drained=0 pin=none
-489 step o now=1765000000 drained=0 pin=none
-490 step o now=1770000000 drained=0 pin=none
-491 step o now=1775000000 drained=0 pin=none
-492 read o now=1775000000 map=17#3 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-493 f2h o key=17/17/output snapshot=17#3 now=1775000000 frame=0 -> 1002500000
-494 f2h o key=17/17/output snapshot=17#3 now=1775000000 frame=32768 -> 1685166666
-495 f2h o key=17/17/output snapshot=17#3 now=1775000000 frame=40960 -> 1855833333
-496 f2h o key=17/17/output snapshot=17#3 now=1775000000 frame=45759 -> 1955812499
-497 f2h o key=17/17/output snapshot=17#3 now=1775000000 frame=45760 -> 1955833333
-498 f2h o key=17/17/output snapshot=17#3 now=1775000000 frame=45761 -> 1955854166
-499 f2h o key=17/17/output snapshot=17#3 now=1775000000 frame=45762 -> error=OutsideWindow
-500 h2f o key=17/17/output snapshot=17#3 now=1775000000 host=1755000000 -> 36120
-501 h2f o key=17/17/output snapshot=17#3 now=1775000000 host=1775000000 -> 37080
-502 h2f o key=17/17/output snapshot=17#3 now=1775000000 host=1875000000 -> 41880
-503 step o now=1780000000 drained=0 pin=none
-504 step o now=1785000000 drained=0 pin=none
-505 step o now=1790000000 drained=0 pin=none
-506 step o now=1795000000 drained=0 pin=none
-507 step o now=1800000000 drained=0 pin=none
-508 read o now=1800000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-509 f2h o key=17/17/output snapshot=none now=1800000000 frame=0 -> nomap
-510 f2h o key=17/17/output snapshot=none now=1800000000 frame=32768 -> nomap
-511 f2h o key=17/17/output snapshot=none now=1800000000 frame=40960 -> nomap
-512 f2h o key=17/17/output snapshot=none now=1800000000 frame=45759 -> nomap
-513 f2h o key=17/17/output snapshot=none now=1800000000 frame=45760 -> nomap
-514 f2h o key=17/17/output snapshot=none now=1800000000 frame=45761 -> nomap
-515 f2h o key=17/17/output snapshot=none now=1800000000 frame=45762 -> nomap
-516 h2f o key=17/17/output snapshot=none now=1800000000 host=1780000000 -> nomap
-517 h2f o key=17/17/output snapshot=none now=1800000000 host=1800000000 -> nomap
-518 h2f o key=17/17/output snapshot=none now=1800000000 host=1900000000 -> nomap
-519 step o now=1805000000 drained=0 pin=none
-520 step o now=1810000000 drained=0 pin=none
-521 step o now=1815000000 drained=0 pin=none
-522 step o now=1820000000 drained=0 pin=none
-523 step o now=1825000000 drained=0 pin=none
-524 read o now=1825000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-525 f2h o key=17/17/output snapshot=none now=1825000000 frame=0 -> nomap
-526 f2h o key=17/17/output snapshot=none now=1825000000 frame=32768 -> nomap
-527 f2h o key=17/17/output snapshot=none now=1825000000 frame=40960 -> nomap
-528 f2h o key=17/17/output snapshot=none now=1825000000 frame=45759 -> nomap
-529 f2h o key=17/17/output snapshot=none now=1825000000 frame=45760 -> nomap
-530 f2h o key=17/17/output snapshot=none now=1825000000 frame=45761 -> nomap
-531 f2h o key=17/17/output snapshot=none now=1825000000 frame=45762 -> nomap
-532 h2f o key=17/17/output snapshot=none now=1825000000 host=1805000000 -> nomap
-533 h2f o key=17/17/output snapshot=none now=1825000000 host=1825000000 -> nomap
-534 h2f o key=17/17/output snapshot=none now=1825000000 host=1925000000 -> nomap
-535 step o now=1830000000 drained=0 pin=none
-536 step o now=1835000000 drained=0 pin=none
-537 step o now=1840000000 drained=0 pin=none
-538 step o now=1845000000 drained=0 pin=none
-539 step o now=1850000000 drained=0 pin=none
-540 read o now=1850000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-541 f2h o key=17/17/output snapshot=none now=1850000000 frame=0 -> nomap
-542 f2h o key=17/17/output snapshot=none now=1850000000 frame=32768 -> nomap
-543 f2h o key=17/17/output snapshot=none now=1850000000 frame=40960 -> nomap
-544 f2h o key=17/17/output snapshot=none now=1850000000 frame=45759 -> nomap
-545 f2h o key=17/17/output snapshot=none now=1850000000 frame=45760 -> nomap
-546 f2h o key=17/17/output snapshot=none now=1850000000 frame=45761 -> nomap
-547 f2h o key=17/17/output snapshot=none now=1850000000 frame=45762 -> nomap
-548 h2f o key=17/17/output snapshot=none now=1850000000 host=1830000000 -> nomap
-549 h2f o key=17/17/output snapshot=none now=1850000000 host=1850000000 -> nomap
-550 h2f o key=17/17/output snapshot=none now=1850000000 host=1950000000 -> nomap
-551 obs o published
-552 step o now=1855000000 drained=1 pin=none
-552 fit o obs=551 outcome=ok rev=4 map=rev=4
-552 map o key=17/17/output rev=4 quality=BackendEstimate unc=none residual=3fd8fd8fe0000000 npf=40d458555541d41d offset=413e847fc30c3100 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=53953 observed_at=1853833333 valid_until=1953833333 fs_per_frame=20833333329
-553 step o now=1860000000 drained=0 pin=none
-554 step o now=1865000000 drained=0 pin=none
-555 step o now=1870000000 drained=0 pin=none
-556 step o now=1875000000 drained=0 pin=none
-557 read o now=1875000000 map=17#4 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-558 f2h o key=17/17/output snapshot=17#4 now=1875000000 frame=0 -> 1002500000
-559 f2h o key=17/17/output snapshot=17#4 now=1875000000 frame=40960 -> 1855833333
-560 f2h o key=17/17/output snapshot=17#4 now=1875000000 frame=49152 -> 2026500000
-561 f2h o key=17/17/output snapshot=17#4 now=1875000000 frame=53951 -> 2126479166
-562 f2h o key=17/17/output snapshot=17#4 now=1875000000 frame=53952 -> 2126500000
-563 f2h o key=17/17/output snapshot=17#4 now=1875000000 frame=53953 -> 2126520833
-564 f2h o key=17/17/output snapshot=17#4 now=1875000000 frame=53954 -> error=OutsideWindow
-565 h2f o key=17/17/output snapshot=17#4 now=1875000000 host=1855000000 -> 40920
-566 h2f o key=17/17/output snapshot=17#4 now=1875000000 host=1875000000 -> 41880
-567 h2f o key=17/17/output snapshot=17#4 now=1875000000 host=1975000000 -> 46680
-568 step o now=1880000000 drained=0 pin=none
-569 step o now=1885000000 drained=0 pin=none
-570 step o now=1890000000 drained=0 pin=none
-571 step o now=1895000000 drained=0 pin=none
-572 step o now=1900000000 drained=0 pin=none
-573 read o now=1900000000 map=17#4 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-574 f2h o key=17/17/output snapshot=17#4 now=1900000000 frame=0 -> 1002500000
-575 f2h o key=17/17/output snapshot=17#4 now=1900000000 frame=40960 -> 1855833333
-576 f2h o key=17/17/output snapshot=17#4 now=1900000000 frame=49152 -> 2026500000
-577 f2h o key=17/17/output snapshot=17#4 now=1900000000 frame=53951 -> 2126479166
-578 f2h o key=17/17/output snapshot=17#4 now=1900000000 frame=53952 -> 2126500000
-579 f2h o key=17/17/output snapshot=17#4 now=1900000000 frame=53953 -> 2126520833
-580 f2h o key=17/17/output snapshot=17#4 now=1900000000 frame=53954 -> error=OutsideWindow
-581 h2f o key=17/17/output snapshot=17#4 now=1900000000 host=1880000000 -> 42120
-582 h2f o key=17/17/output snapshot=17#4 now=1900000000 host=1900000000 -> 43080
-583 h2f o key=17/17/output snapshot=17#4 now=1900000000 host=2000000000 -> 47880
-584 step o now=1905000000 drained=0 pin=none
-585 step o now=1910000000 drained=0 pin=none
-586 step o now=1915000000 drained=0 pin=none
-587 step o now=1920000000 drained=0 pin=none
-588 step o now=1925000000 drained=0 pin=none
-589 read o now=1925000000 map=17#4 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-590 f2h o key=17/17/output snapshot=17#4 now=1925000000 frame=0 -> 1002500000
-591 f2h o key=17/17/output snapshot=17#4 now=1925000000 frame=40960 -> 1855833333
-592 f2h o key=17/17/output snapshot=17#4 now=1925000000 frame=49152 -> 2026500000
-593 f2h o key=17/17/output snapshot=17#4 now=1925000000 frame=53951 -> 2126479166
-594 f2h o key=17/17/output snapshot=17#4 now=1925000000 frame=53952 -> 2126500000
-595 f2h o key=17/17/output snapshot=17#4 now=1925000000 frame=53953 -> 2126520833
-596 f2h o key=17/17/output snapshot=17#4 now=1925000000 frame=53954 -> error=OutsideWindow
-597 h2f o key=17/17/output snapshot=17#4 now=1925000000 host=1905000000 -> 43320
-598 h2f o key=17/17/output snapshot=17#4 now=1925000000 host=1925000000 -> 44280
-599 h2f o key=17/17/output snapshot=17#4 now=1925000000 host=2025000000 -> 49080
-600 step o now=1930000000 drained=0 pin=none
-601 step o now=1935000000 drained=0 pin=none
-602 step o now=1940000000 drained=0 pin=none
-603 step o now=1945000000 drained=0 pin=none
-604 step o now=1950000000 drained=0 pin=none
-605 read o now=1950000000 map=17#4 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-606 f2h o key=17/17/output snapshot=17#4 now=1950000000 frame=0 -> 1002500000
-607 f2h o key=17/17/output snapshot=17#4 now=1950000000 frame=40960 -> 1855833333
-608 f2h o key=17/17/output snapshot=17#4 now=1950000000 frame=49152 -> 2026500000
-609 f2h o key=17/17/output snapshot=17#4 now=1950000000 frame=53951 -> 2126479166
-610 f2h o key=17/17/output snapshot=17#4 now=1950000000 frame=53952 -> 2126500000
-611 f2h o key=17/17/output snapshot=17#4 now=1950000000 frame=53953 -> 2126520833
-612 f2h o key=17/17/output snapshot=17#4 now=1950000000 frame=53954 -> error=OutsideWindow
-613 h2f o key=17/17/output snapshot=17#4 now=1950000000 host=1930000000 -> 44520
-614 h2f o key=17/17/output snapshot=17#4 now=1950000000 host=1950000000 -> 45480
-615 h2f o key=17/17/output snapshot=17#4 now=1950000000 host=2050000000 -> 50280
-616 step o now=1955000000 drained=0 pin=none
-617 step o now=1960000000 drained=0 pin=none
-618 step o now=1965000000 drained=0 pin=none
-619 step o now=1970000000 drained=0 pin=none
-620 step o now=1975000000 drained=0 pin=none
-621 read o now=1975000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-622 f2h o key=17/17/output snapshot=none now=1975000000 frame=0 -> nomap
-623 f2h o key=17/17/output snapshot=none now=1975000000 frame=40960 -> nomap
-624 f2h o key=17/17/output snapshot=none now=1975000000 frame=49152 -> nomap
-625 f2h o key=17/17/output snapshot=none now=1975000000 frame=53951 -> nomap
-626 f2h o key=17/17/output snapshot=none now=1975000000 frame=53952 -> nomap
-627 f2h o key=17/17/output snapshot=none now=1975000000 frame=53953 -> nomap
-628 f2h o key=17/17/output snapshot=none now=1975000000 frame=53954 -> nomap
-629 h2f o key=17/17/output snapshot=none now=1975000000 host=1955000000 -> nomap
-630 h2f o key=17/17/output snapshot=none now=1975000000 host=1975000000 -> nomap
-631 h2f o key=17/17/output snapshot=none now=1975000000 host=2075000000 -> nomap
-632 step o now=1980000000 drained=0 pin=none
-633 step o now=1985000000 drained=0 pin=none
-634 step o now=1990000000 drained=0 pin=none
-635 step o now=1995000000 drained=0 pin=none
-636 step o now=2000000000 drained=0 pin=none
-637 read o now=2000000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-638 f2h o key=17/17/output snapshot=none now=2000000000 frame=0 -> nomap
-639 f2h o key=17/17/output snapshot=none now=2000000000 frame=40960 -> nomap
-640 f2h o key=17/17/output snapshot=none now=2000000000 frame=49152 -> nomap
-641 f2h o key=17/17/output snapshot=none now=2000000000 frame=53951 -> nomap
-642 f2h o key=17/17/output snapshot=none now=2000000000 frame=53952 -> nomap
-643 f2h o key=17/17/output snapshot=none now=2000000000 frame=53953 -> nomap
-644 f2h o key=17/17/output snapshot=none now=2000000000 frame=53954 -> nomap
-645 h2f o key=17/17/output snapshot=none now=2000000000 host=1980000000 -> nomap
-646 h2f o key=17/17/output snapshot=none now=2000000000 host=2000000000 -> nomap
-647 h2f o key=17/17/output snapshot=none now=2000000000 host=2100000000 -> nomap
-648 step o now=2005000000 drained=0 pin=none
-649 step o now=2010000000 drained=0 pin=none
-650 step o now=2015000000 drained=0 pin=none
-651 step o now=2020000000 drained=0 pin=none
-652 obs o published
-653 step o now=2025000000 drained=1 pin=none
-653 fit o obs=652 outcome=ok rev=5 map=rev=5
-653 map o key=17/17/output rev=5 quality=BackendEstimate unc=none residual=3fd9249280000000 npf=40d45855555b6db7 offset=413e847fadb6dc00 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=62144 observed_at=2024500000 valid_until=2124500000 fs_per_frame=20833333335
-654 read o now=2025000000 map=17#5 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-655 f2h o key=17/17/output snapshot=17#5 now=2025000000 frame=0 -> 1002500000
-656 f2h o key=17/17/output snapshot=17#5 now=2025000000 frame=49152 -> 2026500000
-657 f2h o key=17/17/output snapshot=17#5 now=2025000000 frame=57344 -> 2197166666
-658 f2h o key=17/17/output snapshot=17#5 now=2025000000 frame=62143 -> 2297145833
-659 f2h o key=17/17/output snapshot=17#5 now=2025000000 frame=62144 -> 2297166666
-660 f2h o key=17/17/output snapshot=17#5 now=2025000000 frame=62145 -> error=OutsideWindow
-661 f2h o key=17/17/output snapshot=17#5 now=2025000000 frame=62146 -> error=OutsideWindow
-662 h2f o key=17/17/output snapshot=17#5 now=2025000000 host=2005000000 -> 48120
-663 h2f o key=17/17/output snapshot=17#5 now=2025000000 host=2025000000 -> 49080
-664 h2f o key=17/17/output snapshot=17#5 now=2025000000 host=2125000000 -> 53880
-665 step o now=2030000000 drained=0 pin=none
-666 step o now=2035000000 drained=0 pin=none
-667 step o now=2040000000 drained=0 pin=none
-668 step o now=2045000000 drained=0 pin=none
-669 step o now=2050000000 drained=0 pin=none
-670 read o now=2050000000 map=17#5 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-671 f2h o key=17/17/output snapshot=17#5 now=2050000000 frame=0 -> 1002500000
-672 f2h o key=17/17/output snapshot=17#5 now=2050000000 frame=49152 -> 2026500000
-673 f2h o key=17/17/output snapshot=17#5 now=2050000000 frame=57344 -> 2197166666
-674 f2h o key=17/17/output snapshot=17#5 now=2050000000 frame=62143 -> 2297145833
-675 f2h o key=17/17/output snapshot=17#5 now=2050000000 frame=62144 -> 2297166666
-676 f2h o key=17/17/output snapshot=17#5 now=2050000000 frame=62145 -> error=OutsideWindow
-677 f2h o key=17/17/output snapshot=17#5 now=2050000000 frame=62146 -> error=OutsideWindow
-678 h2f o key=17/17/output snapshot=17#5 now=2050000000 host=2030000000 -> 49320
-679 h2f o key=17/17/output snapshot=17#5 now=2050000000 host=2050000000 -> 50280
-680 h2f o key=17/17/output snapshot=17#5 now=2050000000 host=2150000000 -> 55080
-681 step o now=2055000000 drained=0 pin=none
-682 step o now=2060000000 drained=0 pin=none
-683 step o now=2065000000 drained=0 pin=none
-684 step o now=2070000000 drained=0 pin=none
-685 step o now=2075000000 drained=0 pin=none
-686 read o now=2075000000 map=17#5 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-687 f2h o key=17/17/output snapshot=17#5 now=2075000000 frame=0 -> 1002500000
-688 f2h o key=17/17/output snapshot=17#5 now=2075000000 frame=49152 -> 2026500000
-689 f2h o key=17/17/output snapshot=17#5 now=2075000000 frame=57344 -> 2197166666
-690 f2h o key=17/17/output snapshot=17#5 now=2075000000 frame=62143 -> 2297145833
-691 f2h o key=17/17/output snapshot=17#5 now=2075000000 frame=62144 -> 2297166666
-692 f2h o key=17/17/output snapshot=17#5 now=2075000000 frame=62145 -> error=OutsideWindow
-693 f2h o key=17/17/output snapshot=17#5 now=2075000000 frame=62146 -> error=OutsideWindow
-694 h2f o key=17/17/output snapshot=17#5 now=2075000000 host=2055000000 -> 50520
-695 h2f o key=17/17/output snapshot=17#5 now=2075000000 host=2075000000 -> 51480
-696 h2f o key=17/17/output snapshot=17#5 now=2075000000 host=2175000000 -> 56280
-697 step o now=2080000000 drained=0 pin=none
-698 step o now=2085000000 drained=0 pin=none
-699 step o now=2090000000 drained=0 pin=none
-700 step o now=2095000000 drained=0 pin=none
-701 step o now=2100000000 drained=0 pin=none
-702 read o now=2100000000 map=17#5 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-703 f2h o key=17/17/output snapshot=17#5 now=2100000000 frame=0 -> 1002500000
-704 f2h o key=17/17/output snapshot=17#5 now=2100000000 frame=49152 -> 2026500000
-705 f2h o key=17/17/output snapshot=17#5 now=2100000000 frame=57344 -> 2197166666
-706 f2h o key=17/17/output snapshot=17#5 now=2100000000 frame=62143 -> 2297145833
-707 f2h o key=17/17/output snapshot=17#5 now=2100000000 frame=62144 -> 2297166666
-708 f2h o key=17/17/output snapshot=17#5 now=2100000000 frame=62145 -> error=OutsideWindow
-709 f2h o key=17/17/output snapshot=17#5 now=2100000000 frame=62146 -> error=OutsideWindow
-710 h2f o key=17/17/output snapshot=17#5 now=2100000000 host=2080000000 -> 51720
-711 h2f o key=17/17/output snapshot=17#5 now=2100000000 host=2100000000 -> 52680
-712 h2f o key=17/17/output snapshot=17#5 now=2100000000 host=2200000000 -> 57480
-713 step o now=2105000000 drained=0 pin=none
-714 step o now=2110000000 drained=0 pin=none
-715 step o now=2115000000 drained=0 pin=none
-716 step o now=2120000000 drained=0 pin=none
-717 step o now=2125000000 drained=0 pin=none
-718 read o now=2125000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-719 f2h o key=17/17/output snapshot=none now=2125000000 frame=0 -> nomap
-720 f2h o key=17/17/output snapshot=none now=2125000000 frame=49152 -> nomap
-721 f2h o key=17/17/output snapshot=none now=2125000000 frame=57344 -> nomap
-722 f2h o key=17/17/output snapshot=none now=2125000000 frame=62143 -> nomap
-723 f2h o key=17/17/output snapshot=none now=2125000000 frame=62144 -> nomap
-724 f2h o key=17/17/output snapshot=none now=2125000000 frame=62145 -> nomap
-725 f2h o key=17/17/output snapshot=none now=2125000000 frame=62146 -> nomap
-726 h2f o key=17/17/output snapshot=none now=2125000000 host=2105000000 -> nomap
-727 h2f o key=17/17/output snapshot=none now=2125000000 host=2125000000 -> nomap
-728 h2f o key=17/17/output snapshot=none now=2125000000 host=2225000000 -> nomap
-729 step o now=2130000000 drained=0 pin=none
-730 step o now=2135000000 drained=0 pin=none
-731 step o now=2140000000 drained=0 pin=none
-732 step o now=2145000000 drained=0 pin=none
-733 step o now=2150000000 drained=0 pin=none
-734 read o now=2150000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-735 f2h o key=17/17/output snapshot=none now=2150000000 frame=0 -> nomap
-736 f2h o key=17/17/output snapshot=none now=2150000000 frame=49152 -> nomap
-737 f2h o key=17/17/output snapshot=none now=2150000000 frame=57344 -> nomap
-738 f2h o key=17/17/output snapshot=none now=2150000000 frame=62143 -> nomap
-739 f2h o key=17/17/output snapshot=none now=2150000000 frame=62144 -> nomap
-740 f2h o key=17/17/output snapshot=none now=2150000000 frame=62145 -> nomap
-741 f2h o key=17/17/output snapshot=none now=2150000000 frame=62146 -> nomap
-742 h2f o key=17/17/output snapshot=none now=2150000000 host=2130000000 -> nomap
-743 h2f o key=17/17/output snapshot=none now=2150000000 host=2150000000 -> nomap
-744 h2f o key=17/17/output snapshot=none now=2150000000 host=2250000000 -> nomap
-745 step o now=2155000000 drained=0 pin=none
-746 step o now=2160000000 drained=0 pin=none
-747 step o now=2165000000 drained=0 pin=none
-748 step o now=2170000000 drained=0 pin=none
-749 step o now=2175000000 drained=0 pin=none
-750 read o now=2175000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-751 f2h o key=17/17/output snapshot=none now=2175000000 frame=0 -> nomap
-752 f2h o key=17/17/output snapshot=none now=2175000000 frame=49152 -> nomap
-753 f2h o key=17/17/output snapshot=none now=2175000000 frame=57344 -> nomap
-754 f2h o key=17/17/output snapshot=none now=2175000000 frame=62143 -> nomap
-755 f2h o key=17/17/output snapshot=none now=2175000000 frame=62144 -> nomap
-756 f2h o key=17/17/output snapshot=none now=2175000000 frame=62145 -> nomap
-757 f2h o key=17/17/output snapshot=none now=2175000000 frame=62146 -> nomap
-758 h2f o key=17/17/output snapshot=none now=2175000000 host=2155000000 -> nomap
-759 h2f o key=17/17/output snapshot=none now=2175000000 host=2175000000 -> nomap
-760 h2f o key=17/17/output snapshot=none now=2175000000 host=2275000000 -> nomap
-761 step o now=2180000000 drained=0 pin=none
-762 step o now=2185000000 drained=0 pin=none
-763 step o now=2190000000 drained=0 pin=none
-764 step o now=2195000000 drained=0 pin=none
-765 obs o published
-766 step o now=2200000000 drained=1 pin=none
-766 fit o obs=765 outcome=ok rev=6 map=rev=6
-766 map o key=17/17/output rev=6 quality=BackendEstimate unc=none residual=3fd9249280000000 npf=40d4585555492492 offset=413e847fc0000000 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=70337 observed_at=2195166666 valid_until=2295166666 fs_per_frame=20833333330
-767 read o now=2200000000 map=17#6 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-768 f2h o key=17/17/output snapshot=17#6 now=2200000000 frame=0 -> 1002500000
-769 f2h o key=17/17/output snapshot=17#6 now=2200000000 frame=57344 -> 2197166666
-770 f2h o key=17/17/output snapshot=17#6 now=2200000000 frame=65536 -> 2367833333
-771 f2h o key=17/17/output snapshot=17#6 now=2200000000 frame=70335 -> 2467812500
-772 f2h o key=17/17/output snapshot=17#6 now=2200000000 frame=70336 -> 2467833333
-773 f2h o key=17/17/output snapshot=17#6 now=2200000000 frame=70337 -> 2467854166
-774 f2h o key=17/17/output snapshot=17#6 now=2200000000 frame=70338 -> error=OutsideWindow
-775 h2f o key=17/17/output snapshot=17#6 now=2200000000 host=2180000000 -> 56520
-776 h2f o key=17/17/output snapshot=17#6 now=2200000000 host=2200000000 -> 57480
-777 h2f o key=17/17/output snapshot=17#6 now=2200000000 host=2300000000 -> 62280
-778 step o now=2205000000 drained=0 pin=none
-779 step o now=2210000000 drained=0 pin=none
-780 step o now=2215000000 drained=0 pin=none
-781 step o now=2220000000 drained=0 pin=none
-782 step o now=2225000000 drained=0 pin=none
-783 read o now=2225000000 map=17#6 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-784 f2h o key=17/17/output snapshot=17#6 now=2225000000 frame=0 -> 1002500000
-785 f2h o key=17/17/output snapshot=17#6 now=2225000000 frame=57344 -> 2197166666
-786 f2h o key=17/17/output snapshot=17#6 now=2225000000 frame=65536 -> 2367833333
-787 f2h o key=17/17/output snapshot=17#6 now=2225000000 frame=70335 -> 2467812500
-788 f2h o key=17/17/output snapshot=17#6 now=2225000000 frame=70336 -> 2467833333
-789 f2h o key=17/17/output snapshot=17#6 now=2225000000 frame=70337 -> 2467854166
-790 f2h o key=17/17/output snapshot=17#6 now=2225000000 frame=70338 -> error=OutsideWindow
-791 h2f o key=17/17/output snapshot=17#6 now=2225000000 host=2205000000 -> 57720
-792 h2f o key=17/17/output snapshot=17#6 now=2225000000 host=2225000000 -> 58680
-793 h2f o key=17/17/output snapshot=17#6 now=2225000000 host=2325000000 -> 63480
-794 step o now=2230000000 drained=0 pin=none
-795 step o now=2235000000 drained=0 pin=none
-796 step o now=2240000000 drained=0 pin=none
-797 step o now=2245000000 drained=0 pin=none
-798 step o now=2250000000 drained=0 pin=none
-799 read o now=2250000000 map=17#6 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-800 f2h o key=17/17/output snapshot=17#6 now=2250000000 frame=0 -> 1002500000
-801 f2h o key=17/17/output snapshot=17#6 now=2250000000 frame=57344 -> 2197166666
-802 f2h o key=17/17/output snapshot=17#6 now=2250000000 frame=65536 -> 2367833333
-803 f2h o key=17/17/output snapshot=17#6 now=2250000000 frame=70335 -> 2467812500
-804 f2h o key=17/17/output snapshot=17#6 now=2250000000 frame=70336 -> 2467833333
-805 f2h o key=17/17/output snapshot=17#6 now=2250000000 frame=70337 -> 2467854166
-806 f2h o key=17/17/output snapshot=17#6 now=2250000000 frame=70338 -> error=OutsideWindow
-807 h2f o key=17/17/output snapshot=17#6 now=2250000000 host=2230000000 -> 58920
-808 h2f o key=17/17/output snapshot=17#6 now=2250000000 host=2250000000 -> 59880
-809 h2f o key=17/17/output snapshot=17#6 now=2250000000 host=2350000000 -> 64680
-810 step o now=2255000000 drained=0 pin=none
-811 step o now=2260000000 drained=0 pin=none
-812 step o now=2265000000 drained=0 pin=none
-813 step o now=2270000000 drained=0 pin=none
-814 step o now=2275000000 drained=0 pin=none
-815 read o now=2275000000 map=17#6 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-816 f2h o key=17/17/output snapshot=17#6 now=2275000000 frame=0 -> 1002500000
-817 f2h o key=17/17/output snapshot=17#6 now=2275000000 frame=57344 -> 2197166666
-818 f2h o key=17/17/output snapshot=17#6 now=2275000000 frame=65536 -> 2367833333
-819 f2h o key=17/17/output snapshot=17#6 now=2275000000 frame=70335 -> 2467812500
-820 f2h o key=17/17/output snapshot=17#6 now=2275000000 frame=70336 -> 2467833333
-821 f2h o key=17/17/output snapshot=17#6 now=2275000000 frame=70337 -> 2467854166
-822 f2h o key=17/17/output snapshot=17#6 now=2275000000 frame=70338 -> error=OutsideWindow
-823 h2f o key=17/17/output snapshot=17#6 now=2275000000 host=2255000000 -> 60120
-824 h2f o key=17/17/output snapshot=17#6 now=2275000000 host=2275000000 -> 61080
-825 h2f o key=17/17/output snapshot=17#6 now=2275000000 host=2375000000 -> 65880
-826 step o now=2280000000 drained=0 pin=none
-827 step o now=2285000000 drained=0 pin=none
-828 step o now=2290000000 drained=0 pin=none
-829 step o now=2295000000 drained=0 pin=none
-830 step o now=2300000000 drained=0 pin=none
-831 read o now=2300000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-832 f2h o key=17/17/output snapshot=none now=2300000000 frame=0 -> nomap
-833 f2h o key=17/17/output snapshot=none now=2300000000 frame=57344 -> nomap
-834 f2h o key=17/17/output snapshot=none now=2300000000 frame=65536 -> nomap
-835 f2h o key=17/17/output snapshot=none now=2300000000 frame=70335 -> nomap
-836 f2h o key=17/17/output snapshot=none now=2300000000 frame=70336 -> nomap
-837 f2h o key=17/17/output snapshot=none now=2300000000 frame=70337 -> nomap
-838 f2h o key=17/17/output snapshot=none now=2300000000 frame=70338 -> nomap
-839 h2f o key=17/17/output snapshot=none now=2300000000 host=2280000000 -> nomap
-840 h2f o key=17/17/output snapshot=none now=2300000000 host=2300000000 -> nomap
-841 h2f o key=17/17/output snapshot=none now=2300000000 host=2400000000 -> nomap
-842 step o now=2305000000 drained=0 pin=none
-843 step o now=2310000000 drained=0 pin=none
-844 step o now=2315000000 drained=0 pin=none
-845 step o now=2320000000 drained=0 pin=none
-846 step o now=2325000000 drained=0 pin=none
-847 read o now=2325000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-848 f2h o key=17/17/output snapshot=none now=2325000000 frame=0 -> nomap
-849 f2h o key=17/17/output snapshot=none now=2325000000 frame=57344 -> nomap
-850 f2h o key=17/17/output snapshot=none now=2325000000 frame=65536 -> nomap
-851 f2h o key=17/17/output snapshot=none now=2325000000 frame=70335 -> nomap
-852 f2h o key=17/17/output snapshot=none now=2325000000 frame=70336 -> nomap
-853 f2h o key=17/17/output snapshot=none now=2325000000 frame=70337 -> nomap
-854 f2h o key=17/17/output snapshot=none now=2325000000 frame=70338 -> nomap
-855 h2f o key=17/17/output snapshot=none now=2325000000 host=2305000000 -> nomap
-856 h2f o key=17/17/output snapshot=none now=2325000000 host=2325000000 -> nomap
-857 h2f o key=17/17/output snapshot=none now=2325000000 host=2425000000 -> nomap
-858 step o now=2330000000 drained=0 pin=none
-859 step o now=2335000000 drained=0 pin=none
-860 step o now=2340000000 drained=0 pin=none
-861 step o now=2345000000 drained=0 pin=none
-862 step o now=2350000000 drained=0 pin=none
-863 read o now=2350000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-864 f2h o key=17/17/output snapshot=none now=2350000000 frame=0 -> nomap
-865 f2h o key=17/17/output snapshot=none now=2350000000 frame=57344 -> nomap
-866 f2h o key=17/17/output snapshot=none now=2350000000 frame=65536 -> nomap
-867 f2h o key=17/17/output snapshot=none now=2350000000 frame=70335 -> nomap
-868 f2h o key=17/17/output snapshot=none now=2350000000 frame=70336 -> nomap
-869 f2h o key=17/17/output snapshot=none now=2350000000 frame=70337 -> nomap
-870 f2h o key=17/17/output snapshot=none now=2350000000 frame=70338 -> nomap
-871 h2f o key=17/17/output snapshot=none now=2350000000 host=2330000000 -> nomap
-872 h2f o key=17/17/output snapshot=none now=2350000000 host=2350000000 -> nomap
-873 h2f o key=17/17/output snapshot=none now=2350000000 host=2450000000 -> nomap
-874 step o now=2355000000 drained=0 pin=none
-875 step o now=2360000000 drained=0 pin=none
-876 step o now=2365000000 drained=0 pin=none
-877 obs o published
-878 step o now=2370000000 drained=1 pin=none
-878 fit o obs=877 outcome=ok rev=7 map=rev=7
-878 map o key=17/17/output rev=7 quality=BackendEstimate unc=none residual=3fd88888a0000000 npf=40d45855554ccccd offset=413e847fbbbbbc00 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=78529 observed_at=2365833333 valid_until=2465833333 fs_per_frame=20833333331
-879 step o now=2375000000 drained=0 pin=none
-880 read o now=2375000000 map=17#7 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-881 f2h o key=17/17/output snapshot=17#7 now=2375000000 frame=0 -> 1002500000
-882 f2h o key=17/17/output snapshot=17#7 now=2375000000 frame=65536 -> 2367833333
-883 f2h o key=17/17/output snapshot=17#7 now=2375000000 frame=73728 -> 2538500000
-884 f2h o key=17/17/output snapshot=17#7 now=2375000000 frame=78527 -> 2638479166
-885 f2h o key=17/17/output snapshot=17#7 now=2375000000 frame=78528 -> 2638500000
-886 f2h o key=17/17/output snapshot=17#7 now=2375000000 frame=78529 -> 2638520833
-887 f2h o key=17/17/output snapshot=17#7 now=2375000000 frame=78530 -> error=OutsideWindow
-888 h2f o key=17/17/output snapshot=17#7 now=2375000000 host=2355000000 -> 64920
-889 h2f o key=17/17/output snapshot=17#7 now=2375000000 host=2375000000 -> 65880
-890 h2f o key=17/17/output snapshot=17#7 now=2375000000 host=2475000000 -> 70680
-891 step o now=2380000000 drained=0 pin=none
-892 step o now=2385000000 drained=0 pin=none
-893 step o now=2390000000 drained=0 pin=none
-894 step o now=2395000000 drained=0 pin=none
-895 step o now=2400000000 drained=0 pin=none
-896 read o now=2400000000 map=17#7 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-897 f2h o key=17/17/output snapshot=17#7 now=2400000000 frame=0 -> 1002500000
-898 f2h o key=17/17/output snapshot=17#7 now=2400000000 frame=65536 -> 2367833333
-899 f2h o key=17/17/output snapshot=17#7 now=2400000000 frame=73728 -> 2538500000
-900 f2h o key=17/17/output snapshot=17#7 now=2400000000 frame=78527 -> 2638479166
-901 f2h o key=17/17/output snapshot=17#7 now=2400000000 frame=78528 -> 2638500000
-902 f2h o key=17/17/output snapshot=17#7 now=2400000000 frame=78529 -> 2638520833
-903 f2h o key=17/17/output snapshot=17#7 now=2400000000 frame=78530 -> error=OutsideWindow
-904 h2f o key=17/17/output snapshot=17#7 now=2400000000 host=2380000000 -> 66120
-905 h2f o key=17/17/output snapshot=17#7 now=2400000000 host=2400000000 -> 67080
-906 h2f o key=17/17/output snapshot=17#7 now=2400000000 host=2500000000 -> 71880
-907 step o now=2405000000 drained=0 pin=none
-908 step o now=2410000000 drained=0 pin=none
-909 step o now=2415000000 drained=0 pin=none
-910 step o now=2420000000 drained=0 pin=none
-911 step o now=2425000000 drained=0 pin=none
-912 read o now=2425000000 map=17#7 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-913 f2h o key=17/17/output snapshot=17#7 now=2425000000 frame=0 -> 1002500000
-914 f2h o key=17/17/output snapshot=17#7 now=2425000000 frame=65536 -> 2367833333
-915 f2h o key=17/17/output snapshot=17#7 now=2425000000 frame=73728 -> 2538500000
-916 f2h o key=17/17/output snapshot=17#7 now=2425000000 frame=78527 -> 2638479166
-917 f2h o key=17/17/output snapshot=17#7 now=2425000000 frame=78528 -> 2638500000
-918 f2h o key=17/17/output snapshot=17#7 now=2425000000 frame=78529 -> 2638520833
-919 f2h o key=17/17/output snapshot=17#7 now=2425000000 frame=78530 -> error=OutsideWindow
-920 h2f o key=17/17/output snapshot=17#7 now=2425000000 host=2405000000 -> 67320
-921 h2f o key=17/17/output snapshot=17#7 now=2425000000 host=2425000000 -> 68280
-922 h2f o key=17/17/output snapshot=17#7 now=2425000000 host=2525000000 -> 73080
-923 step o now=2430000000 drained=0 pin=none
-924 step o now=2435000000 drained=0 pin=none
-925 step o now=2440000000 drained=0 pin=none
-926 step o now=2445000000 drained=0 pin=none
-927 step o now=2450000000 drained=0 pin=none
-928 read o now=2450000000 map=17#7 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-929 f2h o key=17/17/output snapshot=17#7 now=2450000000 frame=0 -> 1002500000
-930 f2h o key=17/17/output snapshot=17#7 now=2450000000 frame=65536 -> 2367833333
-931 f2h o key=17/17/output snapshot=17#7 now=2450000000 frame=73728 -> 2538500000
-932 f2h o key=17/17/output snapshot=17#7 now=2450000000 frame=78527 -> 2638479166
-933 f2h o key=17/17/output snapshot=17#7 now=2450000000 frame=78528 -> 2638500000
-934 f2h o key=17/17/output snapshot=17#7 now=2450000000 frame=78529 -> 2638520833
-935 f2h o key=17/17/output snapshot=17#7 now=2450000000 frame=78530 -> error=OutsideWindow
-936 h2f o key=17/17/output snapshot=17#7 now=2450000000 host=2430000000 -> 68520
-937 h2f o key=17/17/output snapshot=17#7 now=2450000000 host=2450000000 -> 69480
-938 h2f o key=17/17/output snapshot=17#7 now=2450000000 host=2550000000 -> 74280
-939 step o now=2455000000 drained=0 pin=none
-940 step o now=2460000000 drained=0 pin=none
-941 step o now=2465000000 drained=0 pin=none
-942 step o now=2470000000 drained=0 pin=none
-943 step o now=2475000000 drained=0 pin=none
-944 read o now=2475000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-945 f2h o key=17/17/output snapshot=none now=2475000000 frame=0 -> nomap
-946 f2h o key=17/17/output snapshot=none now=2475000000 frame=65536 -> nomap
-947 f2h o key=17/17/output snapshot=none now=2475000000 frame=73728 -> nomap
-948 f2h o key=17/17/output snapshot=none now=2475000000 frame=78527 -> nomap
-949 f2h o key=17/17/output snapshot=none now=2475000000 frame=78528 -> nomap
-950 f2h o key=17/17/output snapshot=none now=2475000000 frame=78529 -> nomap
-951 f2h o key=17/17/output snapshot=none now=2475000000 frame=78530 -> nomap
-952 h2f o key=17/17/output snapshot=none now=2475000000 host=2455000000 -> nomap
-953 h2f o key=17/17/output snapshot=none now=2475000000 host=2475000000 -> nomap
-954 h2f o key=17/17/output snapshot=none now=2475000000 host=2575000000 -> nomap
-955 step o now=2480000000 drained=0 pin=none
-956 step o now=2485000000 drained=0 pin=none
-957 step o now=2490000000 drained=0 pin=none
-958 step o now=2495000000 drained=0 pin=none
-959 step o now=2500000000 drained=0 pin=none
-960 read o now=2500000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-961 f2h o key=17/17/output snapshot=none now=2500000000 frame=0 -> nomap
-962 f2h o key=17/17/output snapshot=none now=2500000000 frame=65536 -> nomap
-963 f2h o key=17/17/output snapshot=none now=2500000000 frame=73728 -> nomap
-964 f2h o key=17/17/output snapshot=none now=2500000000 frame=78527 -> nomap
-965 f2h o key=17/17/output snapshot=none now=2500000000 frame=78528 -> nomap
-966 f2h o key=17/17/output snapshot=none now=2500000000 frame=78529 -> nomap
-967 f2h o key=17/17/output snapshot=none now=2500000000 frame=78530 -> nomap
-968 h2f o key=17/17/output snapshot=none now=2500000000 host=2480000000 -> nomap
-969 h2f o key=17/17/output snapshot=none now=2500000000 host=2500000000 -> nomap
-970 h2f o key=17/17/output snapshot=none now=2500000000 host=2600000000 -> nomap
-971 step o now=2505000000 drained=0 pin=none
-972 step o now=2510000000 drained=0 pin=none
-973 step o now=2515000000 drained=0 pin=none
-974 step o now=2520000000 drained=0 pin=none
-975 step o now=2525000000 drained=0 pin=none
-976 read o now=2525000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-977 f2h o key=17/17/output snapshot=none now=2525000000 frame=0 -> nomap
-978 f2h o key=17/17/output snapshot=none now=2525000000 frame=65536 -> nomap
-979 f2h o key=17/17/output snapshot=none now=2525000000 frame=73728 -> nomap
-980 f2h o key=17/17/output snapshot=none now=2525000000 frame=78527 -> nomap
-981 f2h o key=17/17/output snapshot=none now=2525000000 frame=78528 -> nomap
-982 f2h o key=17/17/output snapshot=none now=2525000000 frame=78529 -> nomap
-983 f2h o key=17/17/output snapshot=none now=2525000000 frame=78530 -> nomap
-984 h2f o key=17/17/output snapshot=none now=2525000000 host=2505000000 -> nomap
-985 h2f o key=17/17/output snapshot=none now=2525000000 host=2525000000 -> nomap
-986 h2f o key=17/17/output snapshot=none now=2525000000 host=2625000000 -> nomap
-987 step o now=2530000000 drained=0 pin=none
-988 step o now=2535000000 drained=0 pin=none
-989 obs o published
-990 step o now=2540000000 drained=1 pin=none
-990 fit o obs=989 outcome=ok rev=8 map=rev=8
-990 map o key=17/17/output rev=8 quality=BackendEstimate unc=none residual=3fd86fb600000000 npf=40d4585555586fb6 offset=413e847fac37da00 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=86720 observed_at=2536500000 valid_until=2636500000 fs_per_frame=20833333334
-991 step o now=2545000000 drained=0 pin=none
-992 step o now=2550000000 drained=0 pin=none
-993 read o now=2550000000 map=17#8 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-994 f2h o key=17/17/output snapshot=17#8 now=2550000000 frame=0 -> 1002500000
-995 f2h o key=17/17/output snapshot=17#8 now=2550000000 frame=73728 -> 2538500000
-996 f2h o key=17/17/output snapshot=17#8 now=2550000000 frame=81920 -> 2709166666
-997 f2h o key=17/17/output snapshot=17#8 now=2550000000 frame=86719 -> 2809145833
-998 f2h o key=17/17/output snapshot=17#8 now=2550000000 frame=86720 -> 2809166666
-999 f2h o key=17/17/output snapshot=17#8 now=2550000000 frame=86721 -> error=OutsideWindow
-1000 f2h o key=17/17/output snapshot=17#8 now=2550000000 frame=86722 -> error=OutsideWindow
-1001 h2f o key=17/17/output snapshot=17#8 now=2550000000 host=2530000000 -> 73320
-1002 h2f o key=17/17/output snapshot=17#8 now=2550000000 host=2550000000 -> 74280
-1003 h2f o key=17/17/output snapshot=17#8 now=2550000000 host=2650000000 -> 79080
-1004 step o now=2555000000 drained=0 pin=none
-1005 step o now=2560000000 drained=0 pin=none
-1006 step o now=2565000000 drained=0 pin=none
-1007 step o now=2570000000 drained=0 pin=none
-1008 step o now=2575000000 drained=0 pin=none
-1009 read o now=2575000000 map=17#8 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1010 f2h o key=17/17/output snapshot=17#8 now=2575000000 frame=0 -> 1002500000
-1011 f2h o key=17/17/output snapshot=17#8 now=2575000000 frame=73728 -> 2538500000
-1012 f2h o key=17/17/output snapshot=17#8 now=2575000000 frame=81920 -> 2709166666
-1013 f2h o key=17/17/output snapshot=17#8 now=2575000000 frame=86719 -> 2809145833
-1014 f2h o key=17/17/output snapshot=17#8 now=2575000000 frame=86720 -> 2809166666
-1015 f2h o key=17/17/output snapshot=17#8 now=2575000000 frame=86721 -> error=OutsideWindow
-1016 f2h o key=17/17/output snapshot=17#8 now=2575000000 frame=86722 -> error=OutsideWindow
-1017 h2f o key=17/17/output snapshot=17#8 now=2575000000 host=2555000000 -> 74520
-1018 h2f o key=17/17/output snapshot=17#8 now=2575000000 host=2575000000 -> 75480
-1019 h2f o key=17/17/output snapshot=17#8 now=2575000000 host=2675000000 -> 80280
-1020 step o now=2580000000 drained=0 pin=none
-1021 step o now=2585000000 drained=0 pin=none
-1022 step o now=2590000000 drained=0 pin=none
-1023 step o now=2595000000 drained=0 pin=none
-1024 step o now=2600000000 drained=0 pin=none
-1025 read o now=2600000000 map=17#8 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1026 f2h o key=17/17/output snapshot=17#8 now=2600000000 frame=0 -> 1002500000
-1027 f2h o key=17/17/output snapshot=17#8 now=2600000000 frame=73728 -> 2538500000
-1028 f2h o key=17/17/output snapshot=17#8 now=2600000000 frame=81920 -> 2709166666
-1029 f2h o key=17/17/output snapshot=17#8 now=2600000000 frame=86719 -> 2809145833
-1030 f2h o key=17/17/output snapshot=17#8 now=2600000000 frame=86720 -> 2809166666
-1031 f2h o key=17/17/output snapshot=17#8 now=2600000000 frame=86721 -> error=OutsideWindow
-1032 f2h o key=17/17/output snapshot=17#8 now=2600000000 frame=86722 -> error=OutsideWindow
-1033 h2f o key=17/17/output snapshot=17#8 now=2600000000 host=2580000000 -> 75720
-1034 h2f o key=17/17/output snapshot=17#8 now=2600000000 host=2600000000 -> 76680
-1035 h2f o key=17/17/output snapshot=17#8 now=2600000000 host=2700000000 -> 81480
-1036 step o now=2605000000 drained=0 pin=none
-1037 step o now=2610000000 drained=0 pin=none
-1038 step o now=2615000000 drained=0 pin=none
-1039 step o now=2620000000 drained=0 pin=none
-1040 step o now=2625000000 drained=0 pin=none
-1041 read o now=2625000000 map=17#8 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1042 f2h o key=17/17/output snapshot=17#8 now=2625000000 frame=0 -> 1002500000
-1043 f2h o key=17/17/output snapshot=17#8 now=2625000000 frame=73728 -> 2538500000
-1044 f2h o key=17/17/output snapshot=17#8 now=2625000000 frame=81920 -> 2709166666
-1045 f2h o key=17/17/output snapshot=17#8 now=2625000000 frame=86719 -> 2809145833
-1046 f2h o key=17/17/output snapshot=17#8 now=2625000000 frame=86720 -> 2809166666
-1047 f2h o key=17/17/output snapshot=17#8 now=2625000000 frame=86721 -> error=OutsideWindow
-1048 f2h o key=17/17/output snapshot=17#8 now=2625000000 frame=86722 -> error=OutsideWindow
-1049 h2f o key=17/17/output snapshot=17#8 now=2625000000 host=2605000000 -> 76920
-1050 h2f o key=17/17/output snapshot=17#8 now=2625000000 host=2625000000 -> 77880
-1051 h2f o key=17/17/output snapshot=17#8 now=2625000000 host=2725000000 -> 82680
-1052 step o now=2630000000 drained=0 pin=none
-1053 step o now=2635000000 drained=0 pin=none
-1054 step o now=2640000000 drained=0 pin=none
-1055 step o now=2645000000 drained=0 pin=none
-1056 step o now=2650000000 drained=0 pin=none
-1057 read o now=2650000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1058 f2h o key=17/17/output snapshot=none now=2650000000 frame=0 -> nomap
-1059 f2h o key=17/17/output snapshot=none now=2650000000 frame=73728 -> nomap
-1060 f2h o key=17/17/output snapshot=none now=2650000000 frame=81920 -> nomap
-1061 f2h o key=17/17/output snapshot=none now=2650000000 frame=86719 -> nomap
-1062 f2h o key=17/17/output snapshot=none now=2650000000 frame=86720 -> nomap
-1063 f2h o key=17/17/output snapshot=none now=2650000000 frame=86721 -> nomap
-1064 f2h o key=17/17/output snapshot=none now=2650000000 frame=86722 -> nomap
-1065 h2f o key=17/17/output snapshot=none now=2650000000 host=2630000000 -> nomap
-1066 h2f o key=17/17/output snapshot=none now=2650000000 host=2650000000 -> nomap
-1067 h2f o key=17/17/output snapshot=none now=2650000000 host=2750000000 -> nomap
-1068 step o now=2655000000 drained=0 pin=none
-1069 step o now=2660000000 drained=0 pin=none
-1070 step o now=2665000000 drained=0 pin=none
-1071 step o now=2670000000 drained=0 pin=none
-1072 step o now=2675000000 drained=0 pin=none
-1073 read o now=2675000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1074 f2h o key=17/17/output snapshot=none now=2675000000 frame=0 -> nomap
-1075 f2h o key=17/17/output snapshot=none now=2675000000 frame=73728 -> nomap
-1076 f2h o key=17/17/output snapshot=none now=2675000000 frame=81920 -> nomap
-1077 f2h o key=17/17/output snapshot=none now=2675000000 frame=86719 -> nomap
-1078 f2h o key=17/17/output snapshot=none now=2675000000 frame=86720 -> nomap
-1079 f2h o key=17/17/output snapshot=none now=2675000000 frame=86721 -> nomap
-1080 f2h o key=17/17/output snapshot=none now=2675000000 frame=86722 -> nomap
-1081 h2f o key=17/17/output snapshot=none now=2675000000 host=2655000000 -> nomap
-1082 h2f o key=17/17/output snapshot=none now=2675000000 host=2675000000 -> nomap
-1083 h2f o key=17/17/output snapshot=none now=2675000000 host=2775000000 -> nomap
-1084 step o now=2680000000 drained=0 pin=none
-1085 step o now=2685000000 drained=0 pin=none
-1086 step o now=2690000000 drained=0 pin=none
-1087 step o now=2695000000 drained=0 pin=none
-1088 step o now=2700000000 drained=0 pin=none
-1089 read o now=2700000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1090 f2h o key=17/17/output snapshot=none now=2700000000 frame=0 -> nomap
-1091 f2h o key=17/17/output snapshot=none now=2700000000 frame=73728 -> nomap
-1092 f2h o key=17/17/output snapshot=none now=2700000000 frame=81920 -> nomap
-1093 f2h o key=17/17/output snapshot=none now=2700000000 frame=86719 -> nomap
-1094 f2h o key=17/17/output snapshot=none now=2700000000 frame=86720 -> nomap
-1095 f2h o key=17/17/output snapshot=none now=2700000000 frame=86721 -> nomap
-1096 f2h o key=17/17/output snapshot=none now=2700000000 frame=86722 -> nomap
-1097 h2f o key=17/17/output snapshot=none now=2700000000 host=2680000000 -> nomap
-1098 h2f o key=17/17/output snapshot=none now=2700000000 host=2700000000 -> nomap
-1099 h2f o key=17/17/output snapshot=none now=2700000000 host=2800000000 -> nomap
-1100 step o now=2705000000 drained=0 pin=none
-1101 obs o published
-1102 step o now=2710000000 drained=1 pin=none
-1102 fit o obs=1101 outcome=ok rev=9 map=rev=9
-1102 map o key=17/17/output rev=9 quality=BackendEstimate unc=none residual=3fd86fb5a0000000 npf=40d45855554f2095 offset=413e847fba2e8c00 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=94913 observed_at=2707166666 valid_until=2807166666 fs_per_frame=20833333332
-1103 step o now=2715000000 drained=0 pin=none
-1104 step o now=2720000000 drained=0 pin=none
-1105 step o now=2725000000 drained=0 pin=none
-1106 read o now=2725000000 map=17#9 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1107 f2h o key=17/17/output snapshot=17#9 now=2725000000 frame=0 -> 1002500000
-1108 f2h o key=17/17/output snapshot=17#9 now=2725000000 frame=81920 -> 2709166666
-1109 f2h o key=17/17/output snapshot=17#9 now=2725000000 frame=90112 -> 2879833333
-1110 f2h o key=17/17/output snapshot=17#9 now=2725000000 frame=94911 -> 2979812500
-1111 f2h o key=17/17/output snapshot=17#9 now=2725000000 frame=94912 -> 2979833333
-1112 f2h o key=17/17/output snapshot=17#9 now=2725000000 frame=94913 -> 2979854166
-1113 f2h o key=17/17/output snapshot=17#9 now=2725000000 frame=94914 -> error=OutsideWindow
-1114 h2f o key=17/17/output snapshot=17#9 now=2725000000 host=2705000000 -> 81720
-1115 h2f o key=17/17/output snapshot=17#9 now=2725000000 host=2725000000 -> 82680
-1116 h2f o key=17/17/output snapshot=17#9 now=2725000000 host=2825000000 -> 87480
-1117 step o now=2730000000 drained=0 pin=none
-1118 step o now=2735000000 drained=0 pin=none
-1119 step o now=2740000000 drained=0 pin=none
-1120 step o now=2745000000 drained=0 pin=none
-1121 step o now=2750000000 drained=0 pin=none
-1122 read o now=2750000000 map=17#9 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1123 f2h o key=17/17/output snapshot=17#9 now=2750000000 frame=0 -> 1002500000
-1124 f2h o key=17/17/output snapshot=17#9 now=2750000000 frame=81920 -> 2709166666
-1125 f2h o key=17/17/output snapshot=17#9 now=2750000000 frame=90112 -> 2879833333
-1126 f2h o key=17/17/output snapshot=17#9 now=2750000000 frame=94911 -> 2979812500
-1127 f2h o key=17/17/output snapshot=17#9 now=2750000000 frame=94912 -> 2979833333
-1128 f2h o key=17/17/output snapshot=17#9 now=2750000000 frame=94913 -> 2979854166
-1129 f2h o key=17/17/output snapshot=17#9 now=2750000000 frame=94914 -> error=OutsideWindow
-1130 h2f o key=17/17/output snapshot=17#9 now=2750000000 host=2730000000 -> 82920
-1131 h2f o key=17/17/output snapshot=17#9 now=2750000000 host=2750000000 -> 83880
-1132 h2f o key=17/17/output snapshot=17#9 now=2750000000 host=2850000000 -> 88680
-1133 step o now=2755000000 drained=0 pin=none
-1134 step o now=2760000000 drained=0 pin=none
-1135 step o now=2765000000 drained=0 pin=none
-1136 step o now=2770000000 drained=0 pin=none
-1137 step o now=2775000000 drained=0 pin=none
-1138 read o now=2775000000 map=17#9 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1139 f2h o key=17/17/output snapshot=17#9 now=2775000000 frame=0 -> 1002500000
-1140 f2h o key=17/17/output snapshot=17#9 now=2775000000 frame=81920 -> 2709166666
-1141 f2h o key=17/17/output snapshot=17#9 now=2775000000 frame=90112 -> 2879833333
-1142 f2h o key=17/17/output snapshot=17#9 now=2775000000 frame=94911 -> 2979812500
-1143 f2h o key=17/17/output snapshot=17#9 now=2775000000 frame=94912 -> 2979833333
-1144 f2h o key=17/17/output snapshot=17#9 now=2775000000 frame=94913 -> 2979854166
-1145 f2h o key=17/17/output snapshot=17#9 now=2775000000 frame=94914 -> error=OutsideWindow
-1146 h2f o key=17/17/output snapshot=17#9 now=2775000000 host=2755000000 -> 84120
-1147 h2f o key=17/17/output snapshot=17#9 now=2775000000 host=2775000000 -> 85080
-1148 h2f o key=17/17/output snapshot=17#9 now=2775000000 host=2875000000 -> 89880
-1149 step o now=2780000000 drained=0 pin=none
-1150 step o now=2785000000 drained=0 pin=none
-1151 step o now=2790000000 drained=0 pin=none
-1152 step o now=2795000000 drained=0 pin=none
-1153 step o now=2800000000 drained=0 pin=none
-1154 read o now=2800000000 map=17#9 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1155 f2h o key=17/17/output snapshot=17#9 now=2800000000 frame=0 -> 1002500000
-1156 f2h o key=17/17/output snapshot=17#9 now=2800000000 frame=81920 -> 2709166666
-1157 f2h o key=17/17/output snapshot=17#9 now=2800000000 frame=90112 -> 2879833333
-1158 f2h o key=17/17/output snapshot=17#9 now=2800000000 frame=94911 -> 2979812500
-1159 f2h o key=17/17/output snapshot=17#9 now=2800000000 frame=94912 -> 2979833333
-1160 f2h o key=17/17/output snapshot=17#9 now=2800000000 frame=94913 -> 2979854166
-1161 f2h o key=17/17/output snapshot=17#9 now=2800000000 frame=94914 -> error=OutsideWindow
-1162 h2f o key=17/17/output snapshot=17#9 now=2800000000 host=2780000000 -> 85320
-1163 h2f o key=17/17/output snapshot=17#9 now=2800000000 host=2800000000 -> 86280
-1164 h2f o key=17/17/output snapshot=17#9 now=2800000000 host=2900000000 -> 91080
-1165 step o now=2805000000 drained=0 pin=none
-1166 step o now=2810000000 drained=0 pin=none
-1167 step o now=2815000000 drained=0 pin=none
-1168 step o now=2820000000 drained=0 pin=none
-1169 step o now=2825000000 drained=0 pin=none
-1170 read o now=2825000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1171 f2h o key=17/17/output snapshot=none now=2825000000 frame=0 -> nomap
-1172 f2h o key=17/17/output snapshot=none now=2825000000 frame=81920 -> nomap
-1173 f2h o key=17/17/output snapshot=none now=2825000000 frame=90112 -> nomap
-1174 f2h o key=17/17/output snapshot=none now=2825000000 frame=94911 -> nomap
-1175 f2h o key=17/17/output snapshot=none now=2825000000 frame=94912 -> nomap
-1176 f2h o key=17/17/output snapshot=none now=2825000000 frame=94913 -> nomap
-1177 f2h o key=17/17/output snapshot=none now=2825000000 frame=94914 -> nomap
-1178 h2f o key=17/17/output snapshot=none now=2825000000 host=2805000000 -> nomap
-1179 h2f o key=17/17/output snapshot=none now=2825000000 host=2825000000 -> nomap
-1180 h2f o key=17/17/output snapshot=none now=2825000000 host=2925000000 -> nomap
-1181 step o now=2830000000 drained=0 pin=none
-1182 step o now=2835000000 drained=0 pin=none
-1183 step o now=2840000000 drained=0 pin=none
-1184 step o now=2845000000 drained=0 pin=none
-1185 step o now=2850000000 drained=0 pin=none
-1186 read o now=2850000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1187 f2h o key=17/17/output snapshot=none now=2850000000 frame=0 -> nomap
-1188 f2h o key=17/17/output snapshot=none now=2850000000 frame=81920 -> nomap
-1189 f2h o key=17/17/output snapshot=none now=2850000000 frame=90112 -> nomap
-1190 f2h o key=17/17/output snapshot=none now=2850000000 frame=94911 -> nomap
-1191 f2h o key=17/17/output snapshot=none now=2850000000 frame=94912 -> nomap
-1192 f2h o key=17/17/output snapshot=none now=2850000000 frame=94913 -> nomap
-1193 f2h o key=17/17/output snapshot=none now=2850000000 frame=94914 -> nomap
-1194 h2f o key=17/17/output snapshot=none now=2850000000 host=2830000000 -> nomap
-1195 h2f o key=17/17/output snapshot=none now=2850000000 host=2850000000 -> nomap
-1196 h2f o key=17/17/output snapshot=none now=2850000000 host=2950000000 -> nomap
-1197 step o now=2855000000 drained=0 pin=none
-1198 step o now=2860000000 drained=0 pin=none
-1199 step o now=2865000000 drained=0 pin=none
-1200 step o now=2870000000 drained=0 pin=none
-1201 step o now=2875000000 drained=0 pin=none
-1202 read o now=2875000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1203 f2h o key=17/17/output snapshot=none now=2875000000 frame=0 -> nomap
-1204 f2h o key=17/17/output snapshot=none now=2875000000 frame=81920 -> nomap
-1205 f2h o key=17/17/output snapshot=none now=2875000000 frame=90112 -> nomap
-1206 f2h o key=17/17/output snapshot=none now=2875000000 frame=94911 -> nomap
-1207 f2h o key=17/17/output snapshot=none now=2875000000 frame=94912 -> nomap
-1208 f2h o key=17/17/output snapshot=none now=2875000000 frame=94913 -> nomap
-1209 f2h o key=17/17/output snapshot=none now=2875000000 frame=94914 -> nomap
-1210 h2f o key=17/17/output snapshot=none now=2875000000 host=2855000000 -> nomap
-1211 h2f o key=17/17/output snapshot=none now=2875000000 host=2875000000 -> nomap
-1212 h2f o key=17/17/output snapshot=none now=2875000000 host=2975000000 -> nomap
-1213 obs o published
-1214 step o now=2880000000 drained=1 pin=none
-1214 fit o obs=1213 outcome=ok rev=10 map=rev=10
-1214 map o key=17/17/output rev=10 quality=BackendEstimate unc=none residual=3fd804c660000000 npf=40d4585555508f37 offset=413e847fb7cb7e00 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=103105 observed_at=2877833333 valid_until=2977833333 fs_per_frame=20833333332
-1215 step o now=2885000000 drained=0 pin=none
-1216 step o now=2890000000 drained=0 pin=none
-1217 step o now=2895000000 drained=0 pin=none
-1218 step o now=2900000000 drained=0 pin=none
-1219 read o now=2900000000 map=17#10 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1220 f2h o key=17/17/output snapshot=17#10 now=2900000000 frame=0 -> 1002500000
-1221 f2h o key=17/17/output snapshot=17#10 now=2900000000 frame=90112 -> 2879833333
-1222 f2h o key=17/17/output snapshot=17#10 now=2900000000 frame=98304 -> 3050500000
-1223 f2h o key=17/17/output snapshot=17#10 now=2900000000 frame=103103 -> 3150479166
-1224 f2h o key=17/17/output snapshot=17#10 now=2900000000 frame=103104 -> 3150500000
-1225 f2h o key=17/17/output snapshot=17#10 now=2900000000 frame=103105 -> 3150520833
-1226 f2h o key=17/17/output snapshot=17#10 now=2900000000 frame=103106 -> error=OutsideWindow
-1227 h2f o key=17/17/output snapshot=17#10 now=2900000000 host=2880000000 -> 90120
-1228 h2f o key=17/17/output snapshot=17#10 now=2900000000 host=2900000000 -> 91080
-1229 h2f o key=17/17/output snapshot=17#10 now=2900000000 host=3000000000 -> 95880
-1230 step o now=2905000000 drained=0 pin=none
-1231 step o now=2910000000 drained=0 pin=none
-1232 step o now=2915000000 drained=0 pin=none
-1233 step o now=2920000000 drained=0 pin=none
-1234 step o now=2925000000 drained=0 pin=none
-1235 read o now=2925000000 map=17#10 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1236 f2h o key=17/17/output snapshot=17#10 now=2925000000 frame=0 -> 1002500000
-1237 f2h o key=17/17/output snapshot=17#10 now=2925000000 frame=90112 -> 2879833333
-1238 f2h o key=17/17/output snapshot=17#10 now=2925000000 frame=98304 -> 3050500000
-1239 f2h o key=17/17/output snapshot=17#10 now=2925000000 frame=103103 -> 3150479166
-1240 f2h o key=17/17/output snapshot=17#10 now=2925000000 frame=103104 -> 3150500000
-1241 f2h o key=17/17/output snapshot=17#10 now=2925000000 frame=103105 -> 3150520833
-1242 f2h o key=17/17/output snapshot=17#10 now=2925000000 frame=103106 -> error=OutsideWindow
-1243 h2f o key=17/17/output snapshot=17#10 now=2925000000 host=2905000000 -> 91320
-1244 h2f o key=17/17/output snapshot=17#10 now=2925000000 host=2925000000 -> 92280
-1245 h2f o key=17/17/output snapshot=17#10 now=2925000000 host=3025000000 -> 97080
-1246 step o now=2930000000 drained=0 pin=none
-1247 step o now=2935000000 drained=0 pin=none
-1248 step o now=2940000000 drained=0 pin=none
-1249 step o now=2945000000 drained=0 pin=none
-1250 step o now=2950000000 drained=0 pin=none
-1251 read o now=2950000000 map=17#10 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1252 f2h o key=17/17/output snapshot=17#10 now=2950000000 frame=0 -> 1002500000
-1253 f2h o key=17/17/output snapshot=17#10 now=2950000000 frame=90112 -> 2879833333
-1254 f2h o key=17/17/output snapshot=17#10 now=2950000000 frame=98304 -> 3050500000
-1255 f2h o key=17/17/output snapshot=17#10 now=2950000000 frame=103103 -> 3150479166
-1256 f2h o key=17/17/output snapshot=17#10 now=2950000000 frame=103104 -> 3150500000
-1257 f2h o key=17/17/output snapshot=17#10 now=2950000000 frame=103105 -> 3150520833
-1258 f2h o key=17/17/output snapshot=17#10 now=2950000000 frame=103106 -> error=OutsideWindow
-1259 h2f o key=17/17/output snapshot=17#10 now=2950000000 host=2930000000 -> 92520
-1260 h2f o key=17/17/output snapshot=17#10 now=2950000000 host=2950000000 -> 93480
-1261 h2f o key=17/17/output snapshot=17#10 now=2950000000 host=3050000000 -> 98280
-1262 step o now=2955000000 drained=0 pin=none
-1263 step o now=2960000000 drained=0 pin=none
-1264 step o now=2965000000 drained=0 pin=none
-1265 step o now=2970000000 drained=0 pin=none
-1266 step o now=2975000000 drained=0 pin=none
-1267 read o now=2975000000 map=17#10 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1268 f2h o key=17/17/output snapshot=17#10 now=2975000000 frame=0 -> 1002500000
-1269 f2h o key=17/17/output snapshot=17#10 now=2975000000 frame=90112 -> 2879833333
-1270 f2h o key=17/17/output snapshot=17#10 now=2975000000 frame=98304 -> 3050500000
-1271 f2h o key=17/17/output snapshot=17#10 now=2975000000 frame=103103 -> 3150479166
-1272 f2h o key=17/17/output snapshot=17#10 now=2975000000 frame=103104 -> 3150500000
-1273 f2h o key=17/17/output snapshot=17#10 now=2975000000 frame=103105 -> 3150520833
-1274 f2h o key=17/17/output snapshot=17#10 now=2975000000 frame=103106 -> error=OutsideWindow
-1275 h2f o key=17/17/output snapshot=17#10 now=2975000000 host=2955000000 -> 93720
-1276 h2f o key=17/17/output snapshot=17#10 now=2975000000 host=2975000000 -> 94680
-1277 h2f o key=17/17/output snapshot=17#10 now=2975000000 host=3075000000 -> 99480
-1278 step o now=2980000000 drained=0 pin=none
-1279 step o now=2985000000 drained=0 pin=none
-1280 step o now=2990000000 drained=0 pin=none
-1281 step o now=2995000000 drained=0 pin=none
-1282 step o now=3000000000 drained=0 pin=none
-1283 read o now=3000000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1284 f2h o key=17/17/output snapshot=none now=3000000000 frame=0 -> nomap
-1285 f2h o key=17/17/output snapshot=none now=3000000000 frame=90112 -> nomap
-1286 f2h o key=17/17/output snapshot=none now=3000000000 frame=98304 -> nomap
-1287 f2h o key=17/17/output snapshot=none now=3000000000 frame=103103 -> nomap
-1288 f2h o key=17/17/output snapshot=none now=3000000000 frame=103104 -> nomap
-1289 f2h o key=17/17/output snapshot=none now=3000000000 frame=103105 -> nomap
-1290 f2h o key=17/17/output snapshot=none now=3000000000 frame=103106 -> nomap
-1291 h2f o key=17/17/output snapshot=none now=3000000000 host=2980000000 -> nomap
-1292 h2f o key=17/17/output snapshot=none now=3000000000 host=3000000000 -> nomap
-1293 h2f o key=17/17/output snapshot=none now=3000000000 host=3100000000 -> nomap
-1294 step o now=3005000000 drained=0 pin=none
-1295 step o now=3010000000 drained=0 pin=none
-1296 step o now=3015000000 drained=0 pin=none
-1297 step o now=3020000000 drained=0 pin=none
-1298 step o now=3025000000 drained=0 pin=none
-1299 read o now=3025000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1300 f2h o key=17/17/output snapshot=none now=3025000000 frame=0 -> nomap
-1301 f2h o key=17/17/output snapshot=none now=3025000000 frame=90112 -> nomap
-1302 f2h o key=17/17/output snapshot=none now=3025000000 frame=98304 -> nomap
-1303 f2h o key=17/17/output snapshot=none now=3025000000 frame=103103 -> nomap
-1304 f2h o key=17/17/output snapshot=none now=3025000000 frame=103104 -> nomap
-1305 f2h o key=17/17/output snapshot=none now=3025000000 frame=103105 -> nomap
-1306 f2h o key=17/17/output snapshot=none now=3025000000 frame=103106 -> nomap
-1307 h2f o key=17/17/output snapshot=none now=3025000000 host=3005000000 -> nomap
-1308 h2f o key=17/17/output snapshot=none now=3025000000 host=3025000000 -> nomap
-1309 h2f o key=17/17/output snapshot=none now=3025000000 host=3125000000 -> nomap
-1310 step o now=3030000000 drained=0 pin=none
-1311 step o now=3035000000 drained=0 pin=none
-1312 step o now=3040000000 drained=0 pin=none
-1313 step o now=3045000000 drained=0 pin=none
-1314 obs o published
-1315 step o now=3050000000 drained=1 pin=none
-1315 fit o obs=1314 outcome=ok rev=11 map=rev=11
-1315 map o key=17/17/output rev=11 quality=BackendEstimate unc=none residual=3fd7e97f00000000 npf=40d4585555573573 offset=413e847fab9abc00 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=111296 observed_at=3048500000 valid_until=3148500000 fs_per_frame=20833333334
-1316 read o now=3050000000 map=17#11 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1317 f2h o key=17/17/output snapshot=17#11 now=3050000000 frame=0 -> 1002500000
-1318 f2h o key=17/17/output snapshot=17#11 now=3050000000 frame=98304 -> 3050500000
-1319 f2h o key=17/17/output snapshot=17#11 now=3050000000 frame=106496 -> 3221166666
-1320 f2h o key=17/17/output snapshot=17#11 now=3050000000 frame=111295 -> 3321145833
-1321 f2h o key=17/17/output snapshot=17#11 now=3050000000 frame=111296 -> 3321166666
-1322 f2h o key=17/17/output snapshot=17#11 now=3050000000 frame=111297 -> error=OutsideWindow
-1323 f2h o key=17/17/output snapshot=17#11 now=3050000000 frame=111298 -> error=OutsideWindow
-1324 h2f o key=17/17/output snapshot=17#11 now=3050000000 host=3030000000 -> 97320
-1325 h2f o key=17/17/output snapshot=17#11 now=3050000000 host=3050000000 -> 98280
-1326 h2f o key=17/17/output snapshot=17#11 now=3050000000 host=3150000000 -> 103080
-1327 step o now=3055000000 drained=0 pin=none
-1328 step o now=3060000000 drained=0 pin=none
-1329 step o now=3065000000 drained=0 pin=none
-1330 step o now=3070000000 drained=0 pin=none
-1331 step o now=3075000000 drained=0 pin=none
-1332 read o now=3075000000 map=17#11 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1333 f2h o key=17/17/output snapshot=17#11 now=3075000000 frame=0 -> 1002500000
-1334 f2h o key=17/17/output snapshot=17#11 now=3075000000 frame=98304 -> 3050500000
-1335 f2h o key=17/17/output snapshot=17#11 now=3075000000 frame=106496 -> 3221166666
-1336 f2h o key=17/17/output snapshot=17#11 now=3075000000 frame=111295 -> 3321145833
-1337 f2h o key=17/17/output snapshot=17#11 now=3075000000 frame=111296 -> 3321166666
-1338 f2h o key=17/17/output snapshot=17#11 now=3075000000 frame=111297 -> error=OutsideWindow
-1339 f2h o key=17/17/output snapshot=17#11 now=3075000000 frame=111298 -> error=OutsideWindow
-1340 h2f o key=17/17/output snapshot=17#11 now=3075000000 host=3055000000 -> 98520
-1341 h2f o key=17/17/output snapshot=17#11 now=3075000000 host=3075000000 -> 99480
-1342 h2f o key=17/17/output snapshot=17#11 now=3075000000 host=3175000000 -> 104280
-1343 step o now=3080000000 drained=0 pin=none
-1344 step o now=3085000000 drained=0 pin=none
-1345 step o now=3090000000 drained=0 pin=none
-1346 step o now=3095000000 drained=0 pin=none
-1347 step o now=3100000000 drained=0 pin=none
-1348 read o now=3100000000 map=17#11 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1349 f2h o key=17/17/output snapshot=17#11 now=3100000000 frame=0 -> 1002500000
-1350 f2h o key=17/17/output snapshot=17#11 now=3100000000 frame=98304 -> 3050500000
-1351 f2h o key=17/17/output snapshot=17#11 now=3100000000 frame=106496 -> 3221166666
-1352 f2h o key=17/17/output snapshot=17#11 now=3100000000 frame=111295 -> 3321145833
-1353 f2h o key=17/17/output snapshot=17#11 now=3100000000 frame=111296 -> 3321166666
-1354 f2h o key=17/17/output snapshot=17#11 now=3100000000 frame=111297 -> error=OutsideWindow
-1355 f2h o key=17/17/output snapshot=17#11 now=3100000000 frame=111298 -> error=OutsideWindow
-1356 h2f o key=17/17/output snapshot=17#11 now=3100000000 host=3080000000 -> 99720
-1357 h2f o key=17/17/output snapshot=17#11 now=3100000000 host=3100000000 -> 100680
-1358 h2f o key=17/17/output snapshot=17#11 now=3100000000 host=3200000000 -> 105480
-1359 step o now=3105000000 drained=0 pin=none
-1360 step o now=3110000000 drained=0 pin=none
-1361 step o now=3115000000 drained=0 pin=none
-1362 step o now=3120000000 drained=0 pin=none
-1363 step o now=3125000000 drained=0 pin=none
-1364 read o now=3125000000 map=17#11 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1365 f2h o key=17/17/output snapshot=17#11 now=3125000000 frame=0 -> 1002500000
-1366 f2h o key=17/17/output snapshot=17#11 now=3125000000 frame=98304 -> 3050500000
-1367 f2h o key=17/17/output snapshot=17#11 now=3125000000 frame=106496 -> 3221166666
-1368 f2h o key=17/17/output snapshot=17#11 now=3125000000 frame=111295 -> 3321145833
-1369 f2h o key=17/17/output snapshot=17#11 now=3125000000 frame=111296 -> 3321166666
-1370 f2h o key=17/17/output snapshot=17#11 now=3125000000 frame=111297 -> error=OutsideWindow
-1371 f2h o key=17/17/output snapshot=17#11 now=3125000000 frame=111298 -> error=OutsideWindow
-1372 h2f o key=17/17/output snapshot=17#11 now=3125000000 host=3105000000 -> 100920
-1373 h2f o key=17/17/output snapshot=17#11 now=3125000000 host=3125000000 -> 101880
-1374 h2f o key=17/17/output snapshot=17#11 now=3125000000 host=3225000000 -> 106680
-1375 step o now=3130000000 drained=0 pin=none
-1376 step o now=3135000000 drained=0 pin=none
-1377 step o now=3140000000 drained=0 pin=none
-1378 step o now=3145000000 drained=0 pin=none
-1379 step o now=3150000000 drained=0 pin=none
-1380 read o now=3150000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1381 f2h o key=17/17/output snapshot=none now=3150000000 frame=0 -> nomap
-1382 f2h o key=17/17/output snapshot=none now=3150000000 frame=98304 -> nomap
-1383 f2h o key=17/17/output snapshot=none now=3150000000 frame=106496 -> nomap
-1384 f2h o key=17/17/output snapshot=none now=3150000000 frame=111295 -> nomap
-1385 f2h o key=17/17/output snapshot=none now=3150000000 frame=111296 -> nomap
-1386 f2h o key=17/17/output snapshot=none now=3150000000 frame=111297 -> nomap
-1387 f2h o key=17/17/output snapshot=none now=3150000000 frame=111298 -> nomap
-1388 h2f o key=17/17/output snapshot=none now=3150000000 host=3130000000 -> nomap
-1389 h2f o key=17/17/output snapshot=none now=3150000000 host=3150000000 -> nomap
-1390 h2f o key=17/17/output snapshot=none now=3150000000 host=3250000000 -> nomap
-1391 step o now=3155000000 drained=0 pin=none
-1392 step o now=3160000000 drained=0 pin=none
-1393 step o now=3165000000 drained=0 pin=none
-1394 step o now=3170000000 drained=0 pin=none
-1395 step o now=3175000000 drained=0 pin=none
-1396 read o now=3175000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1397 f2h o key=17/17/output snapshot=none now=3175000000 frame=0 -> nomap
-1398 f2h o key=17/17/output snapshot=none now=3175000000 frame=98304 -> nomap
-1399 f2h o key=17/17/output snapshot=none now=3175000000 frame=106496 -> nomap
-1400 f2h o key=17/17/output snapshot=none now=3175000000 frame=111295 -> nomap
-1401 f2h o key=17/17/output snapshot=none now=3175000000 frame=111296 -> nomap
-1402 f2h o key=17/17/output snapshot=none now=3175000000 frame=111297 -> nomap
-1403 f2h o key=17/17/output snapshot=none now=3175000000 frame=111298 -> nomap
-1404 h2f o key=17/17/output snapshot=none now=3175000000 host=3155000000 -> nomap
-1405 h2f o key=17/17/output snapshot=none now=3175000000 host=3175000000 -> nomap
-1406 h2f o key=17/17/output snapshot=none now=3175000000 host=3275000000 -> nomap
-1407 step o now=3180000000 drained=0 pin=none
-1408 step o now=3185000000 drained=0 pin=none
-1409 step o now=3190000000 drained=0 pin=none
-1410 step o now=3195000000 drained=0 pin=none
-1411 step o now=3200000000 drained=0 pin=none
-1412 read o now=3200000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1413 f2h o key=17/17/output snapshot=none now=3200000000 frame=0 -> nomap
-1414 f2h o key=17/17/output snapshot=none now=3200000000 frame=98304 -> nomap
-1415 f2h o key=17/17/output snapshot=none now=3200000000 frame=106496 -> nomap
-1416 f2h o key=17/17/output snapshot=none now=3200000000 frame=111295 -> nomap
-1417 f2h o key=17/17/output snapshot=none now=3200000000 frame=111296 -> nomap
-1418 f2h o key=17/17/output snapshot=none now=3200000000 frame=111297 -> nomap
-1419 f2h o key=17/17/output snapshot=none now=3200000000 frame=111298 -> nomap
-1420 h2f o key=17/17/output snapshot=none now=3200000000 host=3180000000 -> nomap
-1421 h2f o key=17/17/output snapshot=none now=3200000000 host=3200000000 -> nomap
-1422 h2f o key=17/17/output snapshot=none now=3200000000 host=3300000000 -> nomap
-1423 step o now=3205000000 drained=0 pin=none
-1424 step o now=3210000000 drained=0 pin=none
-1425 step o now=3215000000 drained=0 pin=none
-1426 obs o published
-1427 step o now=3220000000 drained=1 pin=none
-1427 fit o obs=1426 outcome=ok rev=12 map=rev=12
-1427 map o key=17/17/output rev=12 quality=BackendEstimate unc=none residual=3fd7e97f20000000 npf=40d4585555519519 offset=413e847fb6db7000 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=119489 observed_at=3219166666 valid_until=3319166666 fs_per_frame=20833333332
-1428 step o now=3225000000 drained=0 pin=none
-1429 read o now=3225000000 map=17#12 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1430 f2h o key=17/17/output snapshot=17#12 now=3225000000 frame=0 -> 1002500000
-1431 f2h o key=17/17/output snapshot=17#12 now=3225000000 frame=106496 -> 3221166666
-1432 f2h o key=17/17/output snapshot=17#12 now=3225000000 frame=114688 -> 3391833333
-1433 f2h o key=17/17/output snapshot=17#12 now=3225000000 frame=119487 -> 3491812500
-1434 f2h o key=17/17/output snapshot=17#12 now=3225000000 frame=119488 -> 3491833333
-1435 f2h o key=17/17/output snapshot=17#12 now=3225000000 frame=119489 -> 3491854166
-1436 f2h o key=17/17/output snapshot=17#12 now=3225000000 frame=119490 -> error=OutsideWindow
-1437 h2f o key=17/17/output snapshot=17#12 now=3225000000 host=3205000000 -> 105720
-1438 h2f o key=17/17/output snapshot=17#12 now=3225000000 host=3225000000 -> 106680
-1439 h2f o key=17/17/output snapshot=17#12 now=3225000000 host=3325000000 -> 111480
-1440 step o now=3230000000 drained=0 pin=none
-1441 step o now=3235000000 drained=0 pin=none
-1442 step o now=3240000000 drained=0 pin=none
-1443 step o now=3245000000 drained=0 pin=none
-1444 step o now=3250000000 drained=0 pin=none
-1445 read o now=3250000000 map=17#12 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1446 f2h o key=17/17/output snapshot=17#12 now=3250000000 frame=0 -> 1002500000
-1447 f2h o key=17/17/output snapshot=17#12 now=3250000000 frame=106496 -> 3221166666
-1448 f2h o key=17/17/output snapshot=17#12 now=3250000000 frame=114688 -> 3391833333
-1449 f2h o key=17/17/output snapshot=17#12 now=3250000000 frame=119487 -> 3491812500
-1450 f2h o key=17/17/output snapshot=17#12 now=3250000000 frame=119488 -> 3491833333
-1451 f2h o key=17/17/output snapshot=17#12 now=3250000000 frame=119489 -> 3491854166
-1452 f2h o key=17/17/output snapshot=17#12 now=3250000000 frame=119490 -> error=OutsideWindow
-1453 h2f o key=17/17/output snapshot=17#12 now=3250000000 host=3230000000 -> 106920
-1454 h2f o key=17/17/output snapshot=17#12 now=3250000000 host=3250000000 -> 107880
-1455 h2f o key=17/17/output snapshot=17#12 now=3250000000 host=3350000000 -> 112680
-1456 step o now=3255000000 drained=0 pin=none
-1457 step o now=3260000000 drained=0 pin=none
-1458 step o now=3265000000 drained=0 pin=none
-1459 step o now=3270000000 drained=0 pin=none
-1460 step o now=3275000000 drained=0 pin=none
-1461 read o now=3275000000 map=17#12 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1462 f2h o key=17/17/output snapshot=17#12 now=3275000000 frame=0 -> 1002500000
-1463 f2h o key=17/17/output snapshot=17#12 now=3275000000 frame=106496 -> 3221166666
-1464 f2h o key=17/17/output snapshot=17#12 now=3275000000 frame=114688 -> 3391833333
-1465 f2h o key=17/17/output snapshot=17#12 now=3275000000 frame=119487 -> 3491812500
-1466 f2h o key=17/17/output snapshot=17#12 now=3275000000 frame=119488 -> 3491833333
-1467 f2h o key=17/17/output snapshot=17#12 now=3275000000 frame=119489 -> 3491854166
-1468 f2h o key=17/17/output snapshot=17#12 now=3275000000 frame=119490 -> error=OutsideWindow
-1469 h2f o key=17/17/output snapshot=17#12 now=3275000000 host=3255000000 -> 108120
-1470 h2f o key=17/17/output snapshot=17#12 now=3275000000 host=3275000000 -> 109080
-1471 h2f o key=17/17/output snapshot=17#12 now=3275000000 host=3375000000 -> 113880
-1472 step o now=3280000000 drained=0 pin=none
-1473 step o now=3285000000 drained=0 pin=none
-1474 step o now=3290000000 drained=0 pin=none
-1475 step o now=3295000000 drained=0 pin=none
-1476 step o now=3300000000 drained=0 pin=none
-1477 read o now=3300000000 map=17#12 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1478 f2h o key=17/17/output snapshot=17#12 now=3300000000 frame=0 -> 1002500000
-1479 f2h o key=17/17/output snapshot=17#12 now=3300000000 frame=106496 -> 3221166666
-1480 f2h o key=17/17/output snapshot=17#12 now=3300000000 frame=114688 -> 3391833333
-1481 f2h o key=17/17/output snapshot=17#12 now=3300000000 frame=119487 -> 3491812500
-1482 f2h o key=17/17/output snapshot=17#12 now=3300000000 frame=119488 -> 3491833333
-1483 f2h o key=17/17/output snapshot=17#12 now=3300000000 frame=119489 -> 3491854166
-1484 f2h o key=17/17/output snapshot=17#12 now=3300000000 frame=119490 -> error=OutsideWindow
-1485 h2f o key=17/17/output snapshot=17#12 now=3300000000 host=3280000000 -> 109320
-1486 h2f o key=17/17/output snapshot=17#12 now=3300000000 host=3300000000 -> 110280
-1487 h2f o key=17/17/output snapshot=17#12 now=3300000000 host=3400000000 -> 115080
-1488 step o now=3305000000 drained=0 pin=none
-1489 step o now=3310000000 drained=0 pin=none
-1490 step o now=3315000000 drained=0 pin=none
-1491 step o now=3320000000 drained=0 pin=none
-1492 step o now=3325000000 drained=0 pin=none
-1493 read o now=3325000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1494 f2h o key=17/17/output snapshot=none now=3325000000 frame=0 -> nomap
-1495 f2h o key=17/17/output snapshot=none now=3325000000 frame=106496 -> nomap
-1496 f2h o key=17/17/output snapshot=none now=3325000000 frame=114688 -> nomap
-1497 f2h o key=17/17/output snapshot=none now=3325000000 frame=119487 -> nomap
-1498 f2h o key=17/17/output snapshot=none now=3325000000 frame=119488 -> nomap
-1499 f2h o key=17/17/output snapshot=none now=3325000000 frame=119489 -> nomap
-1500 f2h o key=17/17/output snapshot=none now=3325000000 frame=119490 -> nomap
-1501 h2f o key=17/17/output snapshot=none now=3325000000 host=3305000000 -> nomap
-1502 h2f o key=17/17/output snapshot=none now=3325000000 host=3325000000 -> nomap
-1503 h2f o key=17/17/output snapshot=none now=3325000000 host=3425000000 -> nomap
-1504 step o now=3330000000 drained=0 pin=none
-1505 step o now=3335000000 drained=0 pin=none
-1506 step o now=3340000000 drained=0 pin=none
-1507 step o now=3345000000 drained=0 pin=none
-1508 step o now=3350000000 drained=0 pin=none
-1509 read o now=3350000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1510 f2h o key=17/17/output snapshot=none now=3350000000 frame=0 -> nomap
-1511 f2h o key=17/17/output snapshot=none now=3350000000 frame=106496 -> nomap
-1512 f2h o key=17/17/output snapshot=none now=3350000000 frame=114688 -> nomap
-1513 f2h o key=17/17/output snapshot=none now=3350000000 frame=119487 -> nomap
-1514 f2h o key=17/17/output snapshot=none now=3350000000 frame=119488 -> nomap
-1515 f2h o key=17/17/output snapshot=none now=3350000000 frame=119489 -> nomap
-1516 f2h o key=17/17/output snapshot=none now=3350000000 frame=119490 -> nomap
-1517 h2f o key=17/17/output snapshot=none now=3350000000 host=3330000000 -> nomap
-1518 h2f o key=17/17/output snapshot=none now=3350000000 host=3350000000 -> nomap
-1519 h2f o key=17/17/output snapshot=none now=3350000000 host=3450000000 -> nomap
-1520 step o now=3355000000 drained=0 pin=none
-1521 step o now=3360000000 drained=0 pin=none
-1522 step o now=3365000000 drained=0 pin=none
-1523 step o now=3370000000 drained=0 pin=none
-1524 step o now=3375000000 drained=0 pin=none
-1525 read o now=3375000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1526 f2h o key=17/17/output snapshot=none now=3375000000 frame=0 -> nomap
-1527 f2h o key=17/17/output snapshot=none now=3375000000 frame=106496 -> nomap
-1528 f2h o key=17/17/output snapshot=none now=3375000000 frame=114688 -> nomap
-1529 f2h o key=17/17/output snapshot=none now=3375000000 frame=119487 -> nomap
-1530 f2h o key=17/17/output snapshot=none now=3375000000 frame=119488 -> nomap
-1531 f2h o key=17/17/output snapshot=none now=3375000000 frame=119489 -> nomap
-1532 f2h o key=17/17/output snapshot=none now=3375000000 frame=119490 -> nomap
-1533 h2f o key=17/17/output snapshot=none now=3375000000 host=3355000000 -> nomap
-1534 h2f o key=17/17/output snapshot=none now=3375000000 host=3375000000 -> nomap
-1535 h2f o key=17/17/output snapshot=none now=3375000000 host=3475000000 -> nomap
-1536 step o now=3380000000 drained=0 pin=none
-1537 step o now=3385000000 drained=0 pin=none
-1538 step o now=3390000000 drained=0 pin=none
-1539 step o now=3395000000 drained=0 pin=none
-1540 step o now=3400000000 drained=0 pin=none
-1541 read o now=3400000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1542 f2h o key=17/17/output snapshot=none now=3400000000 frame=0 -> nomap
-1543 f2h o key=17/17/output snapshot=none now=3400000000 frame=106496 -> nomap
-1544 f2h o key=17/17/output snapshot=none now=3400000000 frame=114688 -> nomap
-1545 f2h o key=17/17/output snapshot=none now=3400000000 frame=119487 -> nomap
-1546 f2h o key=17/17/output snapshot=none now=3400000000 frame=119488 -> nomap
-1547 f2h o key=17/17/output snapshot=none now=3400000000 frame=119489 -> nomap
-1548 f2h o key=17/17/output snapshot=none now=3400000000 frame=119490 -> nomap
-1549 h2f o key=17/17/output snapshot=none now=3400000000 host=3380000000 -> nomap
-1550 h2f o key=17/17/output snapshot=none now=3400000000 host=3400000000 -> nomap
-1551 h2f o key=17/17/output snapshot=none now=3400000000 host=3500000000 -> nomap
-1552 step o now=3405000000 drained=0 pin=none
-1553 step o now=3410000000 drained=0 pin=none
-1554 step o now=3415000000 drained=0 pin=none
-1555 step o now=3420000000 drained=0 pin=none
-1556 step o now=3425000000 drained=0 pin=none
-1557 read o now=3425000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1558 f2h o key=17/17/output snapshot=none now=3425000000 frame=0 -> nomap
-1559 f2h o key=17/17/output snapshot=none now=3425000000 frame=106496 -> nomap
-1560 f2h o key=17/17/output snapshot=none now=3425000000 frame=114688 -> nomap
-1561 f2h o key=17/17/output snapshot=none now=3425000000 frame=119487 -> nomap
-1562 f2h o key=17/17/output snapshot=none now=3425000000 frame=119488 -> nomap
-1563 f2h o key=17/17/output snapshot=none now=3425000000 frame=119489 -> nomap
-1564 f2h o key=17/17/output snapshot=none now=3425000000 frame=119490 -> nomap
-1565 h2f o key=17/17/output snapshot=none now=3425000000 host=3405000000 -> nomap
-1566 h2f o key=17/17/output snapshot=none now=3425000000 host=3425000000 -> nomap
-1567 h2f o key=17/17/output snapshot=none now=3425000000 host=3525000000 -> nomap
-1568 step o now=3430000000 drained=0 pin=none
-1569 step o now=3435000000 drained=0 pin=none
-1570 step o now=3440000000 drained=0 pin=none
-1571 step o now=3445000000 drained=0 pin=none
-1572 step o now=3450000000 drained=0 pin=none
-1573 read o now=3450000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1574 f2h o key=17/17/output snapshot=none now=3450000000 frame=0 -> nomap
-1575 f2h o key=17/17/output snapshot=none now=3450000000 frame=106496 -> nomap
-1576 f2h o key=17/17/output snapshot=none now=3450000000 frame=114688 -> nomap
-1577 f2h o key=17/17/output snapshot=none now=3450000000 frame=119487 -> nomap
-1578 f2h o key=17/17/output snapshot=none now=3450000000 frame=119488 -> nomap
-1579 f2h o key=17/17/output snapshot=none now=3450000000 frame=119489 -> nomap
-1580 f2h o key=17/17/output snapshot=none now=3450000000 frame=119490 -> nomap
-1581 h2f o key=17/17/output snapshot=none now=3450000000 host=3430000000 -> nomap
-1582 h2f o key=17/17/output snapshot=none now=3450000000 host=3450000000 -> nomap
-1583 h2f o key=17/17/output snapshot=none now=3450000000 host=3550000000 -> nomap
-1584 step o now=3455000000 drained=0 pin=none
-1585 step o now=3460000000 drained=0 pin=none
-1586 step o now=3465000000 drained=0 pin=none
-1587 step o now=3470000000 drained=0 pin=none
-1588 step o now=3475000000 drained=0 pin=none
-1589 read o now=3475000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1590 f2h o key=17/17/output snapshot=none now=3475000000 frame=0 -> nomap
-1591 f2h o key=17/17/output snapshot=none now=3475000000 frame=106496 -> nomap
-1592 f2h o key=17/17/output snapshot=none now=3475000000 frame=114688 -> nomap
-1593 f2h o key=17/17/output snapshot=none now=3475000000 frame=119487 -> nomap
-1594 f2h o key=17/17/output snapshot=none now=3475000000 frame=119488 -> nomap
-1595 f2h o key=17/17/output snapshot=none now=3475000000 frame=119489 -> nomap
-1596 f2h o key=17/17/output snapshot=none now=3475000000 frame=119490 -> nomap
-1597 h2f o key=17/17/output snapshot=none now=3475000000 host=3455000000 -> nomap
-1598 h2f o key=17/17/output snapshot=none now=3475000000 host=3475000000 -> nomap
-1599 h2f o key=17/17/output snapshot=none now=3475000000 host=3575000000 -> nomap
-1600 step o now=3480000000 drained=0 pin=none
-1601 step o now=3485000000 drained=0 pin=none
-1602 step o now=3490000000 drained=0 pin=none
-1603 step o now=3495000000 drained=0 pin=none
-1604 step o now=3500000000 drained=0 pin=none
-1605 read o now=3500000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
-1606 f2h o key=17/17/output snapshot=none now=3500000000 frame=0 -> nomap
-1607 f2h o key=17/17/output snapshot=none now=3500000000 frame=106496 -> nomap
-1608 f2h o key=17/17/output snapshot=none now=3500000000 frame=114688 -> nomap
-1609 f2h o key=17/17/output snapshot=none now=3500000000 frame=119487 -> nomap
-1610 f2h o key=17/17/output snapshot=none now=3500000000 frame=119488 -> nomap
-1611 f2h o key=17/17/output snapshot=none now=3500000000 frame=119489 -> nomap
-1612 f2h o key=17/17/output snapshot=none now=3500000000 frame=119490 -> nomap
-1613 h2f o key=17/17/output snapshot=none now=3500000000 host=3480000000 -> nomap
-1614 h2f o key=17/17/output snapshot=none now=3500000000 host=3500000000 -> nomap
-1615 h2f o key=17/17/output snapshot=none now=3500000000 host=3600000000 -> nomap
+24 step o now=1055000000 drained=0 pin=none
+25 step o now=1060000000 drained=0 pin=none
+26 step o now=1065000000 drained=0 pin=none
+27 step o now=1070000000 drained=0 pin=none
+28 step o now=1075000000 drained=0 pin=none
+29 step o now=1080000000 drained=0 pin=none
+30 read o now=1080000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+31 f2h o key=17/17/output snapshot=none now=1080000000 frame=0 -> nomap
+32 f2h o key=17/17/output snapshot=none now=1080000000 frame=0 -> nomap
+33 f2h o key=17/17/output snapshot=none now=1080000000 frame=8192 -> nomap
+34 f2h o key=17/17/output snapshot=none now=1080000000 frame=12991 -> nomap
+35 f2h o key=17/17/output snapshot=none now=1080000000 frame=12992 -> nomap
+36 f2h o key=17/17/output snapshot=none now=1080000000 frame=12993 -> nomap
+37 f2h o key=17/17/output snapshot=none now=1080000000 frame=12994 -> nomap
+38 h2f o key=17/17/output snapshot=none now=1080000000 host=1060000000 -> nomap
+39 h2f o key=17/17/output snapshot=none now=1080000000 host=1080000000 -> nomap
+40 h2f o key=17/17/output snapshot=none now=1080000000 host=1180000000 -> nomap
+41 step o now=1085000000 drained=0 pin=none
+42 step o now=1090000000 drained=0 pin=none
+43 step o now=1095000000 drained=0 pin=none
+44 step o now=1100000000 drained=0 pin=none
+45 step o now=1105000000 drained=0 pin=none
+46 step o now=1110000000 drained=0 pin=none
+47 step o now=1115000000 drained=0 pin=none
+48 step o now=1120000000 drained=0 pin=none
+49 read o now=1120000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+50 f2h o key=17/17/output snapshot=none now=1120000000 frame=0 -> nomap
+51 f2h o key=17/17/output snapshot=none now=1120000000 frame=0 -> nomap
+52 f2h o key=17/17/output snapshot=none now=1120000000 frame=8192 -> nomap
+53 f2h o key=17/17/output snapshot=none now=1120000000 frame=12991 -> nomap
+54 f2h o key=17/17/output snapshot=none now=1120000000 frame=12992 -> nomap
+55 f2h o key=17/17/output snapshot=none now=1120000000 frame=12993 -> nomap
+56 f2h o key=17/17/output snapshot=none now=1120000000 frame=12994 -> nomap
+57 h2f o key=17/17/output snapshot=none now=1120000000 host=1100000000 -> nomap
+58 h2f o key=17/17/output snapshot=none now=1120000000 host=1120000000 -> nomap
+59 h2f o key=17/17/output snapshot=none now=1120000000 host=1220000000 -> nomap
+60 step o now=1125000000 drained=0 pin=none
+61 step o now=1130000000 drained=0 pin=none
+62 step o now=1135000000 drained=0 pin=none
+63 step o now=1140000000 drained=0 pin=none
+64 step o now=1145000000 drained=0 pin=none
+65 step o now=1150000000 drained=0 pin=none
+66 step o now=1155000000 drained=0 pin=none
+67 step o now=1160000000 drained=0 pin=none
+68 read o now=1160000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+69 f2h o key=17/17/output snapshot=none now=1160000000 frame=0 -> nomap
+70 f2h o key=17/17/output snapshot=none now=1160000000 frame=0 -> nomap
+71 f2h o key=17/17/output snapshot=none now=1160000000 frame=8192 -> nomap
+72 f2h o key=17/17/output snapshot=none now=1160000000 frame=12991 -> nomap
+73 f2h o key=17/17/output snapshot=none now=1160000000 frame=12992 -> nomap
+74 f2h o key=17/17/output snapshot=none now=1160000000 frame=12993 -> nomap
+75 f2h o key=17/17/output snapshot=none now=1160000000 frame=12994 -> nomap
+76 h2f o key=17/17/output snapshot=none now=1160000000 host=1140000000 -> nomap
+77 h2f o key=17/17/output snapshot=none now=1160000000 host=1160000000 -> nomap
+78 h2f o key=17/17/output snapshot=none now=1160000000 host=1260000000 -> nomap
+79 step o now=1165000000 drained=0 pin=none
+80 step o now=1170000000 drained=0 pin=none
+81 obs o published
+82 step o now=1175000000 drained=1 pin=none
+82 fit o obs=81 outcome=error=WarmingUp map=none
+83 step o now=1180000000 drained=0 pin=none
+84 step o now=1185000000 drained=0 pin=none
+85 step o now=1190000000 drained=0 pin=none
+86 step o now=1195000000 drained=0 pin=none
+87 step o now=1200000000 drained=0 pin=none
+88 read o now=1200000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+89 f2h o key=17/17/output snapshot=none now=1200000000 frame=0 -> nomap
+90 f2h o key=17/17/output snapshot=none now=1200000000 frame=8192 -> nomap
+91 f2h o key=17/17/output snapshot=none now=1200000000 frame=16384 -> nomap
+92 f2h o key=17/17/output snapshot=none now=1200000000 frame=21183 -> nomap
+93 f2h o key=17/17/output snapshot=none now=1200000000 frame=21184 -> nomap
+94 f2h o key=17/17/output snapshot=none now=1200000000 frame=21185 -> nomap
+95 f2h o key=17/17/output snapshot=none now=1200000000 frame=21186 -> nomap
+96 h2f o key=17/17/output snapshot=none now=1200000000 host=1180000000 -> nomap
+97 h2f o key=17/17/output snapshot=none now=1200000000 host=1200000000 -> nomap
+98 h2f o key=17/17/output snapshot=none now=1200000000 host=1300000000 -> nomap
+99 step o now=1205000000 drained=0 pin=none
+100 step o now=1210000000 drained=0 pin=none
+101 step o now=1215000000 drained=0 pin=none
+102 step o now=1220000000 drained=0 pin=none
+103 step o now=1225000000 drained=0 pin=none
+104 step o now=1230000000 drained=0 pin=none
+105 step o now=1235000000 drained=0 pin=none
+106 step o now=1240000000 drained=0 pin=none
+107 read o now=1240000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+108 f2h o key=17/17/output snapshot=none now=1240000000 frame=0 -> nomap
+109 f2h o key=17/17/output snapshot=none now=1240000000 frame=8192 -> nomap
+110 f2h o key=17/17/output snapshot=none now=1240000000 frame=16384 -> nomap
+111 f2h o key=17/17/output snapshot=none now=1240000000 frame=21183 -> nomap
+112 f2h o key=17/17/output snapshot=none now=1240000000 frame=21184 -> nomap
+113 f2h o key=17/17/output snapshot=none now=1240000000 frame=21185 -> nomap
+114 f2h o key=17/17/output snapshot=none now=1240000000 frame=21186 -> nomap
+115 h2f o key=17/17/output snapshot=none now=1240000000 host=1220000000 -> nomap
+116 h2f o key=17/17/output snapshot=none now=1240000000 host=1240000000 -> nomap
+117 h2f o key=17/17/output snapshot=none now=1240000000 host=1340000000 -> nomap
+118 step o now=1245000000 drained=0 pin=none
+119 step o now=1250000000 drained=0 pin=none
+120 step o now=1255000000 drained=0 pin=none
+121 step o now=1260000000 drained=0 pin=none
+122 step o now=1265000000 drained=0 pin=none
+123 step o now=1270000000 drained=0 pin=none
+124 step o now=1275000000 drained=0 pin=none
+125 step o now=1280000000 drained=0 pin=none
+126 read o now=1280000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+127 f2h o key=17/17/output snapshot=none now=1280000000 frame=0 -> nomap
+128 f2h o key=17/17/output snapshot=none now=1280000000 frame=8192 -> nomap
+129 f2h o key=17/17/output snapshot=none now=1280000000 frame=16384 -> nomap
+130 f2h o key=17/17/output snapshot=none now=1280000000 frame=21183 -> nomap
+131 f2h o key=17/17/output snapshot=none now=1280000000 frame=21184 -> nomap
+132 f2h o key=17/17/output snapshot=none now=1280000000 frame=21185 -> nomap
+133 f2h o key=17/17/output snapshot=none now=1280000000 frame=21186 -> nomap
+134 h2f o key=17/17/output snapshot=none now=1280000000 host=1260000000 -> nomap
+135 h2f o key=17/17/output snapshot=none now=1280000000 host=1280000000 -> nomap
+136 h2f o key=17/17/output snapshot=none now=1280000000 host=1380000000 -> nomap
+137 step o now=1285000000 drained=0 pin=none
+138 step o now=1290000000 drained=0 pin=none
+139 step o now=1295000000 drained=0 pin=none
+140 step o now=1300000000 drained=0 pin=none
+141 step o now=1305000000 drained=0 pin=none
+142 step o now=1310000000 drained=0 pin=none
+143 step o now=1315000000 drained=0 pin=none
+144 step o now=1320000000 drained=0 pin=none
+145 read o now=1320000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+146 f2h o key=17/17/output snapshot=none now=1320000000 frame=0 -> nomap
+147 f2h o key=17/17/output snapshot=none now=1320000000 frame=8192 -> nomap
+148 f2h o key=17/17/output snapshot=none now=1320000000 frame=16384 -> nomap
+149 f2h o key=17/17/output snapshot=none now=1320000000 frame=21183 -> nomap
+150 f2h o key=17/17/output snapshot=none now=1320000000 frame=21184 -> nomap
+151 f2h o key=17/17/output snapshot=none now=1320000000 frame=21185 -> nomap
+152 f2h o key=17/17/output snapshot=none now=1320000000 frame=21186 -> nomap
+153 h2f o key=17/17/output snapshot=none now=1320000000 host=1300000000 -> nomap
+154 h2f o key=17/17/output snapshot=none now=1320000000 host=1320000000 -> nomap
+155 h2f o key=17/17/output snapshot=none now=1320000000 host=1420000000 -> nomap
+156 step o now=1325000000 drained=0 pin=none
+157 step o now=1330000000 drained=0 pin=none
+158 step o now=1335000000 drained=0 pin=none
+159 step o now=1340000000 drained=0 pin=none
+160 obs o published
+161 step o now=1345000000 drained=1 pin=none
+161 fit o obs=160 outcome=ok rev=1 map=rev=1
+161 map o key=17/17/output rev=1 quality=BackendEstimate unc=none residual=3fd5555560000000 npf=40d4585555000000 offset=413e847fd5555580 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=29377 observed_at=1341833333 valid_until=1441833333 fs_per_frame=20833333313
+162 step o now=1350000000 drained=0 pin=none
+163 step o now=1355000000 drained=0 pin=none
+164 step o now=1360000000 drained=0 pin=none
+165 read o now=1360000000 map=17#1 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+166 f2h o key=17/17/output snapshot=17#1 now=1360000000 frame=0 -> 1002500000
+167 f2h o key=17/17/output snapshot=17#1 now=1360000000 frame=16384 -> 1343833333
+168 f2h o key=17/17/output snapshot=17#1 now=1360000000 frame=24576 -> 1514499999
+169 f2h o key=17/17/output snapshot=17#1 now=1360000000 frame=29375 -> 1614479166
+170 f2h o key=17/17/output snapshot=17#1 now=1360000000 frame=29376 -> 1614499999
+171 f2h o key=17/17/output snapshot=17#1 now=1360000000 frame=29377 -> 1614520833
+172 f2h o key=17/17/output snapshot=17#1 now=1360000000 frame=29378 -> error=OutsideWindow
+173 h2f o key=17/17/output snapshot=17#1 now=1360000000 host=1340000000 -> 16200
+174 h2f o key=17/17/output snapshot=17#1 now=1360000000 host=1360000000 -> 17160
+175 h2f o key=17/17/output snapshot=17#1 now=1360000000 host=1460000000 -> 21960
+176 step o now=1365000000 drained=0 pin=none
+177 step o now=1370000000 drained=0 pin=none
+178 step o now=1375000000 drained=0 pin=none
+179 step o now=1380000000 drained=0 pin=none
+180 step o now=1385000000 drained=0 pin=none
+181 step o now=1390000000 drained=0 pin=none
+182 step o now=1395000000 drained=0 pin=none
+183 step o now=1400000000 drained=0 pin=none
+184 read o now=1400000000 map=17#1 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+185 f2h o key=17/17/output snapshot=17#1 now=1400000000 frame=0 -> 1002500000
+186 f2h o key=17/17/output snapshot=17#1 now=1400000000 frame=16384 -> 1343833333
+187 f2h o key=17/17/output snapshot=17#1 now=1400000000 frame=24576 -> 1514499999
+188 f2h o key=17/17/output snapshot=17#1 now=1400000000 frame=29375 -> 1614479166
+189 f2h o key=17/17/output snapshot=17#1 now=1400000000 frame=29376 -> 1614499999
+190 f2h o key=17/17/output snapshot=17#1 now=1400000000 frame=29377 -> 1614520833
+191 f2h o key=17/17/output snapshot=17#1 now=1400000000 frame=29378 -> error=OutsideWindow
+192 h2f o key=17/17/output snapshot=17#1 now=1400000000 host=1380000000 -> 18120
+193 h2f o key=17/17/output snapshot=17#1 now=1400000000 host=1400000000 -> 19080
+194 h2f o key=17/17/output snapshot=17#1 now=1400000000 host=1500000000 -> 23880
+195 step o now=1405000000 drained=0 pin=none
+196 step o now=1410000000 drained=0 pin=none
+197 step o now=1415000000 drained=0 pin=none
+198 step o now=1420000000 drained=0 pin=none
+199 step o now=1425000000 drained=0 pin=none
+200 step o now=1430000000 drained=0 pin=none
+201 step o now=1435000000 drained=0 pin=none
+202 step o now=1440000000 drained=0 pin=none
+203 read o now=1440000000 map=17#1 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+204 f2h o key=17/17/output snapshot=17#1 now=1440000000 frame=0 -> 1002500000
+205 f2h o key=17/17/output snapshot=17#1 now=1440000000 frame=16384 -> 1343833333
+206 f2h o key=17/17/output snapshot=17#1 now=1440000000 frame=24576 -> 1514499999
+207 f2h o key=17/17/output snapshot=17#1 now=1440000000 frame=29375 -> 1614479166
+208 f2h o key=17/17/output snapshot=17#1 now=1440000000 frame=29376 -> 1614499999
+209 f2h o key=17/17/output snapshot=17#1 now=1440000000 frame=29377 -> 1614520833
+210 f2h o key=17/17/output snapshot=17#1 now=1440000000 frame=29378 -> error=OutsideWindow
+211 h2f o key=17/17/output snapshot=17#1 now=1440000000 host=1420000000 -> 20040
+212 h2f o key=17/17/output snapshot=17#1 now=1440000000 host=1440000000 -> 21000
+213 h2f o key=17/17/output snapshot=17#1 now=1440000000 host=1540000000 -> 25800
+214 step o now=1445000000 drained=0 pin=none
+215 step o now=1450000000 drained=0 pin=none
+216 step o now=1455000000 drained=0 pin=none
+217 step o now=1460000000 drained=0 pin=none
+218 step o now=1465000000 drained=0 pin=none
+219 step o now=1470000000 drained=0 pin=none
+220 step o now=1475000000 drained=0 pin=none
+221 step o now=1480000000 drained=0 pin=none
+222 read o now=1480000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+223 f2h o key=17/17/output snapshot=none now=1480000000 frame=0 -> nomap
+224 f2h o key=17/17/output snapshot=none now=1480000000 frame=16384 -> nomap
+225 f2h o key=17/17/output snapshot=none now=1480000000 frame=24576 -> nomap
+226 f2h o key=17/17/output snapshot=none now=1480000000 frame=29375 -> nomap
+227 f2h o key=17/17/output snapshot=none now=1480000000 frame=29376 -> nomap
+228 f2h o key=17/17/output snapshot=none now=1480000000 frame=29377 -> nomap
+229 f2h o key=17/17/output snapshot=none now=1480000000 frame=29378 -> nomap
+230 h2f o key=17/17/output snapshot=none now=1480000000 host=1460000000 -> nomap
+231 h2f o key=17/17/output snapshot=none now=1480000000 host=1480000000 -> nomap
+232 h2f o key=17/17/output snapshot=none now=1480000000 host=1580000000 -> nomap
+233 step o now=1485000000 drained=0 pin=none
+234 step o now=1490000000 drained=0 pin=none
+235 step o now=1495000000 drained=0 pin=none
+236 step o now=1500000000 drained=0 pin=none
+237 step o now=1505000000 drained=0 pin=none
+238 step o now=1510000000 drained=0 pin=none
+239 obs o published
+240 step o now=1515000000 drained=1 pin=none
+240 fit o obs=239 outcome=ok rev=2 map=rev=2
+240 map o key=17/17/output rev=2 quality=BackendEstimate unc=none residual=3fd99999a0000000 npf=40d4585555666666 offset=413e847fb3333380 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=37568 observed_at=1512500000 valid_until=1612500000 fs_per_frame=20833333337
+241 step o now=1520000000 drained=0 pin=none
+242 read o now=1520000000 map=17#2 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+243 f2h o key=17/17/output snapshot=17#2 now=1520000000 frame=0 -> 1002500000
+244 f2h o key=17/17/output snapshot=17#2 now=1520000000 frame=24576 -> 1514500000
+245 f2h o key=17/17/output snapshot=17#2 now=1520000000 frame=32768 -> 1685166667
+246 f2h o key=17/17/output snapshot=17#2 now=1520000000 frame=37567 -> 1785145833
+247 f2h o key=17/17/output snapshot=17#2 now=1520000000 frame=37568 -> 1785166667
+248 f2h o key=17/17/output snapshot=17#2 now=1520000000 frame=37569 -> error=OutsideWindow
+249 f2h o key=17/17/output snapshot=17#2 now=1520000000 frame=37570 -> error=OutsideWindow
+250 h2f o key=17/17/output snapshot=17#2 now=1520000000 host=1500000000 -> 23880
+251 h2f o key=17/17/output snapshot=17#2 now=1520000000 host=1520000000 -> 24840
+252 h2f o key=17/17/output snapshot=17#2 now=1520000000 host=1620000000 -> 29640
+253 step o now=1525000000 drained=0 pin=none
+254 step o now=1530000000 drained=0 pin=none
+255 step o now=1535000000 drained=0 pin=none
+256 step o now=1540000000 drained=0 pin=none
+257 step o now=1545000000 drained=0 pin=none
+258 step o now=1550000000 drained=0 pin=none
+259 step o now=1555000000 drained=0 pin=none
+260 step o now=1560000000 drained=0 pin=none
+261 read o now=1560000000 map=17#2 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+262 f2h o key=17/17/output snapshot=17#2 now=1560000000 frame=0 -> 1002500000
+263 f2h o key=17/17/output snapshot=17#2 now=1560000000 frame=24576 -> 1514500000
+264 f2h o key=17/17/output snapshot=17#2 now=1560000000 frame=32768 -> 1685166667
+265 f2h o key=17/17/output snapshot=17#2 now=1560000000 frame=37567 -> 1785145833
+266 f2h o key=17/17/output snapshot=17#2 now=1560000000 frame=37568 -> 1785166667
+267 f2h o key=17/17/output snapshot=17#2 now=1560000000 frame=37569 -> error=OutsideWindow
+268 f2h o key=17/17/output snapshot=17#2 now=1560000000 frame=37570 -> error=OutsideWindow
+269 h2f o key=17/17/output snapshot=17#2 now=1560000000 host=1540000000 -> 25800
+270 h2f o key=17/17/output snapshot=17#2 now=1560000000 host=1560000000 -> 26760
+271 h2f o key=17/17/output snapshot=17#2 now=1560000000 host=1660000000 -> 31560
+272 step o now=1565000000 drained=0 pin=none
+273 step o now=1570000000 drained=0 pin=none
+274 step o now=1575000000 drained=0 pin=none
+275 step o now=1580000000 drained=0 pin=none
+276 step o now=1585000000 drained=0 pin=none
+277 step o now=1590000000 drained=0 pin=none
+278 step o now=1595000000 drained=0 pin=none
+279 step o now=1600000000 drained=0 pin=none
+280 read o now=1600000000 map=17#2 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+281 f2h o key=17/17/output snapshot=17#2 now=1600000000 frame=0 -> 1002500000
+282 f2h o key=17/17/output snapshot=17#2 now=1600000000 frame=24576 -> 1514500000
+283 f2h o key=17/17/output snapshot=17#2 now=1600000000 frame=32768 -> 1685166667
+284 f2h o key=17/17/output snapshot=17#2 now=1600000000 frame=37567 -> 1785145833
+285 f2h o key=17/17/output snapshot=17#2 now=1600000000 frame=37568 -> 1785166667
+286 f2h o key=17/17/output snapshot=17#2 now=1600000000 frame=37569 -> error=OutsideWindow
+287 f2h o key=17/17/output snapshot=17#2 now=1600000000 frame=37570 -> error=OutsideWindow
+288 h2f o key=17/17/output snapshot=17#2 now=1600000000 host=1580000000 -> 27720
+289 h2f o key=17/17/output snapshot=17#2 now=1600000000 host=1600000000 -> 28680
+290 h2f o key=17/17/output snapshot=17#2 now=1600000000 host=1700000000 -> 33480
+291 step o now=1605000000 drained=0 pin=none
+292 step o now=1610000000 drained=0 pin=none
+293 step o now=1615000000 drained=0 pin=none
+294 step o now=1620000000 drained=0 pin=none
+295 step o now=1625000000 drained=0 pin=none
+296 step o now=1630000000 drained=0 pin=none
+297 step o now=1635000000 drained=0 pin=none
+298 step o now=1640000000 drained=0 pin=none
+299 read o now=1640000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+300 f2h o key=17/17/output snapshot=none now=1640000000 frame=0 -> nomap
+301 f2h o key=17/17/output snapshot=none now=1640000000 frame=24576 -> nomap
+302 f2h o key=17/17/output snapshot=none now=1640000000 frame=32768 -> nomap
+303 f2h o key=17/17/output snapshot=none now=1640000000 frame=37567 -> nomap
+304 f2h o key=17/17/output snapshot=none now=1640000000 frame=37568 -> nomap
+305 f2h o key=17/17/output snapshot=none now=1640000000 frame=37569 -> nomap
+306 f2h o key=17/17/output snapshot=none now=1640000000 frame=37570 -> nomap
+307 h2f o key=17/17/output snapshot=none now=1640000000 host=1620000000 -> nomap
+308 h2f o key=17/17/output snapshot=none now=1640000000 host=1640000000 -> nomap
+309 h2f o key=17/17/output snapshot=none now=1640000000 host=1740000000 -> nomap
+310 step o now=1645000000 drained=0 pin=none
+311 step o now=1650000000 drained=0 pin=none
+312 step o now=1655000000 drained=0 pin=none
+313 step o now=1660000000 drained=0 pin=none
+314 step o now=1665000000 drained=0 pin=none
+315 step o now=1670000000 drained=0 pin=none
+316 step o now=1675000000 drained=0 pin=none
+317 step o now=1680000000 drained=0 pin=none
+318 read o now=1680000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+319 f2h o key=17/17/output snapshot=none now=1680000000 frame=0 -> nomap
+320 f2h o key=17/17/output snapshot=none now=1680000000 frame=24576 -> nomap
+321 f2h o key=17/17/output snapshot=none now=1680000000 frame=32768 -> nomap
+322 f2h o key=17/17/output snapshot=none now=1680000000 frame=37567 -> nomap
+323 f2h o key=17/17/output snapshot=none now=1680000000 frame=37568 -> nomap
+324 f2h o key=17/17/output snapshot=none now=1680000000 frame=37569 -> nomap
+325 f2h o key=17/17/output snapshot=none now=1680000000 frame=37570 -> nomap
+326 h2f o key=17/17/output snapshot=none now=1680000000 host=1660000000 -> nomap
+327 h2f o key=17/17/output snapshot=none now=1680000000 host=1680000000 -> nomap
+328 h2f o key=17/17/output snapshot=none now=1680000000 host=1780000000 -> nomap
+329 obs o published
+330 step o now=1685000000 drained=1 pin=none
+330 fit o obs=329 outcome=ok rev=3 map=rev=3
+330 map o key=17/17/output rev=3 quality=BackendEstimate unc=none residual=3fd99999c0000000 npf=40d4585555333333 offset=413e847fcccccd00 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=45761 observed_at=1683166666 valid_until=1783166666 fs_per_frame=20833333325
+331 step o now=1690000000 drained=0 pin=none
+332 step o now=1695000000 drained=0 pin=none
+333 step o now=1700000000 drained=0 pin=none
+334 step o now=1705000000 drained=0 pin=none
+335 step o now=1710000000 drained=0 pin=none
+336 step o now=1715000000 drained=0 pin=none
+337 step o now=1720000000 drained=0 pin=none
+338 read o now=1720000000 map=17#3 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+339 f2h o key=17/17/output snapshot=17#3 now=1720000000 frame=0 -> 1002500000
+340 f2h o key=17/17/output snapshot=17#3 now=1720000000 frame=32768 -> 1685166666
+341 f2h o key=17/17/output snapshot=17#3 now=1720000000 frame=40960 -> 1855833333
+342 f2h o key=17/17/output snapshot=17#3 now=1720000000 frame=45759 -> 1955812499
+343 f2h o key=17/17/output snapshot=17#3 now=1720000000 frame=45760 -> 1955833333
+344 f2h o key=17/17/output snapshot=17#3 now=1720000000 frame=45761 -> 1955854166
+345 f2h o key=17/17/output snapshot=17#3 now=1720000000 frame=45762 -> error=OutsideWindow
+346 h2f o key=17/17/output snapshot=17#3 now=1720000000 host=1700000000 -> 33480
+347 h2f o key=17/17/output snapshot=17#3 now=1720000000 host=1720000000 -> 34440
+348 h2f o key=17/17/output snapshot=17#3 now=1720000000 host=1820000000 -> 39240
+349 step o now=1725000000 drained=0 pin=none
+350 step o now=1730000000 drained=0 pin=none
+351 step o now=1735000000 drained=0 pin=none
+352 step o now=1740000000 drained=0 pin=none
+353 step o now=1745000000 drained=0 pin=none
+354 step o now=1750000000 drained=0 pin=none
+355 step o now=1755000000 drained=0 pin=none
+356 step o now=1760000000 drained=0 pin=none
+357 read o now=1760000000 map=17#3 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+358 f2h o key=17/17/output snapshot=17#3 now=1760000000 frame=0 -> 1002500000
+359 f2h o key=17/17/output snapshot=17#3 now=1760000000 frame=32768 -> 1685166666
+360 f2h o key=17/17/output snapshot=17#3 now=1760000000 frame=40960 -> 1855833333
+361 f2h o key=17/17/output snapshot=17#3 now=1760000000 frame=45759 -> 1955812499
+362 f2h o key=17/17/output snapshot=17#3 now=1760000000 frame=45760 -> 1955833333
+363 f2h o key=17/17/output snapshot=17#3 now=1760000000 frame=45761 -> 1955854166
+364 f2h o key=17/17/output snapshot=17#3 now=1760000000 frame=45762 -> error=OutsideWindow
+365 h2f o key=17/17/output snapshot=17#3 now=1760000000 host=1740000000 -> 35400
+366 h2f o key=17/17/output snapshot=17#3 now=1760000000 host=1760000000 -> 36360
+367 h2f o key=17/17/output snapshot=17#3 now=1760000000 host=1860000000 -> 41160
+368 step o now=1765000000 drained=0 pin=none
+369 step o now=1770000000 drained=0 pin=none
+370 step o now=1775000000 drained=0 pin=none
+371 step o now=1780000000 drained=0 pin=none
+372 step o now=1785000000 drained=0 pin=none
+373 step o now=1790000000 drained=0 pin=none
+374 step o now=1795000000 drained=0 pin=none
+375 step o now=1800000000 drained=0 pin=none
+376 read o now=1800000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+377 f2h o key=17/17/output snapshot=none now=1800000000 frame=0 -> nomap
+378 f2h o key=17/17/output snapshot=none now=1800000000 frame=32768 -> nomap
+379 f2h o key=17/17/output snapshot=none now=1800000000 frame=40960 -> nomap
+380 f2h o key=17/17/output snapshot=none now=1800000000 frame=45759 -> nomap
+381 f2h o key=17/17/output snapshot=none now=1800000000 frame=45760 -> nomap
+382 f2h o key=17/17/output snapshot=none now=1800000000 frame=45761 -> nomap
+383 f2h o key=17/17/output snapshot=none now=1800000000 frame=45762 -> nomap
+384 h2f o key=17/17/output snapshot=none now=1800000000 host=1780000000 -> nomap
+385 h2f o key=17/17/output snapshot=none now=1800000000 host=1800000000 -> nomap
+386 h2f o key=17/17/output snapshot=none now=1800000000 host=1900000000 -> nomap
+387 step o now=1805000000 drained=0 pin=none
+388 step o now=1810000000 drained=0 pin=none
+389 step o now=1815000000 drained=0 pin=none
+390 step o now=1820000000 drained=0 pin=none
+391 step o now=1825000000 drained=0 pin=none
+392 step o now=1830000000 drained=0 pin=none
+393 step o now=1835000000 drained=0 pin=none
+394 step o now=1840000000 drained=0 pin=none
+395 read o now=1840000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+396 f2h o key=17/17/output snapshot=none now=1840000000 frame=0 -> nomap
+397 f2h o key=17/17/output snapshot=none now=1840000000 frame=32768 -> nomap
+398 f2h o key=17/17/output snapshot=none now=1840000000 frame=40960 -> nomap
+399 f2h o key=17/17/output snapshot=none now=1840000000 frame=45759 -> nomap
+400 f2h o key=17/17/output snapshot=none now=1840000000 frame=45760 -> nomap
+401 f2h o key=17/17/output snapshot=none now=1840000000 frame=45761 -> nomap
+402 f2h o key=17/17/output snapshot=none now=1840000000 frame=45762 -> nomap
+403 h2f o key=17/17/output snapshot=none now=1840000000 host=1820000000 -> nomap
+404 h2f o key=17/17/output snapshot=none now=1840000000 host=1840000000 -> nomap
+405 h2f o key=17/17/output snapshot=none now=1840000000 host=1940000000 -> nomap
+406 step o now=1845000000 drained=0 pin=none
+407 step o now=1850000000 drained=0 pin=none
+408 obs o published
+409 step o now=1855000000 drained=1 pin=none
+409 fit o obs=408 outcome=ok rev=4 map=rev=4
+409 map o key=17/17/output rev=4 quality=BackendEstimate unc=none residual=3fd8fd8fe0000000 npf=40d458555541d41d offset=413e847fc30c3100 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=53953 observed_at=1853833333 valid_until=1953833333 fs_per_frame=20833333329
+410 step o now=1860000000 drained=0 pin=none
+411 step o now=1865000000 drained=0 pin=none
+412 step o now=1870000000 drained=0 pin=none
+413 step o now=1875000000 drained=0 pin=none
+414 step o now=1880000000 drained=0 pin=none
+415 read o now=1880000000 map=17#4 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+416 f2h o key=17/17/output snapshot=17#4 now=1880000000 frame=0 -> 1002500000
+417 f2h o key=17/17/output snapshot=17#4 now=1880000000 frame=40960 -> 1855833333
+418 f2h o key=17/17/output snapshot=17#4 now=1880000000 frame=49152 -> 2026500000
+419 f2h o key=17/17/output snapshot=17#4 now=1880000000 frame=53951 -> 2126479166
+420 f2h o key=17/17/output snapshot=17#4 now=1880000000 frame=53952 -> 2126500000
+421 f2h o key=17/17/output snapshot=17#4 now=1880000000 frame=53953 -> 2126520833
+422 f2h o key=17/17/output snapshot=17#4 now=1880000000 frame=53954 -> error=OutsideWindow
+423 h2f o key=17/17/output snapshot=17#4 now=1880000000 host=1860000000 -> 41160
+424 h2f o key=17/17/output snapshot=17#4 now=1880000000 host=1880000000 -> 42120
+425 h2f o key=17/17/output snapshot=17#4 now=1880000000 host=1980000000 -> 46920
+426 step o now=1885000000 drained=0 pin=none
+427 step o now=1890000000 drained=0 pin=none
+428 step o now=1895000000 drained=0 pin=none
+429 step o now=1900000000 drained=0 pin=none
+430 step o now=1905000000 drained=0 pin=none
+431 step o now=1910000000 drained=0 pin=none
+432 step o now=1915000000 drained=0 pin=none
+433 step o now=1920000000 drained=0 pin=none
+434 read o now=1920000000 map=17#4 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+435 f2h o key=17/17/output snapshot=17#4 now=1920000000 frame=0 -> 1002500000
+436 f2h o key=17/17/output snapshot=17#4 now=1920000000 frame=40960 -> 1855833333
+437 f2h o key=17/17/output snapshot=17#4 now=1920000000 frame=49152 -> 2026500000
+438 f2h o key=17/17/output snapshot=17#4 now=1920000000 frame=53951 -> 2126479166
+439 f2h o key=17/17/output snapshot=17#4 now=1920000000 frame=53952 -> 2126500000
+440 f2h o key=17/17/output snapshot=17#4 now=1920000000 frame=53953 -> 2126520833
+441 f2h o key=17/17/output snapshot=17#4 now=1920000000 frame=53954 -> error=OutsideWindow
+442 h2f o key=17/17/output snapshot=17#4 now=1920000000 host=1900000000 -> 43080
+443 h2f o key=17/17/output snapshot=17#4 now=1920000000 host=1920000000 -> 44040
+444 h2f o key=17/17/output snapshot=17#4 now=1920000000 host=2020000000 -> 48840
+445 step o now=1925000000 drained=0 pin=none
+446 step o now=1930000000 drained=0 pin=none
+447 step o now=1935000000 drained=0 pin=none
+448 step o now=1940000000 drained=0 pin=none
+449 step o now=1945000000 drained=0 pin=none
+450 step o now=1950000000 drained=0 pin=none
+451 step o now=1955000000 drained=0 pin=none
+452 step o now=1960000000 drained=0 pin=none
+453 read o now=1960000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+454 f2h o key=17/17/output snapshot=none now=1960000000 frame=0 -> nomap
+455 f2h o key=17/17/output snapshot=none now=1960000000 frame=40960 -> nomap
+456 f2h o key=17/17/output snapshot=none now=1960000000 frame=49152 -> nomap
+457 f2h o key=17/17/output snapshot=none now=1960000000 frame=53951 -> nomap
+458 f2h o key=17/17/output snapshot=none now=1960000000 frame=53952 -> nomap
+459 f2h o key=17/17/output snapshot=none now=1960000000 frame=53953 -> nomap
+460 f2h o key=17/17/output snapshot=none now=1960000000 frame=53954 -> nomap
+461 h2f o key=17/17/output snapshot=none now=1960000000 host=1940000000 -> nomap
+462 h2f o key=17/17/output snapshot=none now=1960000000 host=1960000000 -> nomap
+463 h2f o key=17/17/output snapshot=none now=1960000000 host=2060000000 -> nomap
+464 step o now=1965000000 drained=0 pin=none
+465 step o now=1970000000 drained=0 pin=none
+466 step o now=1975000000 drained=0 pin=none
+467 step o now=1980000000 drained=0 pin=none
+468 step o now=1985000000 drained=0 pin=none
+469 step o now=1990000000 drained=0 pin=none
+470 step o now=1995000000 drained=0 pin=none
+471 step o now=2000000000 drained=0 pin=none
+472 read o now=2000000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+473 f2h o key=17/17/output snapshot=none now=2000000000 frame=0 -> nomap
+474 f2h o key=17/17/output snapshot=none now=2000000000 frame=40960 -> nomap
+475 f2h o key=17/17/output snapshot=none now=2000000000 frame=49152 -> nomap
+476 f2h o key=17/17/output snapshot=none now=2000000000 frame=53951 -> nomap
+477 f2h o key=17/17/output snapshot=none now=2000000000 frame=53952 -> nomap
+478 f2h o key=17/17/output snapshot=none now=2000000000 frame=53953 -> nomap
+479 f2h o key=17/17/output snapshot=none now=2000000000 frame=53954 -> nomap
+480 h2f o key=17/17/output snapshot=none now=2000000000 host=1980000000 -> nomap
+481 h2f o key=17/17/output snapshot=none now=2000000000 host=2000000000 -> nomap
+482 h2f o key=17/17/output snapshot=none now=2000000000 host=2100000000 -> nomap
+483 step o now=2005000000 drained=0 pin=none
+484 step o now=2010000000 drained=0 pin=none
+485 step o now=2015000000 drained=0 pin=none
+486 step o now=2020000000 drained=0 pin=none
+487 obs o published
+488 step o now=2025000000 drained=1 pin=none
+488 fit o obs=487 outcome=ok rev=5 map=rev=5
+488 map o key=17/17/output rev=5 quality=BackendEstimate unc=none residual=3fd9249280000000 npf=40d45855555b6db7 offset=413e847fadb6dc00 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=62144 observed_at=2024500000 valid_until=2124500000 fs_per_frame=20833333335
+489 step o now=2030000000 drained=0 pin=none
+490 step o now=2035000000 drained=0 pin=none
+491 step o now=2040000000 drained=0 pin=none
+492 read o now=2040000000 map=17#5 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+493 f2h o key=17/17/output snapshot=17#5 now=2040000000 frame=0 -> 1002500000
+494 f2h o key=17/17/output snapshot=17#5 now=2040000000 frame=49152 -> 2026500000
+495 f2h o key=17/17/output snapshot=17#5 now=2040000000 frame=57344 -> 2197166666
+496 f2h o key=17/17/output snapshot=17#5 now=2040000000 frame=62143 -> 2297145833
+497 f2h o key=17/17/output snapshot=17#5 now=2040000000 frame=62144 -> 2297166666
+498 f2h o key=17/17/output snapshot=17#5 now=2040000000 frame=62145 -> error=OutsideWindow
+499 f2h o key=17/17/output snapshot=17#5 now=2040000000 frame=62146 -> error=OutsideWindow
+500 h2f o key=17/17/output snapshot=17#5 now=2040000000 host=2020000000 -> 48840
+501 h2f o key=17/17/output snapshot=17#5 now=2040000000 host=2040000000 -> 49800
+502 h2f o key=17/17/output snapshot=17#5 now=2040000000 host=2140000000 -> 54600
+503 step o now=2045000000 drained=0 pin=none
+504 step o now=2050000000 drained=0 pin=none
+505 step o now=2055000000 drained=0 pin=none
+506 step o now=2060000000 drained=0 pin=none
+507 step o now=2065000000 drained=0 pin=none
+508 step o now=2070000000 drained=0 pin=none
+509 step o now=2075000000 drained=0 pin=none
+510 step o now=2080000000 drained=0 pin=none
+511 read o now=2080000000 map=17#5 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+512 f2h o key=17/17/output snapshot=17#5 now=2080000000 frame=0 -> 1002500000
+513 f2h o key=17/17/output snapshot=17#5 now=2080000000 frame=49152 -> 2026500000
+514 f2h o key=17/17/output snapshot=17#5 now=2080000000 frame=57344 -> 2197166666
+515 f2h o key=17/17/output snapshot=17#5 now=2080000000 frame=62143 -> 2297145833
+516 f2h o key=17/17/output snapshot=17#5 now=2080000000 frame=62144 -> 2297166666
+517 f2h o key=17/17/output snapshot=17#5 now=2080000000 frame=62145 -> error=OutsideWindow
+518 f2h o key=17/17/output snapshot=17#5 now=2080000000 frame=62146 -> error=OutsideWindow
+519 h2f o key=17/17/output snapshot=17#5 now=2080000000 host=2060000000 -> 50760
+520 h2f o key=17/17/output snapshot=17#5 now=2080000000 host=2080000000 -> 51720
+521 h2f o key=17/17/output snapshot=17#5 now=2080000000 host=2180000000 -> 56520
+522 step o now=2085000000 drained=0 pin=none
+523 step o now=2090000000 drained=0 pin=none
+524 step o now=2095000000 drained=0 pin=none
+525 step o now=2100000000 drained=0 pin=none
+526 step o now=2105000000 drained=0 pin=none
+527 step o now=2110000000 drained=0 pin=none
+528 step o now=2115000000 drained=0 pin=none
+529 step o now=2120000000 drained=0 pin=none
+530 read o now=2120000000 map=17#5 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+531 f2h o key=17/17/output snapshot=17#5 now=2120000000 frame=0 -> 1002500000
+532 f2h o key=17/17/output snapshot=17#5 now=2120000000 frame=49152 -> 2026500000
+533 f2h o key=17/17/output snapshot=17#5 now=2120000000 frame=57344 -> 2197166666
+534 f2h o key=17/17/output snapshot=17#5 now=2120000000 frame=62143 -> 2297145833
+535 f2h o key=17/17/output snapshot=17#5 now=2120000000 frame=62144 -> 2297166666
+536 f2h o key=17/17/output snapshot=17#5 now=2120000000 frame=62145 -> error=OutsideWindow
+537 f2h o key=17/17/output snapshot=17#5 now=2120000000 frame=62146 -> error=OutsideWindow
+538 h2f o key=17/17/output snapshot=17#5 now=2120000000 host=2100000000 -> 52680
+539 h2f o key=17/17/output snapshot=17#5 now=2120000000 host=2120000000 -> 53640
+540 h2f o key=17/17/output snapshot=17#5 now=2120000000 host=2220000000 -> 58440
+541 step o now=2125000000 drained=0 pin=none
+542 step o now=2130000000 drained=0 pin=none
+543 step o now=2135000000 drained=0 pin=none
+544 step o now=2140000000 drained=0 pin=none
+545 step o now=2145000000 drained=0 pin=none
+546 step o now=2150000000 drained=0 pin=none
+547 step o now=2155000000 drained=0 pin=none
+548 step o now=2160000000 drained=0 pin=none
+549 read o now=2160000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+550 f2h o key=17/17/output snapshot=none now=2160000000 frame=0 -> nomap
+551 f2h o key=17/17/output snapshot=none now=2160000000 frame=49152 -> nomap
+552 f2h o key=17/17/output snapshot=none now=2160000000 frame=57344 -> nomap
+553 f2h o key=17/17/output snapshot=none now=2160000000 frame=62143 -> nomap
+554 f2h o key=17/17/output snapshot=none now=2160000000 frame=62144 -> nomap
+555 f2h o key=17/17/output snapshot=none now=2160000000 frame=62145 -> nomap
+556 f2h o key=17/17/output snapshot=none now=2160000000 frame=62146 -> nomap
+557 h2f o key=17/17/output snapshot=none now=2160000000 host=2140000000 -> nomap
+558 h2f o key=17/17/output snapshot=none now=2160000000 host=2160000000 -> nomap
+559 h2f o key=17/17/output snapshot=none now=2160000000 host=2260000000 -> nomap
+560 step o now=2165000000 drained=0 pin=none
+561 step o now=2170000000 drained=0 pin=none
+562 step o now=2175000000 drained=0 pin=none
+563 step o now=2180000000 drained=0 pin=none
+564 step o now=2185000000 drained=0 pin=none
+565 step o now=2190000000 drained=0 pin=none
+566 step o now=2195000000 drained=0 pin=none
+567 obs o published
+568 step o now=2200000000 drained=1 pin=none
+568 fit o obs=567 outcome=ok rev=6 map=rev=6
+568 map o key=17/17/output rev=6 quality=BackendEstimate unc=none residual=3fd9249280000000 npf=40d4585555492492 offset=413e847fc0000000 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=70337 observed_at=2195166666 valid_until=2295166666 fs_per_frame=20833333330
+569 read o now=2200000000 map=17#6 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+570 f2h o key=17/17/output snapshot=17#6 now=2200000000 frame=0 -> 1002500000
+571 f2h o key=17/17/output snapshot=17#6 now=2200000000 frame=57344 -> 2197166666
+572 f2h o key=17/17/output snapshot=17#6 now=2200000000 frame=65536 -> 2367833333
+573 f2h o key=17/17/output snapshot=17#6 now=2200000000 frame=70335 -> 2467812500
+574 f2h o key=17/17/output snapshot=17#6 now=2200000000 frame=70336 -> 2467833333
+575 f2h o key=17/17/output snapshot=17#6 now=2200000000 frame=70337 -> 2467854166
+576 f2h o key=17/17/output snapshot=17#6 now=2200000000 frame=70338 -> error=OutsideWindow
+577 h2f o key=17/17/output snapshot=17#6 now=2200000000 host=2180000000 -> 56520
+578 h2f o key=17/17/output snapshot=17#6 now=2200000000 host=2200000000 -> 57480
+579 h2f o key=17/17/output snapshot=17#6 now=2200000000 host=2300000000 -> 62280
+580 step o now=2205000000 drained=0 pin=none
+581 step o now=2210000000 drained=0 pin=none
+582 step o now=2215000000 drained=0 pin=none
+583 step o now=2220000000 drained=0 pin=none
+584 step o now=2225000000 drained=0 pin=none
+585 step o now=2230000000 drained=0 pin=none
+586 step o now=2235000000 drained=0 pin=none
+587 step o now=2240000000 drained=0 pin=none
+588 read o now=2240000000 map=17#6 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+589 f2h o key=17/17/output snapshot=17#6 now=2240000000 frame=0 -> 1002500000
+590 f2h o key=17/17/output snapshot=17#6 now=2240000000 frame=57344 -> 2197166666
+591 f2h o key=17/17/output snapshot=17#6 now=2240000000 frame=65536 -> 2367833333
+592 f2h o key=17/17/output snapshot=17#6 now=2240000000 frame=70335 -> 2467812500
+593 f2h o key=17/17/output snapshot=17#6 now=2240000000 frame=70336 -> 2467833333
+594 f2h o key=17/17/output snapshot=17#6 now=2240000000 frame=70337 -> 2467854166
+595 f2h o key=17/17/output snapshot=17#6 now=2240000000 frame=70338 -> error=OutsideWindow
+596 h2f o key=17/17/output snapshot=17#6 now=2240000000 host=2220000000 -> 58440
+597 h2f o key=17/17/output snapshot=17#6 now=2240000000 host=2240000000 -> 59400
+598 h2f o key=17/17/output snapshot=17#6 now=2240000000 host=2340000000 -> 64200
+599 step o now=2245000000 drained=0 pin=none
+600 step o now=2250000000 drained=0 pin=none
+601 step o now=2255000000 drained=0 pin=none
+602 step o now=2260000000 drained=0 pin=none
+603 step o now=2265000000 drained=0 pin=none
+604 step o now=2270000000 drained=0 pin=none
+605 step o now=2275000000 drained=0 pin=none
+606 step o now=2280000000 drained=0 pin=none
+607 read o now=2280000000 map=17#6 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+608 f2h o key=17/17/output snapshot=17#6 now=2280000000 frame=0 -> 1002500000
+609 f2h o key=17/17/output snapshot=17#6 now=2280000000 frame=57344 -> 2197166666
+610 f2h o key=17/17/output snapshot=17#6 now=2280000000 frame=65536 -> 2367833333
+611 f2h o key=17/17/output snapshot=17#6 now=2280000000 frame=70335 -> 2467812500
+612 f2h o key=17/17/output snapshot=17#6 now=2280000000 frame=70336 -> 2467833333
+613 f2h o key=17/17/output snapshot=17#6 now=2280000000 frame=70337 -> 2467854166
+614 f2h o key=17/17/output snapshot=17#6 now=2280000000 frame=70338 -> error=OutsideWindow
+615 h2f o key=17/17/output snapshot=17#6 now=2280000000 host=2260000000 -> 60360
+616 h2f o key=17/17/output snapshot=17#6 now=2280000000 host=2280000000 -> 61320
+617 h2f o key=17/17/output snapshot=17#6 now=2280000000 host=2380000000 -> 66120
+618 step o now=2285000000 drained=0 pin=none
+619 step o now=2290000000 drained=0 pin=none
+620 step o now=2295000000 drained=0 pin=none
+621 step o now=2300000000 drained=0 pin=none
+622 step o now=2305000000 drained=0 pin=none
+623 step o now=2310000000 drained=0 pin=none
+624 step o now=2315000000 drained=0 pin=none
+625 step o now=2320000000 drained=0 pin=none
+626 read o now=2320000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+627 f2h o key=17/17/output snapshot=none now=2320000000 frame=0 -> nomap
+628 f2h o key=17/17/output snapshot=none now=2320000000 frame=57344 -> nomap
+629 f2h o key=17/17/output snapshot=none now=2320000000 frame=65536 -> nomap
+630 f2h o key=17/17/output snapshot=none now=2320000000 frame=70335 -> nomap
+631 f2h o key=17/17/output snapshot=none now=2320000000 frame=70336 -> nomap
+632 f2h o key=17/17/output snapshot=none now=2320000000 frame=70337 -> nomap
+633 f2h o key=17/17/output snapshot=none now=2320000000 frame=70338 -> nomap
+634 h2f o key=17/17/output snapshot=none now=2320000000 host=2300000000 -> nomap
+635 h2f o key=17/17/output snapshot=none now=2320000000 host=2320000000 -> nomap
+636 h2f o key=17/17/output snapshot=none now=2320000000 host=2420000000 -> nomap
+637 step o now=2325000000 drained=0 pin=none
+638 step o now=2330000000 drained=0 pin=none
+639 step o now=2335000000 drained=0 pin=none
+640 step o now=2340000000 drained=0 pin=none
+641 step o now=2345000000 drained=0 pin=none
+642 step o now=2350000000 drained=0 pin=none
+643 step o now=2355000000 drained=0 pin=none
+644 step o now=2360000000 drained=0 pin=none
+645 read o now=2360000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+646 f2h o key=17/17/output snapshot=none now=2360000000 frame=0 -> nomap
+647 f2h o key=17/17/output snapshot=none now=2360000000 frame=57344 -> nomap
+648 f2h o key=17/17/output snapshot=none now=2360000000 frame=65536 -> nomap
+649 f2h o key=17/17/output snapshot=none now=2360000000 frame=70335 -> nomap
+650 f2h o key=17/17/output snapshot=none now=2360000000 frame=70336 -> nomap
+651 f2h o key=17/17/output snapshot=none now=2360000000 frame=70337 -> nomap
+652 f2h o key=17/17/output snapshot=none now=2360000000 frame=70338 -> nomap
+653 h2f o key=17/17/output snapshot=none now=2360000000 host=2340000000 -> nomap
+654 h2f o key=17/17/output snapshot=none now=2360000000 host=2360000000 -> nomap
+655 h2f o key=17/17/output snapshot=none now=2360000000 host=2460000000 -> nomap
+656 step o now=2365000000 drained=0 pin=none
+657 step o now=2370000000 drained=0 pin=none
+658 step o now=2375000000 drained=0 pin=none
+659 step o now=2380000000 drained=0 pin=none
+660 step o now=2385000000 drained=0 pin=none
+661 step o now=2390000000 drained=0 pin=none
+662 step o now=2395000000 drained=0 pin=none
+663 step o now=2400000000 drained=0 pin=none
+664 read o now=2400000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+665 f2h o key=17/17/output snapshot=none now=2400000000 frame=0 -> nomap
+666 f2h o key=17/17/output snapshot=none now=2400000000 frame=57344 -> nomap
+667 f2h o key=17/17/output snapshot=none now=2400000000 frame=65536 -> nomap
+668 f2h o key=17/17/output snapshot=none now=2400000000 frame=70335 -> nomap
+669 f2h o key=17/17/output snapshot=none now=2400000000 frame=70336 -> nomap
+670 f2h o key=17/17/output snapshot=none now=2400000000 frame=70337 -> nomap
+671 f2h o key=17/17/output snapshot=none now=2400000000 frame=70338 -> nomap
+672 h2f o key=17/17/output snapshot=none now=2400000000 host=2380000000 -> nomap
+673 h2f o key=17/17/output snapshot=none now=2400000000 host=2400000000 -> nomap
+674 h2f o key=17/17/output snapshot=none now=2400000000 host=2500000000 -> nomap
+675 step o now=2405000000 drained=0 pin=none
+676 step o now=2410000000 drained=0 pin=none
+677 step o now=2415000000 drained=0 pin=none
+678 step o now=2420000000 drained=0 pin=none
+679 step o now=2425000000 drained=0 pin=none
+680 step o now=2430000000 drained=0 pin=none
+681 step o now=2435000000 drained=0 pin=none
+682 step o now=2440000000 drained=0 pin=none
+683 read o now=2440000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+684 f2h o key=17/17/output snapshot=none now=2440000000 frame=0 -> nomap
+685 f2h o key=17/17/output snapshot=none now=2440000000 frame=57344 -> nomap
+686 f2h o key=17/17/output snapshot=none now=2440000000 frame=65536 -> nomap
+687 f2h o key=17/17/output snapshot=none now=2440000000 frame=70335 -> nomap
+688 f2h o key=17/17/output snapshot=none now=2440000000 frame=70336 -> nomap
+689 f2h o key=17/17/output snapshot=none now=2440000000 frame=70337 -> nomap
+690 f2h o key=17/17/output snapshot=none now=2440000000 frame=70338 -> nomap
+691 h2f o key=17/17/output snapshot=none now=2440000000 host=2420000000 -> nomap
+692 h2f o key=17/17/output snapshot=none now=2440000000 host=2440000000 -> nomap
+693 h2f o key=17/17/output snapshot=none now=2440000000 host=2540000000 -> nomap
+694 step o now=2445000000 drained=0 pin=none
+695 step o now=2450000000 drained=0 pin=none
+696 step o now=2455000000 drained=0 pin=none
+697 step o now=2460000000 drained=0 pin=none
+698 step o now=2465000000 drained=0 pin=none
+699 step o now=2470000000 drained=0 pin=none
+700 step o now=2475000000 drained=0 pin=none
+701 step o now=2480000000 drained=0 pin=none
+702 read o now=2480000000 map=none settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+703 f2h o key=17/17/output snapshot=none now=2480000000 frame=0 -> nomap
+704 f2h o key=17/17/output snapshot=none now=2480000000 frame=57344 -> nomap
+705 f2h o key=17/17/output snapshot=none now=2480000000 frame=65536 -> nomap
+706 f2h o key=17/17/output snapshot=none now=2480000000 frame=70335 -> nomap
+707 f2h o key=17/17/output snapshot=none now=2480000000 frame=70336 -> nomap
+708 f2h o key=17/17/output snapshot=none now=2480000000 frame=70337 -> nomap
+709 f2h o key=17/17/output snapshot=none now=2480000000 frame=70338 -> nomap
+710 h2f o key=17/17/output snapshot=none now=2480000000 host=2460000000 -> nomap
+711 h2f o key=17/17/output snapshot=none now=2480000000 host=2480000000 -> nomap
+712 h2f o key=17/17/output snapshot=none now=2480000000 host=2580000000 -> nomap
+713 step o now=2485000000 drained=0 pin=none
+714 step o now=2490000000 drained=0 pin=none
+715 step o now=2495000000 drained=0 pin=none
+716 step o now=2500000000 drained=0 pin=none
 end
