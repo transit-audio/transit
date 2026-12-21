@@ -287,6 +287,18 @@ impl Cells {
         }
     }
 
+    /// Control thread: takes every cell's lock once, so the callback is never a cell's first
+    /// locker. On macOS std's `Mutex` makes its pthread mutex at the first lock (a 64-byte
+    /// allocation), and the callback takes a cell's lock the first time it sends that strip to a
+    /// worker (#874; docs/contributing/knowledge/audio-thread.md, "First use allocates on macOS").
+    /// The cells are made once, for the pool's whole capacity, and never rebuilt, so a later plan
+    /// with more strips finds its new cells already locked once.
+    fn lock_each_once(&self) {
+        for i in 0..self.jobs.len() {
+            self.with(i, |_| {});
+        }
+    }
+
     /// Runs `f` on cell `i`'s job when its lock is free (never waits); false when it was not.
     fn with(&self, i: usize, f: impl FnOnce(&mut Job)) -> bool {
         let Some(cell) = self.jobs.get(i) else { return false };
@@ -416,6 +428,8 @@ impl StripPool {
     /// [`StripPool::set_device_block`] says otherwise (control thread; allocates).
     pub(crate) fn new(workers: usize, strips: usize, promote: bool, deadline_override: Option<u32>, frames: u32, rate: u32) -> std::io::Result<Self> {
         let cells = Arc::new(Cells::new(strips));
+        // Before any worker or the callback can reach a cell.
+        cells.lock_each_once();
         let counters = Arc::new(Counters::default());
         let runner = Arc::new(Runner { cells: Arc::clone(&cells), counters: Arc::clone(&counters) });
         let set = WorkerSet::new(Config { workers, strips, promote }, runner)?;
