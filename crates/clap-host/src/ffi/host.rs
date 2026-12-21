@@ -77,7 +77,7 @@ impl HostState {
 
 impl Default for HostState {
     fn default() -> Self {
-        HostState {
+        let state = HostState {
             name: OnceLock::new(),
             restart: AtomicBool::new(false),
             process: AtomicBool::new(false),
@@ -101,7 +101,15 @@ impl Default for HostState {
             link: OnceLock::new(),
             #[cfg(target_os = "linux")]
             run_loop: Mutex::new(super::run_loop::Registrations::default()),
-        }
+        };
+        // Locked once here, off the audio thread: `Instance::process` takes this lock when a
+        // plug-in reports parameter changes, and on macOS std's `Mutex` allocates at its first
+        // lock (docs/contributing/knowledge/audio-thread.md, "First use allocates on macOS";
+        // #874). A moved `Mutex` keeps what its first lock made.
+        #[cfg(test)]
+        state.edits_first_use();
+        drop(state.edits.lock());
+        state
     }
 }
 
