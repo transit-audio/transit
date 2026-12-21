@@ -33,6 +33,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use transit_model::Session;
 
+mod controls;
 mod fit_cases;
 mod monitor_535;
 mod placement_cases;
