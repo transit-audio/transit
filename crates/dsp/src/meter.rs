@@ -255,6 +255,13 @@ impl LoudnessMeter {
         if n2 == 0 { MIN_DB } else { lufs(e2 / n2 as f64) }
     }
 
+    /// Blocks that passed the absolute gate since the last reset. Test only: the live meter's parity
+    /// tests compare it with [`crate::loudness::LiveLoudness::gated_blocks`].
+    #[cfg(test)]
+    pub(crate) fn gated_blocks(&self) -> u64 {
+        self.hist_count.iter().sum()
+    }
+
     /// Maximum true peak (4× oversampled) in dBTP.
     pub fn true_peak_db(&self) -> f32 {
         gain_to_db(self.true_peak)
