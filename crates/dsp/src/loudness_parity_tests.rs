@@ -487,3 +487,29 @@ mod cost;
 
 #[path = "loudness_parity_callback_tests.rs"]
 mod callback;
+
+/// The library meter on its own: samples on zero-weight lanes past the last weighted one, finite or not, leave
+/// the reading and the count exactly as zeros there do. The shipping meter always writes zeros on those lanes;
+/// this pins the library's side of that contract at whatever revision is pinned.
+#[test]
+fn library_ignores_any_sample_on_trailing_zero_weight_lanes() {
+    use transit_audio_loudness::Integrated;
+    for active in [1usize, 2, 6, 8] {
+        let mut w = [0.0f32; 16];
+        w[..active].fill(1.0);
+        let io = noise(61, active, dbfs(-20.0), secs(48_000, 3.0));
+        let run = |junk: f32| {
+            let mut m = Box::new(Integrated::<16>::new(48_000, w).expect("valid"));
+            for n in 0..io[0].len() {
+                let frame: [f32; 16] = std::array::from_fn(|c| io.get(c).map_or(junk, |ch| ch[n]));
+                m.push(&frame);
+            }
+            (m.integrated_lufs().map(f32::to_bits), m.gated_blocks())
+        };
+        let zeros = run(0.0);
+        assert!(zeros.1 > 0);
+        for junk in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, 1.0, -0.5] {
+            assert_eq!(run(junk), zeros, "{active} active, {junk} on the trailing lanes");
+        }
+    }
+}

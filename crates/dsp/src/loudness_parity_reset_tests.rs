@@ -137,3 +137,11 @@ fn set_channels_same_count_continues() {
     sequence("16-99-16 clamped", &[(16, |s| 12 * s + 3), (99, |s| 12 * s + 3), (16, |s| 7 * s)]);
     sequence("6-6 mid step", &[(6, |s| 20 * s + s / 2), (6, |s| 20 * s)]);
 }
+
+/// Layout changes that move the last weighted lane up and back down (a library that skips trailing zero-weight
+/// lanes recomputes where it stops at each weight reset).
+#[test]
+fn set_channels_last_weighted_lane_up_and_down() {
+    sequence("2-16-2", &[(2, |s| 20 * s + 7), (16, |s| 12 * s + s / 2), (2, |s| 12 * s + 3)]);
+    sequence("6-8-6-1", &[(6, |s| 20 * s + 5), (8, |s| 12 * s + 1), (6, |s| 12 * s + s / 3), (1, |s| 10 * s)]);
+}
