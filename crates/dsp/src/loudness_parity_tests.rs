@@ -161,10 +161,9 @@ fn parity_steady_sines() {
 }
 
 /// A steady sine in 0.01 dB steps across the absolute gate; every step a separate program.
-#[test]
-fn parity_near_the_absolute_gate() {
+fn near_the_absolute_gate(name: &str, rates: &[u32]) {
     let mut runs = 0;
-    for sr in RATES {
+    for &sr in rates {
         for ch in [1usize, 2] {
             for k in 0..=140 {
                 let db = -67.0 + f64::from(k) * 0.01;
@@ -173,7 +172,20 @@ fn parity_near_the_absolute_gate() {
             }
         }
     }
-    summary("near_absolute_gate", runs);
+    summary(name, runs);
+}
+
+/// The full 0.01 dB sweep at 44.1, 48 and 96 kHz. The exact flip amplitude at every rate, 88.2 and 192 kHz
+/// included, is `parity_absolute_gate_flip_point_is_the_same_amplitude`'s.
+#[test]
+fn parity_near_the_absolute_gate() {
+    near_the_absolute_gate("near_absolute_gate", &[44_100, 48_000, 96_000]);
+}
+
+#[test]
+#[ignore = "exhaustive: the absolute gate sweep at all five rates (slow in the test profile); run on demand"]
+fn parity_near_the_absolute_gate_every_rate() {
+    near_the_absolute_gate("near_absolute_gate_every_rate", &RATES);
 }
 
 /// The amplitude at which each meter first accepts a single 400 ms block, bisected on the f32 bit pattern.
@@ -215,28 +227,52 @@ fn parity_absolute_gate_flip_point_is_the_same_amplitude() {
     }
 }
 
-/// A loud segment, then a quieter one zoomed onto the level where the relative gate starts to keep it.
-#[test]
-fn parity_near_the_relative_gate() {
+/// A loud segment, then a quieter one zoomed onto the level where the relative gate starts to keep it: three
+/// passes of `points` intervals, each narrowing onto the largest jump of the reading. With `every_pass` every
+/// point of every pass goes through all three meters; without it the first two passes only locate the edge with
+/// the shipping meter, and the last pass, the one straddling the gate edge, goes through all three.
+fn near_the_relative_gate(name: &str, rates: &[u32], points: usize, every_pass: bool) {
     let mut runs = 0;
-    for sr in [44_100u32, 48_000, 96_000, 192_000] {
+    for &sr in rates {
         for (loud_s, quiet_s) in [(1.0, 1.0), (2.0, 3.0), (0.5, 4.0)] {
             let ch = 2;
             let mk = |x: f32| cat(&[sine(sr, ch, 1000.0, dbfs(-20.0), secs(sr, loud_s)), sine(sr, ch, 1000.0, x, secs(sr, quiet_s))]);
             let (mut lo, mut hi) = (dbfs(-50.0), dbfs(-24.0));
-            for _pass in 0..3 {
-                let pts: Vec<f32> = (0..=32).map(|k| lo + (hi - lo) * (k as f32 / 32.0)).collect();
+            for pass in 0..3 {
+                let pts: Vec<f32> = (0..=points).map(|k| lo + (hi - lo) * (k as f32 / points as f32)).collect();
+                let full = every_pass || pass == 2;
                 let reads: Vec<f32> = pts
                     .iter()
-                    .map(|&x| case(&format!("{sr} {loud_s}/{quiet_s} amp {x:e}"), sr as f32, ch, &mk(x), &[512]).0.map_or(-200.0, f32::from_bits))
+                    .map(|&x| {
+                        let out = if full {
+                            runs += 1;
+                            case(&format!("{sr} {loud_s}/{quiet_s} amp {x:e}"), sr as f32, ch, &mk(x), &[512])
+                        } else {
+                            let mut m = LiveLoudness::new(sr as f32, ch);
+                            m.process(&mk(x), usize::MAX);
+                            live_out(&m)
+                        };
+                        out.0.map_or(-200.0, f32::from_bits)
+                    })
                     .collect();
-                runs += pts.len();
                 let jump = (1..reads.len()).max_by(|&a, &b| (reads[a] - reads[a - 1]).abs().total_cmp(&(reads[b] - reads[b - 1]).abs())).unwrap_or(1);
                 (lo, hi) = (pts[jump - 1], pts[jump]);
             }
         }
     }
-    summary("near_relative_gate", runs);
+    summary(name, runs);
+}
+
+/// 44.1, 48 and 96 kHz, 16 intervals a pass, all three meters on the pass that straddles the gate edge.
+#[test]
+fn parity_near_the_relative_gate() {
+    near_the_relative_gate("near_relative_gate", &[44_100, 48_000, 96_000], 16, false);
+}
+
+#[test]
+#[ignore = "exhaustive: the relative gate zoom at four rates, 32 intervals a pass, every pass through all three meters (slow in the test profile); run on demand"]
+fn parity_near_the_relative_gate_every_pass() {
+    near_the_relative_gate("near_relative_gate_every_pass", &[44_100, 48_000, 96_000, 192_000], 32, true);
 }
 
 #[test]
