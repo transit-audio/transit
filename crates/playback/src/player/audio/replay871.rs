@@ -59,6 +59,7 @@ use transit_model::Session;
 mod controls;
 mod duplex_cases;
 mod fit_cases;
+mod loop_cases;
 mod midi_cases;
 mod midi_rig;
 mod monitor_535;
@@ -223,7 +224,6 @@ struct Daw {
     control: Control<Command, ActionResult>,
     audio: Audio,
     starts: start::Control,
-    output: String,
     heard: bool,
     take: Option<Take>,
     status: String,
@@ -329,7 +329,7 @@ impl Replay {
             let (starts, publisher) = start::pair(transit_mix::EngineEpoch(1));
             audio.transport.record_start = publisher;
             let midi = instrument.then(|| midi_rig::MidiRig::new(&mut control, &mut audio));
-            Daw { control, audio, starts, output: output.clone(), heard: *heard, take: None, status: String::new(), heard_delay: false, midi }
+            Daw { control, audio, starts, heard: *heard, take: None, status: String::new(), heard_delay: false, midi }
         });
         Self { decls, lanes: BTreeMap::new(), snapshots: BTreeMap::new(), stamps: BTreeMap::new(), daw, out: Vec::new() }
     }
@@ -391,7 +391,11 @@ impl Replay {
             "daw.record" => self.record(e),
             "daw.play" => {
                 let daw = self.daw.as_mut().expect("a DAW");
-                daw.control.send_action(Command::Play { from: e.i64("from"), end: None, looped: None }, true).unwrap();
+                let looped = e.fields.get("loop").map(|v| {
+                    let (a, b) = v.split_once("..").unwrap();
+                    transit_time::Range::new(a.parse().unwrap(), b.parse().unwrap())
+                });
+                daw.control.send_action(Command::Play { from: e.i64("from"), end: None, looped }, true).unwrap();
                 self.out.push(format!("{seq} daw.play sent"));
             }
             "daw.input-progress" => {
@@ -436,7 +440,8 @@ impl Replay {
         self.out.push(line);
         let stamp = self.stamps.get(&name).copied().unwrap_or(Stamp::INVALID);
         let daw = self.daw.as_mut().expect("a DAW");
-        assert_eq!(daw.output, name, "seq {seq}: the DAW renders its output stream");
+        // A render names the stream whose reader it polls: the DAW's output, or (an output restart)
+        // a later generation's, while the callback state keeps the key it was built with.
         daw.audio.transport.clock_map = report.map;
         daw.audio.transport.clock_now = now;
         let frames = usize::try_from(e.u64("frames")).unwrap();

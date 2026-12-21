@@ -194,6 +194,7 @@ fn replay871_fixtures_are_synthetic_and_self_contained() {
         include_str!("duplex_cases.rs"),
         include_str!("midi_cases.rs"),
         include_str!("tie_cases.rs"),
+        include_str!("loop_cases.rs"),
     ]
     .concat();
     for name in &names {
