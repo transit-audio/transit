@@ -61,18 +61,26 @@ these files.
 ## Legacy behavior a library does not reproduce
 
 Some frozen lines record what transit does today where the shared library's contract decides
-otherwise. A library replay compares these cases through a compatibility mapping that transit's
-adapter applies; the frozen DAW lines stay as they are. Each entry names the case, the behavior,
-the contract's rule and the mapping.
+otherwise, by an accepted and declared difference. A library replay does not reproduce these lines;
+each entry says what transit does today, what the library does, why the difference is intended, and
+what it changes. At adoption, the expected files of the cases each entry names are re-recorded with
+a reviewed diff.
 
-- `replay871_fit_arithmetic_guard`, stream `b` (legacy DAW behavior). Today a fit that fails its
-  arithmetic guard is taken as a possible step: the window is cut to the newest step-recovery
-  points, a discontinuity is counted, and the update reports `WarmingUp`; the arithmetic failure
-  appears in no outcome and no counter. The contract for the shared library keeps an arithmetic
-  failure as its own outcome, and the library reports it explicitly. For this case a library
-  replay is compared through the mapping: an arithmetic failure in the fit maps to cutting the
-  window to the step-recovery points, counting a discontinuity and reporting warming up, which the
-  DAW's adapter applies.
+- **A fit that fails its arithmetic guard** (`replay871_fit_arithmetic_guard`, stream `b`; the
+  baselines `replay871_baseline_*`). Input that produces it: observations whose times, within one
+  fit window, lie more than 2^40 ns (about 18.3 minutes) apart in a way the fit's local arithmetic
+  cannot represent: stream `b`'s presentation stamped 2^40 + 1 ns after its callback, or a backend
+  clock that jumps forward by more than 2^40 ns while host time runs on. Today transit takes the
+  failure as a possible step: once the newest four points agree, the window is cut to them, a
+  discontinuity is counted and the update reports `WarmingUp`, so the arithmetic cause appears in
+  no outcome and no counter, and the map returns once those points span the minimum fit span. The
+  library reports the arithmetic failure as its own outcome, withdraws the map and keeps its window,
+  with no step restart; transit's adapter maps that outcome to the same waiting and fallback policy
+  as warming up, keeping the arithmetic cause visible, and does not rebuild the step restart. The
+  difference is intended. Its consequence: after an arithmetic failure in the fit, the interval
+  without a map lasts until the offending points have left the library's window, longer than the
+  legacy restart's; a Record in that interval waits, falls back or fails exactly as it does while
+  the clock warms up.
 
 ## Files
 

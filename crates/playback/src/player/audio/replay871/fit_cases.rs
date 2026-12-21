@@ -154,11 +154,12 @@ fn replay871_horizon_edges() {
 /// backend callback time (stream `a`: published; its inverse conversion at now then fails its
 /// arithmetic) and 2^40 + 1 ns after it (stream `b`).
 ///
-/// DOCUMENTS CURRENT BEHAVIOR, SUSPECTED DEFECT: stream `b`'s fit fails its arithmetic guard
-/// (`device_clock.rs` 493-496), but `observe` treats every error other than WarmingUp as a possible
-/// step (`device_clock.rs` 414-416): the newest four points pass the step check, the window is cut
-/// to them and a discontinuity is counted, and the update reports WarmingUp. The Arithmetic cause
-/// never reaches the outcome or a counter.
+/// LEGACY BEHAVIOR, A DECLARED DIFFERENCE (the fixture README's legacy section): stream `b`'s fit
+/// fails its arithmetic guard (`device_clock.rs` 493-496), and `observe` treats every error other
+/// than WarmingUp as a possible step (`device_clock.rs` 414-416): the window is cut to the newest
+/// four points, a discontinuity is counted, and the update reports WarmingUp. The shared library
+/// reports the arithmetic failure as its own outcome and keeps its window; these lines are
+/// re-recorded at adoption with a reviewed diff.
 #[test]
 fn replay871_fit_arithmetic_guard() {
     let mut s = Script::new("replay871_fit_arithmetic_guard", "presentation stamped 2^40 ns (a) and 2^40 + 1 ns (b) after the callback");
