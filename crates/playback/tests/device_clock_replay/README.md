@@ -58,6 +58,22 @@ from observed input timing (`record/start/mapping.rs`, `record/start/observed/`)
 arithmetic over these (a clip's start, a take's reference and shift) is in the host and is not in
 these files.
 
+## Legacy behavior a library does not reproduce
+
+Some frozen lines record what transit does today where the shared library's contract decides
+otherwise. A library replay compares these cases through a compatibility mapping that transit's
+adapter applies; the frozen DAW lines stay as they are. Each entry names the case, the behavior,
+the contract's rule and the mapping.
+
+- `replay871_fit_arithmetic_guard`, stream `b` (legacy DAW behavior). Today a fit that fails its
+  arithmetic guard is taken as a possible step: the window is cut to the newest step-recovery
+  points, a discontinuity is counted, and the update reports `WarmingUp`; the arithmetic failure
+  appears in no outcome and no counter. The contract for the shared library keeps an arithmetic
+  failure as its own outcome, and the library reports it explicitly. For this case a library
+  replay is compared through the mapping: an arithmetic failure in the fit maps to cutting the
+  window to the step-recovery points, counting a discontinuity and reporting warming up, which the
+  DAW's adapter applies.
+
 ## Files
 
 - `NAME.trace`: the input. One case: its header, then one strictly ordered event list.
