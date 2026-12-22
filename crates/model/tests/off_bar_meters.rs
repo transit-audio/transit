@@ -69,10 +69,11 @@ fn many_changes_are_one_note_with_their_count_after_the_full_list() {
     assert_eq!(
         said[1],
         format!(
-            "Meter changes not applied (5): 3/4 at bar 5, beat 3 (4/4 stays at the start of bar 5); \
+            "Meter changes corrected; the log lists every one. \
+             Meter changes not applied (5): 3/4 at bar 5, beat 3 (4/4 stays at the start of bar 5); \
              3/4 at bar 9, beat 3 (4/4 stays at the start of bar 9) and 3 more. \
              Meter changes moved to bar lines (10): 4/4 from bar 3, beat 2 to the start of bar 3; \
-             4/4 from bar 5, beat 2 to the start of bar 5 and 8 more. The log lists every one. {WHY}"
+             4/4 from bar 5, beat 2 to the start of bar 5 and 8 more. {WHY}"
         )
     );
     for i in 1..=10 {
