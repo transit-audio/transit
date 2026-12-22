@@ -233,6 +233,16 @@ impl Worker {
     pub(super) fn withhold(&mut self, i: usize, reading: bool) {
         self.counters.withheld.fetch_add(1, Ordering::Relaxed);
         let Some((track, port)) = self.tracks.get(i).map(|t| (t.destination.track.0, t.port)) else { return };
+        self.report_withheld(track, port, reading);
+    }
+
+    /// A note-on of a track past the [`MAX_DESTINATIONS`] served, reported on no port.
+    pub(super) fn unserved(&mut self, track: u64) {
+        self.counters.withheld.fetch_add(1, Ordering::Relaxed);
+        self.report_withheld(track, usize::MAX, false);
+    }
+
+    fn report_withheld(&mut self, track: u64, port: usize, reading: bool) {
         let run = self.run;
         if !self.withheld_on.iter().any(|w| (w.0, w.1, w.2) == (run, track, port)) && self.withheld_on.len() < self.withheld_on.capacity() {
             self.withheld_on.push((run, track, port, reading));

@@ -117,7 +117,8 @@ pub struct WithheldOn {
     /// The playing run, counted by the output thread from its first event after a Stop.
     pub run: u64,
     pub track: TrackId,
-    /// The port's index at the output thread (part of the report's identity) and its name.
+    /// The port's index at the output thread (part of the report's identity) and its name; the name
+    /// is empty for a track past the [`MAX_DESTINATIONS`] served, which has no port there.
     pub port: usize,
     pub label: String,
     /// The first withheld note's reason here: the session was still being read (else restoring the

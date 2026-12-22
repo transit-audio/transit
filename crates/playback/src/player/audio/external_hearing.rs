@@ -2,7 +2,7 @@
 //! heard (#888). This is the one place that decides it, from the rule itself
 //! ([`transit_mix::external_silent`]) and never from what changed it, so every cause goes through here:
 //! the track's Mute, a group's or a VCA's, a Solo pressed or released anywhere, a track activated or
-//! given its hardware output while playing, and a start, locate or wrap made while it was silent.
+//! given its hardware output while playing or moved to another port or channel, and a start, locate or wrap made while it was silent.
 //!
 //! Something that silences by position inside a block (a Mute lane, #818) joins at two functions:
 //! [`lane_silent`], the state at a sample, and [`next_edge`], where it may change next. The block is
@@ -14,9 +14,13 @@ use super::*;
 #[derive(Clone, Copy)]
 struct Heard {
     track: u64,
+    /// Its port and channel ([`destination_key`]).
+    destination: Option<u64>,
     silent: bool,
     /// It was silent, or not a hardware track, and is heard from this part's first sample on.
     opened: bool,
+    /// It was heard at another port or channel up to this part.
+    moved: bool,
     /// It was heard and is silent from this part's first sample on.
     closed: bool,
 }
@@ -33,9 +37,11 @@ impl Hearing {
         Self { now: Vec::with_capacity(MAX_DESTINATIONS), before: Vec::with_capacity(MAX_DESTINATIONS) }
     }
 
-    /// A part begins at `position`. With `chase` (a start, a locate, a wrap) every heard track is
+    /// `part` begins at `position`. A track moved to another port or channel is heard there from now
+    /// on, so it opens too. With `part.chase` (a start, a locate, a wrap) every heard track is
     /// chased by the jump itself, so none counts as opened.
-    pub(super) fn at(&mut self, session: &Session, any_solo: bool, position: Samples, chase: bool) {
+    pub(super) fn at(&mut self, session: &Session, any_solo: bool, position: Samples, part: &Part) {
+        let chase = part.chase;
         std::mem::swap(&mut self.now, &mut self.before);
         self.now.clear();
         for (k, (_, t)) in hardware(session).take(MAX_DESTINATIONS).enumerate() {
@@ -43,15 +49,23 @@ impl Hearing {
             // The same place as before unless the session's tracks changed.
             let was = self.before.get(k).filter(|b| b.track == id).or_else(|| self.before.iter().find(|b| b.track == id));
             let silent = transit_mix::external_silent(session, t, any_solo) || lane_silent(session, t, position);
-            let opened = !chase && !silent && was.is_none_or(|b| b.silent);
+            let destination = was.filter(|_| !part.edited).map_or_else(|| destination_key(&t.midi_output), |b| b.destination);
+            let moved = was.is_some_and(|b| !b.silent && b.destination != destination);
+            let opened = !chase && !silent && (moved || was.is_none_or(|b| b.silent));
             let closed = !chase && silent && was.is_some_and(|b| !b.silent);
-            self.now.push(Heard { track: id, silent, opened, closed });
+            self.now.push(Heard { track: id, destination, silent, opened, moved, closed });
         }
     }
 
     /// Whether the hardware track at place `k` became heard at this part's start.
     pub(super) fn opened(&self, k: usize) -> bool {
         self.now.get(k).is_some_and(|t| t.opened)
+    }
+
+    /// Whether the hardware track at place `k`, heard before, is at another port or channel from this
+    /// part's start on.
+    pub(super) fn moved(&self, k: usize) -> bool {
+        self.now.get(k).is_some_and(|t| t.moved)
     }
 
     /// Whether the hardware track at place `k` was silenced at this part's start.

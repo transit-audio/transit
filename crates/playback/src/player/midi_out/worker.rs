@@ -440,7 +440,12 @@ impl Worker {
                 }
                 Kind::Message | Kind::Restore { .. } | Kind::RestorePatch { .. } | Kind::Withheld { .. } => {
                     self.next_run();
-                    let Some(track) = self.tracks.iter_mut().find(|t| t.destination.track.0 == event.track) else { continue };
+                    let Some(track) = self.tracks.iter_mut().find(|t| t.destination.track.0 == event.track) else {
+                        if matches!(event.kind, Kind::Withheld { .. }) && self.tracks.len() >= MAX_DESTINATIONS {
+                            self.unserved(event.track);
+                        }
+                        continue;
+                    };
                     let at = if event.at_ns == 0 { now } else { event.at_ns };
                     // Per track, deadlines never go backwards (see `Track::last`); with equal
                     // deadlines the arrival order holds, so a note-off never overtakes its note-on.

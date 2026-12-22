@@ -111,6 +111,8 @@ struct Part {
     chase: bool,
     /// The block's first part.
     first: bool,
+    /// An edit was adopted with this part.
+    edited: bool,
 }
 
 /// One track's clip notes on its external destination: the note-ons sent and not yet ended, per
@@ -315,6 +317,7 @@ impl External {
         let re_anchored = std::mem::take(&mut self.re_anchored);
         let wrap = jump && self.wrap_next.take().is_some_and(|end| self.next == Some(end));
         self.wrap_next = None;
+        self.chase.serve(hardware(session).nth(MAX_DESTINATIONS).map_or(usize::MAX, |(i, _)| i as usize));
         if chase {
             // ADR 0071 C2: every port is chased from the jump's position (a jump while a chase
             // continues restarts it). From Stop nothing sounds yet, so it goes out at once; a wrap's
@@ -340,14 +343,9 @@ impl External {
             let cut = if left == 0 { None } else { hearing::next_edge(session, block.position.saturating_add(from as Samples), scan - from) };
             let to = cut.map_or(scan, |n| from + n);
             let first = from == 0;
-            self.part(
-                session,
-                own,
-                &block,
-                frame,
-                Part { from, to, frames: if first && to == scan { block.frames } else { to - from }, chase: chase && first, first },
-                &to_frame,
-            );
+            let frames = if first && to == scan { block.frames } else { to - from };
+            let part = Part { from, to, frames, chase: chase && first, first, edited: edited && first };
+            self.part(session, own, &block, frame, part, &to_frame);
             from = to;
             if from >= scan {
                 break;
@@ -371,7 +369,7 @@ impl External {
         let position = block.position.saturating_add(part.from as Samples);
         let start = to_frame(part.from);
         let any_solo = transit_mix::any_solo(session);
-        self.hearing.at(session, any_solo, position, part.chase);
+        self.hearing.at(session, any_solo, position, &part);
         // A recording latch moved a samples-timebase track's clip events back to their stored place
         // (ADR 0066 sections 5 and 7): what the track holds ends now, then its port is chased and
         // what sounds there started again, as at a jump, for this track alone.
@@ -450,10 +448,14 @@ impl External {
             let jumped = part.first && self.jumped.contains(&track.id.0);
             // A track that became heard starts the notes sounding across that instant, as at a jump,
             // but for those it still holds from before it was silenced: nothing released them. The
-            // offs due at that instant come before its note-ons.
+            // offs due at that instant come before its note-ons. One moved to another port or channel
+            // starts none: its sounding notes ended at the old place.
             let mut holds = if opened && !jumped { slot.and_then(|i| held.get(i)).map(|h| h.open) } else { None };
             let mut struck = false;
-            let restart = part.chase || jumped || opened;
+            let restart = part.chase || jumped || (opened && !self.hearing.moved(k));
+            // A track the output does not serve, or one whose port has no room to be chased yet: no
+            // note goes, and each that starts is reported.
+            let refused = k >= MAX_DESTINATIONS || port.is_some_and(|key| pending.refused(key));
             // A latch on a track whose cursors were in force: only the notes it no longer sounds end
             // (their offs were owed and the walk without cursors will not send them); the rest,
             // a held pad included, keep sounding.
@@ -480,6 +482,12 @@ impl External {
                     delay_ns: 0,
                 };
                 let (status, key) = (event.bytes[0], usize::from(event.bytes[1] & 0x7F));
+                if refused && !transit_midi_io::is_release(event.message()) {
+                    if status & 0xF0 == 0x90 && (part.chase || !event.restarted) {
+                        out.push(OutEvent { kind: Kind::Withheld { reading: true }, ..message });
+                    }
+                    return;
+                }
                 let channel = usize::from(status & 0x0F);
                 let sounding = holds.as_mut().and_then(|h| h.get_mut(channel)?.get_mut(key)).filter(|n| **n > 0);
                 let waits = matches!(status & 0xF0, 0x90 | 0xC0) && port.is_some_and(|key| pending.waits(key, status & 0x0F, track.id.0));
@@ -536,7 +544,7 @@ impl External {
                     }
                 }
             });
-            if silent {
+            if silent || refused {
                 self.hearing.silenced(k);
             }
         }
