@@ -362,8 +362,9 @@ impl External {
             let host = block.host_for(track.external_instrument().is_some());
             // ADR 0058 decision 6 as amended 2026-12-13 and 2026-12-14 (#818), one rule with the chase's.
             let silent = transit_mix::external_silent(session, track, any_solo);
-            // A Mute lane that reaches the track silences each event at that event's own sample.
-            let laned = !silent && transit_mix::mute_lane_reaches(session, track);
+            // A Mute lane that reaches the track silences each event at that event's own sample: the
+            // lanes are collected here, once for the block.
+            let lanes = transit_mix::MuteLanesOf::new(session, track);
             let (out, held, pending) = (&mut self.out, &mut self.held, &mut self.chase);
             // A kind playback sends is not chased after it (ADR 0071 C2).
             let port = transit_mix::port_key(&track.midi_output);
@@ -382,7 +383,7 @@ impl External {
             }
             transit_mix::external_midi_events_owned(session, track, owned, block.position, scan, frame, chase || jumped, |event| {
                 // A muted track still ends its notes.
-                let muted = silent || (laned && transit_mix::lane_silent(session, track, block.position.saturating_add(event.offset as Samples)));
+                let muted = silent || lanes.silent(block.position.saturating_add(event.offset as Samples));
                 if muted && !transit_midi_io::is_release(event.message()) {
                     return;
                 }

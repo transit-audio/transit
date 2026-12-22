@@ -275,7 +275,7 @@ pub use events::{
 };
 pub use external::{ExternalReport, ExternalState, external_report};
 pub use external_midi::{ExternalMidi, external_midi_events, external_midi_events_owned, external_notes_across, external_notes_across_owned};
-pub use external_mute::{external_silent_at, lane_silent, mute_lane_reaches};
+pub use external_mute::{MuteLanesOf, external_silent_at};
 #[cfg(feature = "testing")]
 pub use fingerprint::{AudioFact, MidiFact, Nudge, Poison, PrintHasher, StripFacts, StripPrint};
 #[cfg(feature = "testing")]

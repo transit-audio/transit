@@ -123,6 +123,9 @@ impl Session {
         self.any_enclosing_folder(t, |folder| !folder.inactive && (folder.mixer.mute || self.active_vca_of(folder).is_some_and(|v| v.mixer.mute)))
     }
 
+    /// The most tracks [`Self::mute_controllers`] visits: a VCA, and each folder it walks with its own.
+    pub const MOST_MUTE_CONTROLLERS: usize = 1 + 2 * MAX_DEPTH;
+
     /// Visits every other track whose Mute reaches `t` while it is on (ADR 0058 decision 6): `t`'s active
     /// VCA, each active routing folder around it, and each such folder's active VCA (see
     /// [`Self::inside_muted_folder`]). A VCA on several of these is visited once for each. Allocation-free
