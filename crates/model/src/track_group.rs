@@ -123,6 +123,25 @@ impl Session {
         self.any_enclosing_folder(t, |folder| !folder.inactive && (folder.mixer.mute || self.active_vca_of(folder).is_some_and(|v| v.mixer.mute)))
     }
 
+    /// Visits every other track whose Mute reaches `t` while it is on (ADR 0058 decision 6): `t`'s active
+    /// VCA, each active routing folder around it, and each such folder's active VCA (see
+    /// [`Self::inside_muted_folder`]). A VCA on several of these is visited once for each. Allocation-free
+    /// and lock-free.
+    pub fn mute_controllers<'s>(&'s self, t: &'s Track, mut visit: impl FnMut(&'s Track)) {
+        if let Some(v) = self.active_vca_of(t) {
+            visit(v);
+        }
+        self.any_enclosing_folder(t, |folder| {
+            if !folder.inactive {
+                visit(folder);
+                if let Some(v) = self.active_vca_of(folder) {
+                    visit(v);
+                }
+            }
+            false
+        });
+    }
+
     /// The routing folders around `t`, innermost first, by the walk of [`Self::inside_muted_folder`].
     /// Allocates: for the control thread.
     #[must_use]
@@ -154,7 +173,7 @@ impl Session {
 
     /// Whether a routing folder above `t` (up to 64 folders, looking only at folders) satisfies
     /// `hit`. A chain that loops back on itself ends at the bound. Allocation-free.
-    fn any_enclosing_folder(&self, t: &Track, mut hit: impl FnMut(&Track) -> bool) -> bool {
+    fn any_enclosing_folder<'s>(&'s self, t: &Track, mut hit: impl FnMut(&'s Track) -> bool) -> bool {
         let mut cur = t.folder.filter(|f| *f != t.id);
         for _ in 0..MAX_DEPTH {
             let Some(f) = cur else { return false };
