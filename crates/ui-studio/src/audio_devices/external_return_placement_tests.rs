@@ -273,6 +273,11 @@ fn pass(tag: &str, clock: Clock, setup: Setup, onset_frame: u64) -> Landing {
                 .unwrap();
             });
             block += 1;
+            // A degraded clock's blocks carry invalid stamps: the rig keeps up with the input clock
+            // worker by counting them (a validated one's wait below follows its maps instead).
+            if clock == Clock::Degraded {
+                super::placement_rig::keep_up_with_the_input_clock(t, u64::from(block));
+            }
             if host.is_some() && block >= 24 {
                 let frames = u64::from(block) * 256;
                 let observed = |r: Option<transit_playback::device_clock::ClockReport>| {
@@ -325,6 +330,9 @@ fn pass(tag: &str, clock: Clock, setup: Setup, onset_frame: u64) -> Landing {
     run(&mut t, 40, &mut compensation);
     t.app.run("transport.stop", json!({})).unwrap();
     run(&mut t, 15, &mut compensation);
+    if !setup.unplaced {
+        super::placement_rig::assert_starts_placed(&t, tag);
+    }
     let folder = dir.join("Autosave").join(transit_engine::io::sanitize_name(&t.app.engine.session().name));
     let onset = if setup.unplaced { 0 } else { onset_of(&t, &folder, take, tag) };
     let other = other.map(|o| onset_of(&t, &folder, o, tag));
@@ -482,7 +490,8 @@ fn refusal_pass_on(tag: &str, manual_ms: Option<f32>, resume: bool, ret: &str, t
     t.app.run("mix.record_arm", json!({"tracks": [take.0], "value": true})).unwrap();
     t.app.set_automation_mode(take, transit_model::AutomationMode::Write).unwrap();
     let mut gain = -12.0f32;
-    let run = |t: &mut T, n: u32, ride: bool, gain: &mut f32| {
+    let mut block = 0u64;
+    let mut run = |t: &mut T, n: u32, ride: bool, gain: &mut f32| {
         for _ in 0..n {
             // On a thread of its own, as a driver calls: a callback marks its thread as an audio
             // thread, whose panics the engine's hook keeps quiet, so pumped on the test's own
@@ -498,6 +507,8 @@ fn refusal_pass_on(tag: &str, manual_ms: Option<f32>, resume: bool, ret: &str, t
                 .join()
                 .unwrap();
             });
+            block += 1;
+            super::placement_rig::keep_up_with_the_input_clock(t, block);
             if ride {
                 *gain -= 0.5;
                 t.app.set_value_merged(crate::fine::Target::Fader(take), *gain, None).unwrap();
@@ -521,8 +532,9 @@ fn refusal_pass_on(tag: &str, manual_ms: Option<f32>, resume: bool, ret: &str, t
             // for, so the resumed pass's own "may be shifted" is seen apart from the first's.
             transit_rt::testing::stall::until("the first pass's latch placement is made", || {
                 t.frames(1);
-                t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
+                t.app.take_plan.is_none() || t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
             });
+            super::placement_rig::assert_starts_placed(&t, tag);
             t.frames(1);
             let now = t.app.shifted_take(take).outlook;
             if outlooks.last() != Some(&now) {
@@ -546,8 +558,9 @@ fn refusal_pass_on(tag: &str, manual_ms: Option<f32>, resume: bool, ret: &str, t
     if manual_ms.is_some() {
         transit_rt::testing::stall::until("the latch's input placement is made", || {
             t.frames(1);
-            t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
+            t.app.take_plan.is_none() || t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
         });
+        super::placement_rig::assert_starts_placed(&t, tag);
         t.frames(1);
         let now = t.app.shifted_take(take).outlook;
         if outlooks.last() != Some(&now) {
@@ -557,6 +570,7 @@ fn refusal_pass_on(tag: &str, manual_ms: Option<f32>, resume: bool, ret: &str, t
     let after = points(&t);
     t.app.run("transport.stop", json!({})).unwrap();
     run(&mut t, 15, false, &mut gain);
+    super::placement_rig::assert_starts_placed(&t, tag);
     let unavailable = t.app.engine.notices().events().filter(|e| e.class.id == transit_engine::shifted_writing::UNAVAILABLE.id).count();
     Refusal { outlooks, lookback, points: (before, after), said, unavailable }
 }
