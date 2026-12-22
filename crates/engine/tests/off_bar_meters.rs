@@ -64,6 +64,23 @@ fn opening_says_what_changed_and_the_session_is_modified_until_saved() {
     assert!(again.messages.is_empty() && notices(&again).is_empty() && !again.is_dirty(), "said once: {:?}", again.messages);
 }
 
+/// Opening does not write the file: left unsaved, the next open corrects it and says so again.
+#[test]
+fn a_session_not_saved_after_the_correction_says_it_again() {
+    let dir = transit_test_support::TestDir::new("off-bar-meters-unsaved");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Song.transit").to_string_lossy().into_owned();
+    let file = off_bar(&Session::default());
+    std::fs::write(&path, &file).unwrap();
+    for _ in 0..2 {
+        let mut e = Engine::default();
+        e.execute("session.open", &json!({"path": path})).unwrap();
+        assert_eq!(notices(&e), [shown()]);
+        e.execute("session.close", &json!({})).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), file);
+    }
+}
+
 /// The reply of an open or a revert has every load note, for a caller that shows no status line.
 #[test]
 fn the_reply_has_the_load_notes() {

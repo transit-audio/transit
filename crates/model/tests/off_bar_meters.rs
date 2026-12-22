@@ -85,6 +85,14 @@ fn a_change_not_applied_is_named_with_the_one_that_stays() {
     );
 }
 
+/// Two changes written at one tick, on a bar line: the second is lost, and said to be.
+#[test]
+fn a_second_change_at_one_tick_is_named_with_the_one_that_stays() {
+    let (every, shown) = notes(&[(0, 4, 4), (3840, 3, 4), (3840, 5, 4)]);
+    assert_eq!(every, ["the 5/4 meter change at tick 3840 collides with the meter change at tick 3840 and was dropped"]);
+    assert_eq!(shown, format!("Meter change not applied: 5/4 at bar 2, beat 1 (3/4 stays at the start of bar 2). {WHY}"));
+}
+
 /// Few enough of each outcome to be named, but a long line together: what was moved can be cut off
 /// after what was not applied, so the count and the log come first.
 #[test]
