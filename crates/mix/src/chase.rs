@@ -612,7 +612,7 @@ fn step(
             return Step::Blocked;
         }
         let (bytes, len) = message(id, w.value, channel);
-        emit(w.track, Restore::Message(ExternalMidi { offset: 0, bytes, len, restarted: false }));
+        emit(w.track, Restore::Message(ExternalMidi { offset: 0, bytes, len, restarted: false, at: w.at }));
         *budget -= 1;
     }
     *cursor += 1;
