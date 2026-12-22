@@ -100,8 +100,8 @@ sends it at `H + destination offset`.
   released, the track activated): its state is chased before its next note, on the channels its clips wrote, quietly (what
   the port was last sent is not repeated); notes that started in the silent span start then, a note still held from before
   goes on. One place decides it, for every cause: `player/audio/external_hearing.rs`. It compares each hardware track's
-  silence with the last part's; `lane_silent` and `next_edge` there are where silence by position joins, and the block is
-  played in parts cut at those edges. The chase is `ExternalChase::start_heard` (`mix/src/chase_heard.rs`).
+  silence with the last part's; A Mute lane silences by position (`external_silent_at`, `mix/src/external_mute.rs`), and the block is
+  played in parts cut where the lanes change (`next_edge`). The chase is `ExternalChase::start_heard` (`mix/src/chase_heard.rs`).
 - **That track pays for its state, not its neighbors** (`midi_out/opening.rs`): its restorations carry `YIELDS`, go behind
   everything else due on the port and one at a time, each only when nothing is on the wire. `Kind::Opened` names the track
   whose notes wait for them. A value a neighbor wrote later replaces the owed one; a neighbor's bank select or program
@@ -126,8 +126,8 @@ sends it at `H + destination offset`.
 - **Destination change while playing** (#888, `midi_out/table.rs`): the table follows the plan the audio side plays, not
   control. `plan_bridge` writes each plan's destinations in the `MapBook` before it publishes the plan; `External` pushes
   `Kind::Plan` at the first block of each plan; the output changes there. The place left keeps its own entry until the
-  instant of the change, then gets the note-offs and pedals it is owed and no All Notes Off. The echo flag alone follows
-  control at once. Limit: with the transport playing and the device's callback stalled, a new port for live input waits
+  instant of the change, then gets the note-offs and pedals it is owed and no All Notes Off. Live input alone follows
+  control at once: whether it is echoed, and whether a Mute (a lane's too, at the playhead) or a Solo silences it. Limit: with the transport playing and the device's callback stalled, a new port for live input waits
   for the callback.
 - **Echo route revoked** (disarm, monitor off, a MIDI input or channel filter change, the input
   controller unplugged): the key-up can no longer be echoed, so the output thread ends every note

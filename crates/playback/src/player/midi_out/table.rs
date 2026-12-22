@@ -9,7 +9,8 @@
 //! pushed for it, until the instant of the change, when what sounds there ends; and the new one.
 //!
 //! What control asks for holds at once while stopped (live input is echoed with no plan playing), and
-//! for good where no plan is ever announced. Whether live input is echoed always follows it at once.
+//! for good where no plan is ever announced. Live input always follows it at once: whether it is echoed,
+//! and whether a Mute or a Solo silences it, which a Mute lane changes with no plan (#818).
 use super::*;
 
 impl Track {
@@ -47,7 +48,11 @@ impl Worker {
         for i in 0..self.tracks.len() {
             let Some(id) = self.tracks.get(i).map(|t| t.destination.track) else { continue };
             // A track the session no longer has there echoes nothing.
-            self.set_echo(i, destinations.iter().any(|d| d.track == id && d.echo));
+            let asked = destinations.iter().find(|d| d.track == id);
+            self.set_echo(i, asked.is_some_and(|d| d.echo));
+            if let (Some(d), Some(track)) = (asked, self.tracks.get_mut(i)) {
+                track.destination.silent = d.silent;
+            }
         }
     }
 
@@ -77,7 +82,9 @@ impl Worker {
         let mut table = table.to_vec();
         if let Some(requested) = &self.requested {
             for d in &mut table {
-                d.echo = requested.iter().any(|r| r.track == d.track && r.echo);
+                let asked = requested.iter().find(|r| r.track == d.track);
+                d.echo = asked.is_some_and(|r| r.echo);
+                d.silent = asked.map_or(d.silent, |r| r.silent);
             }
         }
         if starts {
