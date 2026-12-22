@@ -142,6 +142,71 @@ fn aux_blocked(tail: bool, expected: u32) {
     assert!(back.gap, "its line kept samples through the gap: {back:?}");
 }
 
+/// Holds strip `at` for a render worker under the deterministic deadline: its cost history is one
+/// the callback's inline admission must refuse, so only a worker renders it, and the block ends once
+/// only `at` is unresolved (and, with workers, claimed). Between blocks.
+fn hold_for_a_worker(rig: &mut PlanRig, at: usize) {
+    rig.eng.set_strip_cost(at, Duration::from_secs(3_600));
+    rig.eng.hold_until_alone(&[at]);
+}
+
+/// The held-worker rig's premise (#881): the callback never renders a strip held for a worker,
+/// whatever order the block's strips resolve in. The order forced here is the one a worker slow to
+/// be scheduled leaves on a loaded host: the callback's sweep (in publish order) reaches the held
+/// strip, published and unclaimed, while another strip of the block is still pending, so the
+/// deterministic deadline is still `never`. No worker, so no thread decides the order: two strips
+/// keyed from one source are published in one batch, and each is held in turn, so in one of the
+/// two runs the held strip is swept while the other is still pending. The held strip must reach
+/// the deadline unclaimed (`Unstarted`), never be taken inline before it.
+#[test]
+fn a_strip_held_for_a_worker_is_never_taken_inline_while_another_is_pending() {
+    held_while_another_is_pending(0);
+    held_while_another_is_pending(1);
+}
+
+fn held_while_another_is_pending(which: usize) {
+    use transit_model::{KeyFrom, KeySource, Tap};
+    let _switch = crate::strip_pool::switches();
+    let mut rig = PlanRig::new(BLOCK);
+    let mut s = session();
+    let source = add_dc_track(&mut s, 0.25, 48_000);
+    let mut keyed = Vec::new();
+    for _ in 0..2 {
+        let t = add_dc_track(&mut s, 0.25, 48_000);
+        let mut ins = Insert::new("gain");
+        ins.key = Some(KeySource { from: KeyFrom::Track(source), tap: Tap::Post });
+        s.track_mut(t).unwrap().mixer.inserts[0] = Some(ins);
+        rig.fakes.push((t, 0, Box::new(Latent(Arc::new(AtomicUsize::new(0))))));
+        keyed.push(t);
+    }
+    // Enough strips for the pool path, as in the held-worker test.
+    for _ in 0..3 {
+        add_dc_track(&mut s, 0.25, 48_000);
+    }
+    rig.publish(&s);
+    let (held, other) = (rig.eng.strip_index(keyed[which]).unwrap(), rig.eng.strip_index(keyed[1 - which]).unwrap());
+    rig.eng.start_render_workers_with(64, 0);
+    rig.eng.seed_strip_costs(Duration::from_nanos(1));
+    hold_for_a_worker(&mut rig, held);
+    MixEngine::force_serial(false);
+    MixEngine::force_graph(true);
+    MixEngine::force_tail(false);
+    mark_audio_thread();
+    let mut pos = 0;
+    block(&mut rig, &mut pos);
+    let taken = path(&rig);
+    let outcomes = rig.eng.strip_outcomes();
+    rig.eng.clock_deadline();
+    done();
+    assert_eq!(taken, PATH_GRAPH, "the task graph, tail graph off");
+    assert_eq!(outcomes[other], Some(Outcome::Inline), "keyed strip {which} held: the other rendered on the callback: {outcomes:?}");
+    assert_eq!(
+        outcomes[held],
+        Some(Outcome::Overrun(OverrunCause::Unstarted)),
+        "keyed strip {which} held: it was taken inline before the deadline: {outcomes:?}"
+    );
+}
+
 // The shared hang bound, as `tail_tests` loads it (one module file, loaded once per test module).
 #[allow(clippy::duplicate_mod)]
 #[path = "../../tests/common/stall.rs"]
@@ -216,8 +281,7 @@ fn a_keyed_strip_held_on_a_stalled_worker_returns_inside_an_interval() {
     let at = rig.eng.strip_index(keyed).unwrap();
     rig.eng.start_render_workers_with(64, 1);
     rig.eng.seed_strip_costs(Duration::from_nanos(1));
-    rig.eng.set_strip_cost(at, Duration::from_secs(3_600));
-    rig.eng.hold_until_alone(&[at]);
+    hold_for_a_worker(&mut rig, at);
     // Both switches set here, under `SWITCH`: another test may have left the task graph off (the
     // keyed plan would then render serially on this thread), and the test assumed the default.
     MixEngine::force_serial(false);
