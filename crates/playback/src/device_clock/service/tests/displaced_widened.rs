@@ -283,8 +283,12 @@ pub(super) fn widened(period: u64, family: Family) -> Vec<Widened> {
     all
 }
 
-fn widened_sweep(period: u64) {
+/// Record and judge every case of `period`, assert each family's pinned figures, and return the
+/// tally of them all. Its tests are in the census table (`displaced_census.rs`).
+#[must_use]
+pub(super) fn widened_sweep(period: u64) -> Tally {
     let mut wrong = Vec::new();
+    let mut every = Tally::default();
     for family in FAMILIES {
         let mut tally = Tally::default();
         for w in widened(period, family) {
@@ -296,22 +300,9 @@ fn widened_sweep(period: u64) {
         if measured != (cases, failures, off) {
             wrong.push(format!("{family:?}: measured (cases, failures, off the truth) {measured:?}, pinned {:?}", (cases, failures, off)));
         }
+        every.append(tally);
     }
     const { assert!(PLACEMENT_FROM_OBSERVATIONS, "the widened population judges observed placement") };
     assert!(wrong.is_empty(), "widened {period}: {wrong:#?}");
-}
-
-#[test]
-fn widened_displacements_meet_the_observed_placement_oracle_at_256_frames() {
-    widened_sweep(256);
-}
-
-#[test]
-fn widened_displacements_meet_the_observed_placement_oracle_at_1024_frames() {
-    widened_sweep(1_024);
-}
-
-#[test]
-fn widened_displacements_meet_the_observed_placement_oracle_at_4096_frames() {
-    widened_sweep(4_096);
+    every
 }

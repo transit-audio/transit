@@ -6,7 +6,7 @@ row, never a longer file.
 | Folder | Holds |
 |---|---|
 | [`knowledge/`](knowledge/README.md) | How the engine and UI are built: layers, the audio-thread contract, clocks, the plan renderer, routing, MIDI, recording, session format, commands, UI, unsafe. |
-| [`evidence/`](evidence/README.md) | What proves a change: the gate commands, refutation review, the escape record, how to write a test that is evidence, hardware evidence and CI. |
+| [`evidence/`](evidence/README.md) | What proves a change: the gates, refutation review, the escape record, how to write a test that is evidence, hardware evidence and CI. |
 | [`../known-issues/`](../known-issues/README.md) | Defects we know about, each with a status and the gate or follow-up. |
 | [`../adr/`](../adr/README.md) | Decisions and their reasons. Maintained by the project owner. |
 | [`../principles.md`](../principles.md) | The engineering principles: what gets built first, and the three feature areas. |

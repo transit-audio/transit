@@ -2,25 +2,40 @@
 # to main, on Windows (default WASAPI, native WASAPI, ASIO), Linux and macOS.
 # Hardware tests are #[ignore]d and never run here (docs/contributing/evidence/hardware-and-ci.md).
 # release.yml and rt.yml still run on tags; rt.yml also runs on pushes and pull requests that touch
-# the realtime crates.
+# the realtime crates or their path dependencies.
+# CI is skipped only for files that no build or behavioral test reads and whose checks, if any,
+# another workflow runs (docs/contributing/evidence/ci-path-filters.md): the ADRs, escape records and
+# known issues are checked by indexes.yml and pages.yml. Markdown and docs/ are not skipped as a
+# whole: tests and the build read some of those files. Add a path below only after adding its row.
+# The two lists are identical.
 name: CI
 
 on:
   push:
     branches: [main]
     paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - '.github/ISSUE_TEMPLATE/**'
-      - 'LICENSE*'
-      - 'NOTICE'
+      - 'docs/adr/**.md'
+      - 'docs/escapes/**.md'
+      - 'docs/known-issues/**.md'
+      - 'docs/releases/**.md'
+      - 'docs/news.toml'
+      - 'docs/contributing/evidence/**.md'
+      - 'docs/design/language/mockups/**.html'
+      - 'docs/design/language/mockups/**/canvas.json'
+      - 'docs/design/*.html'
+      - '.github/ISSUE_TEMPLATE/**.yml'
   pull_request:
     paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - '.github/ISSUE_TEMPLATE/**'
-      - 'LICENSE*'
-      - 'NOTICE'
+      - 'docs/adr/**.md'
+      - 'docs/escapes/**.md'
+      - 'docs/known-issues/**.md'
+      - 'docs/releases/**.md'
+      - 'docs/news.toml'
+      - 'docs/contributing/evidence/**.md'
+      - 'docs/design/language/mockups/**.html'
+      - 'docs/design/language/mockups/**/canvas.json'
+      - 'docs/design/*.html'
+      - '.github/ISSUE_TEMPLATE/**.yml'
   workflow_dispatch:
 
 permissions:
@@ -53,6 +68,7 @@ jobs:
         shell: pwsh
         run: ./xtask/tests/tooling.ps1
       - run: cargo xtask layers
+      - run: cargo xtask feature-leaks
       - run: cargo xtask assets
       - run: cargo xtask timing
       - run: cargo xtask help
@@ -62,7 +78,7 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # Lib targets only: the dev-dependencies of the test targets turn the `testing` feature on, so a
       # warning that exists only with it off would otherwise reach the release build alone (#215).
-      - run: cargo clippy --locked -p transit-mix -p transit-plugin-host -p transit-dsp -p transit-rt -- -D warnings
+      - run: cargo clippy --locked -p transit-mix -p transit-plugin-host -p transit-dsp -p transit-rt -p transit-playback -- -D warnings
       - run: cargo test --locked --workspace
 
   linux:
@@ -123,7 +139,7 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # Lib targets only: the dev-dependencies of the test targets turn the `testing` feature on, so a
       # warning that exists only with it off would otherwise reach the release build alone (#215).
-      - run: cargo clippy --locked -p transit-mix -p transit-plugin-host -p transit-dsp -p transit-rt -- -D warnings
+      - run: cargo clippy --locked -p transit-mix -p transit-plugin-host -p transit-dsp -p transit-rt -p transit-playback -- -D warnings
       # The native JACK backend (ADR 0021): its libjack calls build only with the feature. Its tests use
       # a fake server; no JACK server runs here. playback's System Audio simulations (`system_audio::`)
       # compile the same without the feature: they run once, in the workspace Test step below.

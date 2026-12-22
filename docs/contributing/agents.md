@@ -74,9 +74,10 @@ A good brief is the biggest token saver. Include:
 - A failing test is never rerun to make it pass, and a chain never reruns a failed test even to
   capture its message. Read the output, report it verbatim and bug-hunt the root cause before any test
   change. A failure is real whatever the host's load: check that the host is quiet before a gate run
-  starts, never after it fails (E61). The only reruns are for build-system faults where no test ran:
+  starts, never after it fails (E61). The only reruns in qualification are for build-system faults where no test ran:
   `os error 32`, `LNK1104`, a test binary "never executed", `E0463`. A builder whose new test fails
-  finds the cause and changes the code; that is a new run, not a rerun. See [`../escapes/`](../escapes/)
+  finds the cause and changes the code; that is a new run, not a rerun. Reproducing a failure outside
+  qualification to find its cause is expected, and clears nothing ([gates](evidence/gates.md#rules)). See [`../escapes/`](../escapes/)
   and the [escape record](evidence/escape-record.md).
 - One cargo target directory per checkout class. Agents working in different worktrees must not share
   a target directory at the same time: cargo then reuses another checkout's stale binaries or loses
@@ -134,8 +135,9 @@ Why: a per-crate lint passed locally and failed on all three CI platforms. The c
   oracle that shares no code with the thing it checks, prove by mutation that it rejects a wrong
   implementation, and measure before redesigning. Why: a checker that shares code with the subject
   repeats its mistakes, and a redesign without a measurement guesses.
-- **A builder's coverage table is a claim.** The reviewer matches it row by row against the tests and
-  their controls. Why: a table nobody checks only records what the builder believes.
+- **A builder's coverage table is a claim.** The reviewer reads it after the diff and matches it row by
+  row against the tests and their controls. The builder's explanation of the change is not part of it and
+  is [held back](evidence/refutation-review.md#what-the-reviewer-gets). Why: a table nobody checks only records what the builder believes.
 
 ## Design and review
 
@@ -154,17 +156,21 @@ Why: a per-crate lint passed locally and failed on all three CI platforms. The c
   set for a reason the worker may not see.
 - **A known correctness defect is never accepted as a cost by a worker.** It goes to the project owner.
   Why: whether a defect is worth its benefit is the owner's call.
-- **Related defects become task lines.** A defect in the same code path or with the same cause, found
-  during a fix, is added to that issue as a task line and blocks its close. Fix it in the same branch
-  when it is small. Why: a separate issue lets the parent close with the defect still live.
+- **Related defects become task lines; landing and closing are separate decisions.** A defect in the same
+  code path or with the same cause, found during a fix, is added to that issue as a task line and governs
+  when the issue closes. It blocks the landing only when it independently meets the
+  blocking criteria for a change. Fix it in the same branch when it is small.
+  Why: a separate issue lets the parent close with the defect still live, and a landing held for a defect
+  that does not block keeps a finished fix from its users.
 - **Hand back before the context is two-thirds used,** at a commit boundary, with the exact state
   (head, what ran, what is owed). Why: a worker that runs out mid-step leaves work nobody can verify.
 
 ## Gates
 
 The local gate is the [gate commands in CONTRIBUTING.md](../../CONTRIBUTING.md#gate-commands), the only
-place they are listed. `.github/workflows/ci.yml` runs the same checks over Windows, Linux and macOS
-jobs ([the job lists](evidence/hardware-and-ci.md#ci)). Area gates are in
+place they are listed. `.github/workflows/ci.yml` runs most of them over Windows, Linux and macOS jobs
+([the job lists](evidence/hardware-and-ci.md#ci)); the list says which ones it does not run, and what CI
+runs besides. Area gates are in
 [`evidence/gates.md`](evidence/gates.md).
 
 ## Hand-off and landing
@@ -173,10 +179,15 @@ jobs ([the job lists](evidence/hardware-and-ci.md#ci)). Area gates are in
   crate-scoped tests are for the inner loop only. Why: a change in one crate breaks tests far from it.
 - Public CI (Windows, Linux, macOS) is the hand-off bar for a component branch. Push the branch as
   `gate/<name>` and start the workflow on it: `gh workflow run ci.yml --ref gate/<name>`. A push to a
-  gate branch starts nothing by itself, because the workflow runs on its own only for pull requests and
-  pushes to `main`; other branches need `workflow_dispatch`. Read the result, then delete the gate branch.
+  gate branch does not start it, because the workflow runs on its own only for pull requests and
+  pushes to `main`; other branches need `workflow_dispatch`. (The one workflow a gate branch starts by itself
+  is `arm64-fences.yml`, on a branch named `gate/arm64-fences*`.) Read the result, then delete the gate branch.
 - Integration and final qualification of a landing stack run the full gates on dedicated hardware, on the
   combined tree. Why: individual branches pass on their own and can still break each other.
+- The record of a landing names the independent review of each change and its verdict. No repository
+  setting or gate checks that a review took place. The maintainers' own landings do not go through a pull
+  request; a contributor's change is merged on GitHub from one. Why: a skipped review would otherwise leave
+  no trace.
 - `main` moves only by a landing. A red `main` stops every landing until it is explained and fixed, and a
   release tag and an external pull request merge need green CI. CI is watched after a landing's push, not
   waited for.

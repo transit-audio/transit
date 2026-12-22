@@ -21,6 +21,10 @@ cc = "1"
 # the crate root carries `#![deny(unsafe_code)]` (deny, not forbid, so the one `#[allow(unsafe_code)]`
 # on `mod ffi` can take effect), and `cargo xtask layers` checks that allow is the only one (ADR 0048,
 # ADR 0013 amendment 2026-11-08).
+[dev-dependencies]
+# The shared dependencies' features as every other test build has them.
+transit-test-support.workspace = true
+
 [lints.rust]
 unsafe_code = "allow"
 unsafe_op_in_unsafe_fn = "forbid"

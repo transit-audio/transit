@@ -504,6 +504,25 @@ impl band_limited::Frames for Pairs<'_> {
     }
 }
 
+/// Computes the samples of one output frame of [`Resampler::pull_with`], and only those: the
+/// frame's position, the check that its taps are queued, the advance to the next frame and what the
+/// ring commits are the same code for every reader. A type parameter without a value, so the choice
+/// is made at compile time; the crate ships one, [`BandLimited`].
+trait FrameReader {
+    /// The frame of `source` at position `x` and step `q` into `frame`, which holds zeros.
+    fn read(table: &band_limited::SincTable, source: &Pairs<'_>, x: f64, q: f64, frame: &mut [f32; 2]);
+}
+
+/// The band-limited reader (ADR 0056 decision 8).
+struct BandLimited;
+
+impl FrameReader for BandLimited {
+    #[inline]
+    fn read(table: &band_limited::SincTable, source: &Pairs<'_>, x: f64, q: f64, frame: &mut [f32; 2]) {
+        band_limited::frame(table, source, x, q, frame);
+    }
+}
+
 impl Resampler {
     /// Allocates nothing itself; takes the reader's shared table (built on its first use, on the
     /// control thread that reserves the pair).
@@ -649,6 +668,12 @@ impl Resampler {
     /// are not all queued yet makes the ring dry: it and the rest of the piece are zeros, counted,
     /// and the reader waits for the target again.
     pub(crate) fn pull(&mut self, queue: &mut rtrb::Consumer<f32>, out: &mut [f32], status: &Status) {
+        self.pull_with::<BandLimited>(queue, out, status);
+    }
+
+    /// [`Self::pull`] with the samples from `R`.
+    #[inline]
+    fn pull_with<R: FrameReader>(&mut self, queue: &mut rtrb::Consumer<f32>, out: &mut [f32], status: &Status) {
         out.iter_mut().for_each(|x| *x = 0.0);
         let frames = out.len() / 2;
         if !self.primed {
@@ -669,7 +694,7 @@ impl Resampler {
                     status.underrun.fetch_add((frames - k) as u64, Ordering::Relaxed);
                     break;
                 }
-                band_limited::frame(self.table, &source, x, self.step, frame);
+                R::read(self.table, &source, x, self.step, frame);
                 self.n += 1;
             }
         }

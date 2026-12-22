@@ -246,6 +246,6 @@ is gone.
 
 ## Proving it
 
-Zero-allocation tests: `crates/mix/tests/plan_alloc_probe.rs`, `alloc_probe.rs`,
+Zero-allocation tests: `crates/mix/tests/audio_thread_budget/plan_alloc_probe.rs`, `alloc_probe.rs`,
 `event_alloc_probe.rs`, using `measure` from `crates/rt/src/testing.rs`. A change that touches the
 callback path extends these; see `../evidence/gates.md`.

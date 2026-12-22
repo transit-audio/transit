@@ -185,7 +185,7 @@ impl Write {
 /// clearing its table and merging it. What does not fit continues at the following blocks from
 /// where it stopped; the channels not yet restored are [`ExternalChase::continuing`] meanwhile.
 /// Sized so the worst block stays a small fraction of a 128-frame block at 48 kHz (2.67 ms):
-/// measured in release on a loaded workstation (`tests/chase_cost.rs`), the longest block of the
+/// measured in release on a loaded workstation (`tests/audio_thread_budget/chase_cost.rs`), the longest block of the
 /// shapes there took 0.11 to 0.39 ms across runs (about 12 ns an event read), where the 64-port
 /// worst case took 4.6 ms in one block unbudgeted.
 pub const CHASE_SCAN_PER_BLOCK: usize = 8_192;
@@ -198,7 +198,7 @@ pub const CHANNEL_COST: usize = 48;
 
 /// Controller events a reading passes by their tick alone (written at or after the position, so
 /// never kept) for one unit of [`CHASE_SCAN_PER_BLOCK`]: measured in release about 1.4 ns a pass
-/// against about 12 ns an event read (`tests/chase_cost.rs`).
+/// against about 12 ns an event read (`tests/audio_thread_budget/chase_cost.rs`).
 pub const PASSES_PER_UNIT: u8 = 8;
 
 /// Clips a jump looks at, at most, to find which destination channels its ports have controller

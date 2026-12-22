@@ -81,7 +81,7 @@ audio has already been aligned.
 samples after the initial trim, including the pre-change goldens. A latency change is the case
 where a single trim no longer makes them equal: bounce splices the live samples using the
 mapping above. Every retained sample is still bit-identical, and inserted gap samples are zero;
-the dense-audio live oracle in `crates/mix/tests/offline_latency.rs` asserts that distinction over
+the dense-audio live oracle in `crates/mix/tests/delay_compensation/offline_latency.rs` asserts that distinction over
 growth, shrinkage and repeated changes. This keeps subsequent audio on the timeline rather than
 preserving a permanent offset merely to match a live capture with one fixed trim.
 

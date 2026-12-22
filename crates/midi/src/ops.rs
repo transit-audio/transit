@@ -267,7 +267,7 @@ pub fn split_notes(notes: &[Note], pitch_from: u8, pitch_to: u8) -> (Vec<Note>, 
 /// read-only apart from adding, removing and reordering (a removal plus an added copy is not an edit
 /// and takes no aftertouch along), so every command that changes a note (transpose,
 /// constrain, a move, a note edit, quantize, a bake of the track's real-time properties, a step tie)
-/// and every future editor inherits the aftertouch handling. `crates/engine/tests/pitch_writes.rs`
+/// and every future editor inherits the aftertouch handling. `crates/engine/tests/midi_notes/pitch_writes.rs`
 /// catches what the type cannot: a note list replaced whole.
 pub fn edit_notes<R>(seq: &mut Sequence, edit: impl FnOnce(&mut [Note]) -> R) -> R {
     let before = seq.notes.clone();

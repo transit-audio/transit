@@ -28,6 +28,15 @@ testing = [
     "transit-modal-voice/testing",
     "transit-granular/testing",
     "transit-random-sequencer/testing",
+    # A workspace test run also builds these four as packages of their own, with their default
+    # features. Naming `default` (it is `std`, which this crate asks for anyway) gives every test
+    # build the same feature list, and so one build of each.
+    "transit-instrument-core/default",
+    "transit-sampler-core/default",
+    "transit-parametric-eq/default",
+    "transit-multiband-dynamics/default",
+    # What `toml` (the interface's preferences) turns on in serde: one build of it for every test build.
+    "serde/alloc",
 ]
 
 [dependencies]
@@ -70,13 +79,19 @@ transit-state-record = { workspace = true, optional = true }
 # the test-only items (`spectrum`, `offline::non_silent_ranges`).
 transit-dsp = { workspace = true, features = ["testing"] }
 proptest.workspace = true
+# The shared dependencies' features as every other test build has them.
+transit-test-support.workspace = true
+# As every other test build has it (through `proptest`). `zerocopy/derive` is not named: it would add its
+# macro and syn 2 to this crate's build in an empty target directory, a fifth of the whole
+# (xtask/src/feature_leaks.rs, ALLOWED).
+once_cell = "1"
 # The editor Scale setting's saved form (issue #153).
 serde_json.workspace = true
 # The transplant harness keeps lossless state records (ADR 0029, #742).
 transit-state-record.workspace = true
 # Portable FFT and analysis math for the offline Macro Oscillator quality audit.
 transit-math.workspace = true
-# The Texture's allocation probe (`tests/texture_alloc.rs`) counts heap use on the test thread.
+# The Texture's allocation probe (`tests/audio_thread_budget/texture_alloc.rs`) counts heap use on the test thread.
 transit-rt = { workspace = true, features = ["testing"] }
 # The Cross Modulator's firmware-exact path is checked against the C++ oracle (dev-only, ADR 0033).
 transit-macro-osc-oracle = { path = "../macro-osc-oracle" }

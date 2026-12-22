@@ -16,6 +16,8 @@ publish = false
 libm.workspace = true
 
 [dev-dependencies]
+# As every other test build has it (through `rustfft`).
+num-traits = { version = "0.2", features = ["i128", "libm"] }
 # Tests and examples only, never linked into a rendered build (the layer check skips dev-dependencies):
 # rustfft for the FFT's comparison and bench (display code keeps it; rendered code may not, ADR 0055 2.7),
 # transit-rt's counting allocator for the FFT's no-allocation test (this crate stays free of unsafe).

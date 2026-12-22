@@ -26,10 +26,12 @@ libm.workspace = true
 transit-state-record = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The shared dependencies' features as every other test build has them.
+transit-test-support.workspace = true
 # The crate's own tests write the state fingerprint (`cfg(test)`) without the `testing` feature.
 transit-state-record.workspace = true
 # The shaper's filter-memory fingerprint seam for the crate's own state fingerprint tests.
-transit-instrument-core = { workspace = true, features = ["testing"] }
+transit-instrument-core = { workspace = true, features = ["default", "testing"] }
 # The allocation probe (`tests/realtime.rs`) counts heap use on the test thread.
 transit-rt = { workspace = true, features = ["testing"] }
 

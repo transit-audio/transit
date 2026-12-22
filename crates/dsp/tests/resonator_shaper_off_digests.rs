@@ -18,6 +18,7 @@
 //!
 //! Its negative control: `RESONATOR_DIGESTS_SHAPER=1` renders the same with the shaper on, whose
 //! digests must differ from the shaper-off ones.
+// Its own test binary: its driver is run by name on two checkouts whose outputs are compared.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fmt::Write as _;
