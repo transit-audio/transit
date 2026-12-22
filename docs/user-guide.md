@@ -827,7 +827,9 @@ same; the devices themselves, routing, groups and parameter automation are
 not exported separately, so opening the project elsewhere, or in transit again, does not rebuild that
 processing. Track and master volume/pan automation is omitted in favor of the static
 mixer values. Muted and empty tracks have no stem; inactive tracks are omitted. External Instrument
-audio cannot render offline; those tracks keep their MIDI and are named in the result. The confirmation
+audio cannot render offline; those tracks keep their MIDI and are named in the result. Solo is written
+for each exported track as its own button stands (a solo-safe track is written as soloed while anything is
+soloed); Solo on a group, VCA or aux is not carried, and the result names those tracks. The confirmation
 dialog states these limits before choosing a location.
 
 When the session has clips before bar 1 (the pre-count zone), the project starts at the bar line
