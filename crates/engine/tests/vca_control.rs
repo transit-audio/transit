@@ -188,3 +188,89 @@ fn a_members_stem_ignores_an_inactive_vca_on_every_stem_path() {
     archive.by_name(&format!("audio/track-{i}.wav")).unwrap().read_to_end(&mut bytes).unwrap();
     check("file.export_dawproject", transit_audio_io::decode(&bytes, Some("wav")).unwrap().1.channels[0][2000]);
 }
+
+/// Groups and VCAs with every way a member can meet a muted VCA, nothing soloed:
+/// `Outer` (on `V`, muted) holds `Inner`, `Gamma` (0.25, routed around, also on `W` at -6 dB), `Delta`
+/// (0.0625, through Outer) and the aux `Room` (routed around); `Inner` holds `Alpha` (0.5, through both
+/// groups) and `Beta` (0.125, routed around both). `Kappa` (0.03125) is on V directly; `Outside`
+/// (0.015625) also sends to Room at 0 dB. W is itself assigned to V, which is not followed (one level).
+/// Returns the engine and each track with its name and what it adds to the mix.
+fn stem_rig() -> (Engine, [(TrackId, &'static str, f32); 6]) {
+    let mut s = Session::default();
+    let a = dc(&mut s, "Alpha", 0.5);
+    let b = dc(&mut s, "Beta", 0.125);
+    let c = dc(&mut s, "Gamma", 0.25);
+    let d = dc(&mut s, "Delta", 0.0625);
+    let k = dc(&mut s, "Kappa", 0.03125);
+    let o = dc(&mut s, "Outside", 0.015_625);
+    let mut e = Engine::new(s);
+    let made = |e: &mut Engine, kind: &str, name: &str| {
+        let r = e.execute("track.new", &json!({"kind": kind, "name": name})).unwrap();
+        TrackId(r["tracks"][0].as_u64().unwrap())
+    };
+    let outer = made(&mut e, "folder", "Outer");
+    let inner = made(&mut e, "folder", "Inner");
+    run(&mut e, "track.move_to_folder", json!({"tracks": [a.0, b.0], "folder": inner.0}));
+    run(&mut e, "track.move_to_folder", json!({"tracks": [inner.0, c.0, d.0], "folder": outer.0}));
+    run(&mut e, "track.output", json!({"tracks": [b.0, c.0], "output": "main"}));
+    let v = made(&mut e, "vca", "V");
+    let w = made(&mut e, "vca", "W");
+    run(&mut e, "track.vca", json!({"tracks": [outer.0, k.0, w.0], "vca": v.0}));
+    run(&mut e, "track.vca", json!({"tracks": [c.0], "vca": w.0}));
+    run(&mut e, "mix.volume", json!({"tracks": [w.0], "db": -6.0}));
+    run(&mut e, "mix.mute", json!({"tracks": [v.0], "value": true}));
+    let s = e.session_mut();
+    let bus = s.add_bus("Room In", ChannelFormat::Stereo);
+    let room = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Room"));
+    let aux = s.track_mut(room).unwrap();
+    aux.mixer.input = Route::Bus(bus);
+    aux.mixer.output = Route::Main;
+    aux.folder = Some(outer);
+    let mut send = transit_model::SendSlot::new(Route::Bus(bus));
+    send.level_db = 0.0;
+    s.track_mut(o).unwrap().mixer.sends[0] = Some(send);
+    assert_eq!(s.track(inner).unwrap().folder, Some(outer), "Inner is nested");
+    let gamma = 0.25 * transit_dsp::db_to_gain(-6.0);
+    (e, [(a, "Alpha", 0.0), (b, "Beta", 0.125), (c, "Gamma", gamma), (d, "Delta", 0.0), (k, "Kappa", 0.0), (o, "Outside", 0.031_25)])
+}
+
+/// `stem` holds what the track adds to the mix as heard with nothing soloed: the mix less the mix
+/// with that track's own Mute on.
+fn check_stem(what: &str, e: &Engine, (t, name, adds): (TrackId, &str, f32), stem: f32) {
+    let mut without = e.session().clone();
+    without.track_mut(t).unwrap().mixer.mute = true;
+    let heard = bounce(e.session())[0][2000] - bounce(&without)[0][2000];
+    assert!((heard - adds).abs() < 1e-4, "{name} adds {heard} to the mix, want {adds}");
+    assert!((stem - heard).abs() < 1e-4, "{what}: {name}'s stem is {stem}, and it adds {heard} to the mix");
+}
+
+/// Export Stems: a stem's own solo must not turn a muted VCA on a group against the members routed
+/// around the group, which play in the mix.
+#[test]
+fn export_stems_hold_what_each_track_adds_to_the_mix_with_a_muted_vca_on_a_group() {
+    let (mut e, tracks) = stem_rig();
+    let dir = scratch("vca-muted-stems");
+    let args = json!({"dir": dir.to_string_lossy(), "format": "wav", "bit_depth": "32f", "start": 0, "end": LEN});
+    let r = e.execute("file.bounce_stems", &args).unwrap();
+    for x in tracks {
+        check_stem("file.bounce_stems", &e, x, left_at(&by_name(&r, x.1), 2000));
+    }
+}
+
+/// The DAWproject export's stems, the same.
+#[test]
+fn dawproject_stems_hold_what_each_track_adds_to_the_mix_with_a_muted_vca_on_a_group() {
+    let (mut e, tracks) = stem_rig();
+    let dir = scratch("vca-muted-dawproject");
+    let path = dir.join("vca.dawproject");
+    e.execute("file.export_dawproject", &json!({"path": path.to_string_lossy()})).unwrap();
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    for x in tracks {
+        use std::io::Read as _;
+        let i = e.session().track_index(x.0).unwrap();
+        let mut bytes = Vec::new();
+        archive.by_name(&format!("audio/track-{i}.wav")).unwrap().read_to_end(&mut bytes).unwrap();
+        let stem = transit_audio_io::decode(&bytes, Some("wav")).unwrap().1.channels[0][2000];
+        check_stem("file.export_dawproject", &e, x, stem);
+    }
+}
