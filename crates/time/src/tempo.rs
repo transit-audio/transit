@@ -1,5 +1,6 @@
 //! Tempo and meter maps: the conversion between musical time (ticks) and samples.
 
+use crate::meter_repair::{MeterRepairs, on_bar_lines};
 use crate::{SampleRate, Samples, TimeError, to_samples};
 
 /// Ticks per quarter note (Pro Tools' resolution).
@@ -123,8 +124,10 @@ impl TempoMap {
     }
 
     /// Repair a map read from a file: only valid tempos and meters, in tick order, with one of each
-    /// at tick 0.
-    pub fn sanitize(&mut self) {
+    /// at tick 0 and every meter change on a bar line. Returns what that corrected among the meter
+    /// changes (`None`: nothing), for the caller to tell the musician.
+    #[must_use]
+    pub fn sanitize(&mut self) -> Option<MeterRepairs> {
         self.tempos.retain(|e| e.tick >= 0 && valid_bpm(e.bpm).is_ok());
         self.tempos.sort_by_key(|e| e.tick);
         self.tempos.dedup_by_key(|e| e.tick);
@@ -134,11 +137,13 @@ impl TempoMap {
         }
         self.meters.retain(|m| m.tick >= 0 && valid_meter(m.numerator, m.denominator));
         self.meters.sort_by_key(|m| m.tick);
-        self.meters.dedup_by_key(|m| m.tick);
         if self.meters.first().is_none_or(|m| m.tick > 0) {
             let (numerator, denominator) = self.meters.first().map_or((4, 4), |m| (m.numerator, m.denominator));
             self.meters.insert(0, MeterEvent { tick: 0, numerator, denominator });
         }
+        let (meters, repairs) = on_bar_lines(self.meters.iter().copied());
+        let as_read = std::mem::replace(&mut self.meters, meters);
+        (!repairs.is_empty()).then(|| MeterRepairs { as_read: TempoMap { tempos: self.tempos.clone(), meters: as_read }, repairs })
     }
 
     /// Insert or replace the tempo at `tick`.
@@ -475,11 +480,11 @@ mod tests {
             tempos: vec![tempo(960, 4e9), tempo(3840, 90.0), tempo(-5, 100.0), tempo(1920, 60.0), tempo(1920, 70.0)],
             meters: vec![meter(0, 0, 4), meter(3840, 3, 4)],
         };
-        m.sanitize();
+        let _ = m.sanitize();
         assert_eq!(m.tempos(), [tempo(0, 60.0), tempo(1920, 60.0), tempo(3840, 90.0)]);
         assert_eq!(m.meters(), [meter(0, 3, 4), meter(3840, 3, 4)]);
         let mut empty = TempoMap { tempos: Vec::new(), meters: Vec::new() };
-        empty.sanitize();
+        assert_eq!(empty.sanitize(), None);
         assert_eq!(empty, TempoMap::default());
     }
 

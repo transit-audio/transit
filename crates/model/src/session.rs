@@ -1025,7 +1025,7 @@ impl Session {
         if SampleRate::new(self.sample_rate.hz()).is_err() {
             self.sample_rate = SampleRate::default();
         }
-        self.tempo.sanitize();
+        let _ = self.tempo.sanitize();
     }
 }
 
