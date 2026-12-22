@@ -155,5 +155,13 @@ impl StudioApp {
 /// The one-line notice with its action; used by the status bar and About.
 pub fn notice_line(ui: &mut egui::Ui, n: &UpdateNotice) {
     ui.label(egui::RichText::new(n.line()).color(crate::theme::TOKENS.text).size(11.5));
-    ui.hyperlink_to("Open release page", &n.url);
+    ui.hyperlink_to(OPEN_PAGE, &n.url);
+}
+
+const OPEN_PAGE: &str = "Open release page";
+
+/// The width [`notice_line`] takes.
+pub fn notice_width(ui: &egui::Ui, n: &UpdateNotice) -> f32 {
+    let line = crate::menus::text_width(ui, egui::RichText::new(n.line()).size(11.5));
+    line + ui.spacing().item_spacing.x + crate::menus::text_width(ui, OPEN_PAGE)
 }
