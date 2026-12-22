@@ -375,3 +375,84 @@ fn a_punch_that_cannot_be_placed_says_so_in_its_own_file() {
     assert_eq!((o.flags & flags::NOT_PLACED != 0, o.lead_frames), (true, 0));
     assert!(decode(&path).remove(0) == frames(ARM + 4 * BLOCK..ARM + 9 * BLOCK), "from the oldest frame held");
 }
+
+/// A punch pressed 500 frames before its take was armed, on a real recorder whose input ran before:
+/// the writer's gate and its mono take. `held`: the frames of input the history held at the arm.
+struct Punch {
+    recorder: Recorder,
+    _fake: transit_audio_backend::fake::FakeBackend,
+    gate: Option<WriterStart>,
+    takes: Vec<TakeWriter>,
+    mapping: start::mapping::Mapping,
+    path: PathBuf,
+    held: u64,
+}
+
+impl Punch {
+    fn new(tag: &str, held: u64) -> Punch {
+        use crate::record::late_latch::{BLOCK, gate, pumped};
+        let (_fake, recorder) = pumped(held / BLOCK, 4);
+        let (reader, input_start, mapping, _, _) = late_clocked_start(held + 2_000, held - 500, 0);
+        let path = transit_test_support::TestDir::file(tag, "wav").to_path_buf();
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(transit_model::refused_start_file(&path));
+        let takes = vec![TakeWriter::create(TrackId(1), vec![0], path.clone(), RATE as u32).unwrap()];
+        Punch { gate: Some(gate(&reader, input_start)), recorder, _fake, takes, mapping, path, held }
+    }
+
+    /// The writer receives `n` frames from the arm on, a block at a time, then the refusal, then
+    /// one more block; the end of the input and what the pass left.
+    fn refused_after(mut self, n: u64) -> (u64, Option<Unplaced>, Option<Vec<f32>>) {
+        let end = self.held + n + BLOCK;
+        for first in (self.held..end).step_by(BLOCK as usize) {
+            if first == self.held + n {
+                self.mapping.refuse_for_test(3);
+            }
+            let block = frames(first..first + BLOCK);
+            self.recorder.shared.history.write(first, &block);
+            write_block(&self.recorder.shared, &mut self.gate, &mut self.takes, &block, 1);
+        }
+        let kept = transit_model::refused_start_file(&self.path);
+        let (_, unplaced) = close_pass(self.takes, self.gate);
+        let audio = kept.is_file().then(|| decode(&kept).remove(0));
+        let _ = std::fs::remove_file(&kept);
+        (end, unplaced, audio)
+    }
+}
+
+/// A refused punch keeps what was played from its press, though the press lies before the first
+/// frame its capture delivered: where in the input's history the press lies is not known without a
+/// placed start, so everything the history held is kept, bit for bit, once. Refused at once, and
+/// after the writer's buffer let go of its first frames.
+#[test]
+fn a_refused_punch_keeps_its_press_lead() {
+    for (tag, n) in [("soon", 4 * BLOCK), ("late", 800 * BLOCK)] {
+        let punch = Punch::new(&format!("undecided-punch-lead-{tag}"), ARM);
+        let (end, unplaced, kept) = punch.refused_after(n);
+        let kept = kept.expect("kept");
+        assert_eq!(kept.len() as u64, end, "{tag}: the {ARM} frames before the arm, then every one since");
+        assert!(kept == frames(0..end), "{tag}: bit for bit, in order");
+        let unplaced = unplaced.unwrap();
+        assert!(unplaced.captures[0].1.is_complete(), "{tag}: {unplaced:?}");
+    }
+}
+
+/// The press lies further back than the input's history reaches: what is missing between the press
+/// and the first frame kept is said, never "complete".
+#[test]
+fn a_refused_punch_whose_lead_is_partly_gone_says_how_much_is_missing() {
+    // Longer than the history: at the writer's first pass the input is four blocks past the arm.
+    let arm = 800 * BLOCK;
+    let mut punch = Punch::new("undecided-punch-lost", arm);
+    let history = punch.recorder.input_history();
+    let (generation, oldest) = (history.generation(), arm + 4 * BLOCK - history.capacity());
+    let (mut control, _publisher) = start::pair(transit_mix::EngineEpoch(847));
+    let press = start::Press { host_ns: host_of(oldest - 700), fallback: Some(start::PressFallback { generation, frame: oldest - 700 }) };
+    let reader = control.prepare_pressed(press).unwrap();
+    let (mapping, input_start) = start::mapping::pair(reader.clone(), input_key());
+    (punch.mapping, punch.gate) = (mapping, Some(crate::record::late_latch::gate(&reader, input_start)));
+    let (end, unplaced, kept) = punch.refused_after(4 * BLOCK);
+    assert!(kept.unwrap() == frames(oldest..end), "from the oldest frame the history held");
+    let held = unplaced.unwrap().captures[0].1;
+    assert_eq!((held.beginning, held.gaps, held.end), (700, 0, 0));
+}
