@@ -173,39 +173,55 @@ fn a_player_restarted_between_two_write_passes_ends_the_latches() {
 /// Volume held still up to a Stop that a new start follows before the write pass runs: the hold is
 /// written up to where the mix reports it ended, and nothing at all from the new position on.
 ///
-/// Expected failure before the fix: the report of the new playback's first read writes the held value
-/// at the new position.
+/// Expected failure before the fix: on the track with a delay before its fader, the report of the new
+/// playback's first read writes the held value at the new position. (With no delay the mix reports no
+/// first read at the start of a playback, so that row holds without the fix.)
 #[test]
 fn a_still_fader_is_written_up_to_a_stop_that_playback_follows_at_once() {
-    let (mut app, a, _, volume) = latch_player();
-    app.run("transport.play", json!({})).unwrap();
-    until(&mut app, TransportPhase::Playing, |a| step(a, false));
-    ride(&mut app, Target::Fader(a), |k| -20.0 - k as f32);
-    for _ in 0..5 {
-        step(&mut app, false);
+    for lookahead_ms in [0, 10] {
+        let (mut app, a, _, volume) = latch_player();
+        if lookahead_ms > 0 {
+            app.add_device(a, "compressor").unwrap();
+            app.run("mix.insert_param", json!({"track": a.0, "slot": 0, "param": "lookahead", "value": lookahead_ms})).unwrap();
+            for _ in 0..3 {
+                step(&mut app, false);
+            }
+        }
+        app.run("transport.play", json!({})).unwrap();
+        until(&mut app, TransportPhase::Playing, |a| step(a, false));
+        ride(&mut app, Target::Fader(a), |k| -20.0 - k as f32);
+        for _ in 0..5 {
+            step(&mut app, false);
+        }
+        let still = app.engine.transport.position;
+        for _ in 0..30 {
+            step(&mut app, false);
+        }
+        let stopped = app.engine.transport.position;
+        let held = app.engine.session().track(a).unwrap().mixer.volume_db;
+        app.run("transport.stop", json!({})).unwrap();
+        until(&mut app, TransportPhase::Stopped, messages_only);
+        app.run("transport.play", json!({"from": AGAIN})).unwrap();
+        until(&mut app, TransportPhase::Playing, messages_only);
+        for _ in 0..40 {
+            step(&mut app, false);
+        }
+        stop_and_settle(&mut app);
+        let now = drawn(&app, a, &AutoParam::Volume);
+        let under: Vec<_> = volume.iter().filter(|p| p.0 > still && p.0 < stopped - 2_000).collect();
+        assert!(
+            under.len() >= 4 && !under.iter().any(|p| now.contains(p)),
+            "lookahead {lookahead_ms}: replaced up to the Stop ({still}..{stopped}): {now:?}"
+        );
+        let last = now.iter().filter(|p| (p.1 - held).abs() < 0.01).map(|p| p.0).max();
+        assert!(
+            last.is_some_and(|at| at >= stopped - 2_000 && at < AGAIN - 2_000),
+            "lookahead {lookahead_ms}: held up to the Stop near {stopped}: {last:?} {now:?}"
+        );
+        let old: Vec<_> = volume.iter().copied().filter(|p| p.0 > AGAIN - 2_000).collect();
+        let new: Vec<_> = now.iter().copied().filter(|p| p.0 > AGAIN - 2_000).collect();
+        assert_eq!(new, old, "lookahead {lookahead_ms}: nothing from the new position on");
     }
-    let still = app.engine.transport.position;
-    for _ in 0..30 {
-        step(&mut app, false);
-    }
-    let stopped = app.engine.transport.position;
-    let held = app.engine.session().track(a).unwrap().mixer.volume_db;
-    app.run("transport.stop", json!({})).unwrap();
-    until(&mut app, TransportPhase::Stopped, messages_only);
-    app.run("transport.play", json!({"from": AGAIN})).unwrap();
-    until(&mut app, TransportPhase::Playing, messages_only);
-    for _ in 0..40 {
-        step(&mut app, false);
-    }
-    stop_and_settle(&mut app);
-    let now = drawn(&app, a, &AutoParam::Volume);
-    let under: Vec<_> = volume.iter().filter(|p| p.0 > still && p.0 < stopped - 2_000).collect();
-    assert!(under.len() >= 4 && !under.iter().any(|p| now.contains(p)), "replaced up to the Stop ({still}..{stopped}): {now:?}");
-    let last = now.iter().filter(|p| (p.1 - held).abs() < 0.01).map(|p| p.0).max();
-    assert!(last.is_some_and(|at| at >= stopped - 2_000 && at < AGAIN - 2_000), "held up to the Stop near {stopped}: {last:?} {now:?}");
-    let old: Vec<_> = volume.iter().copied().filter(|p| p.0 > AGAIN - 2_000).collect();
-    let new: Vec<_> = now.iter().copied().filter(|p| p.0 > AGAIN - 2_000).collect();
-    assert_eq!(new, old, "nothing from the new position on");
 }
 
 /// One audio block, then what a host step does before its write pass.
