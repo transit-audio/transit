@@ -47,6 +47,15 @@ pub(crate) fn list_left_refused<'a>(s: &mut Session, takes: impl IntoIterator<It
     }
 }
 
+/// Crash recovery: list `take`, which holds audio beside its kept file (the beginning it lacks is in
+/// that one), as kept and not placed, unless `s` lists it already.
+pub(crate) fn list_left_beside(s: &mut Session, take: &Path) {
+    let shown = take.display().to_string();
+    if !s.unplaced_takes.iter().any(|u| matches!(u, UnplacedTake::File { path, .. } if *path == shown)) {
+        s.unplaced_takes.push(entry(take, FOUND_AFTER_A_CRASH.into()));
+    }
+}
+
 #[cfg(test)]
 #[path = "refused_start_tests.rs"]
 mod tests;

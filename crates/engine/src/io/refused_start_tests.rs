@@ -97,7 +97,6 @@ fn a_crash_right_after_a_refusal_lists_the_kept_file_and_places_nothing() {
 /// A crash while a refused start's audio is still being recorded: the kept file's header covers less
 /// than the file holds (it is rewritten once a second). Recovery lists the file readable to its end.
 #[test]
-#[ignore = "#846: reproduces a defect (recovery lists a kept file whose header does not cover its audio); unignore with the fix"]
 fn a_crash_leaves_a_kept_file_that_recovery_makes_readable_to_its_end() {
     use crate::autosave::{Autosaver, discard, leftovers, recover};
     use crate::io::{Recording, Take};

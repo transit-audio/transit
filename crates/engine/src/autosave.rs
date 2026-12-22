@@ -562,7 +562,24 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     // A refused start's kept files are listed, never placed: they are not the plan's takes, and a
     // take whose start was refused is skipped below (option (b)).
     if let Some(p) = &plan {
+        let folders = take_folders(left);
+        // The kept files grow until Stop with their headers rewritten every second, as a take's.
+        let repaired = |path: &Path, t: &crate::io::Take| {
+            repair_take(path, &folders, t.channels, p.rate).unwrap_or_else(|err| {
+                log::warn!("recovery could not repair the kept file {}: {err}", path.display());
+                0
+            })
+        };
+        let refused: Vec<_> = p.takes.iter().filter(|t| crate::io::start_refused(&t.path)).collect();
+        for t in &refused {
+            repaired(&transit_model::refused_start_file(&t.path), t);
+        }
         crate::io::list_left_refused(&mut s, p.takes.iter().map(|t| t.path.as_path()));
+        for t in refused {
+            if t.path.is_file() && repaired(&t.path, t) > 0 {
+                crate::io::list_left_beside(&mut s, &t.path);
+            }
+        }
     }
     if let Some(p) = plan.as_mut().filter(|p| p.pass_id.is_none()) {
         p.pass_id = established_identity(e, &left.dir);
