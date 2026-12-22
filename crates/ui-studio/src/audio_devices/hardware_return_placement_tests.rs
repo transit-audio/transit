@@ -29,7 +29,7 @@ const COUNT_IN_BLOCKS: u32 = 400;
 const LATCH_BLOCKS: std::ops::RangeInclusive<u64> = 400..=410;
 /// An input block whose ordinal the input history cannot carry: a declared break, which the duplex
 /// ordinal's history check refuses as it refuses a hole left by a dropped observation (#878).
-const LOST: ab::Stamp = ab::Stamp { discontinuity: true, ..ab::Stamp::INVALID };
+const LOST_ORDINAL: ab::Stamp = ab::Stamp::DISCONTINUITY;
 
 /// Where the hardware insert sits and what happens during the pass.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -190,7 +190,7 @@ fn pass(tag: &str, setup: Setup) -> Pass {
                 s.spawn(|| {
                     let data = [0.0f32; 512];
                     let format = ab::Format::new(rate, 2, ab::SampleFormat::F32);
-                    let stamp = if setup.ordinal_lost_at_latch && LATCH_BLOCKS.contains(&block) { LOST } else { ab::Stamp::INVALID };
+                    let stamp = if setup.ordinal_lost_at_latch && LATCH_BLOCKS.contains(&block) { LOST_ORDINAL } else { ab::Stamp::INVALID };
                     assert!(driver.pump_capture(256, stamp, format, &mut ab::fake::SliceSource { data: &data, channels: 2 }));
                     let mut out = [0.0f32; 512];
                     driver.pump_render(256, ab::Stamp::INVALID, &mut ab::fake::SliceSink { data: &mut out, channels: 2 });

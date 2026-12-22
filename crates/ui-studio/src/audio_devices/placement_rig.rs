@@ -3,8 +3,9 @@
 //!
 //! **The worker keeps up.** Each input callback hands the device clock worker one observation
 //! through a lane of [`transit_playback::device_clock::OBSERVATIONS`] (128); the worker drains it
-//! on its own 5 ms cadence. The rig pumps blocks far faster than real time (about 0.5 ms of host
-//! work for 5.3 ms of audio), so a worker scheduled late on a loaded machine could find the lane
+//! on its own 5 ms cadence. The rig pumps blocks far faster than real time (on a Windows
+//! development machine, a test of two hardware return passes, about 1,000 blocks or 5.3 s of
+//! audio, finished in 0.58 s), so a worker scheduled late on a loaded machine could find the lane
 //! full: the observations of the blocks pumped meanwhile are dropped, the input history holds a hole
 //! there, and a start latched in it (this rig's stamps carry no host time, so only the duplex
 //! ordinal can place it) is refused. The rig therefore stops after every [`LANE_SLACK`] input
