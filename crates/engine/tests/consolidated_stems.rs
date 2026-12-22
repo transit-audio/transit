@@ -134,13 +134,12 @@ fn muted_inactive_and_solo_safe_tracks_do_not_change_the_isolated_stem() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A deactivated group passes no Mute on to its members, its own or its VCA's, automated or by hand
-/// (the maintainer's ruling of 2026-12-22, #818). The export activates it so that its members' material
-/// is heard through it, and its Mute stays released: the stem holds the member, routed through the
-/// group or around it. While the group is active its lane is heard in the stem, as in playback.
+/// A consolidated stem keeps muted material: it disregards a Mute lane exactly as the Mute button (the
+/// maintainer's ruling of 2026-12-22, one effective state for both, #818), on the track itself, its
+/// group and the VCA on that group, routed through the group or around it, the group active or not.
 #[test]
-fn a_deactivated_groups_mute_lane_does_not_silence_its_members_stem() {
-    let dir = scratch("consolidated-inactive-group");
+fn a_consolidated_stem_disregards_a_mute_lane_as_it_does_the_button() {
+    let dir = scratch("consolidated-mute-lanes");
     let mut s = Session::default();
     let source = tone(&mut s);
     let track = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Member"));
@@ -154,14 +153,18 @@ fn a_deactivated_groups_mute_lane_does_not_silence_its_members_stem() {
     e.execute("track.vca", &serde_json::json!({"tracks": [group.0], "vca": vca.0})).unwrap();
     let base = e.session().clone();
     let mut n = 0;
-    let mut stem = |around: bool, on: transit_model::TrackId, active: bool| {
+    let mut stem = |around: bool, on: transit_model::TrackId, active: bool, by_lane: bool| {
         let mut s = base.clone();
         if around {
             s.track_mut(track).unwrap().mixer.output = transit_model::Route::Main;
         }
-        let mut lane = transit_model::AutomationLane::new(transit_model::AutoParam::Mute);
-        lane.set_point(0, 1.0);
-        s.track_mut(on).unwrap().automation.push(lane);
+        if by_lane {
+            let mut lane = transit_model::AutomationLane::new(transit_model::AutoParam::Mute);
+            lane.set_point(0, 1.0);
+            s.track_mut(on).unwrap().automation.push(lane);
+        } else {
+            s.track_mut(on).unwrap().mixer.mute = true;
+        }
         s.track_mut(group).unwrap().inactive = !active;
         n += 1;
         let sub = dir.join(format!("{n}"));
@@ -172,9 +175,13 @@ fn a_deactivated_groups_mute_lane_does_not_silence_its_members_stem() {
         decoded.channels[0][2000]
     };
     for around in [false, true] {
-        for on in [group, vca] {
-            assert_eq!(stem(around, on, false), 0.5, "the group inactive, around it {around}, the lane on {on:?}");
-            assert_eq!(stem(around, on, true), 0.0, "the group active, around it {around}, the lane on {on:?}");
+        for on in [track, group, vca] {
+            for active in [false, true] {
+                for by_lane in [false, true] {
+                    let got = stem(around, on, active, by_lane);
+                    assert_eq!(got, 0.5, "around the group {around}, the group active {active}, muted on {on:?} by a lane {by_lane}");
+                }
+            }
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
