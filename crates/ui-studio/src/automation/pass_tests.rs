@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "pass_gap_tests.rs"]
+mod gap;
+
 #[test]
 fn height_commands_split_a_write_pass_only_when_changed() {
     let mut t = T::new();
