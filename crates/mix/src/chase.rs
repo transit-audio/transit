@@ -24,7 +24,8 @@
 //!
 //! **Shared destinations:** two tracks on one port and resolved channel are one destination, sent
 //! the last write across both once. A track the mix silences on its external output (its mute, a
-//! muted group or VCA around it, another track's solo: [`external_silent`]) contributes nothing.
+//! muted group or VCA around it, each by its button or its Mute lane where the jump lands, another
+//! track's solo: [`crate::external_silent_at`]) contributes nothing.
 //! The bank and program group travels with the program's track (its timing).
 //!
 //! **The allowance:** at most [`CHASE_PER_BLOCK`] messages per block across every port, at the

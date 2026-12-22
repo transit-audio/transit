@@ -21,9 +21,11 @@ go to the port; the instrument receives only note-offs, so switching destination
 leave a voice stuck. Live input on an armed or monitored track is echoed to the port and does not
 reach the instrument, but it is still captured for a MIDI recording, so a MIDI track with no
 instrument can record. Track mute and solo silence the port (note-offs still pass), for clips and
-for live input alike: both read `transit_mix::external_silent` (the track's own mute, a muted group
-around it, a muted active VCA on it or on such a group, or soloed out; the mix's gate gives the same
-answer for every track, ADR 0058 decision 6), live input through `Destination::silent`. Live input
+for live input alike: both read `transit_mix::external_silent_at` (the track's own mute, an active
+muted group around it, a muted active VCA on it or on such a group, each by its button or its Mute
+lane at that position, or soloed out; the mix's gate gives the same answer for every track, ADR 0058
+decision 6), clips at each event's own sample and live input through `Destination::silent`, resolved
+at the playhead once per `Native::service`. Live input
 on a silenced track also passes a controller's return to rest (pitch bend at center; mod wheel,
 channel and poly pressure at 0); clips do not. Track
 automation lanes do not generate MIDI CCs today, so there is nothing of theirs to forward; clip
