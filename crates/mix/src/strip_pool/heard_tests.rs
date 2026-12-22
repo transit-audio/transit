@@ -144,9 +144,12 @@ fn aux_blocked(tail: bool, expected: u32) {
 
 /// Holds strip `at` for a render worker under the deterministic deadline: its cost history is one
 /// the callback's inline admission must refuse, so only a worker renders it, and the block ends once
-/// only `at` is unresolved (and, with workers, claimed). Between blocks.
+/// only `at` is unresolved (and, with workers, claimed). Between blocks. The cost is longer than any
+/// deadline, the armed one included (`seam::never`, ten years): an hour fits it, and the callback
+/// took the strip inline whenever its sweep reached it unclaimed while another strip of the block
+/// was still pending, as on a host where the worker is slow to be scheduled (#881).
 fn hold_for_a_worker(rig: &mut PlanRig, at: usize) {
-    rig.eng.set_strip_cost(at, Duration::from_secs(3_600));
+    rig.eng.set_strip_cost(at, Duration::MAX);
     rig.eng.hold_until_alone(&[at]);
 }
 
