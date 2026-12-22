@@ -410,6 +410,74 @@ fn disarming_ends_what_the_echo_holds_and_a_late_echo_cannot_start_a_note() {
     assert_eq!(rig.sent()[4..], [vec![0x80, 60, 0]], "a late echo started a note: {:x?}", rig.sent());
 }
 
+/// Track mute and solo silence the port for live input too (ADR 0022 decision 2; the rule of
+/// ADR 0058 decision 6): a monitored track that is muted, in a muted group, on a muted VCA or soloed
+/// out echoes no new note and no controller; what it held before ends by its own key-up and
+/// pedal-up, and it echoes again once it is heard. A soloed group's member still echoes.
+#[test]
+fn live_input_on_a_muted_or_soloed_out_track_is_not_echoed_and_its_releases_pass() {
+    use transit_model::{ChannelFormat, MidiOutput, TrackKind};
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Midi, ChannelFormat::Stereo, Some("Hardware"));
+    let other = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Other"));
+    let g = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("G"));
+    let v = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("V"));
+    let mut rig = Rig::new(|key| {
+        let track = s.track_mut(t).unwrap();
+        track.midi_output = MidiOutput::External { port: port_of(key), channel: MidiOutChannel::AsRecorded, offset_ms: 0.0 };
+        track.mixer.input_monitor = true;
+        track.mixer.vca = Some(v.0);
+        track.folder = Some(g);
+        Destination::of_session(&s)
+    });
+    type Edit = fn(&mut Session, [TrackId; 4]);
+    let silenced: [(&str, Edit); 4] = [
+        ("muted", |s, [t, ..]| s.track_mut(t).unwrap().mixer.mute = true),
+        ("its group muted", |s, [_, _, g, _]| s.track_mut(g).unwrap().mixer.mute = true),
+        ("its VCA muted", |s, [.., v]| s.track_mut(v).unwrap().mixer.mute = true),
+        ("another track soloed", |s, [_, other, ..]| s.track_mut(other).unwrap().mixer.solo = true),
+    ];
+    for (what, silence) in silenced {
+        // A key and the pedal go down while the track is heard.
+        let n = rig.sent().len();
+        assert!(rig.echo.push(message(t.0, 0, [0x90, 60, 100])));
+        assert!(rig.echo.push(message(t.0, 0, [0xB0, 64, 127])));
+        rig.clock.settle();
+        assert_eq!(rig.sent()[n..], [vec![0x90, 60, 100], vec![0xB0, 64, 127]], "{what}: heard before");
+        let mut quiet = s.clone();
+        silence(&mut quiet, [t, other, g, v]);
+        rig.out.configure(Destination::of_session(&quiet));
+        rig.clock.settle();
+        rig.clock.step_to(rig.now() + 100 * MS);
+        let n = rig.sent().len();
+        assert!(rig.echo.push(message(t.0, 0, [0x90, 62, 100])));
+        assert!(rig.echo.push(message(t.0, 0, [0xB0, 1, 90])));
+        assert!(rig.echo.push(message(t.0, 0, [0x80, 60, 0])));
+        assert!(rig.echo.push(message(t.0, 0, [0xB0, 64, 0])));
+        rig.clock.settle();
+        assert_eq!(rig.sent()[n..], [vec![0x80, 60, 0], vec![0xB0, 64, 0]], "{what}: only the releases pass");
+        rig.clock.step_to(rig.now() + 100 * MS);
+        // Heard again: the next key goes out.
+        rig.out.configure(Destination::of_session(&s));
+        rig.clock.settle();
+        let n = rig.sent().len();
+        assert!(rig.echo.push(message(t.0, 0, [0x90, 64, 100])));
+        assert!(rig.echo.push(message(t.0, 0, [0x80, 64, 0])));
+        rig.clock.settle();
+        assert_eq!(rig.sent()[n..], [vec![0x90, 64, 100], vec![0x80, 64, 0]], "{what}: heard after");
+        rig.clock.step_to(rig.now() + 100 * MS);
+    }
+    // Its group soloed: the member is heard, so it echoes.
+    let mut soloed = s.clone();
+    soloed.track_mut(g).unwrap().mixer.solo = true;
+    rig.out.configure(Destination::of_session(&soloed));
+    rig.clock.settle();
+    let n = rig.sent().len();
+    assert!(rig.echo.push(message(t.0, 0, [0x90, 65, 100])));
+    rig.clock.settle();
+    assert_eq!(rig.sent()[n..], [vec![0x90, 65, 100]], "its group soloed");
+}
+
 #[test]
 fn a_revoked_echo_route_releases_its_notes_and_pedal_even_when_the_destination_is_unchanged() {
     // Input change, channel filter change or the controller unplugged: still armed.
