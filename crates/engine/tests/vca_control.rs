@@ -257,6 +257,25 @@ fn a_members_stem_ignores_an_inactive_vca_on_every_stem_path() {
     check("file.export_dawproject", transit_audio_io::decode(&bytes, Some("wav")).unwrap().1.channels[0][2000]);
 }
 
+/// A freeze, and a Bounce in Place onto a new track, sound as the track did under its VCA: the print
+/// is at unity, so the VCA must reach the printed audio once. The frozen track keeps its VCA, and a
+/// new track takes the source's with its fader, output and sends; a muted VCA still mutes both.
+#[test]
+fn a_frozen_or_bounced_track_on_a_vca_sounds_as_it_did() {
+    for cmd in ["track.freeze", "track.bounce"] {
+        for muted in [false, true] {
+            let (mut e, [a, _, _, _, v]) = rig();
+            run(&mut e, "track.vca", json!({"tracks": [a.0], "vca": v.0}));
+            run(&mut e, "mix.volume", json!({"tracks": [v.0], "db": -6.0}));
+            run(&mut e, "mix.mute", json!({"tracks": [v.0], "value": muted}));
+            let before = bounce(e.session())[0][2000];
+            run(&mut e, cmd, json!({"tracks": [a.0]}));
+            let after = bounce(e.session())[0][2000];
+            assert!((after - before).abs() < 1e-4, "{cmd}, VCA muted {muted}: {after} after, {before} before");
+        }
+    }
+}
+
 /// Groups and VCAs with every way a member can meet a muted VCA, nothing soloed:
 /// `Outer` (on `V`, muted) holds `Inner`, `Gamma` (0.25, routed around, also on `W` at -6 dB), `Delta`
 /// (0.0625, through Outer) and the aux `Room` (routed around); `Inner` holds `Alpha` (0.5, through both
