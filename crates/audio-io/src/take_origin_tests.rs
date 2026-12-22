@@ -112,7 +112,8 @@ fn a_damaged_or_foreign_payload_is_unverified_with_its_reason() {
     }
     let bad = |f: u16, lead: u64| resealed(TakeOrigin { flags: f, lead_frames: lead, ..origin() }.encode());
     for (f, lead) in [
-        (flags::FINALIZED | 1 << 5, 1_000),                           // a reserved bit
+        (flags::FINALIZED | 1 << 5, 1_000),                           // not placed, yet a lead
+        (flags::FINALIZED | 1 << 6, 1_000),                           // a reserved bit
         (flags::FINALIZED | 1 << 15, 1_000),                          // the top reserved bit
         (flags::FINALIZED | flags::ZERO_LEAD, 1_000),                 // zero lead with a lead
         (flags::FINALIZED, 0),                                        // a zero lead that says not why
@@ -125,6 +126,13 @@ fn a_damaged_or_foreign_payload_is_unverified_with_its_reason() {
     }
     let zero_rate = resealed(TakeOrigin { file_rate: 0, ..origin() }.encode());
     assert_eq!(take_origin::decode(&zero_rate), Err(Fault::Flags(flags::FINALIZED)), "a finalized descriptor has rates");
+}
+
+/// A take whose start could not be placed on its audio says so in its own file (#846).
+#[test]
+fn a_descriptor_can_say_that_its_take_is_not_placed() {
+    let o = TakeOrigin { flags: flags::FINALIZED | flags::PRESS_LOST | flags::NOT_PLACED, lead_frames: 0, ..origin() };
+    assert_eq!(take_origin::decode(&o.encode()), Ok(Some(o)));
 }
 
 // --- The header ----------------------------------------------------------------------------
