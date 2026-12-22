@@ -271,7 +271,7 @@ fn a_muted_groups_inserts_receive_silence() {
         let muted = with(&s, |s| mute(s, &[g]));
         let mut rig = PlanRig::new(256);
         rig.eng.serial = true;
-        let mut out = Vec::new();
+        let mut out: Vec<f32> = Vec::new();
         for pos in (0..4_608i64).step_by(256) {
             match pos {
                 0 | 3_584 => rig.publish(&s),
