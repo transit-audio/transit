@@ -20,16 +20,16 @@ fn muted_at(t: &Track, at: Samples) -> bool {
 /// position and need not be asked per event.
 #[must_use]
 pub fn mute_lane_reaches(s: &Session, t: &Track) -> bool {
-    let mut found = false;
+    let mut found = !crate::compile::ruling_mute_lane(t).is_empty();
     s.mute_controllers(t, |c| found |= !crate::compile::ruling_mute_lane(c).is_empty());
     found
 }
 
-/// Whether a Mute lane that reaches `t` is muted at the session position `at`: its active VCA's, that
-/// of an active group around it or that of such a group's active VCA.
+/// Whether a Mute lane that reaches `t` is muted at the session position `at`: its own, its active
+/// VCA's, that of an active group around it or that of such a group's active VCA.
 #[must_use]
 pub fn lane_silent(s: &Session, t: &Track, at: Samples) -> bool {
-    let mut silent = false;
+    let mut silent = muted_at(t, at);
     s.mute_controllers(t, |c| silent = silent || muted_at(c, at));
     silent
 }
