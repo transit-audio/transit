@@ -227,20 +227,21 @@ pub(super) fn end_track_runs(app: &mut StudioApp, t: TrackId) {
 }
 
 /// The lanes latched on a track last until Stop ([`finish`]) or until the track leaves Latch: back in
-/// Latch, each lane waits for a new touch. What is left of a plug-in editor's last move
-/// ([`Hold::Until`]) is let go with them, or it would latch its lane again at once; a control the
-/// pointer still holds is a touch. Called at every mode change (a track can leave and return between
-/// two frames) and every frame, for the changes that come another way.
+/// Latch, each lane waits for a new touch. A touch made before the track entered Latch is not one:
+/// what is left of a plug-in editor's or a mapped knob's last move ([`Hold::Until`]) is let go at the
+/// entry, and a click already released latches nothing; a control the pointer still holds is a touch.
+/// Called at every mode change (a track can leave and return between two frames) and every frame, for
+/// the changes that come another way.
 pub(crate) fn release_left_latches(app: &mut StudioApp) {
     use AutomationMode as M;
-    if app.auto.latched.is_empty() {
-        return;
-    }
-    let s = app.engine.session_arc();
-    let left = |id: TrackId| !s.track(id).is_some_and(|t| matches!(t.mixer.automation_mode, M::Latch | M::TouchLatch));
-    let tracks: Vec<TrackId> = app.auto.latched.iter().map(|k| k.0).filter(|id| left(*id)).collect();
-    app.auto.latched.retain(|k| !tracks.contains(&k.0));
-    app.auto.touches.retain(|x| !(tracks.contains(&x.track) && matches!(x.hold, Hold::Until(_))));
+    let in_latch = |t: &&transit_model::Track| matches!(t.mixer.automation_mode, M::Latch | M::TouchLatch);
+    let now: Vec<TrackId> = app.engine.session().tracks.iter().filter(in_latch).map(|t| t.id).collect();
+    let auto = &mut app.auto;
+    auto.latched.retain(|k| now.contains(&k.0));
+    let entered = |id: TrackId| now.contains(&id) && !auto.in_latch.contains(&id);
+    auto.touches.retain(|x| !(entered(x.track) && matches!(x.hold, Hold::Until(_))));
+    auto.touches.iter_mut().filter(|x| entered(x.track)).for_each(|x| x.fresh = false);
+    auto.in_latch = now;
 }
 
 /// The pass ends: what it wrote is thinned as part of its undo step, and nothing of it is kept.

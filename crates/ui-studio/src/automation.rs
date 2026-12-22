@@ -13,9 +13,9 @@
 //! in [`crate::UiState`], never in the document.
 //!
 //! While playing, tracks in Write record the fader, and tracks in Touch or Latch record the control
-//! being moved (Latch keeps writing it after release until Stop), through `automation.set_point`
-//! with `from` (the write pass `transit-ui-egui` runs, plan 06 section 3). A pass is one undo
-//! step. Clicking a fader, knob or send highlights its lane when that lane is open. In Touch the
+//! being moved (Latch keeps writing it after release until Stop or until the track leaves Latch),
+//! through `automation.set_point` with `from` (the write pass `transit-ui-egui` runs, plan 06
+//! section 3). A pass is one undo step. Clicking a fader, knob or send highlights its lane when that lane is open. In Touch the
 //! mix does not read a held control's lane and returns to it over a short ramp on release (#188):
 //! the pass tells the engine what is held every frame (`Engine::set_touched`).
 //!
@@ -370,6 +370,9 @@ pub struct AutoState {
     /// next point starts a new run (`pass::end_runs`).
     ended: std::collections::HashSet<(TrackId, String)>,
     pub(crate) latched: Vec<(TrackId, String)>,
+    /// The tracks that were in Latch when that was last looked at (`pass::release_left_latches`): one
+    /// that is not among them has just entered it.
+    in_latch: Vec<TrackId>,
     pub(crate) writing: bool,
     pub points_written: usize,
     /// The tracks the running pass wrote to (thinned when the pass or their Write ends).
