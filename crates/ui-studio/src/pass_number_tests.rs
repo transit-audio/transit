@@ -920,3 +920,48 @@ fn a_crash_while_recording_a_pass_kept_not_placed_recovers_it_not_placed() {
     assert_eq!(listed.iter().filter(|u| u.contains("A_01.wav") && u.contains(why)).count(), 1, "{listed:?}");
     assert!(file.is_file());
 }
+
+/// Two placed takes, and what of one of them is not in its file (the disk failed): the takes are
+/// placed and said to be, and that track's part is said for what it is, with its size and its place
+/// or that it is lost. Nothing says that a recording was not placed.
+#[test]
+fn a_placed_take_with_a_part_beside_it_is_never_said_to_be_unplaced() {
+    use transit_playback::record::{Apart, Part};
+    for kept in [true, false] {
+        let root = folder(&format!("part-beside-{kept}"));
+        let (mut app, a) = app_with(&root, "audio");
+        let b = audio_track(&mut app, "Bass");
+        let vox = app.engine.session().track(a).unwrap().name.clone();
+        app.record_start = 0;
+        let files = [takes_of(&app, &root).join("A_01.wav"), takes_of(&app, &root).join("B_01.wav")];
+        let takes: Vec<_> = [a, b].into_iter().zip(files.iter().cloned()).collect();
+        takes.iter().for_each(|(_, file)| write_take(file, usize::try_from(8 * BEAT).unwrap()));
+        let planned = takes.iter().map(|(t, file)| transit_engine::io::Take::new(*t, file.clone(), 1)).collect();
+        app.take_plan =
+            Some(transit_engine::io::Recording { rate: 48_000, count_in: Some(0), takes: planned, ..transit_engine::io::Recording::new(0) });
+        crate::host::testing::set_guard_recording(&mut app, true);
+        app.start_play(7 * BEAT, None, None);
+        app.finished_test_takes = Some((takes, None));
+        let file = kept.then(|| transit_model::refused_start_file(&files[0]));
+        let held = if kept { 960 } else { 0 };
+        app.finished_test_apart = vec![Apart { track: a, part: Part::Beginning, frames: 3_840, held, file: file.clone(), rate: 48_000 }];
+        app.stop_play();
+        let s = app.engine.session();
+        assert_eq!((clips_on(s, a), clips_on(s, b)), (1, 1), "both takes are placed");
+        let status = app.status.to_string();
+        assert!(!status.contains("not placed") && !status.contains("could not be placed"), "{status}");
+        assert!(status.contains("The take was placed, but its first 3840 frames (80 ms) are not in it."), "{status}");
+        assert!(status.contains(&format!("Track: {vox}")) && status.contains("Recorded "), "which track, and what was recorded: {status}");
+        let listed: Vec<String> = s.unplaced_takes.iter().map(ToString::to_string).collect();
+        if let Some(file) = file {
+            assert!(status.contains(&file.display().to_string()) && status.contains("2880 frames (60 ms) of them are lost"), "{status}");
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert!(listed[0].contains("part of a recorded take") && !listed[0].contains("not placed"), "{listed:?}");
+        } else {
+            assert!(status.contains("They are lost"), "{status}");
+            assert!(listed.is_empty(), "no file, no entry: {listed:?}");
+        }
+        assert_eq!(app.start_outcomes.len(), 1);
+        assert!(app.start_outcomes[0].starts_with("Exact on "), "{:?}", app.start_outcomes);
+    }
+}

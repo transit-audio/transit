@@ -279,6 +279,9 @@ pub struct StudioApp {
     /// Tests: what a refused start kept, in place of the recorder's (with `finished_test_takes`).
     #[cfg(test)]
     finished_test_refused: Option<transit_playback::record::Unplaced>,
+    /// Tests: what of the finished takes is not in their files, in place of the recorder's.
+    #[cfg(test)]
+    finished_test_apart: Vec<transit_playback::record::Apart>,
     /// The writer's press lead beside `finished_test_takes` (no recorder in that seam): what
     /// `Recorder::press_lead` would have said, so the plan's pieces are kept as production keeps
     /// them when the writer wrote its lead.
@@ -570,6 +573,8 @@ impl StudioApp {
             finished_test_takes: None,
             #[cfg(test)]
             finished_test_refused: None,
+            #[cfg(test)]
+            finished_test_apart: Vec::new(),
             #[cfg(test)]
             test_press_lead: None,
             #[cfg(test)]
