@@ -292,7 +292,10 @@ impl External {
                 self.out.push(OutEvent { kind: Kind::Stop, at_ns: at(0), ..OutEvent::default() });
             }
             // Stop ends every playback note at the output thread, and retires a pending chase.
+            // The start after it chases every port from what it finds, so nothing of the hearing is
+            // carried over: a move made while stopped is no move when it plays (#888).
             self.held.clear();
+            self.hearing.clear();
             own.clear();
             self.chase.retire();
             self.re_anchored = false;

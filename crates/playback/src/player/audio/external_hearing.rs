@@ -37,6 +37,11 @@ impl Hearing {
         Self { now: Vec::with_capacity(MAX_DESTINATIONS), before: Vec::with_capacity(MAX_DESTINATIONS) }
     }
 
+    /// The transport is stopped: the next part knows nothing of what was heard before.
+    pub(super) fn clear(&mut self) {
+        self.now.clear();
+    }
+
     /// `part` begins at `position`. A track moved to another port or channel is heard there from now
     /// on, so it opens too. With `part.chase` (a start, a locate, a wrap) every heard track is
     /// chased by the jump itself, so none counts as opened.
