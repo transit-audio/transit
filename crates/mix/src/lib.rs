@@ -137,6 +137,8 @@ mod loop_wrap_tests;
 mod low_latency;
 #[cfg(test)]
 mod membership_mute_tests;
+#[cfg(test)]
+mod mute_lane_tests;
 mod pace;
 #[cfg(test)]
 mod pan_tests;

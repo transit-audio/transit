@@ -114,6 +114,36 @@ fn a_groups_mute_from_the_command_silences_a_member_routed_around_it_and_writes_
     same("and the group muted", &bounce(e.session()), &bounce(&plain));
 }
 
+/// The M button written into automation (Write to All Enabled) and released: over the range the lane
+/// silences every track the button did, at rest bit for bit the button's render, and outside it every
+/// track plays. For the group's M and for the VCA's: Beta, routed around the group, follows both.
+#[test]
+fn a_mute_written_to_automation_silences_what_the_button_silenced() {
+    for by_vca in [false, true] {
+        let (mut e, [_, _, _, g, v]) = rig();
+        let on = if by_vca { v } else { g };
+        let write = |e: &mut Engine, start: usize, end: usize| {
+            run(e, "automation.write_to_all", json!({"tracks": [on.0], "start": start, "end": end}));
+        };
+        // An open lane over the song first: Write to All Enabled holds what it writes past an empty lane.
+        write(&mut e, 0, LEN);
+        let open = bounce(e.session());
+        run(&mut e, "mix.mute", json!({"tracks": [on.0], "value": true}));
+        let pressed = bounce(e.session());
+        write(&mut e, 1000, 3000);
+        run(&mut e, "mix.mute", json!({"tracks": [on.0], "value": false}));
+        let got = bounce(e.session());
+        assert!(open[0][2000] > pressed[0][2000] + 0.5, "the button is heard: {} against {}", pressed[0][2000], open[0][2000]);
+        // The switch ramps over 240 samples after each edge.
+        for (from, to, want) in [(0, 1000, &open), (1240, 3001, &pressed), (3241, LEN, &open)] {
+            for (c, (g, w)) in got.iter().zip(want).enumerate() {
+                let first = (from..to).find(|&n| g[n].to_bits() != w[n].to_bits());
+                assert_eq!(first, None, "by the VCA {by_vca}, channel {c}, samples {from} to {to}");
+            }
+        }
+    }
+}
+
 /// Every track but `v`, as stored.
 fn others(s: &Session, v: TrackId) -> Vec<Track> {
     s.tracks.iter().filter(|t| t.id != v).cloned().collect()
