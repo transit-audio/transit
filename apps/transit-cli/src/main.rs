@@ -98,7 +98,7 @@ fn info(args: &[String]) -> ExitCode {
     if path.ends_with(".transit") {
         let mut e = Engine::default();
         match transit_engine::io::open_session(&mut e, path) {
-            Ok(missing) => warn_missing(&missing),
+            Ok(missing) => warn_load(&e, &missing),
             Err(err) => return fail(err),
         }
         outln!("{}", transit_engine::inspect::session_text(&e));
@@ -182,8 +182,10 @@ fn missing_warnings(missing: &[String]) -> Vec<String> {
     missing.iter().map(|m| format!("warning: missing media: {m}")).collect()
 }
 
-fn warn_missing(missing: &[String]) {
-    for line in missing_warnings(missing) {
+/// What opening the session in `e` changed or could not do, on stderr: nothing else here shows it,
+/// and a `--save` writes the session as opened.
+fn warn_load(e: &Engine, missing: &[String]) {
+    for line in e.load_notes().iter().map(|n| format!("warning: {n}")).chain(missing_warnings(missing)) {
         eprintln!("{line}");
     }
 }
@@ -192,7 +194,7 @@ fn load_engine(args: &[String]) -> Result<Engine, String> {
     if let Some(p) = arg_value(args, "--in") {
         let mut e = Engine::default();
         let missing = transit_engine::io::open_session(&mut e, &p).map_err(|e| e.to_string())?;
-        warn_missing(&missing);
+        warn_load(&e, &missing);
         Ok(e)
     } else if args.iter().any(|a| a == "--demo" || a == "--sample") {
         Ok(transit_engine::demo::demo_engine())
