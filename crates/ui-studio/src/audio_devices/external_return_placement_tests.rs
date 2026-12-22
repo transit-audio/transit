@@ -535,6 +535,10 @@ fn refusal_pass_on(tag: &str, manual_ms: Option<f32>, resume: bool, ret: &str, t
                 t.app.take_plan.is_none() || t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
             });
             super::placement_rig::assert_starts_placed(&t, tag);
+            assert!(
+                t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some()),
+                "{tag}: the first pass ended before its latch placement was made, with no refusal said"
+            );
             t.frames(1);
             let now = t.app.shifted_take(take).outlook;
             if outlooks.last() != Some(&now) {
@@ -561,6 +565,10 @@ fn refusal_pass_on(tag: &str, manual_ms: Option<f32>, resume: bool, ret: &str, t
             t.app.take_plan.is_none() || t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
         });
         super::placement_rig::assert_starts_placed(&t, tag);
+        assert!(
+            t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some()),
+            "{tag}: the pass ended before its latch placement was made, with no refusal said"
+        );
         t.frames(1);
         let now = t.app.shifted_take(take).outlook;
         if outlooks.last() != Some(&now) {

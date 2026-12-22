@@ -169,6 +169,7 @@ fn pass(tag: &str, setup: Setup, apply: bool, onset_frame: u64) -> Landing {
             t.app.take_plan.as_ref().is_none_or(|p| p.takes.iter().all(|k| k.placement.is_some_and(|p| p.shift.is_some())))
         });
         super::placement_rig::assert_starts_placed(&t, tag);
+        assert!(t.app.take_plan.is_some(), "{tag}: the pass ended before its heard shift was read, with no refusal said");
         note(&t, &mut outlooks);
     }
     t.app.run("transport.stop", json!({})).unwrap();
