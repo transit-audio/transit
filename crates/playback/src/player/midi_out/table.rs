@@ -89,8 +89,9 @@ impl Worker {
         }
         for i in 0..self.tracks.len() {
             let Some(track) = self.tracks.get(i).filter(|t| !t.left()) else { continue };
-            let to = table.iter().find(|d| d.track == track.destination.track);
-            match to.filter(|d| d.port == track.destination.port && d.channel == track.destination.channel).cloned() {
+            let (id, at, channel) = (track.destination.track, &track.destination.port, track.destination.channel);
+            let same = table.iter().find(|d| d.track == id && d.port == *at && d.channel == channel).cloned();
+            match same {
                 Some(d) => {
                     self.set_echo(i, d.echo);
                     if let Some(track) = self.tracks.get_mut(i) {
