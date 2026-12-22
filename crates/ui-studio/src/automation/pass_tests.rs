@@ -6,6 +6,9 @@ mod gap;
 #[path = "pass_step_tests.rs"]
 mod step;
 
+#[path = "pass_release_tests.rs"]
+mod release;
+
 #[test]
 fn height_commands_split_a_write_pass_only_when_changed() {
     let mut t = T::new();
