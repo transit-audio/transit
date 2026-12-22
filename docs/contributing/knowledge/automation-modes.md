@@ -35,21 +35,42 @@ Tests: `crates/ui-studio/src/automation/pass_gap_tests.rs`, and with a real mix
 
 ## A pass is one undo step (#847)
 
-The write pass holds the engine's merge from its first point to its end (`Engine::hold_merge`).
-What joins its step: the points, the thinning, and the controls of the tracks being written (Mute,
-Solo, Record Arm, and every fader, pan, send and parameter move, with its resets). What does not is
-its own step below the pass's, so Undo takes the whole pass first: any other command
-(`run_in_pass`, `Engine::execute_beside_merge`), and a drag of a control on a track that is not
-being written (`run_beside_pass`, `Engine::execute_merged_beside`). A track that leaves its mode
-while others go on names the pass's step and leaves it open. An Undo or a Redo during a pass ends
-its step.
+The write pass holds the engine's merge while it runs (`Engine::hold_merge`). What joins its step:
+the points, the thinning, and the controls of the tracks being written (Mute, Solo, Record Arm, and
+every fader, pan, send, device parameter, MIDI effect value and rack macro move, with resets and
+device presets). What does not is its own step below the pass's, so Undo takes the whole pass
+first:
 
-Not covered: an edit that groups its own commands and ends the merge around them
-(`Engine::end_merge`: a note or fade edit, a typed tempo, New FX Channel), and a take placed at a
-punch-out while the pass goes on, still split the pass.
+- any other command sent through `StudioApp::run` (`run_in_pass`, `Engine::execute_beside_merge`);
+- a gesture on a control of a track that is not being written, and on any track a device edit no
+  lane records: a rack's zones and macro ranges, the Sampler's pads and zones (`run_beside_pass`,
+  `Engine::execute_merged_beside`);
+- automation points dragged, added or deleted by hand, on the written lane too
+  (`execute_point_edit`).
 
-Tests: `crates/ui-studio/src/automation/pass_step_tests.rs`, `stamps_r12_tests.rs`,
-`stamps_r15_tests.rs`, and `crates/engine/src/merge_tests.rs`.
+Code that lets a control go calls `StudioApp::end_gesture`, never `Engine::end_merge`: during a
+pass it ends only a gesture beside the pass. A plug-in's own editor gives the app no pointer, so
+its run of values counts as one gesture until `HOSTED_HOLD_S` after the last (`hosted_touch`), with
+or without a pass. When a step goes below the pass's, `pass_revert` works out the document the
+pass's step gives back: a control kind added to the pass must be added there. A track that leaves
+its mode while others go on names the pass's step and leaves it open. An Undo or a Redo during a
+pass ends its step.
+
+Not covered, still splitting the pass:
+
+- edits that end the merge around their own commands (`Engine::end_merge`): notes and controllers
+  in the piano roll, fades and grouping (`composite`), the clip tools and Join, deleting tracks,
+  removing unused buses, a track's width, New FX Channel, a new instrument track from the browser,
+  an import landing, swapping or clearing Sampler pads, the Touch return ramp;
+- the tempo (drag, wheel, typed) and the meter; a tempo drag brought back to its start keeps the
+  automation written meanwhile;
+- commands sent through `execute_ui` (saving a device preset, a hosted plug-in's preset or state,
+  Sampler group and slice edits);
+- a take placed at a punch-out while the pass goes on.
+
+Tests: `pass_step_tests.rs`, `pass_release_tests.rs`, `pass_gesture_tests.rs`,
+`stamps_r12_tests.rs` and `stamps_r15_tests.rs` in `crates/ui-studio/src/automation/`, and
+`crates/engine/src/merge_tests.rs`.
 
 ## Touch suspends the lane while a control is held (#188)
 

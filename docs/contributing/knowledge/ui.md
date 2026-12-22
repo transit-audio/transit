@@ -12,7 +12,8 @@ clips, recording overlays, lane headers, drop targets and scroll bounds use this
 accumulator. Geometry reads the preview; session queries continue to read committed heights.
 
 `frame_logic.rs` owns frame and command dispatch. `before_height_command` flushes a changed
-preview before ordinary UI commands, including direct merged automation and MIDI dispatch.
+preview before ordinary UI commands, including direct merged automation and MIDI dispatch, but not
+before the points an automation pass writes by itself, which would cut every drag short (#847).
 It drops the preview for session lifecycle commands. `commit_height_preview` takes the
 gesture out of UI state before executing one ordinary `track.height`; no-op and refusal
 never retry. Input boundaries use pointer, modifier and focus events, without timers.
