@@ -127,7 +127,7 @@ The strip's gate multiplies its hand-smoothed level: `gain(n) = H(n) · gate64(n
 
   For external MIDI clip playback, an active track sends non-release events only when all applicable stored Mutes are off and either no active track is soloed or the track is itself soloed, is solo-safe, is assigned to an active soloed VCA, or is inside an active routing folder that is itself soloed or assigned to an active soloed VCA. The applicable Mutes are the track's own Mute, its directly assigned VCA's Mute, and the Mute of each enclosing routing folder examined by the membership walk and of that folder's directly assigned VCA. These Mute checks apply even when nothing is soloed and even when a folder or VCA is inactive. The walk examines up to 64 enclosing folders and follows each VCA assignment one level only. Releases may still pass, and a note already sounding can continue until its release. Live input echo is a separate path.
 
-  The mix resolves implied solo once per plan on the control thread in `implied_solo`. External MIDI clip playback checks the current plan's session each block with bounded, allocation-free and lock-free folder and VCA lookups. Stem renders clear solo-safe and explicitly solo only the stem's track in the render copy, leaving implied solo to open its downstream path without opening siblings through a downstream folder.
+  The mix resolves implied solo once per plan on the control thread in `implied_solo`. External MIDI clip playback checks the current plan's session each block with bounded, allocation-free and lock-free folder and VCA lookups. Stem renders clear solo-safe and explicitly solo only the stem's track in the render copy, leaving implied solo to open its downstream path without opening siblings through a downstream folder. (Amended 2026-12-14: a stem render also writes each VCA's Mute into the tracks it closes; see *Stems* below.)
 
   Ableton Live group tracks and Logic Pro summing stacks support auditioning normally routed groups. Including independently routed members in group Solo and applying folder Mute to external MIDI clip playback are transit's choices.
 
@@ -143,7 +143,9 @@ The strip's gate multiplies its hand-smoothed level: `gain(n) = H(n) · gate64(n
 
   *Live input echo (added 2026-12-22, #818).* The echo of live input to a track's external port follows the same rule as its clips, as ADR 0022 decision 2 states ("Track mute and solo silence the port; note-offs still pass"); this replaces "Live input echo is a separate path" in the 2026-12-13 block. While the rule silences the track, live input starts no note, presses no pedal and moves no controller away from rest there; the key-up and pedal-up of what it already holds pass, and so does a controller's return to rest (pitch bend at center; mod wheel, channel pressure and poly pressure at 0), so a device is not left bent or modulated. Clip playback passes releases only. The input is still captured for a recording. The output thread applies it from the destination table the control thread resolves from the session.
 
-  *Stems.* A consolidated stem render clears each track's inactive flag so that no material is lost; it keeps a VCA's inactive flag, since a VCA carries no material, so a member's stem carries an inactive VCA's level no more than playback does.
+  *Stems.* A consolidated stem render clears each track's inactive flag so that no material is lost; it keeps a VCA's inactive flag, since a VCA carries no material, so a member's stem carries an inactive VCA's level no more than playback does. It clears every Mute, VCAs' included, as before. Export Stems and the DAWproject export keep the session's Mutes, and a stem there holds what its track adds to the mix as heard with nothing soloed. Those renders solo the stem's track, which would bring a VCA's Mute over Solo into force against members that play in the mix; so the render copy writes each active VCA's Mute into the tracks and folders directly assigned to it and turns the VCA's own off. What is routed through a closed folder stays silent, and a member routed around it plays, as with nothing soloed.
+
+  *Prints.* A print of a track before its fader (freeze, Commit, Bounce in Place) leaves out the track's own VCA: its level and Mute apply live to the printed audio, so a print that held them would apply them twice, or hold silence. The VCAs of the tracks that feed the print a sidechain key stay as they are in the session, so the key is heard at its live level.
 
   The cases (V a VCA Master; G a group on its own bus; A a member of G routed through G's bus; B a member of G whose output goes elsewhere; X a track outside; "hardware" an external MIDI clip-playback member in B's place; "changed" marks a row this amendment changes):
 
@@ -169,6 +171,9 @@ The strip's gate multiplies its hand-smoothed level: `gain(n) = H(n) · gate64(n
   | V inactive; W on V, T on W | V never controlled T (one level); W's control of T unchanged | the same |
   | G inactive and muted, no VCA | G carries no audio | members silent (unchanged, the folder rule) |
   | Consolidated stem of a member of an inactive VCA at −6 dB | the member at its own level (changed) | n/a |
+  | Export Stems or DAWproject stem; G on V, V muted, nothing soloed | A's stem silent, B's holds B | n/a |
+  | Print of a track on V, V at −10 dB or muted | the track at unity (changed) | n/a |
+  | Print of a track keyed by a track on V | the key at its live level under V | n/a |
 - **Sends and the gate:** a pre-fader send's gain carries the strip's gate (decision 11; today a muted or soloed-out strip skips every send, pre-fader ones included, `crates/mix/src/routing.rs:137-139`; that meaning stays, now ramped and per sample); a post-fader send reads the already gated signal.
 
 ### 7. Hand moves of continuous controls
