@@ -24,9 +24,47 @@ pub struct MeterRepairs {
     pub repairs: Vec<MeterRepair>,
 }
 
+/// The one place that decides a conflict: `there` starts the bar already, and `moved`, read at `from`,
+/// belongs on the same bar line. Returns the change the bar line keeps and what is said of it. The
+/// change already there stays; the other is not applied.
+fn resolve_conflict(there: MeterEvent, moved: MeterEvent, from: BarBeat) -> (MeterEvent, MeterRepair) {
+    (there, MeterRepair::Conflict { stays: there, not_applied: moved, from })
+}
+
 /// `events` (valid, in tick order, the first at tick 0) put on bar lines, and what that changed.
+///
+/// One forward pass. Each change is judged by the bars of the change before it as already
+/// corrected, so moving one never leaves a later one off its bar line, and nothing is read twice.
+/// A change moves back at most to the change before it, so that is the only one it can meet.
 pub(crate) fn on_bar_lines(events: impl IntoIterator<Item = MeterEvent>) -> (Vec<MeterEvent>, Vec<MeterRepair>) {
-    let mut out: Vec<MeterEvent> = events.into_iter().collect();
-    out.dedup_by_key(|m| m.tick);
-    (out, Vec::new())
+    let mut out: Vec<MeterEvent> = Vec::new();
+    let mut repairs = Vec::new();
+    // The bar the last change in `out` starts, and the last row read.
+    let mut bar = 1i64;
+    let mut last_read = None;
+    for meter in events {
+        // The same change written twice: nothing is lost with the second.
+        if last_read.replace(meter) == Some(meter) {
+            continue;
+        }
+        let Some(there) = out.last_mut() else {
+            out.push(meter);
+            continue;
+        };
+        let into = meter.tick - there.tick;
+        let (bars, within) = (into / there.ticks_per_bar(), into % there.ticks_per_bar());
+        let from = BarBeat { bar: bar + bars, beat: within / there.ticks_per_beat() + 1, tick: within % there.ticks_per_beat() };
+        if bars == 0 {
+            let (stays, said) = resolve_conflict(*there, meter, from);
+            repairs.push(said);
+            *there = MeterEvent { tick: there.tick, ..stays };
+            continue;
+        }
+        if within > 0 {
+            repairs.push(MeterRepair::Moved { meter, from });
+        }
+        bar = from.bar;
+        out.push(MeterEvent { tick: meter.tick - within, ..meter });
+    }
+    (out, repairs)
 }
