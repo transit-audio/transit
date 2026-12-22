@@ -89,6 +89,12 @@ sends it at `H + destination offset`.
   destination, as its notes carry it, plus each destination's offset) the notes playback holds end; events scheduled at or after it are dropped (a locate discards its
   rendered-ahead block); the new lap or position starts again every note that sounds across it
   (`chase`). The same chase runs at play start.
+- **A silent track becomes heard while playing** (#888: its Mute, a group's or a VCA's released, a Solo elsewhere
+  released, the track activated): its state is chased before its next note, on the channels its clips wrote, quietly (what
+  the port was last sent is not repeated); notes that started in the silent span start then, a note still held from before
+  goes on. One place decides it, for every cause: `player/audio/external_hearing.rs`. It compares each hardware track's
+  silence with the last part's; `lane_silent` and `next_edge` there are where silence by position joins, and the block is
+  played in parts cut at those edges. The chase is `ExternalChase::start_heard` (`mix/src/chase_heard.rs`).
 - **Same-time order** (ADR 0071 C1): at one sample a track's clips send note-offs and clip-end releases, then controllers
   (bank select CC 0, then CC 32, then program, then the rest in stored order), then note-ons, then polyphonic key pressure
   (it belongs to a sounding note), to the instrument, the MIDI

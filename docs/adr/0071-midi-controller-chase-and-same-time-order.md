@@ -85,6 +85,17 @@ On a locate, a loop wrap and a start of playback (including a render's start), f
 - **What it costs, stated exactly.** The ring holds 3,840 ordinary messages (4,096 less the 256-slot release reserve). Without a chase, an ordinary message is dropped (and counted) when a block's ordinary messages plus the backlog the consumer has not yet taken exceed 3,840. With a chase in progress, that happens when they exceed 3,584 (3,840 less the 256-message allowance), and the backlog may include earlier chase messages. This is today's full-ring behavior, dropped and counted, reached slightly sooner; releases keep their reserve. A session's largest possible chase, 1,840 messages per port in use, takes `ceil(1,840 × ports / 256)` blocks to push: 8 blocks per port, about 43 ms with 256-frame blocks at 48 kHz. Each port still needs about 1.8 s on the wire for such a chase. Realistic sessions send tens of messages per locate: sustain, modulation, bend, program and bank on two channels is 12 messages, about 11.5 ms.
 - An internal instrument receives at most 115 chase messages directly, not through the ring.
 
+#### Proposed amendment 2026-12-22 (#888): a hardware track that becomes heard while playing
+
+*Proposed, not accepted.* C2 chases on a locate, a loop wrap and a start. It adds a fourth occasion, for external destinations only: a hardware track that was silent (muted or soloed out by any rule of ADR 0058 decision 6, or not a hardware track until now) and is heard from a position on, whatever caused it.
+
+- **What is chased:** the destination channels the track wrote before that position, with C2's value per kind (the last write across every heard track that reaches the destination), order, allowance per block and continuation. Other channels of the port, and other ports, get nothing.
+- **Quiet, as a loop wrap:** a value the port was last sent is not sent again.
+- **Notes:** those sounding across the position start there, as at a locate. One the track still holds from before it was silenced goes on, neither ended nor struck again, because nothing was released.
+- **While the state is on its way:** a note of the track waits, or is withheld and reported, as after a locate. While the port's values are still being read, another track's notes are not held up, also on a shared channel; once part of a channel's state has gone, every note there waits for the rest.
+- **A chase already pending on the port** is taken over from the new position with what it still owes. A port never has more than one.
+- **Shared channel:** the device holds one patch per channel. If the opened track's program is the later write, the other tracks on that channel play on it from then on, as they would had the track never been silent.
+
 ### C3. Nothing else changes
 
 - No state is stored on clips.
