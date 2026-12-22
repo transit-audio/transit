@@ -10,12 +10,19 @@
 //! - **The hand gate** `c_h` is a counter kept with the strip (or the send), stepping by one per
 //!   rendered sample toward its target: 0 while muted by hand, soloed out or behind a muted VCA (a
 //!   send: muted by hand), else `N_s`. A strip or send without state yet takes its target at once.
+//! - **The glide** ([`GateGlide`]): the lane gate is a function of the lane, so a new plan in which the
+//!   lanes that rule are others (a group or VCA deactivated, its automation Off, its Mute held in
+//!   Touch, a lane edited under the playhead) would move it in one sample. When the lane count at the
+//!   last sample rendered differs under the new plan, the gate glides from the value it had there to
+//!   its new value over `N_s` samples, and the hand gate, its change included, is at its target at
+//!   once: one move, so a Mute handed from the lane to the button lets nothing through.
 //! - **The value** `gate64(n) = (c_h · c_a) as f64 / (N_s · N_s) as f64`, never rounded on its way:
 //!   the fader stage multiplies its level by it, a pre-fader send multiplies its gain by it.
 //!
 //! Allocation-free; per block one walk of at most `N_s` lane steps, per sample two cursor steps.
 
 use super::*;
+use crate::hand::{Ramp, RampRun};
 use transit_model::gain_lane::GainCursor;
 use transit_model::{AutomationLane, AutomationPoint};
 
@@ -88,6 +95,11 @@ fn uniform(points: &[AutomationPoint], index: Option<&[u32]>, from: Samples, to:
 pub(crate) struct StepLane<'a> {
     pub(crate) points: &'a [AutomationPoint],
     pub(crate) index: Option<&'a [u32]>,
+}
+
+/// `c_a(at)`: the audible samples of `lane` in the window of `n` that ends at `at` (`n` with no lane).
+fn count_at(lane: StepLane<'_>, n: u32, at: Samples) -> u32 {
+    if lane.points.is_empty() { n } else { audible_in(lane.points, lane.index, at.saturating_sub(Samples::from(n).saturating_sub(1)), at) }
 }
 
 /// The lane gate over one block, sample by sample (see the module docs).
@@ -259,6 +271,13 @@ impl HandGate {
         }
     }
 
+    /// Puts the counter at `run`'s target for the whole block (a [`GateGlide`] takes the move over);
+    /// returns the block's run at rest there.
+    pub(crate) fn land(&mut self, run: HandRun) -> HandRun {
+        self.h = run.target;
+        HandRun { h0: run.target, target: run.target }
+    }
+
     /// Forgets the counter: the next block takes its target at once.
     pub(crate) fn clear(&mut self) {
         *self = HandGate::default();
@@ -273,7 +292,69 @@ impl HandGate {
     }
 }
 
-/// A gate over one block: its hand run and its lane gate, `gate64` sample by sample.
+/// The live state of one gate that a new plan's lanes cannot step (see the module docs): what it read
+/// and gave at the last sample it rendered, and the glide that runs. A gate without state has none: its
+/// first block applies its value. Only a new plan starts one: a jump of the read position (a Locate, a
+/// loop wrap) takes the lane's value there at once, as a lane read there always did, and a glide that
+/// runs goes on across it toward the value there. Allocation-free.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct GateGlide {
+    valid: bool,
+    /// The plan it last rendered with, and the ramp length it counts in.
+    snapshot: u64,
+    n: u32,
+    /// The last sample's read position, with the lane and hand counts there and the value used.
+    p: Samples,
+    count: u32,
+    hand: u32,
+    value: f64,
+    run: RampRun,
+}
+
+impl GateGlide {
+    /// Whether `lane`, under the new plan `snapshot`, reads otherwise at the last rendered sample.
+    pub(crate) fn moved(&self, lane: StepLane<'_>, snapshot: u64, n: u32) -> bool {
+        self.valid && self.n == n && self.snapshot != snapshot && count_at(lane, n, self.p) != self.count
+    }
+
+    /// The block's glide for a hand gate at `h0` before its first sample and the ruling `lane`: a new
+    /// one when the plan `snapshot` changes the gate at the last rendered sample.
+    pub(crate) fn begin(&mut self, h0: u32, lane: StepLane<'_>, snapshot: u64, n: u32) -> RampRun {
+        if !self.valid || self.n != n {
+            *self = GateGlide::default();
+            return RampRun::NONE;
+        }
+        let product = |h: u32, c: u32| u64::from(h) * u64::from(c);
+        if self.snapshot != snapshot && product(h0, count_at(lane, n, self.p)) != product(self.hand, self.count) {
+            self.run = RampRun { from: self.value, ramp: Ramp::start(n) };
+        }
+        self.run
+    }
+
+    /// After (or before) the render of `frames` samples with `hand` and `lane`, the last read at `p`.
+    pub(crate) fn rendered(&mut self, hand: HandRun, lane: StepLane<'_>, snapshot: u64, n: u32, frames: usize, p: Samples) {
+        let Some(last) = frames.checked_sub(1) else { return };
+        let (h, count) = (hand.at(last), count_at(lane, n, p));
+        let t = f64::from(h * count) / (f64::from(n.max(1)) * f64::from(n.max(1)));
+        *self = GateGlide { valid: true, snapshot, n, p, count, hand: h, value: self.run.at(last, t), run: self.run.after(frames) };
+    }
+
+    /// Test seam (#742's state record).
+    #[cfg(feature = "testing")]
+    pub(crate) fn record(&self, w: &mut transit_state_record::Writer<'_>) {
+        w.bool(self.valid);
+        w.u64(self.snapshot);
+        w.u32(self.n);
+        w.i64(self.p);
+        w.u32(self.count);
+        w.u32(self.hand);
+        w.f64(self.value);
+        self.run.record(w);
+    }
+}
+
+/// A gate over one block: its hand run and its lane gate, `gate64` sample by sample, from the value it
+/// glides from while a [`GateGlide`] runs.
 #[derive(Clone, Copy)]
 pub(crate) struct GateRun<'a> {
     hand: HandRun,
@@ -282,12 +363,20 @@ pub(crate) struct GateRun<'a> {
     fixed: Option<f64>,
     nn: f64,
     i: usize,
+    glide: RampRun,
 }
 
 impl<'a> GateRun<'a> {
     /// A gate that is `value` at every sample (the master's 1.0, a post-fader send's strip factor).
     pub(crate) fn fixed(value: f64) -> Self {
-        GateRun { hand: HandRun::default(), lane: LaneGate::new(StepLane::default(), 1, 0, true), fixed: Some(value), nn: 1.0, i: 0 }
+        GateRun {
+            hand: HandRun::default(),
+            lane: LaneGate::new(StepLane::default(), 1, 0, true),
+            fixed: Some(value),
+            nn: 1.0,
+            i: 0,
+            glide: RampRun::NONE,
+        }
     }
 
     /// The gate of `hand` and `lane` over the block of `frames` from `pos` (`stopped`: every sample at
@@ -300,7 +389,16 @@ impl<'a> GateRun<'a> {
         let nn = f64::from(n) * f64::from(n);
         let fixed = if hand.at_rest() { LaneGate::constant(lane, n, pos, frames, pace).map(|c| f64::from(hand.h0 * c) / nn) } else { None };
         // `c_h · c_a` stays below 2^53 through 768 kHz (`N_s` 3,840), so the ratio is one division.
-        GateRun { hand, lane: LaneGate::new(lane, n, pos, pace), fixed, nn, i: 0 }
+        GateRun { hand, lane: LaneGate::new(lane, n, pos, pace), fixed, nn, i: 0, glide: RampRun::NONE }
+    }
+
+    /// The gate gliding with `glide` ([`GateGlide::begin`]): moving while it runs.
+    pub(crate) fn gliding(mut self, glide: RampRun) -> Self {
+        if !glide.ramp.idle() {
+            self.fixed = None;
+        }
+        self.glide = glide;
+        self
     }
 
     /// The gate of a block whose read positions jump inside it (a piece boundary, #614 P.6): one
@@ -342,9 +440,9 @@ impl<'a> GateRun<'a> {
             return v;
         }
         let ca = self.lane.next();
-        let ch = self.hand.at(self.i);
+        let i = self.i;
         self.i += 1;
-        f64::from(ch * ca) / self.nn
+        self.glide.at(i, f64::from(self.hand.at(i) * ca) / self.nn)
     }
 }
 
@@ -409,6 +507,12 @@ impl StripGains {
             };
         }
         hand
+    }
+
+    /// The strip's hand gate at its target for the whole block ([`HandGate::land`]).
+    pub(crate) fn land(&mut self) -> HandRun {
+        self.block = self.hand.land(self.block);
+        self.block
     }
 
     /// Test seam (#742's state record): the counters and each send's destination key. The block's

@@ -299,7 +299,9 @@ fn playback_started_mid_ramp_carries_the_rest_of_a_ramp_begun_while_stopped() {
 fn a_strips_hand_state_is_the_size_the_record_states() {
     // The G4 amendment (H.3) states this figure; a strip pool's spare cell carries one each.
     // 2026-12-12 (#614 P.8): 16 bytes more, the fader's last ramp the write stamps read.
-    assert_eq!(size_of::<HandRamps>(), 9_328, "size of HandRamps on a 64-bit target");
+    // 2026-12-22 (#818): 1,176 bytes more, 56 for each gate's glide: the fader's, and each send's own
+    // and, pre-fader, the strip's.
+    assert_eq!(size_of::<HandRamps>(), 10_504, "size of HandRamps on a 64-bit target");
 }
 
 #[test]

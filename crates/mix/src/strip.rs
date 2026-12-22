@@ -529,7 +529,7 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     // its window, each over the 5 ms switch ramp; the fader multiplies its level by their ratio.
     let n = switch_samples(s.sample_rate.hz());
     let open = !(t.mixer.mute || folder_muted || soloed_out || vca.is_some_and(|v| v.mixer.mute));
-    let hand = strip.gains.begin(t, open, n, frames, live.monitor_only);
+    let mut hand = strip.gains.begin(t, open, n, frames, live.monitor_only);
     strip.gains.nc = crate::hand::control_samples(s.sample_rate.hz());
     // While following, every lane at its musical place (`crate::pace`); the routing reads it too.
     let pace = crate::pace::Pace::of(live.monitor_only, live.follow_span, frames);
@@ -545,7 +545,13 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     let reads = if crate::read_pos::PLAIN.with(std::cell::Cell::get) { crate::read_pos::Reads::plain(pos, live.monitor_only) } else { reads };
     let reads = reads.paced(pace);
     let lane = crate::gate::mute_lane(t, gains, track);
-    let gate = crate::gate::GateRun::new(hand, lane, n, reads.at(0), frames, pace);
+    // Another plan's lanes move the gate as the button does, over the switch ramp.
+    if strip.ramps.gate.moved(lane, gains.snapshot, n) {
+        hand = strip.gains.land();
+    }
+    let glide = strip.ramps.gate.begin(hand.h0, lane, gains.snapshot, n);
+    strip.ramps.gate.rendered(hand, lane, gains.snapshot, n, frames, reads.at(frames.saturating_sub(1)));
+    let gate = crate::gate::GateRun::new(hand, lane, n, reads.at(0), frames, pace).gliding(glide);
     let gate = if reads.straight(frames) { gate } else { gate.across_pieces() };
     // The fader stage per sample (ADR 0058, decisions 4 and 5): constant blocks take one gain; a hand
     // change of its target glides over 20 ms before the gate (decision 7).
