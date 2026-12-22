@@ -10,7 +10,7 @@ pub(crate) use sentences::{
     HALF_SPEED_WHILE_RECORDING, PLACEMENT_PENDING, PLACEMENT_PENDING_AFTER, append_note, before_count_in_note, counted, events_lost,
     record_speed_refusal, refused_start_note,
 };
-use sentences::{NOTHING_RECORDED, refused_report};
+use sentences::{NOTHING_RECORDED, apart_notice, beside_placed, lost_note, refused_report};
 
 impl StudioApp {
     /// Adapted from `SoundApp::start_recording`: without Cycle, recording starts at the cursor
@@ -625,6 +625,10 @@ impl StudioApp {
         let refused = self.recorder.as_mut().and_then(transit_playback::record::Recorder::take_unplaced);
         #[cfg(test)]
         let refused = refused.or_else(|| self.finished_test_refused.take());
+        // What of the takes is not in their own files (the disk failed): said beside each take.
+        let mut apart = self.recorder.as_mut().map(transit_playback::record::Recorder::take_apart).unwrap_or_default();
+        #[cfg(test)]
+        apart.append(&mut self.finished_test_apart);
         #[cfg(test)]
         if finished.is_some() && self.test_approximate_at_finish {
             self.test_approximate_start = true;
@@ -863,7 +867,7 @@ impl StudioApp {
                     outcomes.push(Said::new(track, Reason::StartEstimated));
                 }
             }
-        } else if audio && refused.is_none() && !pass.audio.is_empty() {
+        } else if audio && refused.as_ref().is_none_or(|u| beside_placed(u, &pass.audio)) && !pass.audio.is_empty() {
             let tracks = self.clip_track_names(&pass.audio);
             self.record_start_outcome(format!("Exact on {}", tracks.join(", ")));
         }
@@ -878,8 +882,14 @@ impl StudioApp {
             // With what each holds of the recording: complete or not is another fact than placed or not.
             let held = |path: &std::path::PathBuf| unplaced.captures.iter().find(|(file, _)| file == path).map(|(_, held)| *held);
             let kept: Vec<_> = unplaced.kept.iter().map(|(_, path)| (path.clone(), held(path))).collect();
-            transit_engine::io::list_refused_captures(&mut self.engine, &kept, &unplaced.reason);
-            self.record_start_outcome(format!("Unplaced: {}", unplaced.reason));
+            if unplaced.reason == transit_playback::record::start::TAKE_FAILED {
+                transit_engine::io::list_kept(&mut self.engine, &kept, &unplaced.reason);
+            } else {
+                transit_engine::io::list_refused_captures(&mut self.engine, &kept, &unplaced.reason);
+            }
+            if !beside_placed(unplaced, &pass.audio) {
+                self.record_start_outcome(format!("Unplaced: {}", unplaced.reason));
+            }
             // A kept file whose last part could not be written is said once: kept, but incomplete.
             outcomes.extend(unplaced.kept.iter().map(|(track, path)| {
                 let reason = match held(path) {
@@ -890,10 +900,19 @@ impl StudioApp {
                 Said::new(*track, reason).of_file(path)
             }));
         }
+        let on_timeline = self.clip_tracks(&pass.audio);
+        for part in &apart {
+            let part = (part.track, apart_notice(part, on_timeline.contains(&part.track)));
+            transit_engine::io::list_apart(&mut self.engine, &part.1);
+            outcomes.push(Said::new(part.0, Reason::Apart(part.1)));
+        }
         self.engine.say_recording_outcomes(plan.pass_id, &outcomes);
         self.show_pickups(&placed, plan.start);
         self.report_lap_notes(&mut report, said);
-        if let Some(unplaced) = &refused {
+        if let Some(unplaced) = refused.as_ref().filter(|u| beside_placed(u, &pass.audio)) {
+            // The other takes' report stands; the notices say of these where they are.
+            report.push_str(&lost_note(unplaced));
+        } else if let Some(unplaced) = &refused {
             // The landed refused-pass shape: the refusal FIRST, then what the lap notes put before
             // the report (each kept path, once) and the report itself with every warning prepared
             // for the pass (the MIDI report's, the audio's problem); placed after the lap notes,
@@ -905,7 +924,7 @@ impl StudioApp {
         if !report.is_empty() {
             self.status.set(report.as_str());
         }
-        self.pass_not_placed = if refused.is_some() || plan.unplaced.is_some() || pass.refused.is_some() {
+        self.pass_not_placed = if refused.is_some() || !apart.is_empty() || plan.unplaced.is_some() || pass.refused.is_some() {
             Some(report.clone())
         } else {
             placed.is_empty().then(|| NOTHING_RECORDED.to_string())
@@ -914,7 +933,7 @@ impl StudioApp {
     }
 
     /// What became of the recording an event of the device or the disk just ended, for the line that
-    /// says why it stopped: "The take is kept up to there." only when it is on the timeline.
+    /// says why it stopped: "The take is kept up to there." only when all of it is on the timeline.
     pub(super) fn ended_take(&mut self) -> String {
         match self.pass_not_placed.take() {
             Some(said) => format!("{}.", said.trim_end_matches('.')),

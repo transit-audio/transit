@@ -17,10 +17,31 @@ pub(crate) fn refused_start_note(u: &transit_playback::record::Unplaced, midi_pl
     if u.kept.is_empty() && u.lost.is_empty() {
         note.push_str(" No audio had been captured for the take.");
     }
-    for (_, why) in &u.lost {
-        note.push_str(&format!(" Captured audio could not be kept: {why}."));
-    }
+    note.push_str(&lost_note(u));
     note
+}
+
+/// The kept audio that could not be written: " Captured audio could not be kept: why." for each.
+pub(crate) fn lost_note(u: &transit_playback::record::Unplaced) -> String {
+    u.lost.iter().map(|(_, why)| format!(" Captured audio could not be kept: {why}.")).collect()
+}
+
+/// The takes of `u` are not the pass's: others of it are `placed`, and only the disk kept these from
+/// being. No start was refused, so none is said to be.
+pub(crate) fn beside_placed(u: &transit_playback::record::Unplaced, placed: &[transit_model::ClipId]) -> bool {
+    !placed.is_empty() && u.reason == transit_playback::record::start::TAKE_FAILED
+}
+
+/// What a notice says of a part of a take that is not in its file, `placed` or not.
+pub(crate) fn apart_notice(a: &transit_playback::record::Apart, placed: bool) -> transit_engine::recording_notice::Apart {
+    transit_engine::recording_notice::Apart {
+        placed,
+        beginning: a.part == transit_playback::record::Part::Beginning,
+        frames: a.frames,
+        rate: a.rate,
+        file: a.file.clone(),
+        held: a.held,
+    }
 }
 
 /// What the status line says, while recording, of a start that cannot be placed (#846): `why` (a
