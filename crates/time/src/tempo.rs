@@ -143,7 +143,8 @@ impl TempoMap {
         }
         self.meters.retain(|m| m.tick >= 0 && valid_meter(m.numerator, m.denominator));
         self.meters.sort_by_key(|m| m.tick);
-        self.meters.dedup_by_key(|m| m.tick);
+        // One change written twice says nothing more; another at the same tick is a collision, noted below.
+        self.meters.dedup();
         if self.meters.first().is_none_or(|m| m.tick > 0) {
             let (numerator, denominator) = self.meters.first().map_or((4, 4), |m| (m.numerator, m.denominator));
             self.meters.insert(0, MeterEvent { tick: 0, numerator, denominator });
