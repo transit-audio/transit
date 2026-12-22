@@ -244,18 +244,31 @@ fn pass(tag: &str, setup: Setup) -> Pass {
     if setup.instrument == Some(Instrument::Active) {
         transit_rt::testing::stall::until("the latch's input placement is made", || {
             t.frames(1);
-            t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
+            t.app.take_plan.is_none() || t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
         });
+        super::placement_rig::assert_starts_placed(&t, tag);
+        assert!(
+            t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some()),
+            "{tag}: the pass ended before its latch placement was made, with no refusal said"
+        );
     }
     // A refused start ends the pass once the take writer meets the refusal (on its own thread):
-    // host frames until it has, so the pass read below is the one the product left.
+    // host frames until it has, or until the start is placed instead (the other outcome, which
+    // fails at once), so the pass read below is the one the product left.
     if setup.ordinal_lost_at_latch {
-        transit_rt::testing::stall::until("the refused start ends the pass", || {
+        transit_rt::testing::stall::until("the refused start ends the pass, or the start is placed", || {
             t.frames(1);
-            t.app.take_plan.is_none()
+            t.app.take_plan.is_none() || t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
         });
+        assert!(t.app.take_plan.is_none(), "{tag}: the start was placed, not refused");
     }
     run(&mut t, 2, &mut outlooks);
+    // Every other pass is still recording when its shift is read: one that ended (a refusal is
+    // said with its reason) would read no shift, which some passes expect.
+    if !setup.ordinal_lost_at_latch {
+        super::placement_rig::assert_starts_placed(&t, tag);
+        assert!(t.app.take_plan.is_some(), "{tag}: the pass ended before its shift was read, with no refusal said");
+    }
     let placement = t.app.take_plan.as_ref().and_then(|p| p.takes.iter().find(|k| k.track == take)).and_then(|k| k.placement);
     let (shift, reference) = (placement.and_then(|p| p.shift), placement.and_then(|p| p.reference));
     let start = t.app.recorder.as_ref().and_then(transit_playback::record::Recorder::applied_start).expect("recording started").position.sample;
