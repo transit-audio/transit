@@ -57,7 +57,7 @@ pub enum Trouble {
     /// Writing a take failed (a full disk, say).
     Disk(String),
     /// The recording start could not be placed from the input's timing (refused, with the
-    /// reason's text): the capture stopped and the audio it captured is kept unplaced
+    /// reason's text). The recording goes on: its audio is kept unplaced until Stop
     /// ([`Recorder::take_unplaced`] after [`Recorder::finish`]).
     Clock(String),
 }
@@ -1089,7 +1089,7 @@ fn write_pass(shared: &Shared, mut takes: Vec<TakeWriter>, channels: usize, mut 
                 // Refused at Stop: everything captured is in the history by now.
                 Err(reason) => {
                     if let Some(gate) = gate.as_mut() {
-                        gate.refuse(shared, &takes, &[], channels, reason, true);
+                        gate.refuse(shared, &takes, &[], channels, reason, writer_start::Told::AtStop);
                     }
                     true
                 }

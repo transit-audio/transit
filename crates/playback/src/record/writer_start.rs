@@ -5,7 +5,10 @@
 //! Until the start is decided, captured audio belongs to the recording (#846). The newest of it
 //! waits in the bounded pre-start buffer; what that buffer lets go of goes to a file per take
 //! ([`Spill`]), limited only by the disk. A start placed late moves those files into the takes, a
-//! piece per pass of the writer's loop; a start that is refused makes them the takes' kept files.
+//! piece per pass of the writer's loop. A start that is refused, that fails, or that Stop ends while
+//! it waits makes them the takes' kept files. None of these ends the recording: that a recording is
+//! under way is this pass's fact, and whether the transport started, and on what basis, is the
+//! start ticket's. The capture goes on into the kept files until Stop.
 use super::start::{History, Reach, Status};
 use super::unplaced::{Refused, Spill, Unplaced};
 use super::{Shared, TakeWriter, press, start};
@@ -16,6 +19,17 @@ use std::sync::atomic::Ordering;
 /// applied start: twice the second the worker itself may take ([`start::mapping::WAIT_NS`]). A
 /// worker that does not run counts nothing, so the writer counts.
 const STOP_PASSES: u32 = 200;
+
+/// How the host learns that a start cannot be placed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Told {
+    /// While recording, from the writer ([`super::Trouble::Clock`]).
+    Now,
+    /// While recording, from the start ticket's own stage.
+    Stage,
+    /// At Stop, from the pass's report.
+    AtStop,
+}
 
 pub(super) struct WriterStart {
     pub(super) reader: start::Reader,
@@ -31,6 +45,8 @@ pub(super) struct WriterStart {
     moving: bool,
     /// Kept beside a placed take: what of its beginning is not in it.
     apart: Option<Refused>,
+    /// Say nothing of `refused` when no file came of it.
+    quiet_if_empty: bool,
     /// The last stage seen of a start that is not decided.
     stage: Status,
     /// Passes Stop has waited for the start's placement.
@@ -54,6 +70,7 @@ impl WriterStart {
             spill: None,
             moving: false,
             apart: None,
+            quiet_if_empty: false,
             stage: Status::Pending,
             stop_passes: 0,
             lead: press::Lead::default(),
@@ -101,24 +118,18 @@ impl WriterStart {
         }
     }
 
-    /// The start was refused (`reason`, the refusal's text): stop the capture and keep what it
-    /// captured, the frames the buffer let go of, the ones it holds and then `block`, in each take's
-    /// kept file (see [`super::unplaced`]). The take files themselves hold no frame (nothing reaches
-    /// them before the start is placed) and are removed at the end as empty. While recording, the
-    /// refusal is reported once as [`super::Trouble::Clock`]; at Stop, the pass's report says it.
-    pub(super) fn refuse(
-        &mut self,
-        shared: &Shared,
-        takes: &[TakeWriter],
-        block: &[f32],
-        channels: usize,
-        reason: &'static str,
-        at_stop: bool,
-    ) {
-        shared.stop_capture();
-        if !at_stop {
+    /// The start cannot be placed (`reason`): keep what was captured, the frames the buffer let go
+    /// of, the ones it holds and then `block`, in each take's kept file (see [`super::unplaced`]).
+    /// The capture goes on, and what is played until Stop follows in the same files (#846). The take
+    /// files themselves hold no frame (nothing reaches them before the start is placed) and are
+    /// removed at the end as empty.
+    pub(super) fn refuse(&mut self, shared: &Shared, takes: &[TakeWriter], block: &[f32], channels: usize, reason: &'static str, told: Told) {
+        if told == Told::Now {
             *shared.refused.lock().unwrap_or_else(PoisonError::into_inner) = Some(reason.to_string());
         }
+        // A start that ended by itself with nothing captured leaves nothing to report.
+        self.quiet_if_empty = told == Told::Stage || reason == start::STOPPED_WAITING;
+        let at_stop = told == Told::AtStop;
         let mut refused = match self.spill.take() {
             Some(spill) => Refused::of_spill(reason, at_stop, spill),
             None => Refused::new(reason, at_stop, takes.len()),
@@ -138,11 +149,27 @@ impl WriterStart {
                     Ok(Some(frame)) => self.place(shared, takes, frame, channels),
                     Ok(None) => self.stage = Status::Waiting,
                     Err(reason) => {
-                        self.refuse(shared, takes, block, channels, reason, false);
+                        self.refuse(shared, takes, block, channels, reason, Told::Now);
                         return Ok(());
                     }
                 },
-                Status::Cancelled | Status::Failed(_) => {
+                // No audio take: nothing to keep, and nothing more to capture.
+                Status::Failed(_) if takes.is_empty() => {
+                    shared.stop_capture();
+                    return Ok(());
+                }
+                Status::Failed(failure) => {
+                    self.refuse(shared, takes, block, channels, failure.reason(), Told::Stage);
+                    return Ok(());
+                }
+                // Stop, while the start waited for the device clock (or for an output that has
+                // called back for none of the seconds the buffer spans).
+                Status::Cancelled if self.stage == Status::Waiting || (self.stage == Status::Pending && self.spill.is_some()) => {
+                    self.refuse(shared, takes, block, channels, start::STOPPED_WAITING, Told::AtStop);
+                    return Ok(());
+                }
+                // Cancelled as it was asked for, or during its count-in: there is no take.
+                Status::Cancelled => {
                     shared.stop_capture();
                     if let Some(spill) = self.spill.take() {
                         spill.remove();
@@ -152,7 +179,7 @@ impl WriterStart {
             }
         }
         if let Some(refused) = &mut self.refused {
-            // What the capture delivers after the refusal joins the kept files.
+            // What is played after it, until Stop, joins the kept files.
             refused.write(takes, block, channels);
             return Ok(());
         }
@@ -321,22 +348,39 @@ impl WriterStart {
     }
 
     /// The writer is done: finish moving a late take's beginning, and close the kept files. A start
-    /// still undecided here (every take failed first) keeps what is already on disk, and the buffer.
+    /// that failed since the last write, or is still undecided here (every take failed first), keeps
+    /// what is on disk and in the buffer.
     pub(super) fn close(mut self, takes: &mut [TakeWriter]) -> Option<Unplaced> {
-        if let Some(mut spill) = self.spill.take() {
-            if !self.moving {
-                let mut refused = Refused::of_spill(start::STOPPED_WAITING, true, spill);
-                let channels = self.history.channels();
-                refused.write(takes, self.history.retained(), channels);
-                self.refused = Some(refused);
-            } else if let Err(error) = spill.move_into(takes, true) {
-                log::warn!("recording: {error}; the take's audio stays in its kept file");
-                self.refused = Some(Refused::of_spill(start::BEGINNING_APART, true, spill));
-            } else {
-                spill.remove();
+        let ended = match self.reader.status() {
+            Status::Failed(failure) => Some(failure.reason()),
+            _ if self.spill.is_some() => Some(start::STOPPED_WAITING),
+            _ => None,
+        };
+        if self.moving {
+            if let Some(mut spill) = self.spill.take() {
+                match spill.move_into(takes, true) {
+                    Ok(_) => spill.remove(),
+                    Err(error) => {
+                        log::warn!("recording: {error}; the take's audio stays in its kept file");
+                        self.refused = Some(Refused::of_spill(start::BEGINNING_APART, true, spill));
+                    }
+                }
             }
+        } else if !self.placed
+            && self.refused.is_none()
+            && let Some(reason) = ended
+        {
+            let mut refused = match self.spill.take() {
+                Some(spill) => Refused::of_spill(reason, true, spill),
+                None => Refused::new(reason, true, takes.len()),
+            };
+            let channels = self.history.channels();
+            refused.write(takes, self.history.retained(), channels);
+            (self.refused, self.quiet_if_empty) = (Some(refused), true);
         }
-        self.refused.or(self.apart).map(|refused| refused.finish(takes))
+        let quiet = self.quiet_if_empty;
+        let unplaced = self.refused.or(self.apart).map(|refused| refused.finish(takes))?;
+        (!quiet || !unplaced.kept.is_empty() || !unplaced.lost.is_empty()).then_some(unplaced)
     }
 }
 
