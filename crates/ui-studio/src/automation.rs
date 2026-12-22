@@ -34,7 +34,7 @@ pub(crate) mod grab;
 mod pass;
 mod shifted;
 pub(crate) mod stamps;
-use pass::thin_after_pass;
+use pass::{end_track_runs, thin_after_pass};
 pub(crate) use pass::{note_pass_edit, passing, run_in_pass, write_pass};
 
 use crate::StudioApp;
@@ -363,6 +363,9 @@ pub struct AutoState {
     /// Per lane: the value last written, and where a still value skipped its latest step.
     last_v: HashMap<(TrackId, String), f32>,
     skipped: HashMap<(TrackId, String), Samples>,
+    /// Lanes whose run ended because they stopped being written: `last` still says where, and the
+    /// next point starts a new run (`pass::end_runs`).
+    ended: std::collections::HashSet<(TrackId, String)>,
     latched: Vec<(TrackId, String)>,
     writing: bool,
     pub points_written: usize,
@@ -507,7 +510,9 @@ impl StudioApp {
         let writes =
             |m: AutomationMode| matches!(m, AutomationMode::Write | AutomationMode::Touch | AutomationMode::Latch | AutomationMode::TouchLatch);
         if self.auto.writing && self.auto.passed.contains(&t) && !writes(mode) {
-            // Leaving Write mid-pass: thin what it wrote, then change the mode, all in the pass's step.
+            // Leaving Write mid-pass: its runs end, what it wrote is thinned, then the mode changes,
+            // all in the pass's step.
+            end_track_runs(self, t);
             self.auto.passed.retain(|x| *x != t);
             thin_after_pass(self, &[t], false);
             return self.execute_ui_merged("mix.automation_mode", &params, PASS).map_err(|e| e.to_string());

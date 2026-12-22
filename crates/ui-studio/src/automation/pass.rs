@@ -13,9 +13,10 @@ use super::*;
 /// and a snapshot is published only when a named value or the names changed: a still hand publishes
 /// nothing, and its hold is closed where the mix reports it ended.
 ///
-/// A hold that no move follows is closed where the pass stops or jumps (a loop wrap or a Locate):
-/// the lane's last point is written at the hold's end, so a Write or Latch pass replaces everything
-/// it ran over.
+/// A hold that no move follows is closed where the pass stops or jumps (a loop wrap or a Locate)
+/// and where the lane stops being written (its track leaves the mode): the lane's last point is
+/// written at the hold's end, so a Write or Latch pass replaces everything it ran over, and nothing
+/// else (#826).
 pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
     use AutomationMode as M;
     let playing = app.is_playing();
@@ -67,6 +68,9 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
         })
         .collect();
     if !done.is_empty() {
+        // Their runs end first, so the thinning sees all of what they wrote.
+        let runs = unstamped_runs(app, |k| done.contains(&k.0));
+        end_runs(app, &runs);
         app.auto.passed.retain(|id| !done.contains(id));
         thin_after_pass(app, &done, true);
     }
@@ -91,6 +95,7 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
             app.auto.last.retain(|k, _| stamped.contains(k));
             app.auto.last_v.retain(|k, _| stamped.contains(k));
             app.auto.skipped.retain(|k, _| stamped.contains(k));
+            app.auto.ended.clear();
         } else if pos - last < step {
             stepping = false;
         }
@@ -117,6 +122,10 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
         released.retain(|(id, lane)| {
             s.track(*id).is_some_and(|t| t.mixer.automation_mode == M::Touch) && !touched.iter().any(|(i, l)| i == id && l.id() == *lane)
         });
+        // A still hold of the lane (a fader Write held before its track went to Touch) is written
+        // up to where it ran to. A lane the mix stamps has its hold closed by its report.
+        let still: Vec<(TrackId, String)> = released.iter().filter(|k| !app.auto.stamps.stamped(k)).cloned().collect();
+        close_holds(app, &still);
         for k in released {
             if !app.auto.stamps.stamped(&k) || stamps::release(app, &k) {
                 app.auto.last.remove(&k);
@@ -144,6 +153,12 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
             }
             _ => {}
         }
+    }
+    if stepping {
+        // A lane this step does not write (its track left the mode, a control let go in Write)
+        // stops being written: its run ends, so a later one leaves what lies between them (#826).
+        let dropped = unstamped_runs(app, |k| !writes.iter().any(|(id, l)| *id == k.0 && l.id() == k.1));
+        end_runs(app, &dropped);
     }
     let mut stamped: Vec<stamps::Write> = Vec::new();
     for (id, lane) in writes {
@@ -181,6 +196,33 @@ fn close_holds(app: &mut StudioApp, keys: &[(TrackId, String)]) {
     }
 }
 
+/// The open runs of the lanes the pass itself gives positions (the mix ends those of a lane it
+/// stamps where it stops being named, [`stamps`]), of the lanes `pick` takes, in order.
+fn unstamped_runs(app: &StudioApp, pick: impl Fn(&(TrackId, String)) -> bool) -> Vec<(TrackId, String)> {
+    let auto = &app.auto;
+    let mut v: Vec<_> = auto.last.keys().filter(|k| !auto.stamps.stamped(k) && !auto.ended.contains(*k) && pick(k)).cloned().collect();
+    v.sort_unstable();
+    v
+}
+
+/// Each of `keys`' runs ends where it was last written, a still hold where it ran to: the lane's
+/// next point starts a new run and clears nothing between the two (#826). Where the lane last wrote
+/// is kept until then ([`AutoState::last`]).
+fn end_runs(app: &mut StudioApp, keys: &[(TrackId, String)]) {
+    close_holds(app, keys);
+    for k in keys {
+        app.auto.skipped.remove(k);
+        app.auto.ended.insert(k.clone());
+    }
+}
+
+/// Every run of track `t` that the pass itself gives positions ends ([`end_runs`]): the track is
+/// about to leave its writing mode.
+pub(super) fn end_track_runs(app: &mut StudioApp, t: TrackId) {
+    let runs = unstamped_runs(app, |k| k.0 == t);
+    end_runs(app, &runs);
+}
+
 /// The pass ends: what it wrote is thinned as part of its undo step, and nothing of it is kept.
 fn finish(app: &mut StudioApp) {
     stamps::end(app);
@@ -198,6 +240,7 @@ fn finish(app: &mut StudioApp) {
     app.auto.last.clear();
     app.auto.last_v.clear();
     app.auto.skipped.clear();
+    app.auto.ended.clear();
     app.auto.latched.clear();
     app.auto.last_at = None;
 }
@@ -215,6 +258,12 @@ pub(super) fn write_point(app: &mut StudioApp, s: &Session, id: TrackId, lane: &
     }
     let Some(t) = s.track(id) else { return false };
     let key = (id, lane.id());
+    if app.auto.ended.remove(&key) {
+        // The lane's run ended before this point: a new one starts here.
+        app.auto.last.remove(&key);
+        app.auto.last_v.remove(&key);
+        app.auto.skipped.remove(&key);
+    }
     let mut from = app.auto.last.get(&key).copied();
     let started = from.is_none();
     let mut ok = true;
