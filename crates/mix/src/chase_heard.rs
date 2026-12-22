@@ -70,7 +70,8 @@ impl ExternalChase {
 
     /// The silenced track `t` (at `index` in the session) is heard from `at` on, with no jump: the
     /// channels it wrote before `at` are restored on its port. Several tracks opened at one position
-    /// share their port's chase. A track with no controller history has nothing to restore.
+    /// share their port's chase. A track with no controller history has nothing to restore,
+    /// unless its port waited for room ([`Self::refused`]).
     pub fn start_heard(&mut self, index: u32, t: &Track, at: Samples) {
         let Some(key) = reaches(t) else { return };
         let spent = if self.spent.0 == at { self.spent.1 } else { 0 };
@@ -78,6 +79,9 @@ impl ExternalChase {
         let mut looks = room;
         let history = history(t, &mut looks);
         self.spent = (at, spent + (room - looks));
+        // A port that waited for room is owed what its jump would have sent, whichever of its tracks
+        // asks: also one with nothing of its own to restore, on every channel it plays.
+        let history = if self.refused.contains(&key) { channels_of(t) } else { history };
         if history == 0 {
             return;
         }
@@ -86,7 +90,7 @@ impl ExternalChase {
             self.refuse(key);
             return;
         }
-        // A port that waited for room is owed what its jump would have sent: every track there waits.
+        // Every track of a port that waited for room waits for its state.
         let waited = self.refused.iter().position(|&r| r == key).map(|i| self.refused.swap_remove(i)).is_some();
         let new = PortChase { reference: index, scope: if waited { history } else { 0 }, ..PortChase::new(key, Jump::Heard, at, history) };
         let mut new = match place.and_then(|i| self.ports.get(i)) {
