@@ -21,6 +21,8 @@ testing = []
 [dev-dependencies]
 transit-rt = { workspace = true, features = ["testing"] }
 transit-plugin-host = { path = ".", features = ["testing"] }
+# The DSP crates as every other test build has them, so that they share one build.
+transit-dsp = { workspace = true, features = ["testing"] }
 # The fixture plug-ins' scan stays in their folders (tests/presets.rs).
 transit-clap-host = { workspace = true, features = ["test-hooks"] }
 transit-vst3-host = { workspace = true, features = ["test-hooks"] }
