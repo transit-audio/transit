@@ -288,6 +288,8 @@ pub struct Engine {
     short_laps: u64,
     /// What the engine said to the musician as notices (`notice`; recording outcomes first).
     notices: notice::NoticeLog,
+    /// What loading the open session said ([`Engine::load_notes`]).
+    load_notes: Vec<String>,
     /// Ordinals given to recording passes without an identity, for their notices' occurrence.
     local_passes: u64,
     /// The edit selection (range, tracks) before the last change, for Restore Last Selection.
@@ -374,6 +376,7 @@ impl Engine {
             message_pushes: 0,
             short_laps: 0,
             notices: notice::NoticeLog::default(),
+            load_notes: Vec::new(),
             local_passes: 0,
             history_limit: 200,
             clipboard: Clipboard::default(),
@@ -668,6 +671,7 @@ impl Engine {
         // 2026-12-08, O.4.6); its next save or autosave writes it.
         io::give_identity(&mut s);
         let disabled = transit_model::disable_hardware_conflicts(&mut s);
+        self.load_notes.clone_from(&disabled);
         self.messages.extend(disabled);
         self.doc = Arc::new(s);
         self.saved = Arc::clone(&self.doc);

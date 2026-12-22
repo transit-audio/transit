@@ -28,6 +28,23 @@ pub(crate) fn noticed(notes: &[String]) -> impl Iterator<Item = &String> {
 }
 
 impl Engine {
+    /// What loading the open session said of it, in order: every load note, however many (the
+    /// message list keeps only the last ones), and none left out or shortened. For a caller without
+    /// a status line or a log: the command line and the reply of `session.open`. Missing media are
+    /// not in it; the open returns those.
+    pub fn load_notes(&self) -> &[String] {
+        &self.load_notes
+    }
+
+    /// Say a note of the load that just replaced the session: a message, kept for
+    /// [`Engine::load_notes`].
+    pub(crate) fn load_note(&mut self, note: String) {
+        if !transit_model::is_shortened_meter_note(&note) {
+            self.load_notes.push(note.clone());
+        }
+        self.message(note);
+    }
+
     /// Say as notices what the load notes `notes` of one load hold for them ([`noticed`]).
     pub(crate) fn notice_load(&mut self, notes: &[String]) {
         let occurrence = Occurrence::Load(self.notices.mark().0);
