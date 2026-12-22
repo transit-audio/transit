@@ -278,9 +278,10 @@ fn the_worker_wake_interval() {
                     })
                     .collect()
             });
-            let wakes = worker.join().unwrap();
+            // The spinning threads stop before a panic is passed on: the scope waits for them.
+            let wakes = worker.join();
             stop.store(true, Ordering::Relaxed);
-            wakes
+            wakes.unwrap()
         });
         wakes.sort_by(f64::total_cmp);
         let at = |q: f64| wakes[((wakes.len() - 1) as f64 * q) as usize];
@@ -333,9 +334,10 @@ fn the_worker_behind_a_paced_device() {
                 transit_rt::demote(promoted);
                 (n, late, how)
             });
-            let done = device.join().unwrap();
+            // As above: the spinning threads stop before a panic is passed on.
+            let done = device.join();
             stop.store(true, Ordering::Relaxed);
-            done
+            done.unwrap()
         });
         println!(
             "{rate} Hz, {block} frames beside {spinning} spinning threads: {} of {offered} observations refused (the device at most {:.2} ms late; {promoted})",
