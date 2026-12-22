@@ -100,7 +100,13 @@ pub enum Kind {
     /// note-off is not pushed either. With `reading`, the port's state was still being read from
     /// the session (transit's own work, not the restoration's length).
     Withheld { reading: bool },
+    /// The state pushed so far for `track`, which became heard while playing (#888), is what its notes
+    /// wait for; other tracks' do not.
+    Opened,
 }
+
+/// [`OutEvent::delay_ns`] of a restoration for a track that became heard while playing.
+pub const YIELDS: u64 = 1;
 
 impl Kind {
     /// A message for a track (playback's own, or the chase's restoration of it), as opposed to a
@@ -143,6 +149,7 @@ pub struct OutEvent {
     /// (ADR 0020 decision 2). On an echo `Message` the same word is its route generation
     /// ([`Producer::echo_generation`], read before the route check): nonzero, and the output
     /// thread drops it when that track's echo was released since. 0 means untagged, always sent.
+    /// On a restoration, [`YIELDS`]: it goes out behind everything else due on its port.
     pub delay_ns: u64,
 }
 
@@ -150,6 +157,10 @@ impl OutEvent {
     #[must_use]
     pub fn message(&self) -> &[u8] {
         self.bytes.get(..usize::from(self.len).min(3)).unwrap_or(&[])
+    }
+    /// A restoration for a track that became heard while playing.
+    fn yields(&self) -> bool {
+        matches!(self.kind, Kind::Restore { .. } | Kind::RestorePatch { .. }) && self.delay_ns == YIELDS
     }
     fn protected(&self) -> bool {
         matches!(self.kind, Kind::Release | Kind::Stop) || (self.kind == Kind::Message && transit_midi_io::is_release(self.message()))
@@ -736,6 +747,10 @@ struct Track {
     /// Playback note-ons withheld (beyond [`RESTORE_BOUND_NS`]) per channel and key whose note-off
     /// has not come yet: that note-off is dropped. Cleared with what playback holds.
     withheld: [[u8; 128]; 16],
+    /// The arrival of the latest restoration its notes wait for ([`Kind::Opened`]).
+    opened: u64,
+    /// As [`Port::ready`], for what this track's openings restored.
+    ready: [u64; 16],
 }
 
 struct Worker {
@@ -751,6 +766,10 @@ struct Worker {
     ports: Vec<Port>,
     tracks: Vec<Track>,
     pending: Vec<Pending>,
+    /// Restorations that yield, due and not sent yet, and the playback that waits for them, each in
+    /// order ([`opening`]).
+    owed: Vec<opening::Owed>,
+    waiting: Vec<Pending>,
     seq: u64,
     error: Option<String>,
     dirty: bool,
@@ -778,8 +797,7 @@ struct Worker {
     stopped: bool,
 }
 
-#[cfg(test)]
-mod opening_tests;
+mod opening;
 mod restore;
 pub mod sync;
 pub mod sync_host;

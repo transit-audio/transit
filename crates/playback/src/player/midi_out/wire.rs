@@ -53,7 +53,12 @@ impl Wire {
 
     /// The worker's drain and send of due messages at host time `now` (never earlier than the
     /// last): not a whole pass of its loop (no control, port polling or reopening, sync or publish).
+    /// What an opening owes goes out in between, at the instants the worker asks to be woken for it.
     pub(in crate::player) fn pass(&mut self, now: u64) {
+        while let Some(due) = self.worker.opening_due().map(|due| due.max(self.clock.now_ns())).filter(|&due| due < now) {
+            self.clock.set(due);
+            self.worker.send_openings(due);
+        }
         self.clock.set(now.max(self.clock.now_ns()));
         self.worker.drain();
         self.worker.send_due();
