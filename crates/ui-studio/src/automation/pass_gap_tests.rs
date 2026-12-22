@@ -321,3 +321,55 @@ fn a_drag_whose_control_went_away_is_no_touch_for_the_next_press() {
         assert_eq!(t.app.engine.session().track(a).unwrap().mixer.grab, None, "header {header}: the grab ended with the drag and its pass");
     }
 }
+
+/// A plug-in editor's ride while its track goes to Latch. From Touch or Write the hand is on the
+/// control and the pass writes it already: it goes on without a gap, though the editor sends no value
+/// for a few write steps after the change. From Read or Off the ride was no automation move, so what
+/// is left of its last value latches nothing until the next one.
+///
+/// Expected failure before the fix: from Touch and Write, the run ends at the change and a new one
+/// starts at the editor's next value, with the old points between them still there.
+#[test]
+fn a_ride_goes_on_into_latch_only_from_a_writing_mode() {
+    use AutomationMode as M;
+    let param = AutoParam::Plugin { slot: 0, param: "gain".into() };
+    let lane = Lane::Plugin { slot: 0, param: "gain".into() }.id();
+    for (from, writes) in [(M::Touch, true), (M::Write, true), (M::Read, false), (M::Off, false)] {
+        for menu in [true, false] {
+            let row = format!("from {}, by the menu {menu}", from.label());
+            let mut t = T::new();
+            t.app.ui.thin_after_write = false;
+            let a = t.with_lane();
+            t.app.add_device(a, "gain").unwrap();
+            let hand: Vec<(i64, f32)> = (1..=100).map(|k| (k * 2_000, if k % 2 == 0 { -1.0 } else { -2.0 })).collect();
+            for (at, v) in &hand {
+                t.app.run("automation.set_point", json!({"track": a.0, "param": lane, "at": at, "value": v})).unwrap();
+            }
+            t.app.set_automation_mode(a, from).unwrap();
+            write_track(&mut t, "Other");
+            t.key("Space");
+            let ride = |t: &mut T, from: usize| {
+                for k in from..from + 10 {
+                    t.app.apply_edits(vec![(a, 0, "gain".into(), -10.0 - k as f32 * 0.5)]);
+                    t.frames(1);
+                }
+            };
+            ride(&mut t, 0);
+            let start = t.app.engine.transport.position;
+            set_mode(&mut t, a, M::Latch, menu);
+            // Less than `HOSTED_HOLD_S` with no new value, and several write steps.
+            t.frames(7);
+            assert_eq!(t.app.auto.latched.iter().any(|k| k.0 == a), writes, "{row}: before the next value");
+            let next = t.app.engine.transport.position;
+            ride(&mut t, 10);
+            assert!(t.app.auto.latched.iter().any(|k| k.0 == a), "{row}: the next value latches");
+            t.key("Space");
+            t.frames(3);
+            let now = t.points(a, &param);
+            let gap: Vec<_> = hand.iter().filter(|p| p.0 > start && p.0 < next).collect();
+            assert!(gap.len() >= 2, "{row}: old points between the two values: {gap:?}");
+            let kept = gap.iter().filter(|p| now.contains(p)).count();
+            assert_eq!(kept, if writes { 0 } else { gap.len() }, "{row}: {start}..{next}: {now:?}");
+        }
+    }
+}
