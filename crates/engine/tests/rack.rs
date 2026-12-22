@@ -228,6 +228,25 @@ fn a_rack_made_from_grouped_tracks_sums_them_on_its_own_bus() {
     assert_eq!(loud(&s), 0.0, "everything the rack plays passes its own fader");
 }
 
+/// A rack member bounced onto a new track (#818): the print is an audio track in the rack's folder,
+/// summing on the rack's bus as its source does, so the rack's effects and fader still apply to it
+/// once. It is no chain of the rack: a chain is an instrument the rack plays, and the print has no notes.
+#[test]
+fn a_bounced_member_stays_in_the_racks_folder_and_is_no_chain() {
+    let (mut e, rack, [a, b]) = racked();
+    let mut seq = transit_midi::Sequence::default();
+    seq.notes.push(transit_midi::Note { pitch: 60, velocity: 100, release_velocity: 0, channel: 0, start: 0, length: 960 });
+    let s = e.session_mut();
+    let cid = s.new_clip_id();
+    s.track_mut(a).unwrap().playlist_mut().unwrap().clips.push(transit_model::Clip::midi(cid, "n", 0, 24_000, seq));
+    let r = e.execute("track.bounce", &json!({"tracks": [a.0]})).unwrap();
+    let nt = TrackId(r["tracks"][0].as_u64().unwrap());
+    let s = e.session();
+    let (source, print) = (s.track(a).unwrap(), s.track(nt).unwrap());
+    assert_eq!((print.kind, print.folder, &print.mixer.output), (TrackKind::Audio, Some(rack), &source.mixer.output));
+    assert_eq!(rack_of(&e, rack).members.iter().map(|m| m.track).collect::<Vec<_>>(), [a, b], "the rack's chains are as they were");
+}
+
 /// Review finding 7: every way out of a rack's folder drops the member and its macro mappings.
 #[test]
 fn every_move_out_of_a_rack_drops_the_member() {

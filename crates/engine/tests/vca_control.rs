@@ -10,7 +10,7 @@ use serde_json::json;
 use std::path::PathBuf;
 use transit_audio_io::{AudioBuffer, FileFormat};
 use transit_engine::Engine;
-use transit_model::{AutoParam, AutomationLane, ChannelFormat, Clip, Route, Session, Track, TrackId, TrackKind};
+use transit_model::{AutoParam, AutomationLane, ChannelFormat, Clip, ClipContent, Route, Session, Track, TrackId, TrackKind};
 use transit_time::Range;
 
 const LEN: usize = 4800;
@@ -327,6 +327,89 @@ fn a_track_frozen_or_bounced_inside_a_muted_group_plays_when_the_group_is_releas
             assert!((released - playing).abs() < 1e-4, "{what}: {released} released, {playing} before the Mute");
         }
     }
+}
+
+/// The rig with what a doubled pass through the group would show: a -6 dB gain insert on the group,
+/// the group at -3 dB, Beta at -2 dB.
+fn processed_rig() -> (Engine, [TrackId; 5]) {
+    let (mut e, ids) = rig();
+    let [_, b, _, g, _] = ids;
+    let group = e.session_mut().track_mut(g).unwrap();
+    let mut gain = transit_model::Insert::new("gain");
+    gain.params.insert("gain".into(), -6.0);
+    group.mixer.inserts[0] = Some(gain);
+    group.mixer.volume_db = -3.0;
+    e.session_mut().track_mut(b).unwrap().mixer.volume_db = -2.0;
+    (e, ids)
+}
+
+/// The one new track of a `track.bounce` or `track.commit` of `t`.
+fn bounced(e: &mut Engine, cmd: &str, t: TrackId) -> TrackId {
+    let r = e.execute(cmd, &json!({"tracks": [t.0]})).unwrap_or_else(|err| panic!("{cmd}: {err}"));
+    TrackId(r["tracks"][0].as_u64().unwrap())
+}
+
+/// A Bounce in Place or Commit onto a new track stays in the source's group (approved 2026-12-22, #818):
+/// the new track is a member as the source was, directly below it, with the source's own output, so the
+/// session sounds the same sample for sample, muted (the group's Mute, or its VCA's) and released. The
+/// print is the track before its fader, without the group's insert and level: Alpha, routed through the
+/// group, passes them once, and Beta, routed around it, never.
+#[test]
+fn a_bounce_onto_a_new_track_stays_in_the_group_and_passes_its_processing_once() {
+    for cmd in ["track.bounce", "track.commit"] {
+        for around in [false, true] {
+            for by_vca in [false, true] {
+                let (mut e, [a, b, _, g, v]) = processed_rig();
+                let (t, muted) = (if around { b } else { a }, if by_vca { v } else { g });
+                let what = format!("{cmd}, around the group {around}, muted by the VCA {by_vca}");
+                let playing = bounce(e.session());
+                run(&mut e, "mix.mute", json!({"tracks": [muted.0], "value": true}));
+                let silent = bounce(e.session());
+                assert!(silent[0][2000] < playing[0][2000] - 0.05, "{what}: the Mute is heard");
+                let nt = bounced(&mut e, cmd, t);
+                let s = e.session();
+                let (source, print) = (s.track(t).unwrap(), s.track(nt).unwrap());
+                assert_eq!((print.folder, &print.mixer.output), (Some(g), &source.mixer.output), "{what}: the group and the output");
+                assert_eq!(s.track_index(nt), s.track_index(t).map(|i| i + 1), "{what}: directly below its source");
+                let ClipContent::Audio { source: file, .. } = print.clips()[0].content else { panic!("{what}: an audio clip") };
+                let level = if around { 0.125 } else { 0.5 };
+                assert_eq!(s.pool.get(file).unwrap().buffer.channels[0][2000], level, "{what}: the print holds no level and no group insert");
+                same(&format!("{what}: muted"), &bounce(s), &silent);
+                run(&mut e, "mix.mute", json!({"tracks": [muted.0], "value": false}));
+                same(&format!("{what}: released"), &bounce(e.session()), &playing);
+            }
+        }
+    }
+}
+
+/// The new track answers the group's Solo as its source did, and one Undo takes the track and its
+/// membership away together, the source's Mute with them.
+#[test]
+fn a_bounced_member_joins_the_groups_solo_and_undo_removes_it_in_one_step() {
+    let (mut e, [_, b, _, g, _]) = processed_rig();
+    let mut soloed = e.session().clone();
+    soloed.track_mut(g).unwrap().mixer.solo = true;
+    let want = bounce(&soloed);
+    let (stored, steps) = (e.session().tracks.clone(), e.undo_history().len());
+    let nt = bounced(&mut e, "track.bounce", b);
+    assert_eq!(e.undo_history().len(), steps + 1, "one step");
+    let mut soloed = e.session().clone();
+    soloed.track_mut(g).unwrap().mixer.solo = true;
+    same("the group soloed", &bounce(&soloed), &want);
+    run(&mut e, "edit.undo", json!({}));
+    assert!(e.session().track(nt).is_none(), "the new track is gone");
+    assert_eq!(e.session().tracks, stored, "every other track as it was");
+}
+
+/// A bounce onto an existing track leaves that track where it is: its folder, its output and its level
+/// are its own.
+#[test]
+fn a_bounce_onto_an_existing_track_does_not_move_it_into_the_group() {
+    let (mut e, [_, b, x, _, _]) = processed_rig();
+    let before = e.session().track(x).unwrap().clone();
+    run(&mut e, "track.bounce", json!({"tracks": [b.0], "destination": x.0}));
+    let after = e.session().track(x).unwrap();
+    assert_eq!((after.folder, &after.mixer), (None, &before.mixer));
 }
 
 /// What is muted in a [`stem_rig`]: nothing, the VCA `V`, or the group `Inner` by its own Mute.
