@@ -96,3 +96,17 @@ fn two_changes_at_one_tick_are_a_reported_conflict() {
     assert_eq!(m.sanitize(), None);
     assert_eq!(m.meters(), [meter(0, 4, 4), meter(3840, 3, 4)]);
 }
+
+#[test]
+fn a_map_the_setters_made_is_left_alone() {
+    let mut m = TempoMap::default();
+    m.set_meter(m.bar_start_tick(3), 7, 8).unwrap();
+    m.set_meter(m.bar_start_tick(4), 3, 4).unwrap();
+    m.set_meter(m.bar_start_tick(9), 64, 64).unwrap();
+    m.set_meter(m.bar_start_tick(10), 1, 64).unwrap();
+    m.set_meter(m.bar_start_tick(12), 4, 4).unwrap();
+    assert_eq!(m.meters().len(), 6);
+    let before = m.clone();
+    assert_eq!(m.sanitize(), None);
+    assert_eq!(m, before);
+}
