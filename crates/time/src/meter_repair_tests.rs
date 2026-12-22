@@ -28,3 +28,17 @@ fn a_change_inside_a_bar_moves_to_the_bar_line_before_it() {
     assert_eq!(said.as_read, read(&written), "what the file held, to compare with");
     assert_eq!(m.sanitize(), None, "a corrected map has nothing left to correct");
 }
+
+/// Each change is judged by the bars as already corrected, never by the bars the file had: 5/4 at
+/// 7680 is on a bar line of the first 4/4, and inside a bar of the 3/4 that now starts at 3840.
+#[test]
+fn a_later_change_is_judged_against_the_corrected_bars() {
+    let written = [meter(0, 4, 4), meter(4800, 3, 4), meter(7680, 5, 4)];
+    let mut m = read(&written);
+    let said = m.sanitize();
+    assert_eq!(m.meters(), [meter(0, 4, 4), meter(3840, 3, 4), meter(6720, 5, 4)]);
+    assert_eq!(
+        said.unwrap().repairs,
+        [MeterRepair::Moved { meter: written[1], from: at(2, 2, 0) }, MeterRepair::Moved { meter: written[2], from: at(3, 2, 0) }]
+    );
+}
