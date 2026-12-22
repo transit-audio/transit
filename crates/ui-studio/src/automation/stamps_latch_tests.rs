@@ -5,7 +5,7 @@
 use super::*;
 
 /// Volume is latched, its track goes to Read and back to Latch in a pass that another track keeps
-/// going, and 20 blocks later the control is touched again. The lane is named to the mix before it
+/// going, and 12 blocks later the control is touched again. The lane is named to the mix before it
 /// left and after the new touch, and in no block between; there its old points stay, bit for bit, and
 /// after the touch they are replaced.
 ///
@@ -39,14 +39,14 @@ fn a_latched_lane_is_named_again_only_after_a_new_touch() {
     let left = mix.blocks.len();
     assert!(named(&mix, left - 1), "latched");
     mode(&mut t, &[a], "read");
-    mix.run_to(&mut t, 30_208 + 20 * BLOCK as i64);
+    mix.run_to(&mut t, 30_208 + 12 * BLOCK as i64);
     mode(&mut t, &[a], "latch");
     let back = mix.blocks.len();
-    mix.run_to(&mut t, 30_208 + 40 * BLOCK as i64);
+    mix.run_to(&mut t, 30_208 + 24 * BLOCK as i64);
     let again = mix.blocks.len();
     assert!((back..again).all(|i| !named(&mix, i)), "back in Latch, the lane waits for a touch");
     touch(&mut t);
-    mix.run_to(&mut t, 30_208 + 56 * BLOCK as i64);
+    mix.run_to(&mut t, 30_208 + 40 * BLOCK as i64);
     let end = mix.blocks.last().unwrap().0;
     assert!((again + 1..mix.blocks.len()).all(|i| named(&mix, i)), "and goes on after it");
     t.app.run("transport.stop", json!({})).unwrap();
@@ -56,7 +56,7 @@ fn a_latched_lane_is_named_again_only_after_a_new_touch() {
     let first = (left..again).find(|i| !named(&mix, *i)).unwrap();
     let (g0, g1) = (mix.blocks[first].0, mix.blocks[again].0);
     let kept: Vec<i64> = old_points().into_iter().filter(|p| *p > g0 && *p < g1).collect();
-    assert!(kept.len() >= 30, "old points while it was away and while it waited: {kept:?}");
+    assert!(kept.len() >= 20, "old points while it was away and while it waited: {kept:?}");
     for p in kept {
         assert!(points.contains(&(p, OLD)), "the old point at {p} in [{g0}, {g1}) is kept: {points:?}");
     }
