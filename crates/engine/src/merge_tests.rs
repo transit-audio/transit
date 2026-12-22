@@ -81,3 +81,44 @@ fn only_a_change_to_the_document_ends_a_gesture() {
     e.execute_merged("mix.volume", &json!({"track": t.0, "db": -3.0}), "fader").unwrap();
     assert_eq!(e.undo_history().len(), 3);
 }
+
+/// A gesture beside a held one (#847): its steps are one undo step below the held gesture's, with
+/// the held gesture's steps between them; after `end_beside` the same key is a new step. One begun
+/// before the held gesture's first step goes on below it.
+#[test]
+fn a_gesture_beside_a_held_one_is_one_step_below_it() {
+    for before_the_first in [false, true] {
+        let mut e = Engine::default();
+        let mut add = || e.session_mut().add_track(transit_model::TrackKind::Audio, transit_model::ChannelFormat::Mono, None);
+        let (a, b) = (add(), add());
+        let db = |e: &Engine, t: TrackId| e.session().track(t).unwrap().mixer.volume_db;
+        // The held gesture's own change is A's volume.
+        let revert = |now: &Session, _: &Session, before: &Session| {
+            let mut s = now.clone();
+            s.track_mut(a).unwrap().mixer.volume_db = before.track(a).unwrap().mixer.volume_db;
+            s
+        };
+        e.hold_merge(Some("pass"));
+        if before_the_first {
+            let r = e.execute_merged_beside("mix.volume", &json!({"track": b.0, "db": -0.5}), "fader:b", revert).unwrap();
+            assert!(!r.1, "no held step to go below yet");
+        }
+        for i in 1..=3 {
+            e.execute_merged("mix.volume", &json!({"track": a.0, "db": -f64::from(i)}), "any").unwrap();
+            let r = e.execute_merged_beside("mix.volume", &json!({"track": b.0, "db": -10.0 - f64::from(i)}), "fader:b", revert).unwrap();
+            assert!(r.1);
+        }
+        assert_eq!(e.undo_history().len(), 2, "{before_the_first}: {:?}", e.undo_history());
+        e.end_beside();
+        e.execute_merged_beside("mix.volume", &json!({"track": b.0, "db": -20.0}), "fader:b", revert).unwrap();
+        e.execute_merged("mix.volume", &json!({"track": a.0, "db": -4.0}), "any").unwrap();
+        assert!(e.label_held("Pass"));
+        assert_eq!((e.undo_history().len(), e.undo_label()), (3, Some("Pass")));
+        for want in [(0.0, -20.0), (0.0, -13.0), (0.0, 0.0)] {
+            assert!(e.undo());
+            assert_eq!((db(&e, a), db(&e, b)), want, "{before_the_first}");
+        }
+        while e.redo() {}
+        assert_eq!((db(&e, a), db(&e, b)), (-4.0, -20.0), "{before_the_first}");
+    }
+}
