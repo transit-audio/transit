@@ -311,12 +311,12 @@ fn note_ons(sent: &[(u64, [u8; 3])]) -> Vec<(u64, u8)> {
     sent.iter().filter(|(_, b)| b[0] & 0xF0 == 0x90 && b[2] > 0).map(|(t, b)| (*t, b[1])).collect()
 }
 
-/// A Mute lane on a group or a VCA does to a hardware member exactly what the button there does when
+/// A Mute lane on a group, a VCA or the hardware track itself does to it exactly what the button there does when
 /// it is pressed and released at the same samples: the same messages at the same times. No note starts
 /// while it is muted, the note that sounds ends at its own end, the pedal lifts, nothing is left stuck,
 /// and the next note after it opens is sent.
 #[test]
-fn a_group_or_vca_mute_lane_sends_the_hardware_member_what_the_button_does() {
+fn a_mute_lane_sends_the_hardware_track_what_the_button_does() {
     let (s, [g, outer, inside, v]) = phrase();
     // Block edges, so that a press can land on the same sample: 24 and 118 blocks.
     let (from, to) = (12_288i64, 60_416i64);
@@ -330,6 +330,7 @@ fn a_group_or_vca_mute_lane_sends_the_hardware_member_what_the_button_does() {
         ("the group around its group", s.clone(), outer),
         ("a VCA on its group", on_vca(g), v),
         ("its VCA", on_vca(inside), v),
+        ("the track itself", s.clone(), inside),
     ] {
         let mut pressed = s.clone();
         pressed.track_mut(on).unwrap().mixer.mute = true;

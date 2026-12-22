@@ -260,6 +260,8 @@ fn a_track_the_mix_silences_on_its_external_output_contributes_nothing_to_the_ch
             s.track_mut(b).unwrap().folder = Some(g);
         });
         assert_eq!(&got, want, "{points:?}");
+        let own = silenced_case(|s, _, b| s.track_mut(b).unwrap().automation.push(crate::fader_tests::lane(AutoParam::Mute, &points)));
+        assert_eq!(&own, want, "its own lane, {points:?}");
     }
     // An inactive track's solo solos nothing.
     assert_eq!(

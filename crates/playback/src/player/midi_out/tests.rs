@@ -411,10 +411,10 @@ fn disarming_ends_what_the_echo_holds_and_a_late_echo_cannot_start_a_note() {
 }
 
 /// Live input follows a Mute lane as it follows the button (the maintainer's ruling of 2026-12-22,
-/// #818): the destination is silent while the lane of the track's group is muted at the playhead, and
-/// not before or after.
+/// #818): the destination is silent while the lane of the track's group, or its own, is muted at the
+/// playhead, and not before or after.
 #[test]
-fn live_input_is_silent_while_a_groups_mute_lane_is_muted_at_the_playhead() {
+fn live_input_is_silent_while_a_groups_or_its_own_mute_lane_is_muted_at_the_playhead() {
     use transit_model::{AutoParam, AutomationLane, AutomationPoint, ChannelFormat, MidiOutput, TrackKind};
     let mut s = Session::default();
     let g = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("G"));
@@ -424,9 +424,12 @@ fn live_input_is_silent_while_a_groups_mute_lane_is_muted_at_the_playhead() {
     track.folder = Some(g);
     let mut lane = AutomationLane::new(AutoParam::Mute);
     lane.points = [(0, 0.0), (1000, 1.0), (3000, 0.0)].map(|(at, value)| AutomationPoint { at, value }).to_vec();
-    s.track_mut(g).unwrap().automation.push(lane);
-    let silent = |at: i64| Destination::of_session(&s, at)[0].silent;
-    assert_eq!([0, 999, 1000, 2999, 3000].map(silent), [false, false, true, true, false]);
+    for on in [g, t] {
+        let mut s = s.clone();
+        s.track_mut(on).unwrap().automation.push(lane.clone());
+        let silent = |at: i64| Destination::of_session(&s, at)[0].silent;
+        assert_eq!([0, 999, 1000, 2999, 3000].map(silent), [false, false, true, true, false], "the lane on {on:?}");
+    }
 }
 
 /// Track mute and solo silence the port for live input too (ADR 0022 decision 2; the rule of
