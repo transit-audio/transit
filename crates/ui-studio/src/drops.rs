@@ -222,14 +222,21 @@ pub(crate) fn take(app: &mut StudioApp, key: (TrackId, usize)) -> Option<DropOff
 }
 
 /// Open the files named on the command line in turn; `graphics` is what starting the window said of
-/// the graphics.
+/// the graphics. Each keeps what it said on the status line, what a session said first: a file that
+/// fails does not hide that opening a session changed it (#877).
 pub fn open_named(app: &mut StudioApp, files: &[String], graphics: Option<String>) {
+    let mut sessions = Vec::new();
+    let mut others: Vec<String> = app.status.message().map(|m| m.text.clone()).into_iter().collect();
     for f in files {
+        app.status.clear();
         open_path(app, f);
+        if let Some(m) = app.status.message() {
+            if opens_session(f) { &mut sessions } else { &mut others }.push(m.text.clone());
+        }
     }
-    if let Some(notice) = graphics {
-        let said = format!("{notice} {}", app.status.shown());
-        app.status.set(said.trim_end());
+    let said = crate::status::together(sessions.into_iter().chain(graphics).chain(others));
+    if !said.is_empty() {
+        app.status.set(said);
     }
 }
 

@@ -185,9 +185,9 @@ impl StudioApp {
                     let migrated = self.reset_take_lanes_for_session();
                     let corrected = transit_engine::load_notice::text(self.engine.notices().since(load_mark));
                     let left_out = if id == "session.open" { crate::drops::left_out(self) } else { None };
-                    let said: Vec<String> = corrected.into_iter().chain(migrated).chain(left_out).collect();
+                    let said = crate::status::together(corrected.into_iter().chain(migrated).chain(left_out));
                     if !said.is_empty() {
-                        self.status.set(said.join(" "));
+                        self.status.set(said);
                     }
                     self.ui.auto_shown.clear();
                     self.ui.auto_lanes.clear();
