@@ -24,6 +24,12 @@ const THIRD: Samples = 480;
 const IDLE: u32 = 30;
 /// Blocks of a one-bar count-in at 120 BPM (96,000 session frames at 48 kHz), and a margin.
 const COUNT_IN_BLOCKS: u32 = 400;
+/// The rig blocks around a count-in pass's latch, which lies at output frame 103,680 (block 405:
+/// 30 idle blocks, the press, then the 375 blocks of the one-bar count-in).
+const LATCH_BLOCKS: std::ops::RangeInclusive<u64> = 400..=410;
+/// An input block whose ordinal the input history cannot carry: a declared break, which the duplex
+/// ordinal's history check refuses as it refuses a hole left by a dropped observation (#878).
+const LOST: ab::Stamp = ab::Stamp { discontinuity: true, ..ab::Stamp::INVALID };
 
 /// Where the hardware insert sits and what happens during the pass.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -81,6 +87,9 @@ struct Setup {
     instrument: Option<Instrument>,
     /// "Take"'s pan control held in Write mode from the press to Stop.
     pan_held: bool,
+    /// The input blocks around the latch arrive with no ordinal the history can carry, so the
+    /// product refuses the start (#878): the pass is expected not to be placed.
+    ordinal_lost_at_latch: bool,
 }
 
 /// What one pass left.
@@ -99,6 +108,10 @@ struct Pass {
     pan: (usize, usize),
     /// Pan points on "Take" before the recording start, counted once the pass latched.
     pan_at_latch: usize,
+    /// Every pass the product kept but did not place, with its reason.
+    not_placed: Vec<String>,
+    /// What the placement rigs' check fails with for this pass (None: every pass was placed).
+    failure: Option<String>,
 }
 
 fn new_track(t: &mut T, kind: &str, name: &str, format: Option<&str>) -> TrackId {
@@ -166,6 +179,7 @@ fn pass(tag: &str, setup: Setup) -> Pass {
         t.app.ui.count_in_bars = 1;
     }
     let mut gain = -12.0f32;
+    let mut block = 0u64;
     let mut outlooks: Vec<ShiftOutlook> = Vec::new();
     let mut run = |t: &mut T, n: u32, outlooks: &mut Vec<ShiftOutlook>| {
         for _ in 0..n {
@@ -176,13 +190,16 @@ fn pass(tag: &str, setup: Setup) -> Pass {
                 s.spawn(|| {
                     let data = [0.0f32; 512];
                     let format = ab::Format::new(rate, 2, ab::SampleFormat::F32);
-                    assert!(driver.pump_capture(256, ab::Stamp::INVALID, format, &mut ab::fake::SliceSource { data: &data, channels: 2 }));
+                    let stamp = if setup.ordinal_lost_at_latch && LATCH_BLOCKS.contains(&block) { LOST } else { ab::Stamp::INVALID };
+                    assert!(driver.pump_capture(256, stamp, format, &mut ab::fake::SliceSource { data: &data, channels: 2 }));
                     let mut out = [0.0f32; 512];
                     driver.pump_render(256, ab::Stamp::INVALID, &mut ab::fake::SliceSink { data: &mut out, channels: 2 });
                 })
                 .join()
                 .unwrap();
             });
+            block += 1;
+            super::placement_rig::keep_up_with_the_input_clock(t, block);
             t.frames(1);
             if t.app.record_engaged() {
                 gain -= 0.01;
@@ -230,6 +247,14 @@ fn pass(tag: &str, setup: Setup) -> Pass {
             t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
         });
     }
+    // A refused start ends the pass once the take writer meets the refusal (on its own thread):
+    // host frames until it has, so the pass read below is the one the product left.
+    if setup.ordinal_lost_at_latch {
+        transit_rt::testing::stall::until("the refused start ends the pass", || {
+            t.frames(1);
+            t.app.take_plan.is_none()
+        });
+    }
     run(&mut t, 2, &mut outlooks);
     let placement = t.app.take_plan.as_ref().and_then(|p| p.takes.iter().find(|k| k.track == take)).and_then(|k| k.placement);
     let (shift, reference) = (placement.and_then(|p| p.shift), placement.and_then(|p| p.reference));
@@ -250,7 +275,12 @@ fn pass(tag: &str, setup: Setup) -> Pass {
     let unavailable = t.app.engine.notices().events().filter(|e| e.class.id == transit_engine::shifted_writing::UNAVAILABLE.id).count();
     let pan = pan_points(&t);
     let pan = (pan.iter().filter(|&&at| at < start).count(), pan.iter().filter(|&&at| at >= start).count());
-    Pass { outlooks, shift, points: (before, after), unavailable, reference, pan, pan_at_latch }
+    let not_placed = super::placement_rig::starts_not_placed(&t);
+    let failure = super::placement_rig::start_not_placed_failure(&t, tag);
+    if !setup.ordinal_lost_at_latch {
+        super::placement_rig::assert_starts_placed(&t, tag);
+    }
+    Pass { outlooks, shift, points: (before, after), unavailable, reference, pan, pan_at_latch, not_placed, failure }
 }
 
 /// A take recording a hardware insert's return that is shifted refuses automation
@@ -299,6 +329,23 @@ fn a_hardware_insert_turned_on_during_the_count_in_shifts_its_return() {
     assert_eq!(on.shift, Some(SEND), "the send delay in force at the latch");
     let off = pass("insert-off", Setup { count_in: Some(CountIn::Plain), insert_bypassed: true, ..Setup::default() });
     assert_eq!(off.shift.unwrap_or(0), 0, "control: a bypassed insert sends nothing");
+}
+
+/// #878: a recording start the product refuses is said as refused, with the product's reason,
+/// never read as a missing shift. The input blocks around the latch carry no ordinal (as when the
+/// clock worker dropped their observations), and this rig's latch has no host time, so the start
+/// is refused: the pass is kept but not placed, and the placement rigs' check fails naming why.
+#[test]
+fn a_start_refused_at_the_latch_is_reported_with_its_reason() {
+    let setup = Setup { count_in: Some(CountIn::InsertOn), insert_bypassed: true, ordinal_lost_at_latch: true, ..Setup::default() };
+    let p = pass("insert-on-lost", setup);
+    let reason = "the audio device reported no usable timing at the start";
+    assert_eq!(p.not_placed, vec![reason.to_string()], "the pass is kept but not placed, for the refusal's reason");
+    let failure = p.failure.unwrap_or_default();
+    assert!(
+        failure.contains("the recording start was not placed") && failure.contains(reason),
+        "said as a refused start, with its reason: {failure}"
+    );
 }
 
 /// The shift belongs to the input the take records: the take writer keeps the channels it began
