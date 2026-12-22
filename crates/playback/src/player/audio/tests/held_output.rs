@@ -203,6 +203,13 @@ fn a_record_press_without_an_output_clock_keeps_what_a_separate_input_delivered(
         end - armed_at,
         ms(end - armed_at)
     );
+    // The stated cause, before the contract: a start that ended for any other reason is a fault of
+    // this rig, not the reproduction (a start that kept the performance may end otherwise). That the
+    // map expired with no observation dropped is asserted where each is offered ([`Rig::cycle`]).
+    assert!(waited, "Record waits for the output's clock: {pass}");
+    if kept.audio.is_none() {
+        assert_eq!(ended, start::Status::Failed(start::StartFailure::Clock), "nothing kept, and not for the clock: {pass}");
+    }
     let Some(audio) = kept.audio else {
         panic!("{pass}; nothing was kept: {} takes, reason {:?}, problem {:?}", kept.takes, kept.reason, kept.problem)
     };
