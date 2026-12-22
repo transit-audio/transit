@@ -291,7 +291,8 @@ fn finish(app: &mut StudioApp) {
 
 /// The session was replaced: the pass that was running, or waiting for its last reports, belonged to
 /// the old one, and the new one reuses its track ids. Nothing of it is written: no open hold, no
-/// report still on its way, no thinning.
+/// report still on its way, no thinning. What the old session keeps is written before the question
+/// that asks to save it ([`question_waits`]).
 pub(crate) fn discard(app: &mut StudioApp) {
     app.auto.writing = false;
     app.auto.stopped = false;
@@ -888,6 +889,37 @@ pub(crate) fn run_in_pass(
 /// for the mix's last reports included (a gesture made during that wait joins the pass's step).
 pub(crate) fn passing(app: &StudioApp) -> bool {
     app.auto.writing || stamps::waiting(app)
+}
+
+/// Whether the session has automation played that is not in it yet: a pass that is writing (a
+/// control that has not moved is written where its hold ends), that has named a lane to the mix, or
+/// that waits for the mix's last reports. It is a change to save, whatever the document says.
+pub(crate) fn unfinished(app: &StudioApp) -> bool {
+    app.auto.writing || stamps::waiting(app) || app.auto.stamps.named_keys().next().is_some()
+}
+
+/// How many frames a save question waits for the pass to end: the Stop's own time and the reports'
+/// (`stamps::STOP_WAIT_FRAMES`). Past it (a device that no longer answers) the question shows anyway.
+const QUESTION_WAIT_FRAMES: u32 = 60;
+
+/// Leaving the session (New, Open, Quit) asks to save it: the question waits, not shown, until the
+/// running pass has ended, so what was played is in the session that Save writes. As for a take,
+/// playback stops first; a pass that begins under the question (Play from a controller) is stopped
+/// again. Returns whether the question waits this frame.
+pub(crate) fn question_waits(app: &mut StudioApp) -> bool {
+    // A real-time render owns the transport: its own question says what quitting does to it.
+    if !unfinished(app) || app.render_in_progress() {
+        app.auto.question_wait = 0;
+        return false;
+    }
+    if app.auto.question_wait >= QUESTION_WAIT_FRAMES {
+        return false;
+    }
+    if app.auto.question_wait == 0 && app.is_playing() {
+        let _ = app.admit(crate::host::Cause::Stop);
+    }
+    app.auto.question_wait += 1;
+    true
 }
 
 /// Whether a plug-in's own editor is moving a parameter: its last value came less than

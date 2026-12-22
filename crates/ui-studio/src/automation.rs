@@ -35,8 +35,8 @@ mod pass;
 mod shifted;
 pub(crate) mod stamps;
 pub(crate) use pass::{
-    beside_pass, discard, hosted_touch, lane_control, note_merged, note_pass_edit, passing, release_left_latches, run_beside_pass, run_in_pass,
-    write_pass,
+    beside_pass, discard, hosted_touch, lane_control, note_merged, note_pass_edit, passing, question_waits, release_left_latches, run_beside_pass,
+    run_in_pass, unfinished, write_pass,
 };
 use pass::{end_track_runs, thin_after_pass};
 
@@ -377,6 +377,8 @@ pub struct AutoState {
     /// Playback stopped since the write pass last ran (`playback_stopped`).
     stopped: bool,
     pub(crate) writing: bool,
+    /// How many frames a save question has waited for the pass to end (`pass::question_waits`).
+    question_wait: u32,
     pub points_written: usize,
     /// The tracks the running pass wrote to (thinned when the pass or their Write ends).
     pub(crate) passed: Vec<TrackId>,

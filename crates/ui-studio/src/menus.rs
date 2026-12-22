@@ -20,7 +20,9 @@ impl StudioApp {
         }
         if matches!(id, "session.new" | "session.open" | "app.quit") {
             let checked = std::time::Instant::now();
-            if self.unsaved_changes() {
+            // What a running automation pass has played is a change too, written before the question
+            // shows (`automation::question_waits`).
+            if crate::automation::unfinished(self) || self.unsaved_changes() {
                 if id == "app.quit" {
                     self.note_close_asked(checked.elapsed());
                 }
@@ -741,6 +743,10 @@ pub fn dialogs(app: &mut StudioApp, ctx: &egui::Context) {
         return crate::closing::quit_question(app, ctx);
     }
     let Some(Dialog::SaveChanges { then }) = app.dialog.clone() else { return };
+    if crate::automation::question_waits(app) {
+        ctx.request_repaint();
+        return;
+    }
     // The chrome's modal (#326): the question is the title; Save is the default (Enter), Cancel
     // left of it (Escape), Don't Save alone at the far left.
     let ask = crate::chrome::Ask {
