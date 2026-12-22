@@ -114,7 +114,13 @@ sends it at `H + destination offset`.
   an external port. Live input is a separate source and the instrument's OR keeps its pedal. Limit: two clips writing at the
   same sample are not told apart.
 - **Destination change** (port or channel, or back to internal): the track's held notes end on the
-  old port, then Sustain off and All Notes Off on the channels that track used.
+  old port, then Sustain off and All Notes Off on the channels that track used. That is while stopped.
+- **Destination change while playing** (#888, `midi_out/table.rs`): the table follows the plan the audio side plays, not
+  control. `plan_bridge` writes each plan's destinations in the `MapBook` before it publishes the plan; `External` pushes
+  `Kind::Plan` at the first block of each plan; the output changes there. The place left keeps its own entry until the
+  instant of the change, then gets the note-offs and pedals it is owed and no All Notes Off. The echo flag alone follows
+  control at once. Limit: with the transport playing and the device's callback stalled, a new port for live input waits
+  for the callback.
 - **Echo route revoked** (disarm, monitor off, a MIDI input or channel filter change, the input
   controller unplugged): the key-up can no longer be echoed, so the output thread ends every note
   and pedal the echo holds for that track (note-offs, Sustain off), as revoking the source does for
