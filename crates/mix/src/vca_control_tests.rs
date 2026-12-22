@@ -382,21 +382,20 @@ fn an_inactive_vca_leaves_the_other_vca_of_the_same_member_in_control() {
     same("V2 inactive and soloed, V1 muted: nothing is soloed", &on(&[v2], &[v1], v2), &with_v1(&[t]));
 }
 
-/// The mix and the external MIDI output answer the same question, is this member silenced, over the
-/// whole table: its own Mute, its group's Mute, its VCA's Mute and Solo, its own Solo, another
-/// track's Solo, solo-safe, the VCA active or not, the VCA on the member or on its group, the member
-/// routed through the group or around it. No Mute that reaches the member loses to a Solo or to
-/// solo-safe. The two paths differ in two recorded cases only, both from routing, which hardware
-/// notes do not have:
-/// - a folder's Mute (its own, or its VCA's with nothing soloed) stays routing-based in the mix, so
-///   a member routed around the group plays there and is silent on hardware;
-/// - solo-safe keeps the member's own strip open, not its group's, so a member routed through a group
-///   that is soloed out is silent in the mix and sends on hardware.
+/// The mix and the external MIDI output give one answer to one question, is this member silenced,
+/// over the whole table: its own Mute, its group's Mute, its VCA's Mute and Solo, its own Solo,
+/// another track's Solo, solo-safe, the VCA active or not, the VCA on the member or on its group, the
+/// member routed through the group or around it. The rule (the maintainer's rulings of 2026-12-14 and
+/// 2026-12-22; ADR 0058 decision 6), with no exception on either path and no part for routing:
+/// - any Mute that reaches the member silences it: its own, its active VCA's, its group's, its group's
+///   active VCA's; no Solo and no solo-safe opens it;
+/// - otherwise, while a solo is in force, it is heard when it is soloed (itself, or by a VCA on it or on
+///   its group) or solo-safe, and silent when it is neither;
+/// - otherwise it is heard.
 #[test]
 fn the_mix_and_the_external_output_agree_on_what_silences_a_member() {
     let mut rig = crate::tests::PlanRig::new(512);
     rig.eng.serial = true;
-    let mut told_apart = [0usize; 2];
     for bits in 0..1u32 << 10 {
         let on = |i: u32| (bits >> i) & 1 == 1;
         let [own_mute, group_mute, vca_mute, vca_solo, own_solo] = [on(0), on(1), on(2), on(3), on(4)];
@@ -427,25 +426,15 @@ fn the_mix_and_the_external_output_agree_on_what_silences_a_member() {
         // The rule, written out from the record.
         let (vca_mute, vca_solo) = (vca_mute && active, vca_solo && active);
         let any = own_solo || other_solo || vca_solo;
-        let selected = own_solo || vca_solo;
-        let excluded = any && !selected && !solo_safe;
-        let hardware = own_mute || group_mute || vca_mute || excluded;
-        let folder_mute_missed =
-            around && (group_mute || (vca_mute && on_group && !any)) && !own_mute && !excluded && !(vca_mute && (any || !on_group));
-        let group_excluded = !around && any && !selected && !hardware;
+        let muted = own_mute || group_mute || vca_mute;
+        let excluded = any && !(own_solo || vca_solo || solo_safe);
+        let silenced = muted || excluded;
         assert_eq!(any_solo(&s), any, "a solo is in force: {what}");
-        assert_eq!(external_silent(&s, s.track(b).unwrap(), any), hardware, "hardware: {what}");
+        assert_eq!(external_silent(&s, s.track(b).unwrap(), any), silenced, "hardware: {what}");
         // The gates move over 240 samples, so the block's last sample is at rest. B alone is at
         // 0.354 (the pan law's -3 dB), X alone at 0.177.
         rig.publish(&s);
         let level = rig.render(0)[0][511];
-        let mix = level < 0.3;
-        if folder_mute_missed || group_excluded {
-            told_apart[usize::from(group_excluded)] += 1;
-            assert_eq!(mix, !hardware, "a recorded difference: {what} (level {level})");
-        } else {
-            assert_eq!(mix, hardware, "the mix: {what} (level {level})");
-        }
+        assert_eq!(level < 0.3, silenced, "the mix: {what} (level {level})");
     }
-    assert!(told_apart.iter().all(|n| *n > 0), "both recorded differences were met: {told_apart:?}");
 }
