@@ -88,14 +88,9 @@ fn step(app: &mut StudioApp) {
     app.step_host_pointer(false, 0.0, 0.0, std::time::Duration::ZERO);
 }
 
-/// The same with a Player: the mix's reports of the old pass are still on their way when the session
-/// is replaced, and the old audio plays on until the reset's Stop.
-///
-/// Expected failure before the fix: the reports write Volume in the opened session, or the Write
-/// track of the opened session is written while the old audio still plays.
-#[test]
-fn a_session_opened_during_a_players_pass_takes_no_late_report() {
-    let dir = Dir::new("swap-player");
+/// A Write track with the flat curve, saved to a file, then a pass on the device-free Player that has
+/// written. The app, the track and the file.
+fn players_pass(dir: &Dir) -> (StudioApp, TrackId, PathBuf) {
     let engine = transit_engine::Engine::default();
     let player = transit_playback::Player::prepare_device_free(engine.session_arc()).unwrap();
     let mut app = StudioApp::new(engine, Some(player), Services::default());
@@ -108,13 +103,24 @@ fn a_session_opened_during_a_players_pass_takes_no_late_report() {
     }
     let path = saved(&mut app, &dir.0, "b.transit");
     app.run("transport.play", json!({})).unwrap();
-    // timing: a stall bound on device-free blocks; the written points are required below.
+    // timing: a stall bound on device-free blocks; the written points are required by the tests.
     for _ in 0..200 {
         if app.auto.writing {
             break;
         }
         step(&mut app);
     }
+    (app, a, path)
+}
+
+/// The same with a Player: the mix's reports of the old pass are still on their way when the session
+/// is replaced.
+///
+/// Expected failure before the fix: the reports write Volume in the opened session.
+#[test]
+fn a_session_opened_during_a_players_pass_takes_no_late_report() {
+    let dir = Dir::new("swap-player");
+    let (mut app, a, path) = players_pass(&dir);
     for k in 0..6 {
         app.set_value_merged(Target::Fader(a), -12.0 - k as f32, None).unwrap();
         step(&mut app);
@@ -132,6 +138,32 @@ fn a_session_opened_during_a_players_pass_takes_no_late_report() {
     }
     assert_eq!(app.lifecycle.phase, TransportPhase::Stopped);
     assert_untouched(&mut app, a, "with a Player");
+}
+
+/// The old audio plays on until the reset's Stop reaches it, and the host can step several times before
+/// the next audio block: a control taken in the opened session by then is not written at the old
+/// audio's position.
+///
+/// Negative control: `write_pass` without `reset_stop_outstanding`: the opened session has a Pan point
+/// and an undo step.
+#[test]
+fn a_control_taken_before_the_old_audio_stops_writes_nothing() {
+    let dir = Dir::new("swap-early");
+    let (mut app, a, path) = players_pass(&dir);
+    assert!(app.auto.writing, "{}", app.status);
+    app.run("session.open", json!({"path": path.to_string_lossy()})).unwrap();
+    for _ in 0..3 {
+        assert!(app.is_playing(), "the old audio still plays");
+        app.auto.stamps.seam_touch.push((a, Lane::Pan));
+        app.step_host_pointer(true, 0.0, 0.0, std::time::Duration::ZERO);
+    }
+    app.auto.stamps.seam_touch.clear();
+    for _ in 0..40 {
+        step(&mut app);
+    }
+    assert_eq!(app.lifecycle.phase, TransportPhase::Stopped);
+    assert!(app.engine.session().track(a).unwrap().lane(&AutoParam::Pan(0)).is_none(), "no Pan point");
+    assert_untouched(&mut app, a, "a control taken early");
 }
 
 /// Whether a question is on the screen.
