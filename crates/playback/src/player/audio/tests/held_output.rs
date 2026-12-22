@@ -167,7 +167,6 @@ impl Rig {
 /// Record pressed while the output's worker does not run. The input delivers every block and its
 /// own clock is current, so the performance can be captured; only its placement cannot be known.
 #[test]
-#[ignore = "#846: reproduces a defect (without an output clock a separate input's performance is not kept at all); unignore with the fix"]
 fn a_record_press_without_an_output_clock_keeps_what_a_separate_input_delivered() {
     let mut rig = Rig::new();
     for _ in 0..WARM {
