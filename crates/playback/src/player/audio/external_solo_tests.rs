@@ -214,6 +214,49 @@ fn a_group_mute_during_a_held_note_sends_no_new_notes_and_leaves_nothing_stuck()
     assert_eq!(pedals, [(0, 127), (36_000, 0)], "the pedal goes down before the mute and still lifts after it: {got:?}");
 }
 
+/// The clip side of a silenced track's controllers: a clip bends the pitch and raises the mod wheel,
+/// the track is muted, and the clip's returns to rest are held back with every other non-release, so
+/// the device stays bent. Live input passes them (`midi_out`'s `returns_to_rest`).
+#[test]
+#[ignore = "known gap: a muted track's clips hold back pitch bend at center and mod wheel at 0"]
+fn a_muted_tracks_clip_returns_its_pitch_bend_and_mod_wheel_to_rest() {
+    use transit_midi::{CtrlEvent, CtrlKind, Sequence};
+    let q = transit_time::TICKS_PER_QUARTER;
+    let (mut s, _, inside, _) = session();
+    let ctrl = |tick: i64, kind: CtrlKind, value: i32| CtrlEvent { tick, channel: 0, kind, value };
+    let (bend, wheel) = (CtrlKind::PitchBend, CtrlKind::Cc(1));
+    let ctrls = vec![ctrl(0, bend, 4_096), ctrl(0, wheel, 90), ctrl(3 * q / 2, bend, 0), ctrl(3 * q / 2, wheel, 0)];
+    let seq = Sequence { notes: Vec::new().into(), ctrls };
+    s.track_mut(inside).unwrap().playlist_mut().unwrap().clips[0] = Clip::midi(ClipId(1), "phrase", 0, 4 * 24_000, seq);
+    let mut muted = s.clone();
+    muted.track_mut(inside).unwrap().mixer.mute = true;
+    let (out, mut rx) = crate::player::midi_out::test_ring(4096);
+    let mut external = External::new(out);
+    let mut got: Vec<[u8; 3]> = Vec::new();
+    for k in 0..188i64 {
+        // The mute is adopted as a new plan at sample 12,288, between the bend and its return.
+        let (sess, plan) = if k < 24 { (&s, 1) } else { (&muted, 2) };
+        let block = Block {
+            playing: true,
+            position: k * 512,
+            frames: 512,
+            host_ns: Some(1_000_000_000 + k as u64 * 512_000),
+            delay_ns: 0,
+            ns_per_frame: 1_000.0,
+            plan: PlanGeneration::from_raw(plan),
+        };
+        external.block(sess, block);
+        while let Ok(e) = rx.pop() {
+            if e.kind == Kind::Message && e.track == inside.0 {
+                got.push(e.bytes);
+            }
+        }
+    }
+    let of = |status: u8| got.iter().filter(|b| b[0] & 0xF0 == status).copied().collect::<Vec<_>>();
+    assert_eq!(of(0xE0), [[0xE0, 0, 96], [0xE0, 0, 64]], "the bend returns to center");
+    assert_eq!(of(0xB0), [[0xB0, 1, 90], [0xB0, 1, 0]], "the wheel returns to 0");
+}
+
 /// The maintainer's VCA ruling of 2026-12-14 on hardware members (ADR 0058 decision 6, amended
 /// 2026-12-14). A VCA's Mute beats every Solo for each member it controls, nested or overlapping:
 /// `In` is on `V1` and inside `G`, which sits in `Outer`, which is on `V2`. An inactive VCA controls
