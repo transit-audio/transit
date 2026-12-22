@@ -342,19 +342,92 @@ fn a_frozen_or_bounced_track_on_a_vca_sounds_as_it_did() {
 fn a_track_frozen_or_bounced_inside_a_muted_group_plays_when_the_group_is_released() {
     for cmd in ["track.freeze", "track.bounce"] {
         for by_vca in [false, true] {
+            // Alpha goes through the group, Beta around it.
+            for around in [false, true] {
+                for automated in [false, true] {
+                    let (mut e, [a, b, _, g, v]) = rig();
+                    let (t, muted) = (if around { b } else { a }, if by_vca { v } else { g });
+                    let what = format!("{cmd}, around the group {around}, muted by the VCA {by_vca}, by its Mute lane {automated}");
+                    let playing = bounce(e.session())[0][2000];
+                    let set = |e: &mut Engine, on: bool| {
+                        if automated {
+                            hold(e, muted, AutoParam::Mute, on.then_some(1.0));
+                        } else {
+                            run(e, "mix.mute", json!({"tracks": [muted.0], "value": on}));
+                        }
+                    };
+                    set(&mut e, true);
+                    let silent = bounce(e.session())[0][2000];
+                    assert!(silent < playing - 0.6, "{what}: both members are silent under the Mute: {silent} against {playing}");
+                    run(&mut e, cmd, json!({"tracks": [t.0]}));
+                    let after = bounce(e.session())[0][2000];
+                    assert!((after - silent).abs() < 1e-4, "{what}: {after} after, {silent} before");
+                    set(&mut e, false);
+                    let released = bounce(e.session())[0][2000];
+                    assert!((released - playing).abs() < 1e-4, "{what}: {released} released, {playing} before the Mute");
+                }
+            }
+        }
+    }
+}
+
+/// Holds `param` of `t` at `value` over the whole song by its lane, or removes the lane.
+fn hold(e: &mut Engine, t: TrackId, param: AutoParam, value: Option<f32>) {
+    let tr = e.session_mut().track_mut(t).unwrap();
+    tr.automation.retain(|l| l.param != param);
+    if let Some(v) = value {
+        let mut lane = AutomationLane::new(param);
+        lane.set_point(0, v);
+        tr.automation.push(lane);
+    }
+}
+
+/// A VCA's level written as automation is its level set by hand: at a member's fader and at its group's,
+/// in the mix bit for bit, in a frozen and a bounced member, and in the stems of both stem commands.
+#[test]
+fn a_vcas_level_by_automation_is_its_level_by_hand_in_the_mix_prints_and_stems() {
+    // Alpha on the VCA itself, or only its group.
+    for direct in [false, true] {
+        let made = |automated: bool| {
             let (mut e, [a, _, _, g, v]) = rig();
-            let muted = if by_vca { v } else { g };
-            let what = format!("{cmd}, muted by the VCA {by_vca}");
-            let playing = bounce(e.session())[0][2000];
-            run(&mut e, "mix.mute", json!({"tracks": [muted.0], "value": true}));
-            let silent = bounce(e.session())[0][2000];
-            assert!(silent < playing - 0.4, "{what}: Alpha is silent under the Mute: {silent} against {playing}");
-            run(&mut e, cmd, json!({"tracks": [a.0]}));
-            let after = bounce(e.session())[0][2000];
-            assert!((after - silent).abs() < 1e-4, "{what}: {after} after, {silent} before");
-            run(&mut e, "mix.mute", json!({"tracks": [muted.0], "value": false}));
-            let released = bounce(e.session())[0][2000];
-            assert!((released - playing).abs() < 1e-4, "{what}: {released} released, {playing} before the Mute");
+            if direct {
+                run(&mut e, "track.vca", json!({"tracks": [a.0], "vca": v.0}));
+                run(&mut e, "track.vca", json!({"tracks": [g.0], "vca": null}));
+            }
+            if automated {
+                hold(&mut e, v, AutoParam::Volume, Some(-6.0));
+            } else {
+                run(&mut e, "mix.volume", json!({"tracks": [v.0], "db": -6.0}));
+            }
+            (e, a)
+        };
+        let (mut hand, _) = made(false);
+        let (mut lane, _) = made(true);
+        let want = bounce(hand.session());
+        assert!(want[0][2000] < bounce(rig().0.session())[0][2000] - 0.2, "the level is heard");
+        same(&format!("the mix, Alpha on the VCA {direct}"), &bounce(lane.session()), &want);
+        for cmd in ["track.freeze", "track.bounce"] {
+            let printed = |automated: bool| {
+                let (mut e, a) = made(automated);
+                run(&mut e, cmd, json!({"tracks": [a.0]}));
+                bounce(e.session())
+            };
+            same(&format!("{cmd}, Alpha on the VCA {direct}"), &printed(true), &printed(false));
+        }
+        for cmd in ["file.bounce_stems", "file.bounce_consolidated"] {
+            let stem = |e: &mut Engine, name: &str| {
+                let dir = scratch(&format!("vca-level-{direct}-{name}"));
+                let mut args = json!({"dir": dir.to_string_lossy(), "format": "wav", "bit_depth": "32f", "dither": false});
+                if cmd == "file.bounce_stems" {
+                    args["start"] = json!(0);
+                    args["end"] = json!(LEN);
+                }
+                let r = e.execute(cmd, &args).unwrap();
+                left_at(&by_name(&r, "Alpha"), 2000)
+            };
+            let (by_hand, by_lane) = (stem(&mut hand, "hand"), stem(&mut lane, "lane"));
+            assert_eq!(by_lane, by_hand, "{cmd}, Alpha on the VCA {direct}");
+            assert!((by_hand - 0.5 * transit_dsp::db_to_gain(-6.0)).abs() < 1e-4, "{cmd}: the stem carries the level: {by_hand}");
         }
     }
 }
@@ -442,12 +515,15 @@ fn a_bounce_onto_an_existing_track_does_not_move_it_into_the_group() {
     assert_eq!((after.folder, &after.mixer), (None, &before.mixer));
 }
 
-/// What is muted in a [`stem_rig`]: nothing, the VCA `V`, or the group `Inner` by its own Mute.
+/// What is muted in a [`stem_rig`]: nothing, the VCA `V`, or the group `Inner` by its own Mute, by the
+/// button or, with `Lane`, by a Mute lane over the whole song.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Muted {
     Nothing,
     V,
     Inner,
+    VLane,
+    InnerLane,
 }
 
 /// Groups and VCAs with every way a member can meet a Mute, nothing soloed: `Outer` (on `V`) holds
@@ -484,6 +560,8 @@ fn stem_rig(muted: Muted) -> (Engine, [(TrackId, &'static str, f32); 6]) {
         Muted::Nothing => {}
         Muted::V => run(&mut e, "mix.mute", json!({"tracks": [v.0], "value": true})),
         Muted::Inner => run(&mut e, "mix.mute", json!({"tracks": [inner.0], "value": true})),
+        Muted::VLane => hold(&mut e, v, AutoParam::Mute, Some(1.0)),
+        Muted::InnerLane => hold(&mut e, inner, AutoParam::Mute, Some(1.0)),
     }
     let s = e.session_mut();
     let bus = s.add_bus("Room In", ChannelFormat::Stereo);
@@ -500,8 +578,8 @@ fn stem_rig(muted: Muted) -> (Engine, [(TrackId, &'static str, f32); 6]) {
     let [alpha, beta, gamma, delta, kappa, outside] = match muted {
         Muted::Nothing => [0.5, 0.125, gamma, 0.0625, 0.031_25, 0.031_25],
         // Outside keeps its own output; Room, a member of Outer, is silent.
-        Muted::V => [0.0, 0.0, 0.0, 0.0, 0.0, 0.015_625],
-        Muted::Inner => [0.0, 0.0, gamma, 0.0625, 0.031_25, 0.031_25],
+        Muted::V | Muted::VLane => [0.0, 0.0, 0.0, 0.0, 0.0, 0.015_625],
+        Muted::Inner | Muted::InnerLane => [0.0, 0.0, gamma, 0.0625, 0.031_25, 0.031_25],
     };
     let tracks = [(a, "Alpha", alpha), (b, "Beta", beta), (c, "Gamma", gamma), (d, "Delta", delta), (k, "Kappa", kappa), (o, "Outside", outside)];
     (e, tracks)
@@ -521,7 +599,7 @@ fn check_stem(what: &str, e: &Engine, (t, name, adds): (TrackId, &str, f32), ste
 /// wherever its output goes.
 #[test]
 fn export_stems_hold_what_each_track_adds_to_the_mix_under_a_muted_group_or_vca() {
-    for muted in [Muted::Nothing, Muted::V, Muted::Inner] {
+    for muted in [Muted::Nothing, Muted::V, Muted::Inner, Muted::VLane, Muted::InnerLane] {
         let (mut e, tracks) = stem_rig(muted);
         let dir = scratch(&format!("muted-stems-{muted:?}"));
         let args = json!({"dir": dir.to_string_lossy(), "format": "wav", "bit_depth": "32f", "start": 0, "end": LEN});
@@ -535,7 +613,7 @@ fn export_stems_hold_what_each_track_adds_to_the_mix_under_a_muted_group_or_vca(
 /// The DAWproject export's stems, the same.
 #[test]
 fn dawproject_stems_hold_what_each_track_adds_to_the_mix_under_a_muted_group_or_vca() {
-    for muted in [Muted::Nothing, Muted::V, Muted::Inner] {
+    for muted in [Muted::Nothing, Muted::V, Muted::Inner, Muted::VLane, Muted::InnerLane] {
         let (mut e, tracks) = stem_rig(muted);
         let dir = scratch(&format!("muted-dawproject-{muted:?}"));
         let path = dir.join("muted.dawproject");

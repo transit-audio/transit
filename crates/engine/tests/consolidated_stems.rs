@@ -165,6 +165,7 @@ fn a_deactivated_groups_mute_lane_does_not_silence_its_members_stem() {
         s.track_mut(group).unwrap().inactive = !active;
         n += 1;
         let sub = dir.join(format!("{n}"));
+        std::fs::create_dir_all(&sub).unwrap();
         let files = paths(&run(&mut Engine::new(s), &sub), "files");
         let member = files.iter().find(|p| p.to_string_lossy().contains("Member")).unwrap();
         let (_, decoded) = transit_audio_io::decode(&std::fs::read(member).unwrap(), Some("wav")).unwrap();
