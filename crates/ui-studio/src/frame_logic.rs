@@ -181,10 +181,11 @@ impl StudioApp {
                     // Collapsed groups and open take lanes belong to the session that was open.
                     self.ui.collapsed.clear();
                     // What the load changed in the session, in one line: corrected meter changes
-                    // (#877), then migrated takes.
+                    // (#877), then migrated takes, then the files left out of the drop that opened it.
                     let migrated = self.reset_take_lanes_for_session();
                     let corrected = transit_engine::load_notice::text(self.engine.notices().since(load_mark));
-                    let said: Vec<String> = corrected.into_iter().chain(migrated).collect();
+                    let left_out = if id == "session.open" { crate::drops::left_out(self) } else { None };
+                    let said: Vec<String> = corrected.into_iter().chain(migrated).chain(left_out).collect();
                     if !said.is_empty() {
                         self.status.set(said.join(" "));
                     }
