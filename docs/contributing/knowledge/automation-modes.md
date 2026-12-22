@@ -12,13 +12,28 @@ them. Lanes, points and modes live in `crates/model/src/automation.rs`; the mix 
 | Off | No | Nothing |
 | Read | Yes | Nothing |
 | Touch | Yes, except a parameter whose control is held (below) | The held control, while it is held |
-| Latch | Yes | The moved control, from the first move until Stop |
+| Latch | Yes | The moved control, from the first move until Stop or until the track leaves Latch |
 | Write | Not the Volume lane | Volume while playing, and any other control while it is held |
 
 The mode menu offers Off, Read, Touch, Latch and Write (Logic's terms). The model also has
 TouchLatch and Trim, which the menu leaves out. The mode is the track's, for every lane, so it is
 shown and set on the track header, left of A (#516, `crates/ui-studio/src/arrange/mode_chip.rs`;
 also A's right-click menu and the track menu's Automation Mode submenu), never on a lane header.
+
+## How long Latch holds a control (#847)
+
+A touch latches one lane, and the lane is written until the first of two ends: Stop, or the track
+leaving Latch (to Off, Read, Touch or Write, by the menu, a command or an Undo). After either,
+nothing is written until a control is touched again, so a track that comes back to Latch in the
+same pass waits. The rule is per lane, like the latch itself: a new touch of the fader resumes
+Volume, and a Pan that was latched before waits for its own. A loop or a locate ends no latch.
+
+A control the pointer still holds when the track comes back is being touched. What is left of a
+plug-in editor's last value (`HOSTED_HOLD_S`) is not a touch: its next value is
+(`release_left_latches`, `pass.rs`). TouchLatch, which the menu leaves out, counts as Latch.
+
+Tests: `a_track_back_in_latch_waits_for_a_new_touch_on_each_lane` and the two after it in
+`crates/ui-studio/src/automation/pass_gap_tests.rs`.
 
 ## A pass replaces only what it writes (#826)
 
