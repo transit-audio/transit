@@ -15,6 +15,9 @@ mod gesture;
 #[path = "pass_stop_tests.rs"]
 mod stop;
 
+#[path = "pass_swap_tests.rs"]
+mod swap;
+
 #[test]
 fn height_commands_split_a_write_pass_only_when_changed() {
     let mut t = T::new();
