@@ -351,6 +351,57 @@ fn a_mute_lane_sends_the_hardware_track_what_the_button_does() {
     }
 }
 
+/// A Mute lane that starts and stops applying under a sounding note, in a new plan each time (its group
+/// or VCA activated and deactivated, automation switched on and Off, its Mute let go and held in Touch,
+/// the lane made and deleted): nothing is sent at the change; the note's off goes out once, at its own
+/// end, and the pedal's lift once, as when the button is pressed and released there; the note that begins
+/// while the lane applies is not sent, and neither is an off for it.
+#[test]
+fn a_mute_lane_that_starts_and_stops_applying_leaves_a_sounding_hardware_note_its_one_off() {
+    use transit_model::AutomationMode;
+    let (s, [g, _, inside, v]) = phrase();
+    let mut s = s;
+    s.track_mut(g).unwrap().mixer.vca = Some(v.0);
+    type Edit = fn(&mut Track);
+    let ways: [(&str, Edit); 4] = [
+        ("inactive", |t| t.inactive = true),
+        ("automation Off", |t| t.mixer.automation_mode = AutomationMode::Off),
+        ("held in Touch", |t| {
+            t.mixer.automation_mode = AutomationMode::Touch;
+            t.mixer.touched.push(AutoParam::Mute);
+        }),
+        ("the lane deleted", |t| t.automation.clear()),
+    ];
+    // Block edges: 24 and 72 blocks, while note 60 sounds (0 to 48,000).
+    let over = |open: &Session, muted: &Session| {
+        sent_over(inside, |pos| {
+            if pos < 12_288 {
+                (open, 1)
+            } else if pos < 36_864 {
+                (muted, 2)
+            } else {
+                (open, 3)
+            }
+        })
+    };
+    let mut pressed = s.clone();
+    pressed.track_mut(g).unwrap().mixer.mute = true;
+    let button = over(&s, &pressed);
+    let of = |status: u8, sent: &[(u64, [u8; 3])]| sent.iter().filter(|(_, b)| b[0] & 0xF0 == status).map(|(t, b)| (*t, b[1])).collect::<Vec<_>>();
+    assert_eq!(of(0x90, &button), [(0, 60), (72_000, 64)], "the button's note-ons");
+    assert_eq!(of(0x80, &button), [(48_000, 60), (84_000, 64)], "one off for each, at its own end");
+    assert_eq!(of(0xB0, &button), [(0, 64), (36_000, 64)], "the pedal goes down and lifts once");
+    for on in [g, v, inside] {
+        let mut muted = s.clone();
+        ride(&mut muted, on, &[(0, 1.0)]);
+        for (way, set) in ways.iter().filter(|(way, _)| on != inside || *way != "inactive") {
+            let mut open = muted.clone();
+            set(open.track_mut(on).unwrap());
+            assert_eq!(over(&open, &muted), button, "{on:?}, {way}");
+        }
+    }
+}
+
 /// The lane is read at each event's own sample: a note on the sample it mutes is withheld, one on the
 /// sample before is sent, and one on the sample it opens is sent, inside a block.
 #[test]
