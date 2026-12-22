@@ -9,6 +9,7 @@ use transit_model::{IoDirection, IoMap, IoPath};
 
 mod build;
 mod gain_index;
+mod mute_lanes;
 mod storage;
 pub(crate) use gain_index::{GainIndexes, LaneIx, TrackGain};
 use storage::measure;

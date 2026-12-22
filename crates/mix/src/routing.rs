@@ -231,7 +231,7 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
         let param = AutoParam::SendMute(u8::try_from(i).unwrap_or(u8::MAX));
         let mute = crate::gate::step_lane(t, mixer_lane(t, gains, track, MixerLane::SendMute(i)), &param);
         let strip_gate = if snd.pre_fader {
-            let lane = crate::gate::step_lane(t, mixer_lane(t, gains, track, MixerLane::Mute), &AutoParam::Mute);
+            let lane = crate::gate::mute_lane(t, gains, track);
             crate::gate::GateRun::new(strip_hand, lane, n_s, pos, frames, pace)
         } else {
             crate::gate::GateRun::fixed(1.0)

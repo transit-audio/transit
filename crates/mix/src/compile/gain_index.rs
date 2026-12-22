@@ -9,6 +9,7 @@
 //! strip's lanes up by its track index and never searches. The active plan holds the table beside its
 //! session and the two are swapped together at adoption. Clip envelope indexes are read from G3 on.
 
+use super::mute_lanes::{MergedMute, MuteLanes};
 use super::*;
 use transit_model::gain_lane::{fill_group_index, group_index_bytes};
 use transit_model::{AutomationLane, ClipId};
@@ -50,6 +51,9 @@ pub(crate) struct TrackGain {
     pub(crate) trim: Option<LaneIx>,
     pub(crate) vca: Option<usize>,
     pub(crate) mute: Option<LaneIx>,
+    /// The Mute lanes that reach the track, merged, when any is not its own (#818): the gate reads it
+    /// in place of [`Self::mute`].
+    pub(crate) merged_mute: Option<MergedMute>,
     pub(crate) pan: [Option<LaneIx>; 2],
     pub(crate) sends: [SendLanes; SEND_SLOTS],
     /// Implied solo (ADR 0058 decision 6, amended 2026-12-10 for #658 and 2026-12-13 for #818): the
@@ -79,6 +83,8 @@ pub(crate) struct GainIndexes {
     pub(crate) data: Box<[u32]>,
     pub(crate) entries: Box<[IndexEntry]>,
     pub(crate) tracks: Box<[TrackGain]>,
+    /// The merged Mute lanes [`TrackGain::merged_mute`] names.
+    pub(crate) mutes: MuteLanes,
     /// The generation of the plan the table belongs to (0 before the first plan): a strip's hand ramps
     /// (ADR 0058, decision 7) look for a changed target only when it differs from the one they last
     /// rendered with, since every published snapshot is compiled into a plan of its own.
@@ -184,6 +190,7 @@ pub(super) fn build(s: &Session) -> GainIndexes {
     let mut tracks = Vec::with_capacity(s.tracks.len());
     let mut start = 0usize;
     let implied = implied_solo(s);
+    let (mutes, merged) = super::mute_lanes::build(s);
     for (ti, t) in s.tracks.iter().enumerate() {
         let first_entry = entries.len();
         for (i, l) in lanes(t) {
@@ -216,13 +223,14 @@ pub(super) fn build(s: &Session) -> GainIndexes {
             trim: first_lane(t, AutoParam::is_trim_lane).map(resolve),
             vca,
             mute: of(AutoParam::Mute),
+            merged_mute: merged.get(ti).copied().flatten(),
             pan: [of(AutoParam::Pan(0)), of(AutoParam::Pan(1))],
             sends,
             implied_solo: implied.get(ti).copied().unwrap_or(false),
             folder_muted: s.inside_muted_folder(t),
         });
     }
-    GainIndexes { data: data.into_boxed_slice(), entries: entries.into_boxed_slice(), tracks: tracks.into_boxed_slice(), snapshot: 0 }
+    GainIndexes { data: data.into_boxed_slice(), entries: entries.into_boxed_slice(), tracks: tracks.into_boxed_slice(), mutes, snapshot: 0 }
 }
 
 /// Per track of `s`: whether implied solo hears it. The solo rule (ADR 0058 decision 6, as amended

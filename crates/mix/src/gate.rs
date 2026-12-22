@@ -447,6 +447,16 @@ pub(crate) fn route_key(r: &Route) -> u64 {
     h.max(1)
 }
 
+/// The lane a strip's gate reads for `t` (the track at `track` in the plan's session): the Mute lanes
+/// that reach it from its VCA and the groups around it, merged with its own when the plan holds that
+/// (`compile::mute_lanes`), else its own. The fader and the pre-fader sends both read it here.
+pub(crate) fn mute_lane<'a>(t: &'a Track, gains: &'a crate::compile::GainIndexes, track: usize) -> StepLane<'a> {
+    match gains.track(track).and_then(|e| e.merged_mute) {
+        Some(at) => gains.mutes.get(at),
+        None => step_lane(t, crate::fader::mixer_lane(t, gains, track, crate::fader::MixerLane::Mute), &AutoParam::Mute),
+    }
+}
+
 /// The ruling step lane of `param` on `t` (Mute or SendMute): the track reads automation, the lane has
 /// points and the control is not held in Touch (decision 2); else none.
 pub(crate) fn step_lane<'a>(t: &'a Track, lane: Option<(&'a AutomationLane, Option<&'a [u32]>)>, param: &AutoParam) -> StepLane<'a> {

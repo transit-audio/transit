@@ -524,7 +524,8 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
         None => s.active_vca_of(t),
     };
     // The gate (ADR 0058, decision 6): the hand gate steps toward closed while the track is muted by
-    // hand, inside a muted folder, soloed out or behind a muted VCA, and the Mute lane's gate counts
+    // hand, inside a muted folder, soloed out or behind a muted VCA, and the gate of the Mute lanes
+    // that reach the track, its own and those of the folders and VCAs whose buttons do, counts
     // its window, each over the 5 ms switch ramp; the fader multiplies its level by their ratio.
     let n = switch_samples(s.sample_rate.hz());
     let open = !(t.mixer.mute || folder_muted || soloed_out || vca.is_some_and(|v| v.mixer.mute));
@@ -543,7 +544,7 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     #[cfg(test)]
     let reads = if crate::read_pos::PLAIN.with(std::cell::Cell::get) { crate::read_pos::Reads::plain(pos, live.monitor_only) } else { reads };
     let reads = reads.paced(pace);
-    let lane = crate::gate::step_lane(t, crate::fader::mixer_lane(t, gains, track, crate::fader::MixerLane::Mute), &AutoParam::Mute);
+    let lane = crate::gate::mute_lane(t, gains, track);
     let gate = crate::gate::GateRun::new(hand, lane, n, reads.at(0), frames, pace);
     let gate = if reads.straight(frames) { gate } else { gate.across_pieces() };
     // The fader stage per sample (ADR 0058, decisions 4 and 5): constant blocks take one gain; a hand
