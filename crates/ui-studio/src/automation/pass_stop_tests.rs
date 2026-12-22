@@ -6,6 +6,7 @@ use super::*;
 use crate::fine::Target;
 use crate::host::Cause;
 use crate::host::lifecycle::TransportPhase;
+use transit_mix::{SourceOrd, StampKind, StampLane, WriteStamp};
 
 /// Where the transport plays on from: Song Position 16, four beats at 120 bpm and 48 kHz.
 const AGAIN: i64 = 96_000;
@@ -287,4 +288,43 @@ fn a_locate_while_recording_ends_the_latches() {
     let kept = after(&pan, to);
     assert!(kept.len() >= 4, "old points after the locate: {kept:?}");
     assert!(kept.iter().all(|p| now.contains(p)), "nothing is written without a new touch: {now:?}");
+}
+
+/// Play pressed while a stopped pass still waits for the mix's last reports: a fader held still up to
+/// the Stop is written up to where the mix reports its hold ended, as it is without the Play, and the
+/// old automation under it is replaced.
+///
+/// Today `write_pass` ends the waiting pass as soon as playback runs again, so the reports that come
+/// after that find no pass and the old points since the fader's last report stay. The same happens
+/// without this issue's changes; it is a task on #847.
+#[test]
+#[ignore = "witness (#847): Play during a stopped pass's wait for its last reports still drops the hold since the last one"]
+fn a_play_during_the_wait_for_the_last_reports_keeps_the_hold_before_the_stop() {
+    let mut t = T::new();
+    t.app.auto.stamps.seam = true;
+    t.app.ui.thin_after_write = false;
+    let a = t.with_lane();
+    for k in 1..=20 {
+        set_point(&mut t, a, k * 2_000, -6.0);
+    }
+    t.app.set_automation_mode(a, AutomationMode::Write).unwrap();
+    t.frames(3);
+    t.key("Space");
+    let serial = *t.app.auto.stamps.pending_for(a).last().expect("Volume is named");
+    t.app.auto.stamps.deliver_hand(WriteStamp::applied(serial, a, StampLane::Volume, 4_001));
+    t.frames(2);
+    t.app.run("transport.stop", json!({})).unwrap();
+    t.frames(1);
+    assert!(t.app.auto.stamps.is_waiting(), "stopped, the last reports still to come");
+    let serial = t.app.engine.session().write_serial;
+    t.app.run("transport.play", json!({"from": AGAIN})).unwrap();
+    t.frames(1);
+    assert!(t.app.is_playing(), "{}", t.app.status);
+    for (kind, at) in [(StampKind::End, 20_001), (StampKind::Stopped, 0)] {
+        t.app.auto.stamps.deliver_hand(WriteStamp::new(kind, serial, a, StampLane::Volume, at, SourceOrd::new(0)));
+    }
+    t.frames(4);
+    let now = t.points(a, &AutoParam::Volume);
+    assert!(!now.iter().any(|p| p.1 == -6.0 && p.0 > 4_002 && p.0 < 20_000), "the hold is written up to its end: {now:?}");
+    assert!(now.contains(&(22_000, -6.0)), "and no further: {now:?}");
 }
