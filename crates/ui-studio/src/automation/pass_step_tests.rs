@@ -184,3 +184,91 @@ fn a_track_leaving_write_does_not_split_the_pass_of_the_others() {
         }
     }
 }
+
+/// A control of the written track that the pass moved goes back with the pass, whatever kind it is,
+/// after an unrelated command placed below: a MIDI effect's value, and a rack macro with the member
+/// parameter it maps.
+///
+/// Negative control: `pass_revert` without MIDI effects and racks: the first Undo leaves them moved.
+#[test]
+fn an_unrelated_command_leaves_midi_effect_and_macro_moves_in_the_pass() {
+    let mut t = T::new();
+    let keys = t.track("instrument", "Keys");
+    let b = t.track("audio", "Other");
+    t.app.add_midi_effect(keys, "midi_transpose").unwrap();
+    t.app.add_device(keys, "compressor").unwrap();
+    let rack = TrackId(t.app.run("rack.new", json!({"tracks": [keys.0]})).unwrap()["rack"].as_u64().unwrap());
+    t.app.run("rack.macro_map", json!({"track": rack.0, "macro": 1, "member": keys.0, "slot": 0, "param": "threshold"})).unwrap();
+    for id in [keys, rack] {
+        t.app.set_automation_mode(id, AutomationMode::Write).unwrap();
+    }
+    t.frames(3);
+    let held = |t: &T| {
+        let s = t.app.engine.session();
+        let k = s.track(keys).unwrap();
+        (
+            k.midi_effects[0].params.clone(),
+            k.mixer.inserts[0].as_ref().unwrap().params.clone(),
+            s.track(rack).unwrap().rack.as_ref().unwrap().macros[0].value,
+        )
+    };
+    let (before, start) = (t.undo_len(), held(&t));
+    t.key("Space");
+    ramp(&mut t, keys, 5);
+    t.app.execute_ui_merged("mix.midi_effect_param", &json!({"track": keys.0, "index": 0, "param": "semitones", "value": 7.0}), "midi").unwrap();
+    t.app.execute_ui_merged("rack.macro", &json!({"track": rack.0, "macro": 1, "value": 0.6}), "macro").unwrap();
+    ramp(&mut t, keys, 2);
+    let moved = held(&t);
+    assert!(moved.0 != start.0 && moved.1 != start.1 && moved.2 != start.2, "each one moved: {moved:?}");
+    t.app.run("track.rename", json!({"track": b.0, "name": "Renamed"})).unwrap();
+    ramp(&mut t, keys, 5);
+    stop(&mut t);
+    let h = t.app.engine.undo_history();
+    assert_eq!(h.len(), before + 2, "the rename, then the pass: {h:?}");
+    undo(&mut t);
+    assert!(t.points(keys, &AutoParam::Volume).is_empty(), "one Undo removes the whole pass");
+    assert_eq!(held(&t), start, "with every control it moved");
+    assert_eq!(t.app.engine.session().track(b).unwrap().name, "Renamed", "and leaves the rename");
+}
+
+/// A send and a device added to the written track during a pass that rides another of its sends and
+/// another device's parameter: what was added stays when the pass is undone, what the pass rode
+/// goes back.
+///
+/// Negative control: `pass_revert` comparing the sends, or the inserts, as a whole: the ridden send
+/// and parameter stay where the pass left them.
+#[test]
+fn a_send_and_a_device_added_during_a_pass_leave_what_it_rides_to_it() {
+    let mut t = T::new();
+    let a = write_mode(&mut t);
+    t.app.run("mix.send", json!({"track": a.0, "slot": 0, "bus": "One", "level_db": -20.0})).unwrap();
+    t.app.add_device(a, "compressor").unwrap();
+    t.frames(3);
+    let sends = |t: &T| t.app.engine.session().track(a).unwrap().mixer.sends.iter().map(|s| s.as_ref().map(|s| s.level_db)).collect::<Vec<_>>();
+    let devices = |t: &T| {
+        let s = t.app.engine.session();
+        s.track(a).unwrap().mixer.inserts.iter().flatten().map(|i| (i.plugin.clone(), i.params.get("threshold").copied())).collect::<Vec<_>>()
+    };
+    let (before, sends0, devices0) = (t.undo_len(), sends(&t), devices(&t));
+    t.key("Space");
+    ramp(&mut t, a, 5);
+    t.app.set_value_merged(Target::Send(a, 0), -6.0, None).unwrap();
+    t.app.set_builtin_param((a, 0), "threshold", -35.0);
+    ramp(&mut t, a, 2);
+    t.app.run("mix.send", json!({"track": a.0, "slot": 1, "bus": "Two", "level_db": -3.0})).unwrap();
+    ramp(&mut t, a, 2);
+    t.app.add_device(a, "gain").unwrap();
+    ramp(&mut t, a, 2);
+    stop(&mut t);
+    let h = t.app.engine.undo_history();
+    assert_eq!(h.len(), before + 3, "the send, the device, the pass: {h:?}");
+    undo(&mut t);
+    let mut want = sends0.clone();
+    want[1] = Some(-3.0);
+    assert_eq!(sends(&t), want, "the ridden send goes back, the added one stays");
+    let d = devices(&t);
+    assert_eq!((d.len(), &d[0], d[1].0.as_str()), (2, &devices0[0], "gain"), "and so with the devices");
+    undo(&mut t);
+    undo(&mut t);
+    assert_eq!((sends(&t), devices(&t)), (sends0, devices0), "the next two take what was added");
+}
