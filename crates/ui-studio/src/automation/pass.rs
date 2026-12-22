@@ -276,7 +276,7 @@ pub(super) fn write_point(app: &mut StudioApp, s: &Session, id: TrackId, lane: &
         if let Some(hold) = app.auto.skipped.remove(&key) {
             // The value moved after a hold: close the hold at its old value first.
             for (cmd, p) in lane.set_cmds(t, hold, old, from) {
-                ok &= app.execute_ui_merged(cmd, &p, PASS).is_ok();
+                ok &= app.execute_merged(cmd, &p, PASS).is_ok();
             }
             from = Some(hold);
         }
@@ -293,7 +293,7 @@ pub(super) fn write_point(app: &mut StudioApp, s: &Session, id: TrackId, lane: &
         ok &= guard(app, id, lane, pos.saturating_sub(1));
     }
     for (cmd, p) in lane.set_cmds(t, pos, v, from.or(bridged)) {
-        ok &= app.execute_ui_merged(cmd, &p, PASS).is_ok();
+        ok &= app.execute_merged(cmd, &p, PASS).is_ok();
     }
     if !ok {
         return false;
@@ -335,7 +335,7 @@ pub(super) fn update_point(app: &mut StudioApp, s: &Session, id: TrackId, lane: 
     app.auto.skipped.remove(&key);
     let mut ok = true;
     for (cmd, p) in lane.set_cmds(t, pos, v, Some(pos)) {
-        ok &= app.execute_ui_merged(cmd, &p, PASS).is_ok();
+        ok &= app.execute_merged(cmd, &p, PASS).is_ok();
     }
     if ok {
         app.auto.last_v.insert(key, v);
@@ -397,7 +397,7 @@ fn guard(app: &mut StudioApp, id: TrackId, lane: &Lane, at: Samples) -> bool {
         // The lane has points, so the default is never read.
         let g = old.guard(at, 0.0);
         let p = json!({"track": id.0, "param": id_str, "at": g.at, "value": g.value});
-        ok &= app.execute_ui_merged("automation.set_point", &p, PASS).is_ok();
+        ok &= app.execute_merged("automation.set_point", &p, PASS).is_ok();
     }
     ok
 }
@@ -511,7 +511,7 @@ pub(super) fn thin_after_pass(app: &mut StudioApp, tracks: &[TrackId], squash: b
     if app.ui.thin_after_write {
         for (id, param, start, end) in plan {
             let p = json!({"tracks": [id.0], "param": param, "start": start, "end": end, "tolerance": THIN_TOLERANCE});
-            if let Ok(r) = app.execute_ui_merged("automation.thin", &p, PASS) {
+            if let Ok(r) = app.execute_merged("automation.thin", &p, PASS) {
                 removed += r["removed"].as_u64().unwrap_or(0) as usize;
             }
         }
@@ -523,8 +523,10 @@ pub(super) fn thin_after_pass(app: &mut StudioApp, tracks: &[TrackId], squash: b
     let plural = if removed == 1 { "" } else { "s" };
     if squash && contiguous {
         // The pass is one step labeled for what it is, thinned or not.
+        // While the pass goes on (one of its tracks left) its step is only named: folding ends it.
+        let named = added == 0 && app.engine.label_held("Write Automation");
         let n = (added + 1).min(app.engine.undo_history().len());
-        if n > 0 {
+        if n > 0 && !named {
             let _ = app.engine.squash_undo(n, "Write Automation");
         }
         if removed > 0 {
@@ -581,64 +583,81 @@ pub(crate) fn note_pass_edit(app: &mut StudioApp) {
     }
 }
 
+/// Whether the tracks a command names (`tracks`, or `track`) are all being written (in Write,
+/// Touch, Latch or Touch-Latch). `None` when it names none.
+fn names_written(app: &StudioApp, params: &serde_json::Value) -> Option<bool> {
+    let one = params.get("track").map(std::slice::from_ref);
+    let ids = params.get("tracks").and_then(serde_json::Value::as_array).map(Vec::as_slice).or(one).filter(|v| !v.is_empty())?;
+    let s = app.engine.session();
+    Some(ids.iter().all(|v| {
+        v.as_u64().and_then(|n| s.track(TrackId(n as _))).is_some_and(|t| {
+            matches!(t.mixer.automation_mode, AutomationMode::Write | AutomationMode::Touch | AutomationMode::Latch | AutomationMode::TouchLatch)
+        })
+    }))
+}
+
 /// #847, the pass's own controls: a Mute, Solo, Record Arm or Volume command (a strip or header
 /// button, the fader's reset double-click, a MIDI-learned press) whose tracks are all being written
-/// (in Write, Touch, Latch or Touch-Latch) is part of the pass: it joins the pass's undo step.
+/// is part of the pass: it joins the pass's undo step.
 fn pass_control(app: &StudioApp, id: &str, params: &serde_json::Value) -> bool {
-    if !matches!(id, "mix.mute" | "mix.solo" | "mix.record_arm" | "mix.volume") {
-        return false;
+    matches!(id, "mix.mute" | "mix.solo" | "mix.record_arm" | "mix.volume") && names_written(app, params) == Some(true)
+}
+
+/// #847: a step of a control's drag, wheel or sweep (a control an automation lane can have) on a
+/// track that is not being written, while the pass holds the undo merge: it is no part of the pass
+/// and runs beside it ([`run_beside_pass`]). The same controls of a written track join the pass.
+pub(crate) fn beside_pass(app: &StudioApp, id: &str, params: &serde_json::Value) -> bool {
+    app.engine.merge_held()
+        && matches!(
+            id,
+            "mix.volume" | "mix.pan" | "mix.send_level" | "mix.insert_param" | "mix.instrument_param" | "mix.midi_effect_param" | "rack.macro"
+        )
+        && names_written(app, params) == Some(false)
+}
+
+/// #847: a merged command of a gesture beside the pass ([`beside_pass`]): the gesture is one undo
+/// step of its own below the pass's ([`transit_engine::Engine::execute_merged_beside`]), until it
+/// ends ([`transit_engine::Engine::end_beside`]).
+pub(crate) fn run_beside_pass(app: &mut StudioApp, id: &str, params: &serde_json::Value, key: &str) -> transit_engine::Result<serde_json::Value> {
+    let (r, below) = app.engine.execute_merged_beside(id, params, key, pass_revert)?;
+    if below {
+        note_pass_edit(app);
     }
-    let Some(ids) = params.get("tracks").and_then(serde_json::Value::as_array) else { return false };
-    let s = app.engine.session();
-    !ids.is_empty()
-        && ids.iter().all(|v| {
-            v.as_u64().and_then(|n| s.track(TrackId(n as _))).is_some_and(|t| {
-                matches!(t.mixer.automation_mode, AutomationMode::Write | AutomationMode::Touch | AutomationMode::Latch | AutomationMode::TouchLatch)
-            })
-        })
+    Ok(r)
 }
 
 /// #847: the document `now` (after an unrelated command) with the running pass's own changes taken
 /// out; `prior` the document just before that command, `before` the pass's base (the document the
-/// pass began from, with every earlier unrelated command already in it). Every written track's
-/// automation lanes go back to `before`. Each of its pass controls (volume, mute, solo, record arm)
-/// goes back only where the pass set it (`prior` differs from `before`) and the command left it as
-/// the pass set it: a command for another track is unrelated in whole, side effects on a written
-/// track included (an exclusive Solo clearing the written track's Solo stays with that command).
-fn pass_revert(app: &StudioApp) -> impl FnOnce(&Session, &Session, &Session) -> Session + use<> {
-    let ids: Vec<TrackId> = app
-        .engine
-        .session()
-        .tracks
-        .iter()
-        .filter(|t| {
-            matches!(t.mixer.automation_mode, AutomationMode::Write | AutomationMode::Touch | AutomationMode::Latch | AutomationMode::TouchLatch)
-        })
-        .map(|t| t.id)
-        .chain(app.auto.passed.iter().copied())
-        .collect();
-    move |now, prior, before| {
-        let mut s = now.clone();
-        for id in &ids {
-            if let (Some(t), Some(p), Some(b)) = (s.track_mut(*id), prior.track(*id), before.track(*id)) {
-                t.automation = b.automation.clone();
-                let (n, p, b) = (&mut t.mixer, &p.mixer, &b.mixer);
-                if p.volume_db.to_bits() != b.volume_db.to_bits() && n.volume_db.to_bits() == p.volume_db.to_bits() {
-                    n.volume_db = b.volume_db;
-                }
-                if p.mute != b.mute && n.mute == p.mute {
-                    n.mute = b.mute;
-                }
-                if p.solo != b.solo && n.solo == p.solo {
-                    n.solo = b.solo;
-                }
-                if p.record_arm != b.record_arm && n.record_arm == p.record_arm {
-                    n.record_arm = b.record_arm;
-                }
-            }
+/// pass began from, with every earlier unrelated command already in it), so what differs between
+/// those two is the pass's. A track's lanes go back to `before` where the pass changed them, a
+/// track that has left its writing mode since included. Each control the pass can change goes back
+/// only where the pass set it (`prior` differs from `before`) and the command left it as the pass
+/// set it: a command for another track is unrelated in whole, side effects on a written track
+/// included (an exclusive Solo clearing the written track's Solo stays with that command).
+fn pass_revert(now: &Session, prior: &Session, before: &Session) -> Session {
+    fn back<V: PartialEq + Clone>(now: &mut V, prior: &V, before: &V) {
+        if prior != before && now == prior {
+            now.clone_from(before);
         }
-        s
     }
+    let mut s = now.clone();
+    for t in &mut s.tracks {
+        let (Some(p), Some(b)) = (prior.track(t.id), before.track(t.id)) else { continue };
+        if p.automation != b.automation {
+            t.automation.clone_from(&b.automation);
+        }
+        back(&mut t.instrument, &p.instrument, &b.instrument);
+        let (n, p, b) = (&mut t.mixer, &p.mixer, &b.mixer);
+        back(&mut n.automation_mode, &p.automation_mode, &b.automation_mode);
+        back(&mut n.volume_db, &p.volume_db, &b.volume_db);
+        back(&mut n.pan, &p.pan, &b.pan);
+        back(&mut n.sends, &p.sends, &b.sends);
+        back(&mut n.inserts, &p.inserts, &b.inserts);
+        back(&mut n.mute, &p.mute, &b.mute);
+        back(&mut n.solo, &p.solo, &b.solo);
+        back(&mut n.record_arm, &p.record_arm, &b.record_arm);
+    }
+    s
 }
 
 /// #847: a document command made while a write pass holds the undo merge. The pass's own
@@ -656,8 +675,7 @@ pub(crate) fn run_in_pass(
         note_pass_edit(app);
         return r;
     }
-    let revert = pass_revert(app);
-    let (r, placed) = app.engine.execute_beside_merge(exec, revert)?;
+    let (r, placed) = app.engine.execute_beside_merge(exec, pass_revert)?;
     if placed {
         // The pass is still the newest step (its thinning folds into it at its end).
         note_pass_edit(app);

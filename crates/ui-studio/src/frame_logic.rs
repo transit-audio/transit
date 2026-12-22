@@ -420,16 +420,19 @@ impl StudioApp {
         self.drive_plugin_headers();
         theme::probe_fonts(ctx);
         let wheeling = self.drive_wheel(ctx, now) | self.drive_tempo_wheel(ctx, now);
-        // A write pass (slice 7) holds its merge until Stop.
         if !wheeling
-            && !automation::passing(self)
             && !self.midi_learn.sweeping()
             && !ctx.input(|i| i.pointer.any_down())
             && !ctx.egui_wants_keyboard_input()
             && !self.builtin_editor.devices.wheeling
             && !crate::sampler_panel::kit_presets::stepping(self)
         {
-            self.engine.end_merge();
+            if automation::passing(self) {
+                // A write pass (slice 7) holds its merge until Stop: only a gesture beside it ends.
+                self.engine.end_beside();
+            } else {
+                self.engine.end_merge();
+            }
         }
         self.step_host_devices();
         self.save_good_audio();

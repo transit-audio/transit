@@ -63,7 +63,16 @@ impl StudioApp {
             return;
         }
         let tracks: Vec<_> = gesture.originals.iter().map(|(id, _)| id.0).collect();
-        if let Err(error) = self.execute("track.height", &json!({"tracks": tracks, "height": gesture.points})) {
+        let params = json!({"tracks": tracks, "height": gesture.points});
+        let result = if crate::automation::passing(self) {
+            // During a write pass it is a step of its own beside the pass's, as any command (#847).
+            let result = crate::automation::run_in_pass(self, "track.height", &params, |e| e.execute("track.height", &params));
+            let _ = self.admit(crate::host::Cause::Commands);
+            result
+        } else {
+            self.execute("track.height", &params)
+        };
+        if let Err(error) = result {
             self.status.set(error.to_string());
             log::warn!("track.height: {error}");
         }
@@ -96,9 +105,14 @@ impl StudioApp {
         result
     }
 
-    /// `Engine::execute_merged`, then the admission, as [`Self::execute`].
+    /// `Engine::execute_merged`, then the admission, as [`Self::execute`]. During an automation pass
+    /// a control the pass does not write runs beside the pass's undo step (#847).
     pub(crate) fn execute_merged(&mut self, id: &str, params: &serde_json::Value, key: &str) -> transit_engine::Result<serde_json::Value> {
-        let result = self.engine.execute_merged(id, params, key);
+        let result = if crate::automation::beside_pass(self, id, params) {
+            crate::automation::run_beside_pass(self, id, params, key)
+        } else {
+            self.engine.execute_merged(id, params, key)
+        };
         let _ = self.admit(crate::host::Cause::Commands);
         result
     }
