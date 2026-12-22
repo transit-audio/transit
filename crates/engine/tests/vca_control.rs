@@ -305,6 +305,30 @@ fn a_frozen_or_bounced_track_on_a_vca_sounds_as_it_did() {
     }
 }
 
+/// A freeze, and a Bounce in Place onto a new track, taken while the track's group is muted (its own
+/// Mute, or its VCA's) hold the track: silent while the Mute is on, as the track was, and playing as it
+/// did once the Mute is released.
+#[test]
+fn a_track_frozen_or_bounced_inside_a_muted_group_plays_when_the_group_is_released() {
+    for cmd in ["track.freeze", "track.bounce"] {
+        for by_vca in [false, true] {
+            let (mut e, [a, _, _, g, v]) = rig();
+            let muted = if by_vca { v } else { g };
+            let what = format!("{cmd}, muted by the VCA {by_vca}");
+            let playing = bounce(e.session())[0][2000];
+            run(&mut e, "mix.mute", json!({"tracks": [muted.0], "value": true}));
+            let silent = bounce(e.session())[0][2000];
+            assert!(silent < playing - 0.4, "{what}: Alpha is silent under the Mute: {silent} against {playing}");
+            run(&mut e, cmd, json!({"tracks": [a.0]}));
+            let after = bounce(e.session())[0][2000];
+            assert!((after - silent).abs() < 1e-4, "{what}: {after} after, {silent} before");
+            run(&mut e, "mix.mute", json!({"tracks": [muted.0], "value": false}));
+            let released = bounce(e.session())[0][2000];
+            assert!((released - playing).abs() < 1e-4, "{what}: {released} released, {playing} before the Mute");
+        }
+    }
+}
+
 /// What is muted in a [`stem_rig`]: nothing, the VCA `V`, or the group `Inner` by its own Mute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Muted {
