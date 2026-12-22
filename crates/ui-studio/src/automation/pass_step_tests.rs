@@ -91,6 +91,9 @@ fn ride(t: &mut T, a: TrackId, n: usize) {
 fn a_track_height_drag_during_a_pass_is_its_own_step() {
     let mut t = T::new();
     let (a, b, before) = pass_with_other(&mut t);
+    // Under the mixer the second row's lower edge is scrolled out, and its handle with it.
+    t.app.ui.show_mixer = false;
+    t.frames(3);
     let height = |t: &T| t.app.engine.session().track(b).unwrap().height.points();
     let start = height(&t);
     let h = t.row(b).height_handle.unwrap();
