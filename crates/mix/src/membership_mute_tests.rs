@@ -321,7 +321,8 @@ fn a_post_fader_key_from_a_muted_groups_member_is_silent() {
 /// A print's key is as silent as it is live, whichever way the Mute reaches it: `K` (keying `P`, which is
 /// outside) sits in `H`, inside `Outer`. H's or Outer's Mute, a VCA's on either, by the button or by a
 /// Mute lane, each silences K live, so the print does not duck; an inactive H passes none on, so it does.
-/// H carries none of K's sound, an insert or a send of its own into the print.
+/// K plays through H, whose bus keys P as well, and H has an insert and a send: H holds its Mute over K in
+/// the print and carries nothing there, not K's sound to the main mix and no work of its own.
 #[test]
 fn a_prints_key_is_silent_under_every_mute_that_silences_it_live() {
     let mut s = Session::default();
@@ -334,8 +335,19 @@ fn a_prints_key_is_silent_under_every_mute_that_silences_it_live() {
     let tr = s.track_mut(p).unwrap();
     tr.mixer.pan = vec![-1.0];
     tr.mixer.inserts[0] = Some(ducker(k));
+    let mut by_bus = ducker(k);
+    by_bus.key = Some(transit_model::KeySource { from: transit_model::KeyFrom::Bus(hb), tap: transit_model::Tap::Post });
+    tr.mixer.inserts[1] = Some(by_bus);
+    let (_, qb) = aux(&mut s, "Q", Route::Main);
+    send(&mut s, h, 0, qb, true);
+    s.track_mut(h).unwrap().mixer.inserts[0] = Some(transit_model::Insert::new("compressor"));
     let v = vca(&mut s, "V", &[h]);
     let w = vca(&mut s, "W", &[outer]);
+    same("H's output", &print_of(&s, p), &print_of(&with(&s, |s| s.track_mut(h).unwrap().mixer.output = Route::None), p));
+    let printed = crate::offline::track_solo_session(&s, p);
+    let around = printed.track(h).unwrap();
+    assert!(!around.inactive && around.mixer.output == Route::None, "H runs, to nowhere");
+    assert!(around.mixer.inserts.iter().all(Option::is_none) && around.mixer.sends.iter().all(Option::is_none), "with no insert and no send");
     let ducked = print_of(&s, p);
     let plain = print_of(&with(&s, |s| mute(s, &[k])), p);
     assert!(ducked[0][4000] < plain[0][4000] - 0.01, "K ducks P: {} against {}", ducked[0][4000], plain[0][4000]);
@@ -352,5 +364,50 @@ fn a_prints_key_is_silent_under_every_mute_that_silences_it_live() {
         let off = |s: &Session| with(s, |s| s.track_mut(h).unwrap().inactive = true);
         same("H inactive, muted by a button", &print_of(&off(&with(&s, |s| mute(s, &[m]))), p), &ducked);
         same("H inactive, muted by a lane", &print_of(&off(&with(&s, |s| by_lane(s, m))), p), &ducked);
+    }
+}
+
+/// A group holding both the printed track and its key: `Outer` holds `P` and `H`, which holds `K`. Outer's
+/// Mute applies live to the printed audio, so the print leaves it out for K as for P; H's, which reaches K
+/// alone, keeps K silent there, with Outer's on too.
+#[test]
+fn a_prints_key_in_a_muted_group_beside_it_is_silent_and_their_common_groups_mute_stays_out() {
+    let mut s = Session::default();
+    let (outer, _) = group(&mut s, "Outer", Route::Main);
+    let (h, hb) = group(&mut s, "H", Route::Main);
+    s.track_mut(h).unwrap().folder = Some(outer);
+    let k = dc(&mut s, "K", 0.5, Route::Main);
+    join(&mut s, k, h, hb);
+    let p = dc(&mut s, "P", 0.5, Route::Main);
+    let tr = s.track_mut(p).unwrap();
+    tr.folder = Some(outer);
+    tr.mixer.pan = vec![-1.0];
+    tr.mixer.inserts[0] = Some(ducker(k));
+    let v = vca(&mut s, "V", &[h]);
+    let w = vca(&mut s, "W", &[outer]);
+    let ducked = print_of(&s, p);
+    let plain = print_of(&with(&s, |s| mute(s, &[k])), p);
+    assert!(ducked[0][4000] < plain[0][4000] - 0.01, "K ducks P: {} against {}", ducked[0][4000], plain[0][4000]);
+    let set = |s: &Session, ts: &[TrackId], by_lane: bool| {
+        with(s, |s| {
+            for t in ts {
+                if by_lane {
+                    s.track_mut(*t).unwrap().automation.push(crate::fader_tests::lane(AutoParam::Mute, &[(0, 1.0)]));
+                } else {
+                    mute(s, &[*t]);
+                }
+            }
+        })
+    };
+    for by_lane in [false, true] {
+        for (what, muted, want) in [
+            ("Outer", &[outer][..], &ducked),
+            ("the VCA on Outer", &[w][..], &ducked),
+            ("H", &[h][..], &plain),
+            ("the VCA on H", &[v][..], &plain),
+            ("H and Outer", &[h, outer][..], &plain),
+        ] {
+            same(&format!("{what} muted, by its lane {by_lane}"), &print_of(&set(&s, muted, by_lane), p), want);
+        }
     }
 }
