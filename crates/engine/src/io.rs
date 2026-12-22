@@ -804,7 +804,7 @@ pub fn bounce_track_range(
     offline_render::add_entries(s, &reported, issues);
     let name = format!("{} bounce", tr.name);
     let fmt = ChannelFormat::for_channels(audio.len().clamp(1, 2));
-    let mixer = tr.mixer.clone();
+    let (mixer, folder) = (tr.mixer.clone(), tr.folder);
     let buf = AudioBuffer { sample_rate: s.sample_rate.hz(), channels: audio };
     let s = e.session_mut();
     let src = add_source(s, &name, buf, None, FileFormat::Wav);
@@ -819,6 +819,11 @@ pub fn bounce_track_range(
     if destination.is_none()
         && let Some(ntr) = s.track_mut(nt)
     {
+        // It stays in the source's group or rack: the print leaves out the Mutes of the folders
+        // around the source, which reach the new track as a member of the same folders, and their
+        // Solo too (ADR 0058 decision 6, #818). The output below stays the source's, so the folder's
+        // own processing applies once to a member routed through it and never to one routed around it.
+        ntr.folder = folder;
         ntr.mixer.volume_db = mixer.volume_db;
         // The print is at unity, without the source's VCA: its level and Mute apply here, as the
         // fader's level does.
