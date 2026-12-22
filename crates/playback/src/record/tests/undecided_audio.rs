@@ -186,6 +186,69 @@ fn a_failed_start_keeps_the_audio_until_stop() {
     assert!(kept.unwrap() == frames(ARM..end));
 }
 
+/// Stop while the start was never taken up (the output does not call back, the separate input does),
+/// before the buffer let go of anything: Record was accepted, so the audio is kept, not placed.
+#[test]
+fn stop_before_the_output_takes_the_start_up_keeps_the_audio() {
+    let mut pass = Pass::new("undecided-pending");
+    pass.deliver(2 * BLOCK);
+    assert_eq!(pass.reader.status(), start::Status::Pending);
+    assert!(!pass.kept().exists(), "nothing has left the buffer");
+    pass.reader.cancel();
+    write_block(&pass.shared, &mut pass.gate, &mut pass.takes, &[], 1);
+    let end = pass.next;
+    let (((takes, problem), unplaced), _, kept) = pass.close();
+    assert!(takes.is_empty() && problem.is_none());
+    let unplaced = unplaced.expect("kept, and said");
+    assert_eq!((unplaced.reason.as_str(), unplaced.at_stop), (start::STOPPED_WAITING, true));
+    assert!(kept.unwrap() == frames(ARM..end));
+}
+
+/// The writer is starved: the start waits for the device clock and is cancelled between two of its
+/// passes, so it never sees the wait. What it keeps does not depend on what it saw.
+#[test]
+fn a_wait_the_writer_never_saw_keeps_the_audio() {
+    let mut pass = Pass::new("undecided-unseen");
+    pass.deliver(BLOCK);
+    assert!(pass.publisher.waiting(pass.reader.ticket()));
+    pass.reader.cancel();
+    pass.deliver(BLOCK);
+    let end = pass.next;
+    let (((takes, _), unplaced), _, kept) = pass.close();
+    assert!(takes.is_empty() && unplaced.is_some());
+    assert!(kept.unwrap() == frames(ARM..end));
+}
+
+/// The same in a count-in: whoever cancels it, and whether it was clicking yet or only asked for,
+/// nothing is kept, also when the writer never saw it. A count-in that ended (the start waits for
+/// the clock after it) is one no longer: the audio is kept.
+#[test]
+fn a_cancelled_count_in_is_known_from_the_ticket_not_from_what_the_writer_saw() {
+    type Stage = fn(&mut Pass);
+    let planned: Stage = |pass| pass._control.plan_count_in(pass.reader.ticket());
+    let running: Stage = |pass| assert!(pass.publisher.counting_in(pass.reader.ticket()));
+    let ended: Stage = |pass| {
+        let ticket = pass.reader.ticket();
+        assert!(pass.publisher.counting_in(ticket) && pass.publisher.waiting(ticket));
+    };
+    let main: Stage = |pass| pass.reader.cancel();
+    let audio: Stage = |pass| pass.publisher.cancel(pass.reader.ticket());
+    let cases = [("planned", planned, false), ("running", running, false), ("ended", ended, true)];
+    for (stage, reach, keeps) in cases {
+        for (by, cancel) in [("main", main), ("audio", audio)] {
+            let mut pass = Pass::new(&format!("undecided-count-in-{stage}-{by}"));
+            pass.deliver(BLOCK);
+            reach(&mut pass);
+            cancel(&mut pass);
+            assert_eq!(pass.reader.status(), start::Status::Cancelled);
+            pass.deliver(BLOCK);
+            let (((takes, problem), unplaced), _, kept) = pass.close();
+            assert!(takes.is_empty() && problem.is_none(), "{stage} by {by}");
+            assert_eq!((unplaced.is_some(), kept.is_some()), (keeps, keeps), "{stage} by {by}");
+        }
+    }
+}
+
 /// Control: Stop during a count-in keeps nothing, however long it was (the recording had not
 /// reached its start and the musician ended it), and leaves no file.
 #[test]
