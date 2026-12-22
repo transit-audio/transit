@@ -807,3 +807,46 @@ While armed the track shows `M` beside its record button, and the context menu's
 - `auto_resolves_each_track_kind_and_the_setting_overrides_it`: a MIDI track with an internal output on `Auto` is MONITORED, set As heard it is HEARD, and given an external destination it is HEARD. Control: without the `Auto` arm it has no reference.
 - `a_midi_track_with_an_internal_output_keeps_its_notes_at_their_delivery`: with a 20 ms plug-in (`A` = 960 at 48 kHz) the note played 1,000 samples after the latch lands at 2,100 (`1,000 + 960 + 128` on the 25-sample tick grid) on `Auto`, set As monitored, and with the placement switch off (the placement before this amendment); the journal holds shift 0 and no arrival track; the refusal's seam answers known unshifted.
 - `placement_matches_the_baseline` unchanged (compare mode, nothing re-recorded).
+
+## Proposed amendment 2026-12-22: a recording's audio is kept whatever becomes of its start (#846)
+
+- **Status:** proposed. Placement rules, placement evidence, the Exact tolerance and the capture queue's size are unchanged. Where a recording's start cannot be placed, this section says what is kept.
+
+### 1. Two facts, two owners
+
+That a recording is under way is the recorder's fact: it begins when Record is accepted and ends at Stop. Whether the transport started, and on what timing basis, is the start's fact. A start that waits, is refused or fails does not end the recording, and no transport is started to make a recording possible. In the same way, whether a take is placed and whether its recording is complete are stated apart: a missing beginning does not lower placement quality, and "not placed" does not say that anything is missing.
+
+### 2. What belongs to the recording
+
+From the press for a punch in on the fly; from the applied start for any other placed take; from the first frame captured after Record was accepted when the start waits, fails or cannot be placed. Count-in audio stays as ADR 0052 has it.
+
+### 3. While the start is undecided
+
+1. The take writer keeps the newest 4 s in memory, as before. What that buffer lets go of goes to the take's kept file (the take's name followed by `unplaced.wav`), limited only by the disk. Nothing is added to the audio callback.
+2. A start placed in time leaves the take as it was, and the kept file goes. A start placed late moves the audio from the kept file into the take on the writer's thread, a bounded part per pass; the kept file is removed only once the take has everything. While it moves, the audio is on disk twice.
+3. A start that is refused or fails leaves the audio in the kept file, and the capture goes on into it until Stop. The musician is told at once, with the tracks still recording.
+4. A punch's press lead is copied out of the input's history as soon as capture begins, so a start placed late keeps all of it.
+
+### 4. Definitions
+
+- **Stop while the start waits** for the device clock: the audio is kept, not placed. Stop does not wait without bound: after 200 passes of the writer's loop without a decision, the take is kept, not placed.
+- **Cancellation:** Stop during a count-in, or before the audio engine has taken up the Record, keeps nothing, as before; a file begun by then is removed. Only this explicit cancellation removes undecided audio.
+- **Disk exhaustion and writer failure on a kept file:** the file takes nothing more and stays valid, its header covering what it holds; the failure is reported at once, as for a take file, and the pass ends there. Later audio still in memory goes into the take if the start can then be placed. What is missing is stated in frames and milliseconds. The writer never waits for the disk to recover, and the session is not touched.
+- **A take that fails while its beginning moves into it:** the kept file, which holds everything, stays and is listed.
+- **An incomplete take that is not placed** gets no clip. Its file is listed in the session with its completeness, and is imported by hand; no command places it yet.
+
+### 5. In the take file
+
+A punch take's origin descriptor gains the flag "not placed" (bit 5, only with a zero lead), decided before the descriptor is finalized and so before the take's first audio byte. A reader that does not know the bit finds a reserved one set and does not verify the descriptor. Crash recovery never places such a take, whatever its plan says.
+
+### 6. Residual crash exposure
+
+Crash durability is separate from the preservation above, which is about normal operation. A crash can still lose:
+
+- **While a start is undecided:** the newest audio, held in memory: up to 4 s in the writer's buffer, plus what the capture queue holds (normally one 10 ms pass, at most 5.46 s when the writer is starved). A punch's press lead, up to 4 s before the arm, is also in memory until its start is decided.
+- **Once it is decided:** what the capture queue holds.
+- **At any time:** writes the operating system had not yet put on the disk, if the machine itself goes down.
+
+The kept file's header is rewritten every second, and recovery repairs it from the file's size, so its audio is readable to its end. Recovery says that the completeness of such a file is not known.
+
+A take without a descriptor (every take but a punch) that the writer kept not placed is marked in the recording plan only at Stop: a crash before that can still place it as planned.
