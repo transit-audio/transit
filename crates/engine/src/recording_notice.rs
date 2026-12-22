@@ -28,6 +28,9 @@ pub enum Reason {
     /// Kept, not placed, its file at the path, but its last part could not be written (the disk
     /// failed after the file began). The same class as [`Reason::Unplaced`].
     UnplacedIncomplete(PathBuf),
+    /// Kept, not placed, its file at the path, with what that file holds of the recording: two
+    /// facts, said apart (#846). The same class as [`Reason::Unplaced`].
+    UnplacedCapture(PathBuf, transit_model::Capture),
     /// The MIDI press's replay ring lost events (part 7.7).
     MidiPressLost,
     /// The audio engine was interrupted while the pass began: its press MIDI or controller state
@@ -107,7 +110,7 @@ impl Reason {
             Reason::ShortenedEstimated => SHORTENED_ESTIMATED,
             Reason::Lost => LOST,
             Reason::Unverified => UNVERIFIED,
-            Reason::Unplaced(_) | Reason::UnplacedIncomplete(_) => UNPLACED,
+            Reason::Unplaced(_) | Reason::UnplacedIncomplete(_) | Reason::UnplacedCapture(..) => UNPLACED,
             Reason::MidiPressLost => MIDI_PRESS_LOST,
             Reason::MidiPressInterrupted => MIDI_PRESS_INTERRUPTED,
             Reason::RecoveredLead(_) => ENDED_EARLY,
@@ -131,6 +134,7 @@ impl Reason {
             Reason::Unverified => o::UNVERIFIED.to_string(),
             Reason::Unplaced(path) => o::unplaced_text(path),
             Reason::UnplacedIncomplete(path) => o::unplaced_incomplete_text(path),
+            Reason::UnplacedCapture(path, held) => o::unplaced_capture_text(path, held),
             Reason::MidiPressLost => o::PRESS_LOST.to_string(),
             Reason::MidiPressInterrupted => crate::take_placement::PRESS_INTERRUPTED_NOTE.to_string(),
             Reason::RecoveredLead(text) | Reason::LeadOnly(text) | Reason::LatencyNotApplied(text) | Reason::RelatedTiming(text) => text.clone(),

@@ -179,7 +179,9 @@ fn a_failed_start_keeps_the_audio_until_stop() {
     let end = pass.next;
     let (((takes, problem), unplaced), _, kept) = pass.close();
     assert!(takes.is_empty() && problem.is_none());
-    assert_eq!(unplaced.unwrap().reason, start::StartFailure::Clock.reason());
+    let unplaced = unplaced.unwrap();
+    assert_eq!(unplaced.reason, start::StartFailure::Clock.reason());
+    assert!(unplaced.captures.len() == 1 && unplaced.captures[0].1.is_complete(), "not placed, and complete: {unplaced:?}");
     assert!(kept.unwrap() == frames(ARM..end));
 }
 

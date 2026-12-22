@@ -40,6 +40,16 @@ pub(crate) fn unplaced_incomplete_text(path: &Path) -> String {
     format!("{UNPLACED_LEAD}{}, but incomplete: the last part could not be written.", path.display())
 }
 
+/// [`unplaced_text`] (or [`unplaced_incomplete_text`]) and then what the file holds of the recording:
+/// that it is complete, or how much of it is missing.
+pub(crate) fn unplaced_capture_text(path: &Path, held: &transit_model::Capture) -> String {
+    let kept = if held.end > 0 { unplaced_incomplete_text(path) } else { unplaced_text(path) };
+    let said = held.to_string();
+    let mut words = said.chars();
+    let first = words.next().map(|c| c.to_ascii_uppercase()).into_iter();
+    format!("{kept} {}.", first.chain(words).collect::<String>())
+}
+
 /// How [`unplaced_text`] begins (ADR 0073 amendment 2026-12-13, part 5, "No trustworthy destination").
 pub(crate) const UNPLACED_LEAD: &str = "A recording could not be placed automatically. Its file was kept at ";
 

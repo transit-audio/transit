@@ -966,6 +966,11 @@ impl Recorder {
         // A refusal the host had not polled yet is told by the pass's report, never after it.
         *self.shared.refused.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let lost = self.shared.dropped.swap(0, Ordering::Relaxed) / self.channels.max(1);
+        // Lost input is silence in every kept file, as in a take.
+        let gaps = lost.saturating_add(self.shared.losses.substituted_frames()) as u64;
+        for (_, held) in self.unplaced.iter_mut().flat_map(|unplaced| &mut unplaced.captures) {
+            held.gaps = gaps;
+        }
         // Never one in place of the other: a failed write must not hide lost input (#184).
         (takes, loss::join(problem, self.shared.losses.report(lost, self.sample_rate)))
     }

@@ -50,6 +50,50 @@ impl<'de> Deserialize<'de> for PassId {
     }
 }
 
+/// What a recorded file holds of its recording, apart from whether the take is placed: frames at
+/// `rate` that belong to the recording and are not in the file. All zero: the recording is complete.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capture {
+    pub rate: u32,
+    /// Frames missing before the file's first one.
+    #[serde(default)]
+    pub beginning: u64,
+    /// Frames of lost input that the file holds as silence.
+    #[serde(default)]
+    pub gaps: u64,
+    /// Frames missing after the file's last one (they could not be written).
+    #[serde(default)]
+    pub end: u64,
+}
+
+impl Capture {
+    /// The file holds everything of its recording.
+    pub fn is_complete(&self) -> bool {
+        (self.beginning, self.gaps, self.end) == (0, 0, 0)
+    }
+}
+
+/// "the recording is complete", or what of it is missing.
+impl std::fmt::Display for Capture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.is_complete() {
+            return f.write_str("the recording is complete");
+        }
+        let rate = u64::from(self.rate.max(1));
+        let parts = [
+            (self.beginning, "its first", "are missing"),
+            (self.gaps, "it holds silence for", "of lost input"),
+            (self.end, "its last", "could not be written"),
+        ];
+        let said = parts.iter().filter(|(n, ..)| *n > 0);
+        for (i, (n, before, after)) in said.enumerate() {
+            let ms = (n.saturating_mul(1000) + rate / 2) / rate;
+            write!(f, "{}{before} {n} frames ({ms} ms) {after}", if i == 0 { "" } else { "; " })?;
+        }
+        Ok(())
+    }
+}
+
 /// A recorded file and its placement failure, or an older session's text entry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -80,6 +124,9 @@ pub enum UnplacedTake {
         /// take's track for the listing to be consistent (O.4.3).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         track: Option<TrackId>,
+        /// What the file holds of its recording. None: not known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        capture: Option<Capture>,
     },
     /// Older files stored `<path> (<reason>)`; only the compatibility reader parses this.
     Legacy(String),
@@ -88,7 +135,7 @@ pub enum UnplacedTake {
 impl UnplacedTake {
     /// An entry whose file identity does not depend on its explanation.
     pub fn new(path: String, reason: String, source: Option<SourceId>, retry_on_open: bool) -> Self {
-        Self::File { path, reason, source, retry_on_open, pass: None, member: None, track: None }
+        Self::File { path, reason, source, retry_on_open, pass: None, member: None, track: None, capture: None }
     }
 
     /// This entry as a member of the kept pass `id`: tagged, and never retried on open. A legacy
@@ -96,8 +143,8 @@ impl UnplacedTake {
     #[must_use]
     pub fn tagged(self, id: PassId) -> Self {
         match self {
-            Self::File { path, reason, source, member, track, .. } => {
-                Self::File { path, reason, source, retry_on_open: false, pass: Some(id), member, track }
+            Self::File { path, reason, source, member, track, capture, .. } => {
+                Self::File { path, reason, source, retry_on_open: false, pass: Some(id), member, track, capture }
             }
             legacy @ Self::Legacy(_) => legacy,
         }
@@ -108,11 +155,20 @@ impl UnplacedTake {
     #[must_use]
     pub fn member_of(self, id: PassId, member: usize, track: TrackId) -> Self {
         match self.tagged(id) {
-            Self::File { path, reason, source, retry_on_open, pass, .. } => {
-                Self::File { path, reason, source, retry_on_open, pass, member: Some(member), track: Some(track) }
+            Self::File { path, reason, source, retry_on_open, pass, capture, .. } => {
+                Self::File { path, reason, source, retry_on_open, pass, member: Some(member), track: Some(track), capture }
             }
             legacy @ Self::Legacy(_) => legacy,
         }
+    }
+
+    /// This entry, saying what its file holds of the recording.
+    #[must_use]
+    pub fn captured(mut self, held: Option<Capture>) -> Self {
+        if let Self::File { capture, .. } = &mut self {
+            *capture = held;
+        }
+        self
     }
 
     /// The take of its kept pass this entry is, as (index in the plan as planned, track).
@@ -204,9 +260,29 @@ impl From<&str> for UnplacedTake {
 impl std::fmt::Display for UnplacedTake {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::File { path, reason, capture: Some(capture), .. } => write!(f, "{path} ({reason}; {capture})"),
             Self::File { path, reason, .. } => write!(f, "{path} ({reason})"),
             Self::Legacy(text) => f.write_str(text),
         }
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::{Capture, UnplacedTake};
+
+    /// Whether a recording is complete is said apart from why it is not placed.
+    #[test]
+    fn an_entry_says_why_it_is_not_placed_and_what_it_holds_apart() {
+        let entry = |c| UnplacedTake::new("Vox unplaced.wav".into(), "why".into(), None, false).captured(c).to_string();
+        let held = Capture { rate: 48_000, ..Capture::default() };
+        assert_eq!(entry(None), "Vox unplaced.wav (why)");
+        assert_eq!(entry(Some(held)), "Vox unplaced.wav (why; the recording is complete)");
+        let missing = Capture { beginning: 480, gaps: 960, end: 48, ..held };
+        assert_eq!(
+            entry(Some(missing)),
+            "Vox unplaced.wav (why; its first 480 frames (10 ms) are missing; it holds silence for 960 frames (20 ms) of lost input; its last 48 frames (1 ms) could not be written)"
+        );
     }
 }
 

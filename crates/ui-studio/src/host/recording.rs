@@ -874,13 +874,18 @@ impl StudioApp {
         }
         if let Some(unplaced) = &refused {
             // Listed (never placed, never retried), and each kept file said once, by its path.
-            let kept: Vec<std::path::PathBuf> = unplaced.kept.iter().map(|(_, path)| path.clone()).collect();
-            transit_engine::io::list_refused_start(&mut self.engine, &kept, &unplaced.reason);
+            // With what each holds of the recording: complete or not is another fact than placed or not.
+            let held = |path: &std::path::PathBuf| unplaced.captures.iter().find(|(file, _)| file == path).map(|(_, held)| *held);
+            let kept: Vec<_> = unplaced.kept.iter().map(|(_, path)| (path.clone(), held(path))).collect();
+            transit_engine::io::list_refused_captures(&mut self.engine, &kept, &unplaced.reason);
             self.record_start_outcome(format!("Unplaced: {}", unplaced.reason));
             // A kept file whose last part could not be written is said once: kept, but incomplete.
             outcomes.extend(unplaced.kept.iter().map(|(track, path)| {
-                let reason =
-                    if unplaced.incomplete.contains(path) { Reason::UnplacedIncomplete(path.clone()) } else { Reason::Unplaced(path.clone()) };
+                let reason = match held(path) {
+                    Some(held) => Reason::UnplacedCapture(path.clone(), held),
+                    None if unplaced.incomplete.contains(path) => Reason::UnplacedIncomplete(path.clone()),
+                    None => Reason::Unplaced(path.clone()),
+                };
                 Said::new(*track, reason).of_file(path)
             }));
         }

@@ -81,6 +81,22 @@ fn a_refused_audio_start_beside_a_placed_midi_pass_says_the_audio_was_not_placed
     assert_eq!(s.unplaced_takes, vec![listed], "listed once, never retried, with the reason");
 }
 
+/// Not placed and complete are two facts (#846): the report and the listing say both.
+#[test]
+fn an_unplaced_recording_says_apart_whether_it_is_complete() {
+    for (gaps, said) in [(0, "the recording is complete"), (480, "it holds silence for 480 frames (10 ms) of lost input")] {
+        let mut app = StudioApp::new(Engine::default(), None, Services::default());
+        let vox = track(&mut app, "audio", "Vox");
+        let kept = transit_test_support::TestDir::file("host-refused-capture", "wav").with_file_name("Vox_01 unplaced.wav");
+        let held = transit_model::Capture { rate: 48_000, gaps, ..transit_model::Capture::default() };
+        let unplaced = Unplaced { reason: REASON.into(), kept: vec![(vox, kept.clone())], captures: vec![(kept, held)], ..Unplaced::default() };
+        record(&mut app, (Vec::new(), None), Some(unplaced), None);
+        assert!(app.status.to_lowercase().contains(said), "{}", app.status);
+        let listed = app.engine.session().unplaced_takes[0].to_string();
+        assert!(listed.contains(REASON) && listed.contains(said), "{listed}");
+    }
+}
+
 /// Ruling R-C: an unplaced start says its loss every time, on the same opened input too (unlike
 /// an estimated one), and each is recorded.
 #[test]

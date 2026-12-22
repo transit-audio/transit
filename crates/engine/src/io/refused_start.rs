@@ -14,7 +14,7 @@ pub fn refused_start_reason(why: &str) -> String {
 }
 
 /// What an entry says of a kept file crash recovery found (the refusal's reason was not saved).
-const FOUND_AFTER_A_CRASH: &str = "recording start not placed; found after the app closed unexpectedly";
+const FOUND_AFTER_A_CRASH: &str = "recording start not placed; found after the app closed unexpectedly; whether it is complete is not known";
 
 /// The entry for the kept file `path`: no source, never retried on open, in no pass.
 fn entry(path: &Path, reason: String) -> UnplacedTake {
@@ -24,7 +24,14 @@ fn entry(path: &Path, reason: String) -> UnplacedTake {
 /// List each file in `kept` (a refused start's captured audio) as an unplaced take with the
 /// refusal `why`, in every history step (Undo never drops it).
 pub fn list_refused_start(e: &mut Engine, kept: &[PathBuf], why: &str) {
-    let entries: Vec<UnplacedTake> = kept.iter().map(|path| entry(path, refused_start_reason(why))).collect();
+    let kept: Vec<_> = kept.iter().map(|path| (path.clone(), None)).collect();
+    list_refused_captures(e, &kept, why);
+}
+
+/// [`list_refused_start`], each file with what it holds of its recording: that a take is not placed
+/// says nothing of whether it is complete (#846).
+pub fn list_refused_captures(e: &mut Engine, kept: &[(PathBuf, Option<transit_model::Capture>)], why: &str) {
+    let entries: Vec<UnplacedTake> = kept.iter().map(|(path, held)| entry(path, refused_start_reason(why)).captured(*held)).collect();
     e.remember_unplaced_takes(&entries);
 }
 

@@ -27,6 +27,9 @@ pub struct Unplaced {
     /// Each kept file (in `kept`) whose last part could not be written (the disk failed after it
     /// began): it holds what was written before the failure. Said once, as kept but incomplete.
     pub incomplete: Vec<PathBuf>,
+    /// What each kept file (in `kept`) holds of the recording, from its first captured frame to
+    /// Stop: complete, or how much is missing. Apart from why it is not placed.
+    pub captures: Vec<(PathBuf, transit_model::Capture)>,
     /// Refused while Stop finalized the take, not while recording.
     pub at_stop: bool,
 }
@@ -254,7 +257,7 @@ impl Refused {
     /// removed (nothing was kept in it).
     pub(super) fn finish(self, takes: &[TakeWriter]) -> Unplaced {
         let mut unplaced = Unplaced { reason: self.reason.to_string(), at_stop: self.at_stop, ..Unplaced::default() };
-        for (slot, take) in self.files.slots.into_iter().zip(takes) {
+        for ((slot, end), take) in self.files.slots.into_iter().zip(self.files.lost).zip(takes) {
             match slot {
                 Slot::Waiting => {}
                 Slot::Failed(error) => unplaced.lost.push((take.id, error)),
@@ -272,6 +275,8 @@ impl Refused {
                             log::warn!("recording: {error}; the kept file holds what was written before it");
                             unplaced.incomplete.push(file.path.clone());
                         }
+                        let held = transit_model::Capture { rate: file.rate, end, ..transit_model::Capture::default() };
+                        unplaced.captures.push((file.path.clone(), held));
                         unplaced.kept.push((take.id, file.path.clone()));
                     }
                 }
