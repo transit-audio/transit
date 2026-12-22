@@ -327,7 +327,12 @@ mod tests {
         assert!(!muted(&s, b));
         s.track_mut(outer).unwrap().mixer.mute = true;
         s.track_mut(outer).unwrap().inactive = true;
-        assert!(muted(&s, b) && muted(&s, inner), "a muted folder two levels up, inactive or not");
+        assert!(!muted(&s, b) && !muted(&s, inner), "a deactivated folder's stored mute reaches no member");
+        s.track_mut(outer).unwrap().inactive = false;
+        assert!(muted(&s, b) && muted(&s, inner), "active again: a muted folder two levels up");
+        s.track_mut(inner).unwrap().inactive = true;
+        assert!(muted(&s, b), "an active folder above a deactivated one still reaches its members");
+        s.track_mut(inner).unwrap().inactive = false;
         assert_eq!(s.enclosing_folders(s.track(b).unwrap()), [inner, outer], "innermost first");
         assert!(!muted(&s, outer) && !muted(&s, other), "not the folder itself, not a track outside");
         s.track_mut(outer).unwrap().mixer.mute = false;
@@ -382,8 +387,8 @@ mod tests {
     }
 
     /// The maintainer's VCA ruling of 2026-12-14: a track inside a folder on an active muted VCA, at
-    /// any depth, through an inactive folder too; not through a VCA's VCA, not by its own assignment,
-    /// not when the VCA is inactive or unmuted; overlapping assignments each count.
+    /// any depth; not through a VCA's VCA, not by its own assignment, not when the VCA or the folder on
+    /// it is inactive (the ruling of 2026-12-22) or the VCA unmuted; overlapping assignments each count.
     #[test]
     fn a_track_in_a_folder_on_a_muted_vca() {
         let mut s = Session::default();
@@ -403,7 +408,7 @@ mod tests {
         assert!(on(&s, b) && on(&s, inner), "two levels down, and the inner folder itself");
         assert!(!on(&s, outer) && !on(&s, other), "not the folder on V itself, not a track outside");
         s.track_mut(outer).unwrap().inactive = true;
-        assert!(on(&s, b), "an inactive folder still passes its VCA's control");
+        assert!(!on(&s, b), "a deactivated folder passes no mute on, its VCA's included");
         s.track_mut(outer).unwrap().inactive = false;
         s.track_mut(v).unwrap().inactive = true;
         assert!(!on(&s, b), "an inactive VCA controls nothing");

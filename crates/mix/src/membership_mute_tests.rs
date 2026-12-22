@@ -193,3 +193,60 @@ fn a_print_inside_a_muted_group_hears_its_key_as_the_track_does_when_the_group_p
     });
     same("K on V, V muted", &print_of(&k_on_v, p), &plain);
 }
+
+/// Deactivating a group releases its membership mute, as deactivating a VCA does (the maintainer's
+/// ruling of 2026-12-22): its stored Mute, and the Mute of an active VCA on it, reach no member while it
+/// is inactive; an active muted group around it still reaches them. The audio routing is unchanged: an
+/// inactive group carries no audio, so a member routed through it is not heard at the main mix whether
+/// the group is muted or not, while the member's own sends elsewhere are. The Mute is kept: active
+/// again, the group silences its members as before.
+#[test]
+fn a_deactivated_group_releases_its_mute_and_still_carries_no_audio() {
+    let (mut s, [v, g, a, b, _, q]) = scene();
+    let (outer, _) = group(&mut s, "Outer", Route::Main);
+    s.track_mut(g).unwrap().folder = Some(outer);
+    // A, through G, also sends to R outside it.
+    let (r, rb) = aux(&mut s, "R", Route::Main);
+    send(&mut s, a, 0, rb, false);
+    let off = with(&s, |s| s.track_mut(g).unwrap().inactive = true);
+    let released = bounce(&off);
+    let through_lost = bounce(&with(&s, |s| s.track_mut(a).unwrap().mixer.output = Route::None));
+    same("G inactive: B and A's send play, A through G does not", &released, &through_lost);
+    let outside = bounce(&with(&s, |s| mute(s, &[a, b, q, r])));
+    assert!(peak(&released) > peak(&outside) + 0.1, "the members show in the sum: {} against {}", peak(&released), peak(&outside));
+    for (what, m) in [("G", g), ("V on G", v)] {
+        same(&format!("{what} muted, G inactive"), &bounce(&with(&off, |s| mute(s, &[m]))), &released);
+        let back = with(&with(&off, |s| mute(s, &[m])), |s| s.track_mut(g).unwrap().inactive = false);
+        same(&format!("{what} muted, G active again"), &bounce(&back), &outside);
+    }
+    same("Outer muted, G inactive", &bounce(&with(&off, |s| mute(s, &[outer]))), &outside);
+}
+
+/// Deactivating a muted group while playing, and activating it again, ramps a member routed around it
+/// as the member's own Mute does: 240 samples, no step.
+#[test]
+fn a_muted_group_deactivated_while_playing_ramps_its_bypassing_member() {
+    let (s, [_, g, a, b, _, q]) = scene();
+    let s = with(&s, |s| {
+        s.track_mut(a).unwrap().playlist_mut().unwrap().clips.clear();
+        s.track_mut(b).unwrap().mixer.sends[0] = None;
+        mute(s, &[q]);
+    });
+    let play = |muted: &Session, open: &Session| {
+        let mut rig = PlanRig::new(512);
+        rig.eng.serial = true;
+        let mut out = Vec::new();
+        for (k, s) in [muted, open, muted].into_iter().enumerate() {
+            rig.publish(s);
+            out.extend(rig.render(k as i64 * 512).swap_remove(0));
+        }
+        out
+    };
+    let muted = with(&s, |s| mute(s, &[g]));
+    let got = play(&muted, &with(&muted, |s| s.track_mut(g).unwrap().inactive = true));
+    let own = play(&with(&s, |s| mute(s, &[b])), &s);
+    assert!(own[1000] > own[500] + 0.05 && own[1000] > own[1500] + 0.05, "B is heard between: {} {} {}", own[500], own[1000], own[1500]);
+    same("G deactivated against B unmuted", &[got.clone()], &[own]);
+    let step = got.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+    assert!(step <= 0.125 / 240.0 + 1e-6, "it ramps, it does not step: largest step {step}");
+}

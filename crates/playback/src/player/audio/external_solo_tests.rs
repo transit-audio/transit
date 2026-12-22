@@ -150,16 +150,33 @@ fn a_muted_vca_on_a_group_silences_the_groups_hardware_members() {
     assert_eq!(sent(&s), [inside.0, outside.0], "an inactive VCA controls nothing: its stored mute does not apply (ruling of 2026-12-14)");
 }
 
-/// An inactive group's stored mute still silences the hardware member: deactivating a muted group
-/// never starts an external instrument (#818 ruling). An inactive VCA controls nothing, so its
-/// stored mute does not (the maintainer's ruling of 2026-12-14).
+/// Deactivating a group releases its membership mute, consistent with a VCA (the maintainer's rulings of
+/// 2026-12-22 and 2026-12-14): the stored mute of either silences no hardware member while it is
+/// inactive, nor does an active muted VCA through the inactive group on it; an active muted group
+/// around the inactive one still does. Reactivated, the group silences its member as before.
 #[test]
-fn an_inactive_muted_group_still_silences_the_hardware_member_and_an_inactive_muted_vca_does_not() {
+fn an_inactive_muted_group_and_an_inactive_muted_vca_silence_no_hardware_member() {
     let (s, g, inside, outside) = session();
     let mut x = s.clone();
     x.track_mut(g).unwrap().mixer.mute = true;
     x.track_mut(g).unwrap().inactive = true;
-    assert_eq!(sent(&x), [outside.0], "an inactive muted group");
+    assert_eq!(sent(&x), [inside.0, outside.0], "an inactive muted group");
+    x.track_mut(g).unwrap().inactive = false;
+    assert_eq!(sent(&x), [outside.0], "the group active again");
+    let mut outer = s.clone();
+    let o = outer.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Outer"));
+    outer.track_mut(o).unwrap().mixer.mute = true;
+    let g_in_outer = outer.track_mut(g).unwrap();
+    g_in_outer.folder = Some(o);
+    g_in_outer.inactive = true;
+    assert_eq!(sent(&outer), [outside.0], "an active muted group around an inactive one");
+    let mut on_vca = s.clone();
+    let w = on_vca.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("W"));
+    on_vca.track_mut(w).unwrap().mixer.mute = true;
+    let g_on_w = on_vca.track_mut(g).unwrap();
+    g_on_w.mixer.vca = Some(w.0);
+    g_on_w.inactive = true;
+    assert_eq!(sent(&on_vca), [inside.0, outside.0], "an inactive group on an active muted VCA");
     let mut y = s.clone();
     let vca = y.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("VCA"));
     y.track_mut(inside).unwrap().mixer.vca = Some(vca.0);
