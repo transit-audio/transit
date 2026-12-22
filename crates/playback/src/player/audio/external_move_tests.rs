@@ -179,6 +179,33 @@ fn a_move_whose_state_spans_blocks_withholds_and_reports_until_it_is_there() {
     }
 }
 
+/// Two tracks share a port and channel and one of them, holding a note, moves to another port: its
+/// state goes there, and the old port gets the end of its note and nothing else of it, so the one that
+/// stays keeps its own patch.
+#[test]
+fn a_move_sends_the_old_port_only_the_note_offs_it_is_owed() {
+    let (mut s, on) = sequences(vec![note(48, 0, 2 * BAR_T + 960, 2 * BAR_T)]);
+    let notes = (0..18).map(|k| note(10 + k, 0, i64::from(k) * 960 + 7, 900)).collect();
+    let stays = vec![ctrl(0, 0, CtrlKind::Program, 2), ctrl(2 * BAR_T + 1_900, 0, CtrlKind::Program, 3)];
+    add_track(&mut s, &port("Synth"), MidiOutChannel::Channel(0), stays, notes);
+    for ahead in [0, 1_536] {
+        for order in ORDERS {
+            let before = played(&s, 0, order, ahead, |_| {});
+            let rig = played(&s, 0, order, ahead, |s| s.track_mut(on.hardware).unwrap().midi_output = to("Drums", 0));
+            let (old, unmoved) = (rig.wire.received_on(&port("Synth")), before.wire.received_on(&port("Synth")));
+            // With nothing moved the same messages go there, and the moved track's bar-5 note.
+            let sorted = |mut m: Vec<Vec<u8>>| {
+                m.sort_unstable();
+                m
+            };
+            let want = unmoved.into_iter().filter(|m| m[0] & 0xE0 != 0x80 || m[1] != 64).collect();
+            assert_eq!(sorted(old.clone()), sorted(want), "{order:?}, {ahead} ahead");
+            assert!(attacks(&old, 0).iter().filter(|a| a.0 > 22 && a.0 < 28).all(|a| a.1.program == Some(3)), "{order:?}: its own patch");
+            assert_eq!(attacks_on(&rig, "Drums", 0).iter().map(|a| (a.0, a.1.program)).collect::<Vec<_>>(), [(64, Some(9))], "{order:?}");
+        }
+    }
+}
+
 /// Beside the moved track: on the old port and channel, on another channel of the old port, and on
 /// another channel of the new port. What those tracks send is the same, at the same times, as when
 /// nothing moves, and no reset reaches the old port.
