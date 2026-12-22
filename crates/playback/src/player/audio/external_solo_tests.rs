@@ -226,7 +226,7 @@ fn a_muted_tracks_clip_returns_its_pitch_bend_and_mod_wheel_to_rest() {
     let ctrl = |tick: i64, kind: CtrlKind, value: i32| CtrlEvent { tick, channel: 0, kind, value };
     let (bend, wheel) = (CtrlKind::PitchBend, CtrlKind::Cc(1));
     let ctrls = vec![ctrl(0, bend, 4_096), ctrl(0, wheel, 90), ctrl(3 * q / 2, bend, 0), ctrl(3 * q / 2, wheel, 0)];
-    let seq = Sequence { notes: Vec::new().into(), ctrls };
+    let seq = Sequence { notes: Vec::<transit_midi::Note>::new().into(), ctrls };
     s.track_mut(inside).unwrap().playlist_mut().unwrap().clips[0] = Clip::midi(ClipId(1), "phrase", 0, 4 * 24_000, seq);
     let mut muted = s.clone();
     muted.track_mut(inside).unwrap().mixer.mute = true;
