@@ -129,7 +129,7 @@ impl Rig {
     }
 
     /// The loop wraps from `end`, where playback stands, to `start`.
-    fn wrap(&mut self, start: i64, end: i64) {
+    pub(super) fn wrap(&mut self, start: i64, end: i64) {
         assert_eq!(self.pos, end, "a wrap is made at the loop's end");
         self.external.mark_wrap(end);
         self.pos = start;

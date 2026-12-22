@@ -97,6 +97,12 @@ impl Wire {
         self.fake.sent(&Fake::key(&port.name, port.ordinal))
     }
 
+    /// The tracks and ports the worker reports a withheld note on, as control reads them.
+    pub(in crate::player) fn withheld_on(&mut self) -> Vec<WithheldOn> {
+        self.worker.publish();
+        self.worker.shared.status.lock().unwrap().4.clone()
+    }
+
     /// The first port's device is unplugged.
     pub(in crate::player) fn unplug(&self) {
         self.fake.remove_output(&self.key);

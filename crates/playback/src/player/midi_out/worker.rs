@@ -751,7 +751,7 @@ impl Worker {
         }
     }
 
-    fn publish(&mut self) {
+    pub(super) fn publish(&mut self) {
         self.dirty = false;
         let sync = self.sync_status();
         *self.shared.sync.lock().unwrap_or_else(PoisonError::into_inner) = sync;
