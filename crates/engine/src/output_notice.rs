@@ -21,9 +21,11 @@ pub const WITHHELD: Class = Class {
 
 /// The sentence for notes withheld at `port` with the bound `bound_ms`, no final period: the
 /// restoration would have taken longer than the bound, or (`reading`) transit was still reading the
-/// state from a large session.
+/// state from a large session. An empty `port`: the track is past those the MIDI output serves.
 pub fn withheld_text(port: &str, bound_ms: u64, reading: bool) -> String {
-    if reading {
+    if port.is_empty() {
+        "Notes were not sent: the session has more hardware MIDI tracks than transit can send to".to_string()
+    } else if reading {
         format!("Some notes at the start were not sent to {port}: transit was still reading the synth's state from this large session")
     } else {
         format!("Some notes at the start were not sent to {port}: restoring the synth's state took longer than {bound_ms} ms")
@@ -125,6 +127,19 @@ mod tests {
                 "Some notes at the start were not sent to Synth OUT: restoring the synth's state took longer than 6 ms. Track: Bass.",
                 "Some notes at the start were not sent to Drums: transit was still reading the synth's state from this large session. Track: Bass.",
             ]
+        );
+    }
+
+    /// A track past those the output serves has no port to name.
+    #[test]
+    fn a_track_past_those_served_is_said_without_a_port() {
+        let mut e = Engine::default();
+        let bass = e.session_mut().add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Bass"));
+        let mark = e.notices().mark();
+        e.say_output_withheld(1, usize::MAX, bass, "", false, 6);
+        assert_eq!(
+            sentences(e.notices().since(mark)),
+            ["Notes were not sent: the session has more hardware MIDI tracks than transit can send to. Track: Bass."]
         );
     }
 }
