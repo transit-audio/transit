@@ -380,7 +380,7 @@ pub(crate) fn track_print_is_mono(s: &Session, track: TrackId) -> bool {
 
 /// The session a print of `track` through its inserts (pre-fader) renders: the track alone at
 /// unity into a main mix of its own format, with the tracks and busses that feed it a sidechain key
-/// still running.
+/// still running at the levels they have live, their VCAs' included.
 pub(crate) fn track_solo_session(s: &Session, track: TrackId) -> Session {
     let mut solo = s.clone();
     // Multichannel tracks render into a main mix of their own format (straight through).
@@ -395,6 +395,9 @@ pub(crate) fn track_solo_session(s: &Session, track: TrackId) -> Session {
             t.mixer.volume_db = 0.0;
             t.mixer.mute = false;
             t.mixer.solo = false;
+            // Its own VCA's level and Mute apply live to the printed audio, as its fader's do:
+            // printed too, they would apply twice.
+            t.mixer.vca = None;
             t.mixer.output = Route::Main;
             // Hard left for a mono track: the pan law gives exactly unity there, so the left
             // channel is the strip's output unchanged (#332).
@@ -415,6 +418,10 @@ pub(crate) fn track_solo_session(s: &Session, track: TrackId) -> Session {
                     *send = None;
                 }
             }
+        } else if t.kind == TrackKind::Vca {
+            // An active VCA controls the feeders on it, so the key is heard at its live level (an
+            // inactive one controls nothing). It carries no audio, and nothing is soloed here.
+            t.mixer.solo = false;
         } else {
             t.inactive = true;
         }
