@@ -1065,6 +1065,7 @@ mod press_line;
 mod press_mapping;
 mod press_writer;
 mod start_fallback;
+mod starved_worker;
 mod take_origin_writer;
 
 /// The duplex input ordinal is eligible only where each device cycle's capture precedes its render

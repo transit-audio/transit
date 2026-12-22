@@ -1,0 +1,241 @@
+//! #846, a clock worker that does not run for longer than the take writer's pre-start history
+//! holds. The start is applied; its mapping can only be published once the worker runs. Until then
+//! the writer drains the capture into a bounded history (four seconds), which lets go of its oldest
+//! frames: the take's own beginning.
+//!
+//! The input is opened by the recorder itself on a scripted driver, with its real clock worker held
+//! still by [`held::WorkerGate`], and the blocks go through the real input callback and the take
+//! writer's own functions. The writer's loop is stepped here, one drain per block, so how much it
+//! drained while the worker was held is a number of blocks, never a time.
+//!
+//! The contract: every frame captured from the applied start is in the take, or the take is kept
+//! not placed, with a reason, holding every frame captured after arm. Never a take, placed or not,
+//! that lost its beginning with nothing said.
+use super::*;
+use crate::device_clock::{Quality, Stamp, held, stepped};
+use transit_audio_backend as ab;
+
+const RATE: u64 = 48_000;
+const T0: u64 = 1_000_000_000;
+/// The frames the pre-start history holds: four seconds, as in a recorder.
+const HELD_FRAMES: u64 = 4 * RATE;
+/// The start lies this many frames after the first frame captured after arm.
+const START: u64 = 200;
+/// Blocks after the worker runs again.
+const AFTER: u64 = 2;
+
+fn ns(frames: u64) -> u64 {
+    frames * 1_000_000_000 / RATE
+}
+
+fn ms(frames: u64) -> f64 {
+    frames as f64 * 1e3 / RATE as f64
+}
+
+/// Mono frames whose value is their device frame, scaled into range.
+fn frames(range: std::ops::Range<u64>) -> Vec<f32> {
+    range.map(|f| f as f32 / 1e6).collect()
+}
+
+/// An input whose clock worker the test holds.
+struct Input {
+    recorder: Recorder,
+    fake: ab::fake::FakeBackend,
+    clock: stepped::HostClock,
+    gate: held::WorkerGate,
+    block: u64,
+    /// Blocks delivered so far.
+    blocks: u64,
+}
+
+impl Input {
+    fn open(block: u64) -> Input {
+        let (clock, gate) = (stepped::HostClock::new(T0), held::WorkerGate::default());
+        let _installed = (stepped::install(&clock), held::install(&gate));
+        let format = ab::Format::new(RATE as u32, 1, ab::SampleFormat::F32);
+        let fake = ab::fake::FakeBackend::new(format).named("ALSA", "pipewire").with_capture(1, false);
+        let recorder = Recorder::open_through(&crate::AudioConfig::default(), &fake).unwrap();
+        Input { recorder, fake, clock, gate, block, blocks: 0 }
+    }
+
+    /// The next block: frame `f` was captured at host time `T0` plus `f`'s duration, and the block
+    /// is delivered as its last frame ends.
+    fn deliver(&mut self) {
+        let first = self.blocks * self.block;
+        let callback = ns(first + self.block);
+        self.clock.set(T0 + callback + 1_000_000);
+        let stamp = Stamp {
+            host_callback_ns: T0 + callback,
+            backend_callback_ns: callback as i64,
+            backend_frame_ns: ns(first) as i64,
+            quality: Quality::BackendEstimate,
+            offset_uncertainty_ns: None,
+            discontinuity: false,
+        };
+        let format = ab::Format::new(RATE as u32, 1, ab::SampleFormat::F32);
+        let data = frames(first..first + self.block);
+        assert!(self.fake.pump_capture(self.block as usize, stamp, format, &mut ab::fake::SliceSource { data: &data, channels: 1 }));
+        self.blocks += 1;
+    }
+
+    /// Waits until the running worker's map has observed the last block: the lane is empty.
+    fn settle(&mut self) {
+        let delivered = self.blocks * self.block;
+        let recorder = &mut self.recorder;
+        transit_rt::testing::stall::until("the input's clock worker observes the last block", || {
+            recorder.clock_report().unwrap().map.is_some_and(|map| *map.frame_range().end() >= delivered + RATE / 10)
+        });
+    }
+}
+
+/// What a pass kept.
+struct Pass {
+    /// The kept file's frames (none: no file).
+    kept: Option<Vec<f32>>,
+    /// Why it is kept not placed (none: it is placed).
+    not_placed: Option<String>,
+    error: Option<String>,
+    /// The start's input frame, when the worker placed it.
+    placed_at: Option<u64>,
+    /// The first frame captured after arm, and the end of the last block the capture admitted.
+    armed_at: u64,
+    end: u64,
+    /// Frames the writer drained while the worker was held.
+    behind: u64,
+}
+
+/// One pass: the worker runs for the 1.2 s before arm, is held from arm while the writer drains
+/// `behind` blocks, then runs again and decides the start; `AFTER` more blocks follow, then Stop.
+fn pass(tag: &str, block: u64, behind: u64) -> Pass {
+    let mut input = Input::open(block);
+    let warm = (RATE + RATE / 5).div_ceil(block);
+    for k in 1..=warm {
+        input.deliver();
+        // Well under the observation lane's capacity, and past the 100 ms a first map needs.
+        if k.is_multiple_of(100) || k == warm {
+            input.settle();
+        }
+    }
+    let gate = input.gate.clone();
+    let held = gate.hold();
+
+    let path = transit_test_support::TestDir::file(tag, "wav");
+    let kept_apart = transit_model::refused_start_file(&path);
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&kept_apart);
+    let mut takes = vec![TakeWriter::create(TrackId(1), vec![0], path.to_path_buf(), RATE as u32).unwrap()];
+    input.recorder.shared.start_capture();
+    let armed_at = input.blocks * block;
+    let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(846));
+    let reader = control.prepare().unwrap();
+    let input_start = input.recorder.clock.as_mut().unwrap().prepare_recording(reader.clone()).unwrap();
+    let watch = input_start.watch();
+    let history = start::History::for_input(RATE as u32, 1).with_early_cap(RATE / 10);
+    let mut writer = Some(WriterStart::new(reader.clone(), history, input_start));
+    let point = start::Point {
+        host_ns: T0 + ns(armed_at + START),
+        output_frame: 9_000,
+        position: crate::timeline_map::Position { sample: 0, fraction: 0, denominator: 1 },
+    };
+    assert!(publisher.start_placed(reader.ticket(), point, None, false), "the start is applied as the take is armed");
+
+    let mut end = armed_at;
+    let mut step = |input: &mut Input, takes: &mut Vec<TakeWriter>| {
+        if input.recorder.shared.armed() {
+            end = (input.blocks + 1) * block;
+        }
+        input.deliver();
+        let mut drained = Vec::new();
+        let _ = input.recorder.shared.drain_capture(&mut drained);
+        write_block(&input.recorder.shared, &mut writer, takes, &drained, 1);
+    };
+    for _ in 0..behind {
+        step(&mut input, &mut takes);
+    }
+    assert_eq!((watch.frame(), takes[0].frames), (Ok(None), 0), "nothing is decided or written while the worker is held");
+    drop(held);
+    // The worker's bounded wait passes on the stepped clock, if its evidence leaves it waiting.
+    let clock = input.clock.clone();
+    transit_rt::testing::stall::until("the released worker decides the start", || {
+        clock.set(clock.now_ns() + 5_000_000);
+        watch.frame() != Ok(None)
+    });
+    let placed_at = watch.frame().ok().flatten();
+    for _ in 0..AFTER {
+        step(&mut input, &mut takes);
+    }
+    input.recorder.shared.stop_capture();
+    assert_eq!(input.recorder.shared.dropped.load(Ordering::Relaxed), 0, "the capture ring refused nothing: the writer kept up");
+    let ((done, error), refused) = close_pass(takes, writer);
+    let not_placed = refused.as_ref().map(|u| u.reason.clone()).or_else(|| input.recorder.shared.unplaced.lock().unwrap().clone());
+    let file = done.first().map(|(_, file)| file.clone()).or_else(|| refused.and_then(|u| u.kept.first().map(|(_, file)| file.clone())));
+    let kept = file.map(|file| decode(&file).remove(0));
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&kept_apart);
+    Pass { kept, not_placed, error, placed_at, armed_at, end, behind: behind * block }
+}
+
+impl Pass {
+    /// The module's contract; the failure prints what was lost.
+    fn assert_whole(&self, tag: &str) {
+        assert_eq!(self.error, None, "{tag}: the take is not a failed one");
+        let listed = self.not_placed.as_ref().map_or("placed".to_string(), |why| format!("kept, not placed, for {why:?}"));
+        let start = self.armed_at + START;
+        let from = match (&self.not_placed, self.placed_at) {
+            // Placed: from the start on, which the input's timing gives within a frame.
+            (None, Some(at)) => {
+                assert!(at.abs_diff(start) <= 1, "{tag}: placed at input frame {at}, not {start}");
+                at
+            }
+            // Not placed: everything captured after arm.
+            _ => self.armed_at,
+        };
+        let expected = frames(from..self.end);
+        let kept = self.kept.as_deref().unwrap_or_default();
+        let lost = expected.iter().position(|v| Some(v) == kept.first()).unwrap_or(expected.len()) as u64;
+        assert!(
+            kept == expected,
+            "{tag}: the writer drained {} frames ({:.0} ms) while the clock worker was held; the take is {listed}, and of the {} frames it should hold its first {lost} ({:.1} ms) are missing, which nothing says",
+            self.behind,
+            ms(self.behind),
+            expected.len(),
+            ms(lost)
+        );
+    }
+}
+
+/// The issue's case: 5,760-frame blocks (120 ms at 48 kHz), 34 of them drained while the worker is
+/// held, 3,840 frames more than the history holds.
+#[test]
+#[ignore = "#846: reproduces a defect (a held clock worker costs the take its first frames, silently); unignore with the fix"]
+fn a_worker_held_past_the_history_at_a_large_buffer_loses_no_captured_frame_silently() {
+    const BLOCK: u64 = 5_760;
+    const BEHIND: u64 = 34;
+    assert_eq!(BEHIND * BLOCK - HELD_FRAMES, 3_840);
+    pass("starved-large", BLOCK, BEHIND).assert_whole("5,760-frame blocks");
+}
+
+/// The same span at 64-frame blocks. The observation lane (128 blocks, 171 ms here) also overflows
+/// long before the history does; the observations it kept are the ones around the start.
+#[test]
+#[ignore = "#846: reproduces a defect (a held clock worker costs the take its first frames, silently); unignore with the fix"]
+fn a_worker_held_past_the_history_at_a_small_buffer_loses_no_captured_frame_silently() {
+    const BLOCK: u64 = 64;
+    const BEHIND: u64 = 3_060;
+    assert_eq!(BEHIND * BLOCK - HELD_FRAMES, 3_840);
+    pass("starved-small", BLOCK, BEHIND).assert_whole("64-frame blocks");
+}
+
+/// Control: the same pass with the worker held for as many whole blocks as the history holds. The
+/// start is decided as late as the history allows and nothing is lost; at the large block, whose
+/// observations all fit the lane, the take is placed.
+#[test]
+fn a_worker_held_within_the_history_loses_nothing() {
+    for (tag, block) in [("5,760-frame blocks", 5_760), ("64-frame blocks", 64)] {
+        let pass = pass(&format!("starved-within-{block}"), block, HELD_FRAMES / block);
+        pass.assert_whole(tag);
+        if block == 5_760 {
+            assert_eq!(pass.not_placed, None, "{tag}: placed");
+        }
+    }
+}
