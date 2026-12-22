@@ -301,18 +301,12 @@ fn a_worker_held_past_the_history_at_a_small_buffer_reports_a_missing_beginning(
     small("starved-small-said").assert_loss_is_reported("64-frame blocks");
 }
 
-/// The same loss on a punch in on the fly, whose take is placed: held from arm, the worker maps the
-/// latch once the history has let go of the press lead's first frames, and the take starts at the
-/// earliest frame left.
+/// The same span on a punch in on the fly, whose take is placed: held from arm, the worker maps the
+/// latch once both the input's history and the pre-start buffer have let go of the press lead's
+/// first frames.
 ///
-/// Pins the contract "every frame" for a press lead. Unlike the takes above this one is not silent:
-/// the writer's decision and the file's descriptor say SHORTENED, and Stop tells the musician that
-/// the beginning was unavailable (ADR 0073 amendment 2026-12-13, part 5), without the amount. The
-/// maintainer approved keeping a shortened lead (2026-12-15), so whether the missing frames are a
-/// defect at all awaits a ruling; the shortening itself is pinned as it is by
-/// `a_latch_placed_after_the_buffer_let_go_of_the_leads_start_keeps_what_it_holds_shortened`.
+/// Pins the contract "every frame" for a press lead: the take begins at its press.
 #[test]
-#[ignore = "#846: a held clock worker shortens a punch's press lead on a placed take (reported, without the amount); awaits a ruling"]
 fn a_worker_held_past_the_history_keeps_a_placed_punchs_whole_press_lead() {
     let pass = pass_with("starved-punch", 5_760, 34, PUNCH_START, Some(PRESS_BEFORE_ARM));
     let from = pass.begins_at("a punch");
