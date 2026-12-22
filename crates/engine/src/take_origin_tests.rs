@@ -106,6 +106,18 @@ fn disagreeing_or_absent_pieces_give_the_files_lead_linearly_marked() {
     assert_eq!(est(&hollow), want, "an empty piece");
 }
 
+/// The file says that it is not placed (#846): no plan places it, agreeing or not.
+#[test]
+fn a_take_whose_file_says_not_placed_is_never_placed() {
+    let o = TakeOrigin { flags: flags::FINALIZED | flags::PRESS_LOST | flags::NOT_PLACED, lead_frames: 0, ..origin() };
+    let mut none = plan();
+    none.takes[0].press_lead.clear();
+    none.takes[0].press_frames = Some(0);
+    for plan in [none, plan()] {
+        assert!(matches!(run(&plan, Origin::Verified(o)), Outcome::Unplaced(_)));
+    }
+}
+
 #[test]
 fn a_zero_lead_places_from_the_latch_and_says_why() {
     let zero = TakeOrigin { flags: flags::FINALIZED | flags::ZERO_LEAD, lead_frames: 0, ..origin() };

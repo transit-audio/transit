@@ -177,7 +177,12 @@ impl Lead {
     /// descriptor is finalized and written here, before any of its audio (ADR 0073 amendment
     /// 2026-12-13, part 2.6), and a kept lead's history part is written after it at once; the FIFO
     /// part follows from the returned start. `oldest`: the earliest frame the writer still holds, on
-    /// disk or in its pre-start buffer (None before it holds any).
+    /// disk or in its pre-start buffer (None before it holds any), `held`: that buffer's rules for a
+    /// start before it.
+    ///
+    /// A take that will be kept not placed (its latch lies before everything still held) says so in
+    /// its descriptor ([`flags::NOT_PLACED`]): the file never claims to begin at its latch, so a
+    /// crash before the host marks its plan places nothing the live path would not (#846).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn begin(
         &mut self,
@@ -186,6 +191,7 @@ impl Lead {
         input: &start::mapping::InputStart,
         latch: u64,
         oldest: Option<u64>,
+        held: &start::History,
         channels: usize,
         takes: &mut [TakeWriter],
     ) -> Decision {
@@ -226,6 +232,11 @@ impl Lead {
             transport: reader.ticket().sequence(),
             latch_output_frame: point.output_frame,
         };
+        // A take that starts at its latch: whether it can be placed is known before its descriptor.
+        let at_latch = |flag: u16| {
+            let outside = held.reach(latch, oldest.unwrap_or(arm), arm) == start::Reach::Outside;
+            decide(flag | if outside { flags::NOT_PLACED } else { 0 }, 0)
+        };
         let generation = shared.history.generation();
         let press = match input.press() {
             Some(start::mapping::PressFrame::Clock(frame)) => Some(frame),
@@ -236,7 +247,7 @@ impl Lead {
         let Some(press) = press else {
             log::warn!("recording: the press of this punch could not be placed on the input; the take starts at its latch and is approximate");
             reader.mark_approximate();
-            publish(shared, reader, takes, &decide(flags::PRESS_LOST, 0));
+            publish(shared, reader, takes, &at_latch(flags::PRESS_LOST));
             return Decision::Start(latch);
         };
         if press >= latch {
@@ -246,7 +257,7 @@ impl Lead {
                 reader.mark_approximate();
                 flag = flags::PRESS_LOST;
             }
-            publish(shared, reader, takes, &decide(flag, 0));
+            publish(shared, reader, takes, &at_latch(flag));
             return Decision::Start(latch);
         }
         let (mut from, mut fifo_start, mut history) = if press >= arm {
@@ -291,7 +302,7 @@ impl Lead {
         }
         if from >= latch {
             // Shortened past the latch: nothing of the press is kept.
-            publish(shared, reader, takes, &decide(flags::PRESS_LOST, 0));
+            publish(shared, reader, takes, &at_latch(flags::PRESS_LOST));
             return Decision::Start(latch);
         }
         publish(shared, reader, takes, &decide(if from > press { flags::SHORTENED } else { 0 }, latch - from));

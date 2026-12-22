@@ -101,6 +101,11 @@ fn verified(plan: &Recording, member: usize, take: &Take, o: &TakeOrigin, sessio
         return Outcome::Unplaced("its recording belongs to another take");
     }
     let has = |bit: u16| o.flags & bit != 0;
+    // The take writer could not place it (#846): the file does not begin at its latch, whatever the
+    // plan says. A crash before the plan was marked recovers what Stop would have kept.
+    if has(flags::NOT_PLACED) {
+        return Outcome::Unplaced("its start could not be placed on the captured audio");
+    }
     let lead = q(o.lead_frames, o.file_rate, session_rate);
     let rates = o.session_rate == session_rate;
     if o.lead_frames == 0 {

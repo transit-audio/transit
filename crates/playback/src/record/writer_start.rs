@@ -200,7 +200,7 @@ impl WriterStart {
         // The kept files run on into the buffer only while the disk took everything.
         let kept = self.spill.as_ref().filter(|spill| spill.error().is_none()).map(Spill::first);
         let oldest = kept.or_else(|| self.history.oldest());
-        let begun = self.lead.begin(shared, &self.reader, &self.input_start, latch, oldest, channels, takes);
+        let begun = self.lead.begin(shared, &self.reader, &self.input_start, latch, oldest, &self.history, channels, takes);
         let press::Decision::Start(start) = begun else { return };
         self.placed = true;
         let Some(spill) = self.spill.take() else {
