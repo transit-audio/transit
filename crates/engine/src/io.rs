@@ -820,6 +820,9 @@ pub fn bounce_track_range(
         && let Some(ntr) = s.track_mut(nt)
     {
         ntr.mixer.volume_db = mixer.volume_db;
+        // The print is at unity, without the source's VCA: its level and Mute apply here, as the
+        // fader's level does.
+        ntr.mixer.vca = mixer.vca;
         ntr.mixer.output = mixer.output.clone();
         ntr.mixer.sends = mixer.sends.clone();
     }
