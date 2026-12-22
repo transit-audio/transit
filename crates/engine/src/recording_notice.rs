@@ -10,6 +10,8 @@ use crate::notice::{Class, ClassId, Event, Kind, Occurrence, Subject, Tier};
 use std::path::PathBuf;
 use transit_model::{PassId, TrackId};
 
+pub use crate::take_origin::Apart;
+
 /// What one take of a pass came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reason {
@@ -31,6 +33,9 @@ pub enum Reason {
     /// Kept, not placed, its file at the path, with what that file holds of the recording: two
     /// facts, said apart (#846). The same class as [`Reason::Unplaced`].
     UnplacedCapture(PathBuf, transit_model::Capture),
+    /// The take's file does not hold all of it (the disk failed): which part, how much, and where
+    /// it is, or that it is lost (#846). Said beside what became of the take itself.
+    Apart(Apart),
     /// The MIDI press's replay ring lost events (part 7.7).
     MidiPressLost,
     /// The audio engine was interrupted while the pass began: its press MIDI or controller state
@@ -73,6 +78,7 @@ pub const MIDI_PRESS_INTERRUPTED: Class = class("recording.midi-press-interrupte
 pub const SHORTENED: Class = class("recording.shortened", "Recording start shortened", 1);
 pub const SHORTENED_ESTIMATED: Class = class("recording.shortened-estimated", "Recording start shortened, timing estimated", 1);
 pub const UNPLACED: Class = class("recording.unplaced", "Recording kept unplaced", 2);
+pub const APART: Class = class("recording.apart", "Part of a recording is not in its take", 1);
 pub const ESTIMATED: Class = class("recording.estimated", "Recording timing estimated", 3);
 pub const UNVERIFIED: Class = class("recording.unverified", "Recording start not verified", 3);
 pub const ENDED_EARLY: Class = class("recording.ended-early", "Recording ended before the punch point", 1);
@@ -83,7 +89,7 @@ pub const START_ESTIMATED: Class = class("recording.start-estimated", "Recording
 pub const SHIFT_NOT_APPLIED: Class = class("recording.shift-not-applied", "Recording placed without the plug-in delay", 3);
 pub const RELATED_TIMING: Class = class("recording.related-timing", "Related tracks record with different timing", 3);
 /// Every recording class.
-pub const CLASSES: [Class; 15] = [
+pub const CLASSES: [Class; 16] = [
     LOST,
     MIDI_PRESS_LOST,
     MIDI_PRESS_INTERRUPTED,
@@ -91,6 +97,7 @@ pub const CLASSES: [Class; 15] = [
     SHORTENED,
     SHORTENED_ESTIMATED,
     ENDED_EARLY,
+    APART,
     UNPLACED,
     ESTIMATED,
     UNVERIFIED,
@@ -111,6 +118,7 @@ impl Reason {
             Reason::Lost => LOST,
             Reason::Unverified => UNVERIFIED,
             Reason::Unplaced(_) | Reason::UnplacedIncomplete(_) | Reason::UnplacedCapture(..) => UNPLACED,
+            Reason::Apart(_) => APART,
             Reason::MidiPressLost => MIDI_PRESS_LOST,
             Reason::MidiPressInterrupted => MIDI_PRESS_INTERRUPTED,
             Reason::RecoveredLead(_) => ENDED_EARLY,
@@ -135,6 +143,7 @@ impl Reason {
             Reason::Unplaced(path) => o::unplaced_text(path),
             Reason::UnplacedIncomplete(path) => o::unplaced_incomplete_text(path),
             Reason::UnplacedCapture(path, held) => o::unplaced_capture_text(path, held),
+            Reason::Apart(apart) => o::apart_text(apart),
             Reason::MidiPressLost => o::PRESS_LOST.to_string(),
             Reason::MidiPressInterrupted => crate::take_placement::PRESS_INTERRUPTED_NOTE.to_string(),
             Reason::RecoveredLead(text) | Reason::LeadOnly(text) | Reason::LatencyNotApplied(text) | Reason::RelatedTiming(text) => text.clone(),

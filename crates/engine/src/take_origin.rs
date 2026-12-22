@@ -50,6 +50,51 @@ pub(crate) fn unplaced_capture_text(path: &Path, held: &transit_model::Capture) 
     format!("{kept} {}.", first.chain(words).collect::<String>())
 }
 
+/// What the musician reads of a take whose file does not hold all of it (#846).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Apart {
+    /// The take itself is on the timeline.
+    pub placed: bool,
+    /// What is not in its file: its beginning, or everything after what the file holds.
+    pub beginning: bool,
+    /// How many frames that is, at `rate`.
+    pub frames: u64,
+    pub rate: u32,
+    /// The file beside the take that holds `held` of them. None: none of them is kept.
+    pub file: Option<PathBuf>,
+    pub held: u64,
+}
+
+/// "3840 frames (80 ms)".
+fn span(frames: u64, rate: u32) -> String {
+    let rate = u64::from(rate.max(1));
+    format!("{frames} frames ({} ms)", (frames.saturating_mul(1000) + rate / 2) / rate)
+}
+
+/// [`Apart`]'s sentences: whether the take is placed, which part of it is not in its file, and where
+/// that part is, or that it is lost.
+pub(crate) fn apart_text(a: &Apart) -> String {
+    let take = if a.placed { "The take was placed, but its" } else { "The take's file does not hold everything: its" };
+    let part = if a.beginning { "first" } else { "last" };
+    let missing = format!("{take} {part} {} are not in it.", span(a.frames, a.rate));
+    match &a.file {
+        Some(file) if a.held >= a.frames => format!("{missing} They were kept in a separate file at {}.", file.display()),
+        Some(file) => {
+            let lost = span(a.frames - a.held, a.rate);
+            format!("{missing} {lost} of them are lost; the others were kept in a separate file at {}.", file.display())
+        }
+        None => format!("{missing} They are lost: they could not be written."),
+    }
+}
+
+/// What the session's list says of [`Apart`]'s file: a part of a take, never a recording of its own
+/// that could not be placed.
+pub(crate) fn apart_reason(a: &Apart) -> String {
+    let part = if a.beginning { "first" } else { "last" };
+    let holds = if a.held >= a.frames { "the".to_string() } else { format!("{} of the", a.held) };
+    format!("part of a recorded take: holds {holds} {part} {}, which are not in the take's own file", span(a.frames, a.rate))
+}
+
 /// How [`unplaced_text`] begins (ADR 0073 amendment 2026-12-13, part 5, "No trustworthy destination").
 pub(crate) const UNPLACED_LEAD: &str = "A recording could not be placed automatically. Its file was kept at ";
 

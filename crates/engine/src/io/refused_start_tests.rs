@@ -128,3 +128,17 @@ fn a_crash_leaves_a_kept_file_that_recovery_makes_readable_to_its_end() {
     assert!(r.session().track(track).unwrap().clips().is_empty(), "nothing is placed");
     discard(&left[0]);
 }
+
+/// The file with a part of a take is listed for what it is, never as a recording start that was not
+/// placed; a part that is lost has no file and no entry.
+#[test]
+fn a_part_of_a_take_is_listed_as_a_part_of_a_take() {
+    let mut e = Engine::default();
+    let file = PathBuf::from("Audio Files/Vox_01 unplaced.wav");
+    let apart = crate::recording_notice::Apart { placed: true, beginning: true, frames: 3_840, rate: 48_000, file: Some(file.clone()), held: 960 };
+    list_apart(&mut e, &apart);
+    list_apart(&mut e, &crate::recording_notice::Apart { file: None, held: 0, ..apart });
+    let listed: Vec<String> = e.session().unplaced_takes.iter().map(ToString::to_string).collect();
+    let why = "part of a recorded take: holds 960 of the first 3840 frames (80 ms), which are not in the take's own file";
+    assert_eq!(listed, [format!("{} ({why})", file.display())]);
+}

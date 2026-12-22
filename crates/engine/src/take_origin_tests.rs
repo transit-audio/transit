@@ -205,3 +205,26 @@ fn a_converted_rate_lead_agrees_at_its_q() {
     let est = placed(run(&p, Origin::Verified(o)));
     assert_eq!((est.press_lead, est.approximate), (linear(48_000, 2_089), true), "raw frames are not session samples");
 }
+
+/// A take that is placed is never called unplaced because a part of it is in another file: the
+/// sentence says which part, how much, and where it is or that it is lost, and only what is true.
+#[test]
+fn a_part_that_is_not_in_the_take_is_said_with_its_size_and_its_place() {
+    let file = PathBuf::from("Audio Files/Vox_01 unplaced.wav");
+    let apart = Apart { placed: true, beginning: true, frames: 3_840, rate: 48_000, file: Some(file.clone()), held: 3_840 };
+    let shown = file.display();
+    assert_eq!(
+        apart_text(&apart),
+        format!("The take was placed, but its first 3840 frames (80 ms) are not in it. They were kept in a separate file at {shown}.")
+    );
+    assert_eq!(
+        apart_text(&Apart { beginning: false, held: 960, ..apart.clone() }),
+        format!(
+            "The take was placed, but its last 3840 frames (80 ms) are not in it. 2880 frames (60 ms) of them are lost; the others were kept in a separate file at {shown}."
+        )
+    );
+    assert_eq!(
+        apart_text(&Apart { placed: false, file: None, held: 0, ..apart }),
+        "The take's file does not hold everything: its first 3840 frames (80 ms) are not in it. They are lost: they could not be written."
+    );
+}

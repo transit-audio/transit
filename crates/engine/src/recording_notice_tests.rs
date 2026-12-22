@@ -6,7 +6,7 @@ use super::*;
 use crate::notice::{grouped, report, summary, summary_line};
 use serde_json::json;
 
-fn reasons() -> [Reason; 15] {
+fn reasons() -> [Reason; 16] {
     [
         Reason::Estimated,
         Reason::Shortened,
@@ -14,6 +14,14 @@ fn reasons() -> [Reason; 15] {
         Reason::Lost,
         Reason::Unverified,
         Reason::Unplaced(PathBuf::from("Audio Files/Bass_01.wav")),
+        Reason::Apart(crate::take_origin::Apart {
+            placed: true,
+            beginning: true,
+            frames: 3_840,
+            rate: 48_000,
+            file: Some(PathBuf::from("Audio Files/Bass_01 unplaced.wav")),
+            held: 3_840,
+        }),
         Reason::MidiPressLost,
         Reason::MidiPressInterrupted,
         Reason::RecoveredLead(crate::take_placement::recovered_lead_note(0.25, false)),

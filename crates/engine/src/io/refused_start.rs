@@ -31,8 +31,21 @@ pub fn list_refused_start(e: &mut Engine, kept: &[PathBuf], why: &str) {
 /// [`list_refused_start`], each file with what it holds of its recording: that a take is not placed
 /// says nothing of whether it is complete (#846).
 pub fn list_refused_captures(e: &mut Engine, kept: &[(PathBuf, Option<transit_model::Capture>)], why: &str) {
-    let entries: Vec<UnplacedTake> = kept.iter().map(|(path, held)| entry(path, refused_start_reason(why)).captured(*held)).collect();
+    list_kept(e, kept, &refused_start_reason(why));
+}
+
+/// List each file in `kept` with `reason` as it stands: for kept audio whose reason is not its start.
+pub fn list_kept(e: &mut Engine, kept: &[(PathBuf, Option<transit_model::Capture>)], reason: &str) {
+    let entries: Vec<UnplacedTake> = kept.iter().map(|(path, held)| entry(path, reason.to_string()).captured(*held)).collect();
     e.remember_unplaced_takes(&entries);
+}
+
+/// List the file that holds a part of a take the take's own file does not (#846): the take itself
+/// may well be placed, and the entry says what the file is.
+pub fn list_apart(e: &mut Engine, apart: &crate::recording_notice::Apart) {
+    if let Some(file) = &apart.file {
+        list_kept(e, &[(file.clone(), None)], &crate::take_origin::apart_reason(apart));
+    }
 }
 
 /// Was the start of the take `take` refused (its kept file is there)? Such a take holds no frame
