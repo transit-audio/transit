@@ -143,6 +143,9 @@ pub fn latch_with_held(path: &std::path::Path, track: TrackId, pass: PassId, lat
     let origin = press::PassOrigin { pass, session_rate: RATE as u32 };
     let mut takes = vec![TakeWriter::create_origin(track, vec![0], path.to_path_buf(), RATE as u32, Some((0, origin))).expect("the take file")];
     let mut gate = gate(&reader, input_start);
+    // The writer keeps on disk what its buffer lets go of (#846): here the disk refuses it, so that
+    // those frames are really gone when the latch is placed.
+    gate.refuse_spill_for_test();
     // The buffer holds 4 s: once `held` frames since the arm passed it, it keeps `held - 4 s` on.
     let held = 4 * RATE + (latch - held_before_latch - arm);
     let end = arm + held + 4 * BLOCK;

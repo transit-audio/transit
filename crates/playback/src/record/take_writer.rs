@@ -130,6 +130,29 @@ impl TakeWriter {
         }
     }
 
+    /// Append `data`, already this take's own channels, interleaved ([`Self::read_back`]).
+    pub(super) fn write_own(&mut self, data: &[f32]) {
+        let own = (0..self.inputs.len()).collect();
+        let inputs = std::mem::replace(&mut self.inputs, own);
+        self.write(data, inputs.len());
+        self.inputs = inputs;
+    }
+
+    /// `frames` frames of this file from its frame `from`, read from disk through a handle of its
+    /// own (the writer's stands at the end). For a file without a take-origin descriptor.
+    pub(super) fn read_back(&self, from: u64, frames: u64) -> Result<Vec<f32>, String> {
+        let read = || -> std::io::Result<Vec<f32>> {
+            let width = self.inputs.len() as u64 * 4;
+            let header = transit_audio_io::wav_float_header(self.inputs.len(), self.rate, 0).map_err(std::io::Error::other)?.len() as u64;
+            let mut bytes = vec![0; usize::try_from(frames * width).map_err(std::io::Error::other)?];
+            let mut file = File::open(&self.path)?;
+            file.seek(SeekFrom::Start(header + from * width))?;
+            std::io::Read::read_exact(&mut file, &mut bytes)?;
+            Ok(bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+        };
+        read().map_err(|e| format!("could not be read back: {e}"))
+    }
+
     /// Add this take's channels of `block` to its live take.
     pub(super) fn summarize(&self, block: &[f32], channels: usize) {
         let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);

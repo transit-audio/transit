@@ -928,8 +928,30 @@ impl Reader {
     }
 }
 
+/// Why the audio of a recording stopped while its start still waited for the device clock is kept
+/// not placed.
+pub const STOPPED_WAITING: &str = "recording stopped before the audio device clock was ready";
+
+/// Why a take is kept not placed when Stop gave up waiting for the input clock's worker.
+pub const UNANSWERED: &str = "the audio input's clock did not answer before Stop";
+
+/// Why the beginning of a take is kept in a file of its own: the disk refused a part of it, or it
+/// could not be moved into the take.
+pub const BEGINNING_APART: &str = "the beginning of the take could not be written into the take file";
+
 /// The take writer's refusal of a start before the first retained input frame.
 pub const OUTSIDE_HISTORY: &str = "recording start fell outside retained input history";
+
+/// Where a start lies in the audio held ([`History::reach`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reach {
+    /// At or after the oldest frame held.
+    Held,
+    /// Just before the first frame captured after arm: the take begins at that frame.
+    Moved,
+    /// Before everything held: it cannot be placed on this audio.
+    Outside,
+}
 
 /// Writer-only bounded pre-start history. Device ordinals, never callback counts,
 /// decide which samples precede the applied output boundary.
@@ -1018,6 +1040,46 @@ impl History {
         self.data.make_contiguous()
     }
 
+    pub(super) fn channels(&self) -> usize {
+        self.channels
+    }
+
+    /// The samples [`History::push`] of `data` would let go of, oldest first: none once a start is
+    /// set. The writer keeps them elsewhere while the start is undecided (#846).
+    pub(super) fn evicting(&self, data: &[f32]) -> Vec<f32> {
+        if self.start.is_some() {
+            return Vec::new();
+        }
+        let keep = data.len().min(self.capacity);
+        let evict = self.data.len().saturating_add(keep).saturating_sub(self.capacity);
+        self.data.iter().take(evict).chain(data.iter().take(data.len() - keep)).copied().collect()
+    }
+
+    /// Where a start at input frame `start` lies in audio held from `oldest` on. Only before the
+    /// first frame captured after arm (`arm`, until this buffer received one) is it moved, never
+    /// before frames that were let go of: moving the start there would drop captured audio.
+    pub(super) fn reach(&self, start: u64, oldest: u64, arm: u64) -> Reach {
+        if start >= oldest {
+            Reach::Held
+        } else if self.arm_first.unwrap_or(arm) == oldest && oldest - start <= self.early.min(self.max_early) {
+            Reach::Moved
+        } else {
+            Reach::Outside
+        }
+    }
+
+    /// The take writer wrote every frame before `next` itself: everything held is dropped and every
+    /// contiguous frame from `next` on belongs to the take.
+    pub(super) fn resume_at(&mut self, next: u64) {
+        self.data.clear();
+        (self.first, self.next, self.start) = (Some(next), Some(next), Some(next));
+    }
+
+    /// How many frames captured after arm this buffer let go of.
+    pub(super) fn let_go(&self) -> u64 {
+        self.first.zip(self.arm_first).map_or(0, |(first, arm)| first.saturating_sub(arm))
+    }
+
     pub(super) fn push(&mut self, first: u64, data: &[f32], mut write: impl FnMut(&[f32])) -> Result<(), &'static str> {
         if !data.len().is_multiple_of(self.channels) || self.next.is_some_and(|next| next != first) {
             return Err("recording input frames are discontinuous");
@@ -1032,9 +1094,7 @@ impl History {
         }
         if let Some(mut start) = self.start {
             let oldest = self.first.unwrap_or(first);
-            // Only before the first frame captured after arm, never before frames the bounded
-            // history evicted (a late writer): moving the start there would drop captured audio.
-            if start < oldest && self.arm_first == Some(oldest) && oldest - start <= self.early.min(self.max_early) {
+            if self.reach(start, oldest, oldest) == Reach::Moved {
                 // Writer thread, once per take (#587): the input captured those frames before arm,
                 // so the history never received them; the take starts at the first frame after arm,
                 // approximately.

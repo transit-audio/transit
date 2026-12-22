@@ -3,10 +3,10 @@
 //! recording-start placement is refused. Never invent a placement or unnecessarily discard
 //! recoverable audio.").
 //!
-//! Until its start is placed, the audio a take captures waits only in the take writer's bounded
-//! history (nothing reaches the take file before `set_start`). When the start is refused, the
-//! writer stops the capture and writes that history, the block in hand and whatever the capture
-//! still delivers before it stops into one file per take, named by
+//! Until its start is placed, the audio a take captures waits in the take writer's bounded history,
+//! and what that history lets go of in a [`Spill`] on disk (nothing reaches the take file before
+//! the start is placed). When the start is refused, the writer appends that history, the block in
+//! hand and whatever the capture delivers after it to one file per take, named by
 //! [`transit_model::refused_start_file`]: beside the take, never the take's own file, so nothing
 //! that places a take (Stop, crash recovery through the recording plan) can place it. Take writer
 //! thread only; nothing here runs on the audio thread.
@@ -40,25 +40,27 @@ enum Slot {
     Failed(String),
 }
 
-/// The refused start's files, one slot per take of the pass (the same order).
-pub(super) struct Refused {
-    reason: &'static str,
-    at_stop: bool,
+/// One kept file per take of the pass (the same order), and the frames a failing disk did not take.
+struct Files {
     slots: Vec<Slot>,
+    /// Frames each file should hold and does not: from its first failed write on.
+    lost: Vec<u64>,
 }
 
-impl Refused {
-    pub(super) fn new(reason: &'static str, at_stop: bool, takes: usize) -> Self {
-        Refused { reason, at_stop, slots: (0..takes).map(|_| Slot::Waiting).collect() }
+impl Files {
+    fn new(takes: usize) -> Files {
+        Files { slots: (0..takes).map(|_| Slot::Waiting).collect(), lost: vec![0; takes] }
     }
 
     /// Append `block` (interleaved, `channels` wide, whole frames) to each take's kept file,
-    /// creating the file with its first frame.
-    pub(super) fn write(&mut self, takes: &[TakeWriter], block: &[f32], channels: usize) {
+    /// creating the file with its first frame. After a failure a file takes nothing more: it stays
+    /// as it is, its header covering what it holds.
+    fn write(&mut self, takes: &[TakeWriter], block: &[f32], channels: usize) {
         if block.len() < channels.max(1) {
             return;
         }
-        for (slot, take) in self.slots.iter_mut().zip(takes) {
+        let frames = (block.len() / channels.max(1)) as u64;
+        for ((slot, lost), take) in self.slots.iter_mut().zip(&mut self.lost).zip(takes) {
             if matches!(slot, Slot::Waiting) {
                 let path = transit_model::refused_start_file(&take.path);
                 *slot = match TakeWriter::create_origin(take.id, take.inputs.clone(), path, take.rate, None) {
@@ -69,14 +71,190 @@ impl Refused {
             if let Slot::Open(file) = slot {
                 file.write(block, channels);
             }
+            if slot.error().is_some() {
+                *lost += frames;
+            }
         }
+    }
+
+    /// The first failure of a file.
+    fn error(&self) -> Option<String> {
+        self.slots.iter().find_map(Slot::error).map(str::to_string)
+    }
+
+    /// Each header covers what its file holds (a crash then leaves readable files).
+    fn write_headers(&mut self) {
+        for slot in &mut self.slots {
+            if let Slot::Open(file) = slot {
+                file.write_header();
+            }
+        }
+    }
+
+    /// Append `frames` frames of each kept file, from its frame `from`, to its take. Err: the first
+    /// file that could not be read or take that could not be written; that take is failed.
+    fn copy(&self, takes: &mut [TakeWriter], from: u64, frames: u64) -> Result<(), String> {
+        for (slot, take) in self.slots.iter().zip(takes) {
+            let Slot::Open(file) = slot else { return Err("no kept file to read the take's beginning from".into()) };
+            match file.read_back(from, frames) {
+                Ok(data) => take.write_own(&data),
+                Err(error) => take.fail(error),
+            }
+            if let Some(error) = &take.error {
+                return Err(error.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// Remove every file: the takes hold all of theirs that belongs to the recording.
+    fn remove(self) {
+        for slot in self.slots {
+            if let Slot::Open(file) = slot {
+                let path = file.path.clone();
+                drop(file);
+                if let Err(error) = std::fs::remove_file(&path) {
+                    log::warn!("recording: {} could not be removed: {error}", path.display());
+                }
+            }
+        }
+    }
+}
+
+impl Slot {
+    fn error(&self) -> Option<&str> {
+        match self {
+            Slot::Waiting => None,
+            Slot::Open(file) => file.error.as_deref(),
+            Slot::Failed(error) => Some(error),
+        }
+    }
+}
+
+/// The input the writer's bounded pre-start buffer let go of while the start was not decided
+/// (#846), in the takes' kept files: one unbroken run of input frames from `first`. Timing
+/// uncertainty never discards captured audio, so what no longer fits in memory waits on disk until
+/// the start is placed (it then moves into the takes, [`Spill::move_into`]) or refused (the files
+/// are then the takes' kept files, [`Refused::of_spill`]).
+pub(super) struct Spill {
+    files: Files,
+    first: u64,
+    /// The frames every file holds.
+    len: u64,
+    /// How many of them the takes have, once the start is placed.
+    moved: u64,
+}
+
+/// Frames [`Spill::move_into`] reads at once.
+const PIECE: u64 = 1 << 16;
+/// Frames it moves at most per pass of the writer's loop: the capture's queue is drained between.
+const PER_PASS: u64 = 4 * PIECE;
+
+impl Spill {
+    /// For `takes` takes, beginning at input frame `first`.
+    pub(super) fn new(takes: usize, first: u64) -> Spill {
+        Spill { files: Files::new(takes), first, len: 0, moved: 0 }
+    }
+
+    /// Append `block`; false when a file did not take it (nothing later is appended either).
+    pub(super) fn write(&mut self, takes: &[TakeWriter], block: &[f32], channels: usize) -> bool {
+        self.files.write(takes, block, channels);
+        let whole = self.files.error().is_none();
+        if whole {
+            self.len += (block.len() / channels.max(1)) as u64;
+        }
+        whole
+    }
+
+    /// The first input frame held.
+    pub(super) fn first(&self) -> u64 {
+        self.first
+    }
+
+    /// The input frame after the last one every file holds.
+    pub(super) fn end(&self) -> u64 {
+        self.first.saturating_add(self.len)
+    }
+
+    /// The disk refused a part: what the files hold ends before what the writer's buffer holds.
+    pub(super) fn error(&self) -> Option<String> {
+        self.files.error()
+    }
+
+    pub(super) fn write_headers(&mut self) {
+        self.files.write_headers();
+    }
+
+    /// The take begins at input frame `start`, held here: what [`Self::move_into`] moves first.
+    pub(super) fn begin_at(&mut self, start: u64) {
+        self.moved = start.saturating_sub(self.first);
+    }
+
+    /// Move the next frames into the takes, in order: at most [`PER_PASS`], or all of them (`all`).
+    /// Ok(true): the takes have every frame. The files are only read: until they are removed they
+    /// hold everything, so a crash or a failure in between loses nothing.
+    pub(super) fn move_into(&mut self, takes: &mut [TakeWriter], all: bool) -> Result<bool, String> {
+        let end = if all { self.len } else { self.len.min(self.moved.saturating_add(PER_PASS)) };
+        while self.moved < end {
+            let frames = PIECE.min(end - self.moved);
+            self.files.copy(takes, self.moved, frames)?;
+            self.moved += frames;
+        }
+        Ok(self.moved >= self.len)
+    }
+
+    /// The input frame up to which the takes have the audio.
+    pub(super) fn moved_to(&self) -> u64 {
+        self.first.saturating_add(self.moved)
+    }
+
+    /// The takes hold everything of these files that belongs to the recording.
+    pub(super) fn remove(self) {
+        self.files.remove();
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(super) fn refuse_for_test(&mut self) {
+        self.files.slots.iter_mut().for_each(|slot| *slot = Slot::Failed("the disk refused the file (test seam)".into()));
+    }
+}
+
+/// The refused start's files.
+pub(super) struct Refused {
+    reason: &'static str,
+    at_stop: bool,
+    files: Files,
+}
+
+impl Refused {
+    pub(super) fn new(reason: &'static str, at_stop: bool, takes: usize) -> Self {
+        Refused { reason, at_stop, files: Files::new(takes) }
+    }
+
+    /// The files `spill` began are the kept files.
+    pub(super) fn of_spill(reason: &'static str, at_stop: bool, spill: Spill) -> Self {
+        Refused { reason, at_stop, files: spill.files }
+    }
+
+    /// Append `block` to each take's kept file ([`Files::write`]).
+    pub(super) fn write(&mut self, takes: &[TakeWriter], block: &[f32], channels: usize) {
+        self.files.write(takes, block, channels);
+    }
+
+    /// The first failure of a kept file.
+    pub(super) fn error(&self) -> Option<String> {
+        self.files.error()
+    }
+
+    pub(super) fn write_headers(&mut self) {
+        self.files.write_headers();
     }
 
     /// Close every kept file: its header covers what it holds; a file that holds no frame is
     /// removed (nothing was kept in it).
     pub(super) fn finish(self, takes: &[TakeWriter]) -> Unplaced {
         let mut unplaced = Unplaced { reason: self.reason.to_string(), at_stop: self.at_stop, ..Unplaced::default() };
-        for (slot, take) in self.slots.into_iter().zip(takes) {
+        for (slot, take) in self.files.slots.into_iter().zip(takes) {
             match slot {
                 Slot::Waiting => {}
                 Slot::Failed(error) => unplaced.lost.push((take.id, error)),
@@ -138,7 +316,7 @@ pub fn partially_kept_for_test(take: &std::path::Path, track: TrackId, reason: &
     let takes = vec![TakeWriter::create_origin(track, vec![0], take.to_path_buf(), 48_000, None).expect("the take file")];
     let mut refused = Refused::new(reason, true, 1);
     refused.write(&takes, &vec![0.25; before], 1);
-    if let Some(Slot::Open(file)) = refused.slots.first_mut() {
+    if let Some(Slot::Open(file)) = refused.files.slots.first_mut() {
         // Header rewrites go to the real file first, so it covers what reached it.
         file.write_header();
         file.file = Box::new(Full);

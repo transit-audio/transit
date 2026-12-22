@@ -109,6 +109,8 @@ fn a_latch_placed_after_the_buffer_let_go_of_the_leads_start_keeps_what_it_holds
     let (reader, input_start, mut mapping, observed, now) = late_clocked_start(latch, arm - 500);
     let (path, mut takes) = take("press-buffer-full");
     let mut gate = gate(&reader, input_start);
+    // The disk refuses what the buffer lets go of (#846): those frames are really gone.
+    gate.refuse_spill_for_test();
     let held = 4 * RATE + 1_000;
     let end = arm + held + 4 * BLOCK;
     for first in (arm..arm + held).step_by(BLOCK as usize) {

@@ -1052,7 +1052,10 @@ fn write_pass(shared: &Shared, mut takes: Vec<TakeWriter>, channels: usize, mut 
         let whole = block.len() - block.len() % channels.max(1);
         write_block(shared, &mut gate, &mut takes, &block[..whole], channels);
         block.drain(..whole);
-        if !reported && let Some(e) = takes.iter().find_map(|t| t.error.clone()) {
+        // A file that keeps audio whose start is not decided or not placed fails as a take's does:
+        // said at once, everything written before it kept (#846).
+        let failure = || takes.iter().find_map(|t| t.error.clone()).or_else(|| gate.as_ref().and_then(WriterStart::error));
+        if !reported && let Some(e) = failure() {
             *shared.failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(e);
             reported = true;
         }
@@ -1094,6 +1097,9 @@ fn write_pass(shared: &Shared, mut takes: Vec<TakeWriter>, channels: usize, mut 
         if header_written.elapsed() >= Duration::from_secs(1) {
             header_written = Instant::now();
             takes.iter_mut().for_each(TakeWriter::write_header);
+            if let Some(gate) = gate.as_mut() {
+                gate.write_headers();
+            }
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -1107,8 +1113,8 @@ fn write_pass(shared: &Shared, mut takes: Vec<TakeWriter>, channels: usize, mut 
 
 /// The pass's files once the writer is done: each take's header, an empty take's file removed, a
 /// refused start's kept files closed ([`unplaced::Refused::finish`]).
-fn close_pass(takes: Vec<TakeWriter>, gate: Option<WriterStart>) -> Written {
-    let unplaced = gate.and_then(|gate| gate.refused).map(|refused| refused.finish(&takes));
+fn close_pass(mut takes: Vec<TakeWriter>, gate: Option<WriterStart>) -> Written {
+    let unplaced = gate.and_then(|gate| gate.close(&mut takes));
     let (mut done, mut problem) = (Vec::new(), None);
     for mut t in takes {
         t.write_header();
