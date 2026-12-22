@@ -2,7 +2,7 @@
 //! shortcut for pressing each member's own button, so they need the members a press reaches. Its
 //! Solo is the folder's own (#818): the solo rule reads which tracks sit inside a soloed folder.
 
-use crate::{Session, Track, TrackId, TrackKind};
+use crate::{AutoParam, AutomationLane, Session, Track, TrackId, TrackKind};
 
 /// The most folders the walk follows up from one track. A chain longer than this is not followed
 /// further, which also ends a chain that loops back on itself (a hostile file).
@@ -140,6 +140,32 @@ impl Session {
             }
             false
         });
+    }
+
+    /// In a render copy: takes every Mute off `groups` that their membership passes on, button and lane,
+    /// so the tracks inside them play as with the groups released (ADR 0058 decision 6, #818). Each
+    /// group's own Mute goes; a VCA on it with a Mute keeps what else it controls, so the group moves to a
+    /// copy of that VCA without the Mute, at the end of the track list. Levels and Solo stay. Allocates:
+    /// for the control thread.
+    pub fn release_group_mutes(&mut self, groups: &[TrackId]) {
+        let mute = |l: &AutomationLane| l.param == AutoParam::Mute;
+        for &g in groups {
+            let vca = self.track(g).and_then(|t| self.vca_of(t)).filter(|v| v.mixer.mute || v.automation.iter().any(mute)).cloned();
+            let copy = vca.map(|mut v| {
+                v.id = TrackId(self.alloc());
+                v.mixer.mute = false;
+                v.automation.retain(|l| !mute(l));
+                let id = v.id;
+                self.tracks.push(v);
+                id
+            });
+            let Some(t) = self.track_mut(g) else { continue };
+            t.mixer.mute = false;
+            t.automation.retain(|l| !mute(l));
+            if let Some(id) = copy {
+                t.mixer.vca = Some(id.0);
+            }
+        }
     }
 
     /// The routing folders around `t`, innermost first, by the walk of [`Self::inside_muted_folder`].
