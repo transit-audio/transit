@@ -454,6 +454,34 @@ fn deactivating_and_reactivating_a_muted_vca_ramp_its_members_gate() {
     }
 }
 
+/// Deactivating a soloed VCA in mid-play: the track it had soloed out opens over the 5 ms switch
+/// ramp, its member's level does not move, and reactivating closes the other track the same way.
+#[test]
+fn deactivating_and_reactivating_a_soloed_vca_ramp_the_tracks_it_soloed_out() {
+    let (mut s, t) = dc(48_000);
+    stereo_dc_at(&mut s, 48_000, 0.5, 96_000, 971);
+    let v = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, None);
+    s.track_mut(t).unwrap().mixer.vca = Some(v.0);
+    s.track_mut(v).unwrap().mixer.solo = true;
+    let off = with(&s, |x| x.track_mut(v).unwrap().inactive = true);
+    let acts = vec![(4_096, Act::Publish(off)), (8_192, Act::Publish(s.clone()))];
+    for c in &every_partition("VCA solo", &s, 48_000, 12_288, &acts) {
+        for (n, &x) in c.iter().enumerate() {
+            let count = if n < 4_096 {
+                0
+            } else if n < 8_192 {
+                (n - 4_095).min(240)
+            } else {
+                240 - (n - 8_191).min(240)
+            };
+            let want = 1.0 + 0.5 * (count as f64 / 240.0);
+            assert!((f64::from(x) - want).abs() < 1e-6, "sample {n}: {x}, want {want}");
+        }
+        let most = c.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(f64::from(most) <= 0.5 / 240.0 + 1e-6, "largest step {most}");
+    }
+}
+
 /// A mono track playing 1.0 into the main mix at pan 0 (the -3 dB law), or a stereo track playing 1.0
 /// on its left or its right channel alone (each of its rows on the balance law).
 fn pan_scene(fmt: ChannelFormat, right: bool) -> (Session, TrackId) {
