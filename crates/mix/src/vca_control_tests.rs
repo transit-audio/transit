@@ -384,14 +384,15 @@ fn an_inactive_vca_leaves_the_other_vca_of_the_same_member_in_control() {
 
 /// The mix and the external MIDI output give one answer to one question, is this member silenced,
 /// over the whole table: its own Mute, its group's Mute, its VCA's Mute and Solo, its own Solo,
-/// another track's Solo, its own solo-safe and its group's, the VCA active or not, the VCA on the member
-/// or on its group, the member routed through the group or around it, the group active or not. The rule
+/// its group's Solo, another track's Solo, its own solo-safe and its group's, the VCA active or not, the
+/// VCA on the member or on its group, the member routed through the group or around it, the group active
+/// or not: all 8,192 rows, each a plan of its own, in eight parts at once. The rule
 /// (the maintainer's rulings of 2026-12-14 and 2026-12-22; ADR 0058 decision 6), with no exception on
 /// either path and no part for routing:
 /// - any Mute that reaches the member silences it: its own, its active VCA's, its active group's, that
 ///   group's active VCA's; no Solo and no solo-safe opens it;
-/// - otherwise, while a solo is in force, it is heard when it is soloed (itself, or by a VCA on it or on
-///   its active group) or solo-safe (itself, or its active group), and silent when it is neither;
+/// - otherwise, while a solo is in force, it is heard when it is soloed (itself, its active group, or a VCA
+///   on it or on its active group) or solo-safe (itself, or its active group), and silent when it is neither;
 /// - otherwise it is heard.
 ///
 /// An inactive group controls nothing and carries no audio: a member routed through it has nowhere to
@@ -399,13 +400,22 @@ fn an_inactive_vca_leaves_the_other_vca_of_the_same_member_in_control() {
 /// rule says.
 #[test]
 fn the_mix_and_the_external_output_agree_on_what_silences_a_member() {
+    std::thread::scope(|sc| {
+        for part in 0..8u32 {
+            sc.spawn(move || agree_on_the_rows(part << 10..(part + 1) << 10));
+        }
+    });
+}
+
+/// The rows `bits` names of [`the_mix_and_the_external_output_agree_on_what_silences_a_member`].
+fn agree_on_the_rows(rows: std::ops::Range<u32>) {
     let mut rig = crate::tests::PlanRig::new(512);
     rig.eng.serial = true;
-    for bits in 0..1u32 << 12 {
+    for bits in rows {
         let on = |i: u32| (bits >> i) & 1 == 1;
         let [own_mute, group_mute, vca_mute, vca_solo, own_solo] = [on(0), on(1), on(2), on(3), on(4)];
         let [other_solo, solo_safe, active, on_group, around] = [on(5), on(6), on(7), on(8), on(9)];
-        let [group_safe, group_active] = [on(10), !on(11)];
+        let [group_safe, group_active, group_solo] = [on(10), !on(11), on(12)];
         let mut s = Session::default();
         let (g, gb) = group(&mut s, "G", Route::Main);
         let b = dc(&mut s, "B", 0.5, Route::Main);
@@ -422,6 +432,7 @@ fn the_mix_and_the_external_output_agree_on_what_silences_a_member() {
         let header = s.track_mut(g).unwrap();
         header.mixer.mute = group_mute;
         header.mixer.solo_safe = group_safe;
+        header.mixer.solo = group_solo;
         header.inactive = !group_active;
         s.track_mut(x).unwrap().mixer.solo = other_solo;
         let master = s.track_mut(v).unwrap();
@@ -431,15 +442,16 @@ fn the_mix_and_the_external_output_agree_on_what_silences_a_member() {
         let what = format!(
             "own mute {own_mute}, group mute {group_mute}, VCA mute {vca_mute}, VCA solo {vca_solo}, own solo {own_solo}, \
              other solo {other_solo}, solo-safe {solo_safe}, VCA active {active}, VCA on the group {on_group}, around the group {around}, \
-             group solo-safe {group_safe}, group active {group_active}"
+             group solo-safe {group_safe}, group active {group_active}, group solo {group_solo}"
         );
         // The rule, written out from the record.
         let (vca_mute, vca_solo) = (vca_mute && active, vca_solo && active);
-        let any = own_solo || other_solo || vca_solo;
+        let group_solo = group_solo && group_active;
+        let any = own_solo || other_solo || vca_solo || group_solo;
         // An inactive group passes nothing on, its own controls or its VCA's.
         let reaches = !on_group || group_active;
         let muted = own_mute || (group_mute && group_active) || (vca_mute && reaches);
-        let excluded = any && !(own_solo || (vca_solo && reaches) || solo_safe || (group_safe && group_active));
+        let excluded = any && !(own_solo || group_solo || (vca_solo && reaches) || solo_safe || (group_safe && group_active));
         let silenced = muted || excluded;
         assert_eq!(any_solo(&s), any, "a solo is in force: {what}");
         assert_eq!(external_silent(&s, s.track(b).unwrap(), any), silenced, "hardware: {what}");
