@@ -117,7 +117,7 @@ fn record(app: &mut StudioApp, start: i64, pass_len: Option<i64>, stop: i64, tak
 }
 
 /// As [`record`], after a count-in of `count_in` samples.
-fn record_counted(app: &mut StudioApp, start: i64, count_in: i64, pass_len: Option<i64>, stop: i64, take: MidiTake) {
+pub(crate) fn record_counted(app: &mut StudioApp, start: i64, count_in: i64, pass_len: Option<i64>, stop: i64, take: MidiTake) {
     app.record_start = start;
     app.take_plan = Some(transit_engine::io::Recording {
         start,
