@@ -154,7 +154,7 @@ impl Lead {
     /// lies in it, at a frame known only when the start is placed, and by then the history may have
     /// let go of it (#846). Writer thread; the callback's copy into the history does not wait.
     pub(super) fn secure(&mut self, shared: &Shared, reader: &start::Reader, channels: usize) {
-        if self.looked || self.decided || reader.press().is_none() {
+        if self.looked || reader.press().is_none() {
             return;
         }
         let arm = shared.first_frame.load(Ordering::Acquire);
@@ -215,6 +215,8 @@ impl Lead {
             return Decision::Later;
         }
         self.decided = true;
+        self.secure(shared, reader, channels);
+        let secured = self.secured.take();
         // Taken before this decision marks anything approximate.
         let degraded = reader.fallback().is_some_and(|f| f.approximate) || matches!(input.press(), Some(start::mapping::PressFrame::Fallback(_)));
         let decide = |flag: u16, lead_frames: u64| PressDecision {
@@ -250,8 +252,7 @@ impl Lead {
         let (mut from, mut fifo_start, mut history) = if press >= arm {
             (press, press, Vec::new())
         } else {
-            self.secure(shared, reader, channels);
-            match self.secured.take() {
+            match secured {
                 Some(Secured { from, mut data }) => {
                     if from > press {
                         log::warn!(
