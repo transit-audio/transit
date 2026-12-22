@@ -428,6 +428,19 @@ pub(super) fn end(app: &mut StudioApp) {
     app.engine.set_write_floor(0);
 }
 
+/// The session was replaced under the pass: as [`end`], but nothing is written, not even a group
+/// some of whose reports are in. A report of the old pass that comes later finds no lane and writes
+/// nothing (its step is below any the next pass publishes: the numbers go on).
+pub(super) fn discard(app: &mut StudioApp) {
+    app.auto.stamps.groups.clear();
+    app.auto.stamps.inbox.clear();
+    end(app);
+    let st = &mut app.auto.stamps;
+    st.stopped = false;
+    st.run_map = None;
+    st.tempo = None;
+}
+
 fn dropped(app: &StudioApp) -> u64 {
     #[cfg(test)]
     if app.auto.stamps.seam {

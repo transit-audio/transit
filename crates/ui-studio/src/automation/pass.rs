@@ -21,7 +21,9 @@ use transit_model::AutomationLane;
 /// else (#826).
 pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
     use AutomationMode as M;
-    let playing = app.is_playing();
+    // Until a session replacement's Stop is in, what plays is the old session: nothing of it is
+    // written into the new one.
+    let playing = app.is_playing() && !app.reset_stop_outstanding();
     app.auto.touches.retain(|x| x.fresh || (x.hold == Hold::Pointer && held) || matches!(x.hold, Hold::Until(u) if now <= u));
     // Beside a take that may be shifted every run on the track ends and its held controls are let
     // go at every host step, before the write cadence below and before the mix is told what is
@@ -240,6 +242,19 @@ impl AutoState {
         self.touches.retain(|x| !matches!(x.hold, Hold::Until(_)));
         self.stopped = true;
     }
+
+    /// Nothing of a pass is kept: what it wrote and where, its open holds, its latches.
+    fn forget_pass(&mut self) {
+        self.passed.clear();
+        self.spans.clear();
+        self.origin = None;
+        self.last.clear();
+        self.last_v.clear();
+        self.skipped.clear();
+        self.ended.clear();
+        self.latched.clear();
+        self.last_at = None;
+    }
 }
 
 /// The lanes latched on a track last until Stop ([`AutoState::playback_stopped`]) or until the track
@@ -271,15 +286,21 @@ fn finish(app: &mut StudioApp) {
         thin_after_pass(app, &tracks, true);
         app.engine.end_merge();
     }
-    app.auto.passed.clear();
-    app.auto.spans.clear();
-    app.auto.origin = None;
-    app.auto.last.clear();
-    app.auto.last_v.clear();
-    app.auto.skipped.clear();
-    app.auto.ended.clear();
-    app.auto.latched.clear();
-    app.auto.last_at = None;
+    app.auto.forget_pass();
+}
+
+/// The session was replaced: the pass that was running, or waiting for its last reports, belonged to
+/// the old one, and the new one reuses its track ids. Nothing of it is written: no open hold, no
+/// report still on its way, no thinning.
+pub(crate) fn discard(app: &mut StudioApp) {
+    app.auto.writing = false;
+    app.auto.stopped = false;
+    app.auto.touches.clear();
+    app.auto.in_latch.clear();
+    app.auto.forget_pass();
+    stamps::discard(app);
+    app.engine.hold_merge(None);
+    app.engine.end_merge();
 }
 
 /// One point of `lane` on track `id` at `pos` with value `v`, after the lane's last point of this

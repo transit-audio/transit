@@ -562,7 +562,7 @@ impl StudioApp {
         self.ui.focus_track = None;
         self.mixer.gesture = None;
         self.auto.gesture = None;
-        self.auto.playback_stopped();
+        crate::automation::discard(self);
         self.auto.selection.clear();
         self.engine.transport.position = self.cursor();
         prime_disk(self.engine.session(), self.engine.transport.position);
@@ -604,7 +604,7 @@ impl StudioApp {
                 self.ui.focus_track = None;
                 self.mixer.gesture = None;
                 self.auto.gesture = None;
-                self.auto.playback_stopped();
+                crate::automation::discard(self);
                 self.auto.selection.clear();
                 self.engine.transport.position = self.cursor();
                 let _ = self.sync_player_session();
