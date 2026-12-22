@@ -787,9 +787,18 @@ pub fn dialogs(app: &mut StudioApp, ctx: &egui::Context) {
     let ran = match choice {
         Some(1) => {
             app.dialog = None;
+            let mark = app.engine.message_pushes();
             let saved = app.save();
             if saved {
-                let _ = app.run(&then.0, then.1);
+                // What the save reported stays beside what the command says after it (#877).
+                let report = app.save_notes_line(mark).map(|_| app.status.shown().to_string());
+                if app.run(&then.0, then.1).is_ok()
+                    && let Some(report) = report
+                    && app.status.shown() != report
+                {
+                    let said = crate::status::together([report, app.status.shown().to_string()]);
+                    app.status.set(said);
+                }
             }
             saved
         }
