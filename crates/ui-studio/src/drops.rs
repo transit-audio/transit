@@ -221,6 +221,18 @@ pub(crate) fn take(app: &mut StudioApp, key: (TrackId, usize)) -> Option<DropOff
     if r.offer.as_ref().is_some_and(|(k, _)| *k == key) { r.offer.take().map(|(_, o)| o) } else { None }
 }
 
+/// Open the files named on the command line in turn; `graphics` is what starting the window said of
+/// the graphics.
+pub fn open_named(app: &mut StudioApp, files: &[String], graphics: Option<String>) {
+    for f in files {
+        open_path(app, f);
+    }
+    if let Some(notice) = graphics {
+        let said = format!("{notice} {}", app.status.shown());
+        app.status.set(said.trim_end());
+    }
+}
+
 /// The arrangement's claim: a `.transit` or `.dawproject` file opens as the session (asking to
 /// save unsaved changes first, as File > Open does), a MIDI file imports, any other file imports
 /// as audio at the cursor (on the cursor's track when it is an audio track, else on a new one).
