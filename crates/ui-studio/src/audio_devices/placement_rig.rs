@@ -26,17 +26,20 @@ pub(super) const LANE_SLACK: u64 = 32;
 /// After the rig pumped its `pumped`-th input block (every one with an invalid stamp, so each is
 /// counted by the input clock's fitter as invalid when the worker takes it): every
 /// [`LANE_SLACK`] blocks, waits until the worker has taken all `pumped`. A dropped observation
-/// fails at once, naming the drop.
+/// ends the wait and fails, naming the drop; either failure points at the rig's line.
+#[track_caller]
 pub(super) fn keep_up_with_the_input_clock(t: &mut T, pumped: u64) {
     if !pumped.is_multiple_of(LANE_SLACK) {
         return;
     }
     let recorder = &mut t.app.recorder;
+    let mut dropped = 0;
     transit_rt::testing::stall::until("the input clock worker took every input block pumped", || {
         let Some(report) = recorder.as_mut().and_then(transit_playback::record::Recorder::clock_report) else { return false };
-        assert_eq!(report.publication.dropped, 0, "the input clock worker's lane dropped observations: the rig outran it");
-        report.fitting.invalid >= pumped
+        dropped = report.publication.dropped;
+        dropped > 0 || report.fitting.invalid >= pumped
     });
+    assert_eq!(dropped, 0, "the input clock worker's lane dropped observations by block {pumped}: the rig outran it");
 }
 
 /// Every pass the product kept but did not place, each with its reason as the product says it:
