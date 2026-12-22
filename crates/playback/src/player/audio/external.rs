@@ -11,6 +11,10 @@ use transit_mix::PlanGeneration;
 use transit_model::{MidiOutput, Session, Track};
 use transit_time::Samples;
 
+#[path = "external_hearing.rs"]
+mod hearing;
+use hearing::Hearing;
+
 #[cfg(test)]
 std::thread_local! {
     /// Test seam (#226): on the calling thread (the test's device callback), the callback-entry
@@ -84,6 +88,29 @@ pub(in crate::player) struct External {
     /// Clock follow: the session samples the next block covers while following plays
     /// (its musical span), else `None` (its frames). Set by the callback before each block.
     follow_span: Option<i64>,
+    /// Which hardware tracks are silent, and which just became heard (#888).
+    hearing: Hearing,
+}
+
+/// The tracks this path plays, with their index in the session.
+fn hardware(session: &Session) -> impl Iterator<Item = (u32, &Track)> {
+    (0u32..).zip(&session.tracks).filter(|(_, t)| t.kind.is_midi() && !t.inactive && !t.midi_output.is_internal())
+}
+
+/// Parts a block is played in at most ([`External::block_owned`]).
+const PARTS: usize = 8;
+
+/// The session samples `from..to` of a block, from its first: played as a block of their own.
+#[derive(Clone, Copy)]
+struct Part {
+    from: usize,
+    to: usize,
+    /// The frames the part covers (the block's own when it is one part).
+    frames: usize,
+    /// The block's position starts playback or is a jump, and this is its first part.
+    chase: bool,
+    /// The block's first part.
+    first: bool,
 }
 
 /// One track's clip notes on its external destination: the note-ons sent and not yet ended, per
@@ -146,6 +173,14 @@ impl Block {
     pub(in crate::player) fn host_for(&self, external_instrument: bool) -> Option<u64> {
         if external_instrument { self.host_ns } else { self.host_ns.map(|h| h.saturating_add(self.delay_ns)) }
     }
+
+    /// The stamp of the block's frame `offset` when its first is presented at `host_ns`; 0: unknown.
+    fn stamp(&self, host_ns: Option<u64>, offset: usize) -> u64 {
+        host_ns.map_or(0, |host| {
+            let delta = offset as f64 * self.ns_per_frame;
+            if delta.is_finite() { host.saturating_add(delta as u64) } else { host }
+        })
+    }
 }
 
 impl External {
@@ -163,6 +198,7 @@ impl External {
             re_anchored: false,
             wrap_next: None,
             follow_span: None,
+            hearing: Hearing::new(),
         }
     }
 
@@ -236,13 +272,7 @@ impl External {
     /// The block's clip events of every external MIDI track, each through its ownership `own` of
     /// its clip events (ADR 0066 section 3).
     pub(in crate::player) fn block_owned(&mut self, session: &Session, own: &mut transit_mix::ExternalOwnership<'_>, block: Block) {
-        let at_from = |host_ns: Option<u64>, offset: usize| {
-            host_ns.map_or(0, |host| {
-                let delta = offset as f64 * block.ns_per_frame;
-                if delta.is_finite() { host.saturating_add(delta as u64) } else { host }
-            })
-        };
-        let at = |offset: usize| at_from(block.host_ns, offset);
+        let at = |offset: usize| block.stamp(block.host_ns, offset);
         // Clock follow: while following plays, the block's events are read over its
         // musical span and each goes out at its frame (as the internal instruments' are), and the
         // next block continues where that span ends: not a locate, nothing released or chased again.
@@ -253,7 +283,7 @@ impl External {
             Some(span) => (usize::try_from(span).unwrap_or(block.frames), Some(span as f64 / block.frames as f64)),
             None => (block.frames, None),
         };
-        let to_frame = |offset: usize| warp.map_or(offset, |w| ((offset as f64 / w) as usize).min(block.frames.saturating_sub(1)));
+        let to_frame = |offset: usize| warp.map_or(offset, |w: f64| ((offset as f64 / w) as usize).min(block.frames.saturating_sub(1)));
         let edited = self.plan.replace(block.plan).is_some_and(|p| p != block.plan);
         if !block.playing {
             if self.was_playing {
@@ -301,22 +331,66 @@ impl External {
             // A re-anchor while a chase continues: the rest is chased from where playback is now.
             self.chase.restart(block.position);
         }
+        // The block is played in parts, cut where a hardware track's silence changes inside it, so a
+        // track always becomes heard at the first sample of a part. An opening past the last cut
+        // allowed waits for the next block: late, never on the wrong state.
+        self.chase.next_block();
+        let mut from = 0;
+        for left in (0..PARTS).rev() {
+            let cut = if left == 0 { None } else { hearing::next_edge(session, block.position.saturating_add(from as Samples), scan - from) };
+            let to = cut.map_or(scan, |n| from + n);
+            let first = from == 0;
+            self.part(
+                session,
+                own,
+                &block,
+                frame,
+                Part { from, to, frames: if first && to == scan { block.frames } else { to - from }, chase: chase && first, first },
+                &to_frame,
+            );
+            from = to;
+            if from >= scan {
+                break;
+            }
+        }
+        self.was_playing = true;
+        self.next = block.position.checked_add(scan as i64);
+    }
+
+    /// One part of a playing block: the chase, then the part's clip events. `frame` is the block's
+    /// first played sample, `to_frame` the output frame of a session sample of the block.
+    fn part(
+        &mut self,
+        session: &Session,
+        own: &mut transit_mix::ExternalOwnership<'_>,
+        block: &Block,
+        frame: u64,
+        part: Part,
+        to_frame: &impl Fn(usize) -> usize,
+    ) {
+        let position = block.position.saturating_add(part.from as Samples);
+        let start = to_frame(part.from);
+        let any_solo = transit_mix::any_solo(session);
+        self.hearing.at(session, any_solo, position, part.chase);
         // A recording latch moved a samples-timebase track's clip events back to their stored place
         // (ADR 0066 sections 5 and 7): what the track holds ends now, then its port is chased and
         // what sounds there started again, as at a jump, for this track alone.
         self.jumped.clear();
-        for track in &session.tracks {
-            if !track.kind.is_midi() || track.inactive || track.midi_output.is_internal() {
-                continue;
-            }
-            let Some(owned) = own.of(track.id) else { continue };
-            if !owned.take_jumped() {
+        for (k, (index, track)) in hardware(session).enumerate() {
+            if !own.of(track.id).is_some_and(transit_mix::MidiOwnership::take_jumped) {
+                // A silent track became heard, whatever opened it (#888): its state is chased before
+                // its next note, on the channels it plays, for this track alone.
+                if self.hearing.opened(k) {
+                    self.chase.start_heard(index, track, position);
+                } else if self.hearing.closed(k) {
+                    self.chase.stop_heard(track.id.0);
+                }
                 continue;
             }
             if self.jumped.len() < self.jumped.capacity() {
                 self.jumped.push(track.id.0);
             }
-            self.chase.start_track(track, block.position);
+            self.chase.start_track(track, position);
             let host = block.host_for(track.external_instrument().is_some());
             if let Some(h) = self.held.iter_mut().find(|h| h.track == track.id.0) {
                 for (channel, keys) in (0u8..).zip(h.open.iter_mut()) {
@@ -324,7 +398,14 @@ impl External {
                         while *open > 0 {
                             *open -= 1;
                             let bytes = [0x80 | channel, key, 64];
-                            self.out.push(OutEvent { kind: Kind::Message, track: track.id.0, at_ns: at_from(host, 0), bytes, len: 3, delay_ns: 0 });
+                            self.out.push(OutEvent {
+                                kind: Kind::Message,
+                                track: track.id.0,
+                                at_ns: block.stamp(host, start),
+                                bytes,
+                                len: 3,
+                                delay_ns: 0,
+                            });
                         }
                     }
                 }
@@ -335,9 +416,10 @@ impl External {
         // output thread sends it ahead of the first note that depends on it.
         if self.chase.pending() {
             let out = &mut self.out;
-            self.chase.block(session, own, block.position, block.frames, |track, jump, restore| {
-                let at_ns = if jump == transit_mix::Jump::Start { 0 } else { at_from(block.host_for(track.external_instrument().is_some()), 0) };
-                let quiet = jump == transit_mix::Jump::Wrap;
+            self.chase.part(session, own, position, part.frames, |track, jump, restore| {
+                let at_ns =
+                    if jump == transit_mix::Jump::Start { 0 } else { block.stamp(block.host_for(track.external_instrument().is_some()), start) };
+                let quiet = matches!(jump, transit_mix::Jump::Wrap | transit_mix::Jump::Heard);
                 let event = match restore {
                     transit_mix::Restore::Message(m) => {
                         OutEvent { kind: Kind::Restore { quiet }, track: track.id.0, at_ns, bytes: m.bytes, len: m.len, delay_ns: 0 }
@@ -354,21 +436,24 @@ impl External {
                 out.push(event)
             });
         }
-        let any_solo = transit_mix::any_solo(session);
-        for (index, track) in (0u32..).zip(&session.tracks) {
-            if !track.kind.is_midi() || track.inactive || track.midi_output.is_internal() {
-                continue;
-            }
+        for (k, (index, track)) in hardware(session).enumerate() {
             let host = block.host_for(track.external_instrument().is_some());
             // ADR 0058 decision 6 as amended 2026-12-13 (#818), one rule with the chase's.
-            let silent = transit_mix::external_silent(session, track, any_solo);
+            let mut silent = self.hearing.silent(k, session, track, any_solo, position);
+            let opened = self.hearing.opened(k);
             let (out, held, pending) = (&mut self.out, &mut self.held, &mut self.chase);
             // A kind playback sends is not chased after it (ADR 0071 C2).
             let port = transit_mix::port_key(&track.midi_output);
             let mut slot = held.iter().position(|h| h.track == track.id.0);
             let mut none = transit_mix::MidiOwnership::default();
             let owned = own.of(track.id).unwrap_or(&mut none);
-            let jumped = self.jumped.contains(&track.id.0);
+            let jumped = part.first && self.jumped.contains(&track.id.0);
+            // A track that became heard starts the notes sounding across that instant, as at a jump,
+            // but for those it still holds from before it was silenced: nothing released them. The
+            // offs due at that instant come before its note-ons.
+            let mut holds = if opened && !jumped { slot.and_then(|i| held.get(i)).map(|h| h.open) } else { None };
+            let mut struck = false;
+            let restart = part.chase || jumped || opened;
             // A latch on a track whose cursors were in force: only the notes it no longer sounds end
             // (their offs were owed and the walk without cursors will not send them); the rest,
             // a held pad included, keep sounding.
@@ -376,33 +461,49 @@ impl External {
                 && !jumped
                 && let Some(h) = slot.and_then(|i| held.get_mut(i))
             {
-                release_unsounded(out, h, session, track, owned, &block);
+                release_unsounded(out, h, session, track, owned, block);
             }
-            transit_mix::external_midi_events_owned(session, track, owned, block.position, scan, frame, chase || jumped, |event| {
-                // A muted track still ends its notes.
+            let (len, frame) = (part.to - part.from, frame.saturating_add(start as u64));
+            transit_mix::external_midi_events_owned(session, track, owned, position, len, frame, restart, |event| {
+                // A muted track still ends its notes. An event held back inside the part (its silence
+                // began there and no cut was left) keeps the track silent to the part's end.
+                silent |= hearing::lane_silent(session, track, position.saturating_add(event.offset as Samples));
                 if silent && !transit_midi_io::is_release(event.message()) {
                     return;
                 }
                 let message = OutEvent {
                     kind: Kind::Message,
                     track: track.id.0,
-                    at_ns: at_from(host, to_frame(event.offset)),
+                    at_ns: block.stamp(host, to_frame(part.from + event.offset)),
                     bytes: event.bytes,
                     len: event.len,
                     delay_ns: 0,
                 };
                 let (status, key) = (event.bytes[0], usize::from(event.bytes[1] & 0x7F));
                 let channel = usize::from(status & 0x0F);
+                let sounding = holds.as_mut().and_then(|h| h.get_mut(channel)?.get_mut(key)).filter(|n| **n > 0);
+                let waits = matches!(status & 0xF0, 0x90 | 0xC0) && port.is_some_and(|key| pending.waits(key, status & 0x0F, track.id.0));
+                match status & 0xF0 {
+                    0x90 if event.restarted
+                        && let Some(n) = sounding =>
+                    {
+                        *n -= 1;
+                        return;
+                    }
+                    0x80 if !struck && let Some(n) = sounding => *n -= 1,
+                    0x90 => struck = true,
+                    _ => {}
+                }
                 match status & 0xF0 {
                     // A note whose channel's chase continues in a later block cannot have its state
                     // in time (ADR 0071 C2): withheld and reported, so its note-off is not sent.
-                    0x90 if event.bytes[2] > 0 && port.is_some_and(|key| pending.continuing(key, status & 0x0F)) => {
+                    0x90 if event.bytes[2] > 0 && waits => {
                         let reading = port.is_some_and(|key| pending.reading(key));
                         out.push(OutEvent { kind: Kind::Withheld { reading }, ..message });
                     }
                     // A program on a channel whose chased bank has not gone yet goes later, from the
                     // chase, behind that bank: never on another bank (ADR 0071 C2).
-                    0xC0 if port.is_some_and(|key| pending.hold_program(key, status & 0x0F, event.bytes[1], index)) => {}
+                    0xC0 if waits && port.is_some_and(|key| pending.hold_program(key, status & 0x0F, event.bytes[1], index)) => {}
                     0x90 => {
                         if out.push(message) {
                             slot = slot.or_else(|| held_slot(held, track));
@@ -435,9 +536,10 @@ impl External {
                     }
                 }
             });
+            if silent {
+                self.hearing.silenced(k);
+            }
         }
-        self.was_playing = true;
-        self.next = block.position.checked_add(scan as i64);
     }
 
     /// An edit was adopted during playback: each note a track holds beyond what its clips still
@@ -505,6 +607,10 @@ mod chase_tests;
 #[cfg(test)]
 #[path = "external_unmute_tests.rs"]
 mod unmute_tests;
+
+#[cfg(test)]
+#[path = "external_unmute_rule_tests.rs"]
+mod unmute_rule_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

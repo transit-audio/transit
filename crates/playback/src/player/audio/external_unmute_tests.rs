@@ -11,28 +11,28 @@ use transit_midi::{CtrlEvent, CtrlKind, Note, Sequence};
 use transit_model::{ChannelFormat, Clip, MidiOutChannel, MidiOutPort, TrackId, TrackKind};
 
 /// Host time of the first rendered sample, and a whole number of nanoseconds per sample.
-const H0: u64 = 1_000_000_000;
-const NS: u64 = 1_000;
+pub(super) const H0: u64 = 1_000_000_000;
+pub(super) const NS: u64 = 1_000;
 /// Samples per tick at 120 BPM and 48 kHz, and per bar of 4/4.
-const TICK: i64 = 25;
-const BAR: i64 = 4 * 960 * TICK;
+pub(super) const TICK: i64 = 25;
+pub(super) const BAR: i64 = 4 * 960 * TICK;
 /// Ticks per bar.
-const BAR_T: i64 = 4 * 960;
+pub(super) const BAR_T: i64 = 4 * 960;
 
-fn ctrl(tick: i64, channel: u8, kind: CtrlKind, value: i32) -> CtrlEvent {
+pub(super) fn ctrl(tick: i64, channel: u8, kind: CtrlKind, value: i32) -> CtrlEvent {
     CtrlEvent { tick, channel, kind, value }
 }
 
-fn note(pitch: u8, channel: u8, start: i64, length: i64) -> Note {
+pub(super) fn note(pitch: u8, channel: u8, start: i64, length: i64) -> Note {
     Note { pitch, velocity: 100, release_velocity: 64, channel, start, length }
 }
 
-fn port(name: &str) -> MidiOutPort {
+pub(super) fn port(name: &str) -> MidiOutPort {
     MidiOutPort { backend: "fake".into(), name: name.into(), ordinal: 0, id: String::new() }
 }
 
 /// A MIDI track on `port`, its output on `channel`, one 40-bar clip at 0 holding `ctrls` and `notes`.
-fn add_track(s: &mut Session, port: &MidiOutPort, channel: MidiOutChannel, ctrls: Vec<CtrlEvent>, notes: Vec<Note>) -> TrackId {
+pub(super) fn add_track(s: &mut Session, port: &MidiOutPort, channel: MidiOutChannel, ctrls: Vec<CtrlEvent>, notes: Vec<Note>) -> TrackId {
     let t = s.add_track(TrackKind::Midi, ChannelFormat::Stereo, None);
     let cid = s.new_clip_id();
     let track = s.track_mut(t).unwrap();
@@ -44,12 +44,12 @@ fn add_track(s: &mut Session, port: &MidiOutPort, channel: MidiOutChannel, ctrls
 /// What a device holds: every controller, the bend and pressure, the program and the bank latched
 /// when it was selected. `None`: never sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Device {
-    cc: Vec<Option<u8>>,
-    bend: Option<[u8; 2]>,
-    pressure: Option<u8>,
-    program: Option<u8>,
-    bank: [Option<u8>; 2],
+pub(super) struct Device {
+    pub(super) cc: Vec<Option<u8>>,
+    pub(super) bend: Option<[u8; 2]>,
+    pub(super) pressure: Option<u8>,
+    pub(super) program: Option<u8>,
+    pub(super) bank: [Option<u8>; 2],
 }
 
 impl Default for Device {
@@ -59,7 +59,7 @@ impl Default for Device {
 }
 
 /// Every note-on `received` holds on zero-based `channel`, with the device's state as it arrived.
-fn attacks(received: &[Vec<u8>], channel: u8) -> Vec<(u8, Device)> {
+pub(super) fn attacks(received: &[Vec<u8>], channel: u8) -> Vec<(u8, Device)> {
     let mut d = Device::default();
     let mut out = Vec::new();
     for m in received.iter().filter(|m| m[0] & 0x0F == channel) {
@@ -77,19 +77,19 @@ fn attacks(received: &[Vec<u8>], channel: u8) -> Vec<(u8, Device)> {
 
 /// Playback of a session that is edited while it plays: the audio side and the real worker, a block
 /// at a time, host time running on with the frames rendered.
-struct Rig {
-    s: Session,
-    external: External,
-    wire: Wire,
-    block: usize,
-    plan: u64,
-    rendered: u64,
-    pos: i64,
+pub(super) struct Rig {
+    pub(super) s: Session,
+    pub(super) external: External,
+    pub(super) wire: Wire,
+    pub(super) block: usize,
+    pub(super) plan: u64,
+    pub(super) rendered: u64,
+    pub(super) pos: i64,
 }
 
 impl Rig {
     /// The session's hardware tracks on the one port `Synth`.
-    fn new(s: Session, block: usize) -> Self {
+    pub(super) fn new(s: Session, block: usize) -> Self {
         let destinations: Vec<(u64, MidiOutChannel, i64)> = s
             .tracks
             .iter()
@@ -103,13 +103,13 @@ impl Rig {
     }
 
     /// An edit adopted at the next block: another plan.
-    fn edit(&mut self, edit: impl FnOnce(&mut Session)) {
+    pub(super) fn edit(&mut self, edit: impl FnOnce(&mut Session)) {
         edit(&mut self.s);
         self.plan += 1;
     }
 
     /// Plays on from where playback stands to `until` (the last block shortened to end there).
-    fn play(&mut self, until: i64) {
+    pub(super) fn play(&mut self, until: i64) {
         while self.pos < until {
             let frames = self.block.min(usize::try_from(until - self.pos).unwrap());
             let block = Block {
@@ -135,9 +135,9 @@ impl Rig {
         self.pos = start;
     }
 
-    /// Everything the port received, all that is due sent.
-    fn received(&mut self) -> Vec<Vec<u8>> {
-        self.wire.pass(H0 + self.rendered * NS + 1_000_000_000);
+    /// Everything the port received by now, the blocks played so far all due.
+    pub(super) fn received(&mut self) -> Vec<Vec<u8>> {
+        self.wire.pass(H0 + self.rendered * NS);
         self.wire.received()
     }
 }
@@ -145,24 +145,24 @@ impl Rig {
 /// The tracks of the sequences: the hardware track (channel 1), another track, the group and the VCA
 /// the hardware track is on, and a VCA the group is on.
 #[derive(Clone, Copy)]
-struct On {
-    hardware: TrackId,
-    other: TrackId,
-    group: TrackId,
-    vca: TrackId,
-    group_vca: TrackId,
+pub(super) struct On {
+    pub(super) hardware: TrackId,
+    pub(super) other: TrackId,
+    pub(super) group: TrackId,
+    pub(super) vca: TrackId,
+    pub(super) group_vca: TrackId,
 }
 
 type Edit = fn(&mut Session, On, bool);
 
-fn mute(s: &mut Session, t: TrackId, on: bool) {
+pub(super) fn mute(s: &mut Session, t: TrackId, on: bool) {
     s.track_mut(t).unwrap().mixer.mute = on;
 }
 
 /// The issue's clip: program 5 (bank 0/0, mod wheel 10, bend centered) at bar 1, program 9 on bank
 /// 1/2 with a bend, mod wheel 90, pressure 40 and filter 33 at bar 3, notes at bars 1 and 5; and
 /// `extra` notes.
-fn sequences(extra: Vec<Note>) -> (Session, On) {
+pub(super) fn sequences(extra: Vec<Note>) -> (Session, On) {
     let mut s = Session::default();
     let first = [(CtrlKind::Cc(0), 0), (CtrlKind::Cc(32), 0), (CtrlKind::Program, 5), (CtrlKind::Cc(1), 10), (CtrlKind::PitchBend, 0)];
     let third = [
@@ -191,7 +191,7 @@ fn sequences(extra: Vec<Note>) -> (Session, On) {
 }
 
 /// The state the clip has in force from bar 3 on.
-fn from_bar_3(d: &Device) {
+pub(super) fn from_bar_3(d: &Device) {
     assert_eq!((d.program, d.bank), (Some(9), [Some(1), Some(2)]), "program 9 on its bank: {d:?}");
     assert_eq!((d.bend, d.pressure), (Some([0, 0]), Some(40)), "bend and pressure: {d:?}");
     assert_eq!((d.cc[1], d.cc[74]), (Some(90), Some(33)), "mod wheel and filter: {d:?}");
