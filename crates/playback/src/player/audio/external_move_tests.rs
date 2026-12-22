@@ -38,6 +38,7 @@ fn to(port_name: &str, channel: u8) -> MidiOutput {
 fn played(s: &Session, start: i64, order: (i64, i64), ahead: u64, edit: impl Fn(&mut Session)) -> Rig {
     let mut rig = Rig::planned(s.clone(), 512);
     rig.wire.add_port("Drums");
+    rig.wire.poll();
     (rig.pos, rig.ahead) = (start, ahead);
     rig.play(3 * BAR);
     let mut next = s.clone();
@@ -184,7 +185,7 @@ fn a_move_whose_state_spans_blocks_withholds_and_reports_until_it_is_there() {
 /// stays keeps its own patch.
 #[test]
 fn a_move_sends_the_old_port_only_the_note_offs_it_is_owed() {
-    let (mut s, on) = sequences(vec![note(48, 0, 2 * BAR_T + 960, 2 * BAR_T)]);
+    let (mut s, on) = sequences(vec![note(48, 0, 2 * BAR_T + 960, BAR_T + 2_880)]);
     let notes = (0..18).map(|k| note(10 + k, 0, i64::from(k) * 960 + 7, 900)).collect();
     let stays = vec![ctrl(0, 0, CtrlKind::Program, 2), ctrl(2 * BAR_T + 1_900, 0, CtrlKind::Program, 3)];
     add_track(&mut s, &port("Synth"), MidiOutChannel::Channel(0), stays, notes);

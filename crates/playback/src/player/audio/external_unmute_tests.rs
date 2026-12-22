@@ -88,7 +88,7 @@ pub(super) struct Rig {
     /// Samples each block is rendered ahead of its presentation.
     pub(super) ahead: u64,
     /// Control issues each plan with its session's destinations ([`Rig::planned`]).
-    planned: bool,
+    pub(super) planned: bool,
 }
 
 impl Rig {
