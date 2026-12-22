@@ -19,6 +19,12 @@ fn notes(written: &[(i64, u32, u32)]) -> Vec<String> {
     Session::from_json(&file(written)).unwrap().load_notes
 }
 
+/// The two notes of a load that corrected `n` changes, when all of them fit in the one shown: the
+/// one with every change, then the one shown, which first says how many and where they all are.
+fn led(n: usize, all: &str) -> [String; 2] {
+    [all.to_string(), format!("{n} meter changes corrected; the log lists every one. {all}")]
+}
+
 const WHY: &str = "A meter change starts on a bar line, and each bar line holds one.";
 
 #[test]
@@ -32,9 +38,12 @@ fn a_moved_change_is_named_with_where_it_was_and_where_it_went() {
     // The bars are the loaded session's: 5/4 is judged by the 3/4 that now starts bar 2.
     assert_eq!(
         notes(&[(0, 4, 4), (4800, 3, 4), (7680, 5, 4)]),
-        [format!(
-            "Meter changes moved to bar lines (2): 3/4 from bar 2, beat 2 to the start of bar 2; 5/4 from bar 3, beat 2 to the start of bar 3. {WHY}"
-        )]
+        led(
+            2,
+            &format!(
+                "Meter changes moved to bar lines (2): 3/4 from bar 2, beat 2 to the start of bar 2; 5/4 from bar 3, beat 2 to the start of bar 3. {WHY}"
+            )
+        )
     );
 }
 
@@ -47,10 +56,35 @@ fn a_change_not_applied_is_named_with_the_one_that_stays() {
     // What was lost is said before what was moved.
     assert_eq!(
         notes(&[(0, 4, 4), (4800, 3, 4), (5760, 5, 4)]),
-        [format!(
-            "Meter change not applied: 5/4 at bar 2, beat 3 (3/4 stays at the start of bar 2). \
-             Meter change moved to a bar line: 3/4 from bar 2, beat 2 to the start of bar 2. {WHY}"
-        )]
+        led(
+            2,
+            &format!(
+                "Meter change not applied: 5/4 at bar 2, beat 3 (3/4 stays at the start of bar 2). \
+                 Meter change moved to a bar line: 3/4 from bar 2, beat 2 to the start of bar 2. {WHY}"
+            )
+        )
+    );
+}
+
+/// Few enough of each outcome to be named, but a long line together: what was moved can be cut off
+/// after what was not applied, so the count and the log come first.
+#[test]
+fn three_of_each_outcome_say_first_that_there_are_six() {
+    let mut written = vec![(0, 4, 4)];
+    for i in 1..=3 {
+        written.extend([(i * 7680 + 960, 4, 4), (i * 7680 + 1920, 3, 4)]);
+    }
+    assert_eq!(
+        notes(&written),
+        led(
+            6,
+            &format!(
+                "Meter changes not applied (3): 3/4 at bar 3, beat 3 (4/4 stays at the start of bar 3); \
+                 3/4 at bar 5, beat 3 (4/4 stays at the start of bar 5); 3/4 at bar 7, beat 3 (4/4 stays at the start of bar 7). \
+                 Meter changes moved to bar lines (3): 4/4 from bar 3, beat 2 to the start of bar 3; \
+                 4/4 from bar 5, beat 2 to the start of bar 5; 4/4 from bar 7, beat 2 to the start of bar 7. {WHY}"
+            )
+        )
     );
 }
 
@@ -69,7 +103,7 @@ fn many_changes_are_one_note_with_their_count_after_the_full_list() {
     assert_eq!(
         said[1],
         format!(
-            "Meter changes corrected; the log lists every one. \
+            "15 meter changes corrected; the log lists every one. \
              Meter changes not applied (5): 3/4 at bar 5, beat 3 (4/4 stays at the start of bar 5); \
              3/4 at bar 9, beat 3 (4/4 stays at the start of bar 9) and 3 more. \
              Meter changes moved to bar lines (10): 4/4 from bar 3, beat 2 to the start of bar 3; \

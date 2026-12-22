@@ -9,6 +9,11 @@ const SAID: &str = "Meter change not applied: 5/4 at bar 2, beat 3 (3/4 stays at
                     Meter change moved to a bar line: 3/4 from bar 2, beat 2 to the start of bar 2. \
                     A meter change starts on a bar line, and each bar line holds one.";
 
+/// [`SAID`] as the status line says it: how many and where they all are, first.
+fn shown() -> String {
+    format!("2 meter changes corrected; the log lists every one. {SAID}")
+}
+
 /// `s` as a file with 4/4, 3/4 at beat 2 of bar 2 and 5/4 at beat 3 of it.
 fn off_bar(s: &Session) -> String {
     let mut v: Value = serde_json::from_str(&s.to_json().unwrap()).unwrap();
@@ -37,8 +42,8 @@ fn opening_says_what_changed_and_the_session_is_modified_until_saved() {
     let mut e = Engine::default();
     e.execute("session.open", &json!({"path": path})).unwrap();
     assert_eq!(meters(&e), [(0, 4, 4), (3840, 3, 4)]);
-    assert_eq!(e.messages, [SAID]);
-    assert_eq!(notices(&e), [SAID]);
+    assert_eq!(e.messages, [SAID.to_string(), shown()]);
+    assert_eq!(notices(&e), [shown()]);
     assert!(e.is_dirty(), "the open session differs from its file");
     // An edit undone leaves it as it was: still not what the file holds.
     e.execute("track.new", &json!({"kind": "audio"})).unwrap();
@@ -100,8 +105,8 @@ fn many_missing_files_do_not_hide_the_correction() {
     let mut e = Engine::default();
     let missing = transit_engine::io::open_session_bytes(&mut e, "Song.transit", off_bar(&s).as_bytes()).unwrap();
     assert_eq!(missing.len(), 150);
-    assert!(!e.messages.iter().any(|m| m == SAID), "the message list no longer holds it");
-    assert_eq!(notices(&e), [SAID]);
+    assert!(!e.messages.iter().any(|m| m.contains(SAID)), "the message list no longer holds it");
+    assert_eq!(notices(&e), [shown()]);
     assert!(e.is_dirty());
 }
 
@@ -121,5 +126,5 @@ fn a_recovered_session_says_it_too() {
     let mut e = Engine::default();
     transit_engine::autosave::recover(&mut e, &left).unwrap();
     assert_eq!(meters(&e), [(0, 4, 4), (3840, 3, 4)]);
-    assert_eq!(notices(&e), [SAID]);
+    assert_eq!(notices(&e), [shown()]);
 }
