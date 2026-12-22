@@ -48,8 +48,9 @@ A touch counts only if it is made in Latch, or still held when the track enters 
 Stop ends the latches where it happens (`playback_stopped`, `pass.rs`), not when the write pass
 next runs: a sequencer's restart sends Stop, Song Position and Continue together, and playback can
 be under way again before that. `complete_stop` calls it for the simulated transport; with a Player,
-the lifecycle entering Stopped does, which every Stop, natural end and fault goes through. The pass
-ends too, so the stretch after a restart is an undo step of its own.
+the lifecycle entering Stopped does, which every Stop, natural end and fault goes through. A session
+replacement calls it as well: the new document reuses the old one's track ids. The pass ends too, so
+the stretch after a restart is an undo step of its own.
 
 TouchLatch, which the menu leaves out, counts as Latch.
 
