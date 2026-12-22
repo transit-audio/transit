@@ -92,8 +92,8 @@ fn played(s: &Session, holders: &[(TrackId, Spans<'_>)], by: By, frames: usize, 
     rig
 }
 
-/// A note held from before the silence, one that starts in it and sounds past it, and one on the
-/// opening's own sample.
+/// A note held from before the silence, one that starts in it and sounds past it (it stays silent), and
+/// one on the opening's own sample.
 fn around(opens: i64) -> Vec<Note> {
     vec![note(48, 0, 10, 6 * BAR_T), note(50, 0, 2 * BAR_T + 960, 3 * BAR_T), note(62, 0, opens, 240)]
 }
@@ -132,8 +132,8 @@ fn a_mute_lane_that_opens_puts_the_state_before_the_first_note() {
                 let (program, controller, first) = (place(&all, &[0xC0, 9]), place(&all, &[0xB0, 74, 33]), place(&all, &[0x90, 62, 100]));
                 assert!(program < first && controller < first, "{what}: {:x?}", &all[before.len()..]);
                 let got = attacks(&all, 0);
-                assert_eq!(got.len(), 5, "{what}: each note once");
-                got.iter().filter(|a| [50, 62, 64].contains(&a.0)).for_each(|a| from_bar_3(&a.1));
+                assert_eq!(got.iter().map(|a| a.0).collect::<Vec<_>>(), [60, 48, 62, 64], "{what}: note 50 began while muted");
+                got[2..].iter().for_each(|a| from_bar_3(&a.1));
                 assert_eq!(rig.wire.withheld(), 0, "{what}");
             }
         }
@@ -223,15 +223,15 @@ fn a_mute_lane_that_toggles_every_block_sends_only_what_the_port_does_not_have()
     }
 }
 
-/// Muted for 100 samples over the start of a note: the note starts where the lane opens, not at its own
-/// start, as with the button and as at a locate into it.
+/// Muted for 100 samples over the start of a note: the note stays silent, by the lane as by the button,
+/// and the next one plays.
 #[test]
-fn a_note_that_starts_in_a_short_silence_starts_where_the_lane_opens() {
-    let (s, on) = sequences(vec![note(62, 0, BAR_T, 480)]);
+fn a_note_that_starts_in_a_short_silence_stays_silent() {
+    let (s, on) = sequences(vec![note(62, 0, BAR_T, 480), note(65, 0, BAR_T + 240, 480)]);
     let holders = [(on.group, &[(BAR, BAR + 100)][..])];
     for by in [By::Button, By::Lane, By::LaneInsideBlocks] {
         let got = pushed(&s, &holders, by, 512, 0, 2 * BAR);
         let starts: Vec<_> = got.iter().filter(|e| e.kind == Kind::Message && e.bytes[0] == 0x90).map(|e| (e.at_ns, e.bytes[1])).collect();
-        assert_eq!(starts, [(H0, 60), (H0 + (BAR as u64 + 100) * NS, 62)], "{by:?}");
+        assert_eq!(starts, [(H0, 60), (H0 + (BAR + 240 * TICK) as u64 * NS, 65)], "{by:?}");
     }
 }
