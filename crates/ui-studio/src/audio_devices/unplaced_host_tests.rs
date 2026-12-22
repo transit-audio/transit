@@ -78,3 +78,76 @@ fn a_punch_after_the_output_died_is_kept_and_the_line_that_ends_it_says_where() 
     let expected: Vec<f32> = (armed..r.block).flat_map(|b| [signal(b); 256]).collect();
     assert!(audio[audio.len() - after..] == expected[..], "every frame captured after Record, in order");
 }
+
+/// The Player's own failure of the start in progress, as the audio thread publishes it: the ticket
+/// first, then (with the next block) the refused receipt of the Record.
+fn fail_start(r: &Rig) {
+    let player = r.t.app.player.as_ref().unwrap();
+    assert!(player.fail_record_start_for_test(transit_playback::record::start::StartFailure::Position), "a start in progress");
+}
+
+/// A start that failed while an audio take records does not end the recording, whichever the host
+/// hears of first, the failed stage or the Record's refusal, and with both or with one: it is said
+/// once, the pass goes on, the line's state is true, and Stop keeps every frame, not placed.
+#[test]
+fn a_failed_start_of_an_audio_take_goes_on_until_stop_whichever_is_heard_first() {
+    for (stage_first, tag) in [(false, "failed-start-receipt"), (true, "failed-start-stage")] {
+        let mut r = rig(Reference::Heard, false, Clock::Degraded, tag);
+        pump(&mut r, 10);
+        r.t.app.player.as_ref().unwrap().hold_notices(stage_first);
+        r.cmd("transport.record", json!({}));
+        let armed = r.block;
+        assert_eq!(r.t.app.state_text_now(), Some("Record pending"), "{tag}");
+        fail_start(&r);
+        pump(&mut r, 4);
+        r.t.app.player.as_ref().unwrap().hold_notices(false);
+        pump(&mut r, 4);
+        assert!(r.t.app.take_plan.is_some() && r.t.app.record_engaged(), "{tag}: the recording goes on");
+        assert!(!r.t.app.lifecycle.requests.tracked().record, "{tag}: the refused Record is retired");
+        let status = r.t.app.status.last_text();
+        assert!(status.starts_with("Recording could not start: "), "{tag}: {status}");
+        assert!(status.contains("The audio on Take is still being recorded"), "{tag}: {status}");
+        assert_eq!(r.t.app.state_text_now(), Some("Recording, not placed"), "{tag}: true after the message is gone too");
+        assert_eq!(r.t.app.status.state(), Some("Recording, not placed"), "{tag}: and shown");
+        // Well past the message, and past the output's wait: nothing but Stop ends it.
+        pump(&mut r, 60);
+        assert!(r.t.app.take_plan.is_some(), "{tag}: until Stop");
+        let end = r.block;
+        r.cmd("transport.stop", json!({}));
+        for _ in 0..WATCHDOG {
+            if r.t.app.take_plan.is_none() {
+                break;
+            }
+            pump(&mut r, 1);
+        }
+        let (kept, entry) = listed(&r);
+        let status = r.t.app.status.last_text();
+        assert!(status.contains("not placed") && status.contains(&kept.display().to_string()), "{tag}: kept, and where: {status}");
+        assert!(entry.contains("the recording is complete"), "{tag}: {entry}");
+        assert_ne!(r.t.app.state_text_now(), Some("Recording, not placed"), "{tag}: over");
+        let audio = decoded(&kept);
+        let expected: Vec<f32> = (armed..end).flat_map(|b| [signal(b); 256]).collect();
+        assert!(audio.len() >= expected.len(), "{tag}: {} frames kept of {}", audio.len(), expected.len());
+        // After the frames before the arm, if the pass has any (whole blocks, each its own value).
+        let whole = (0..=audio.len() - expected.len()).step_by(256).any(|at| audio[at..at + expected.len()] == expected[..]);
+        assert!(whole, "{tag}: every frame from Record on, in order");
+    }
+}
+
+/// The same with a MIDI track armed too: MIDI has nothing to record against without a start, and
+/// the line says so by its track, beside the audio that goes on.
+#[test]
+fn a_failed_start_of_a_mixed_pass_says_that_its_midi_is_not_recorded() {
+    let mut r = rig(Reference::Heard, true, Clock::Degraded, "failed-start-mixed");
+    pump(&mut r, 10);
+    r.cmd("transport.record", json!({}));
+    fail_start(&r);
+    pump(&mut r, 4);
+    assert!(r.t.app.take_plan.is_some(), "the recording goes on");
+    let status = r.t.app.status.last_text();
+    assert!(status.contains("The audio on Take is still being recorded"), "{status}");
+    assert!(status.contains("The MIDI on Keys is not being recorded."), "{status}");
+    r.cmd("transport.stop", json!({}));
+    pump(&mut r, 10);
+    let _ = listed(&r);
+}

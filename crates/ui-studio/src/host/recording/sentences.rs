@@ -128,9 +128,19 @@ mod plural_tests {
     #[test]
     fn a_start_that_cannot_be_placed_names_the_tracks_still_recording() {
         assert_eq!(
-            still_recording_note("Recording start not placed: why.", &["Vox".into(), "Bass".into()]),
+            still_recording_note("Recording start not placed: why.", &["Vox".into(), "Bass".into()], &[]),
             "Recording start not placed: why. The audio on Vox, Bass is still being recorded: Stop keeps it, not placed."
         );
+    }
+
+    #[test]
+    fn a_failed_start_says_that_the_midi_is_not_recorded_only_when_it_is_not() {
+        let audio = ["Vox".to_string()];
+        assert_eq!(
+            still_recording_note("Recording could not start: why.", &audio, &["Keys".into()]),
+            "Recording could not start: why. The audio on Vox is still being recorded: Stop keeps it, not placed. The MIDI on Keys is not being recorded."
+        );
+        assert!(!still_recording_note("why.", &audio, &[]).contains("MIDI"));
     }
 
     #[test]
