@@ -23,8 +23,8 @@ fn touching(t: &mut T, a: TrackId, lane: &Lane, n: usize) {
 /// pass with its control still. Both ways to change the mode (the header's menu and the plain
 /// command), Write and Latch. The points in the gap stay bit for bit; what the track ran over
 /// before it left and after it came back is replaced, still control or not; one Undo gives back
-/// every lane as before the pass. A Latch track's control is moved again when it comes back: whether
-/// Latch goes on without that is not what this holds.
+/// every lane as before the pass. A Latch track's control is moved again when it comes back, since
+/// Latch writes nothing before that.
 ///
 /// Negative control: `write_pass` without `end_runs`: the gap is cleared at Stop.
 #[test]
@@ -147,4 +147,132 @@ fn one_lane_dropped_from_a_writing_track_ends_where_it_was_last_written() {
     assert!(!under.is_empty() && !after.is_empty());
     assert!(!under.iter().any(|p| pts.contains(p)), "the hold replaced what it ran over up to {left}: {pts:?}");
     assert!(after.iter().all(|p| pts.contains(p)), "the points after the fader stopped being written stay: {pts:?}");
+}
+
+/// The way out of Latch and back: by the header's menu or by the plain command.
+fn set_mode(t: &mut T, a: TrackId, mode: AutomationMode, menu: bool) {
+    if menu {
+        t.app.set_automation_mode(a, mode).unwrap();
+    } else {
+        t.app.run("mix.automation_mode", json!({"tracks": [a.0], "mode": mode.label()})).unwrap();
+    }
+}
+
+/// A Latch track with the comb on Volume and a square wave on Pan, both lanes latched for 20 frames
+/// of a pass that another track keeps going. The two lanes' points as drawn.
+fn latched_volume_and_pan(t: &mut T) -> (TrackId, Vec<(i64, f32)>, Vec<(i64, f32)>) {
+    t.app.ui.thin_after_write = false;
+    let a = t.with_lane();
+    t.app.set_automation_mode(a, AutomationMode::Latch).unwrap();
+    write_track(t, "Other");
+    let volume = comb(t, a);
+    let pan: Vec<(i64, f32)> = (1..=100).map(|k| (k * 2_000, if k % 2 == 0 { 0.5 } else { -0.5 })).collect();
+    for (at, v) in &pan {
+        t.app.run("automation.set_point", json!({"track": a.0, "param": "pan", "at": at, "value": v})).unwrap();
+    }
+    t.key("Space");
+    touching(t, a, &Lane::Volume, 2);
+    touching(t, a, &Lane::Pan, 2);
+    t.frames(16);
+    (a, volume, pan)
+}
+
+/// A track that leaves Latch and comes back writes nothing until a control on it is touched again,
+/// lane by lane: with Volume and Pan both latched before, neither goes on by itself, and a new touch
+/// of Volume resumes Volume only. Every way out (Read, Off, Touch, Write), by the menu and by the
+/// command, coming back 60 frames later and between the same two frames. While the track is in Write
+/// its Volume is written, as always, so there only what follows is held.
+///
+/// Expected failure before the fix: both lanes go on being written from the return (the comb between
+/// the return and the new touch is gone).
+#[test]
+fn a_track_back_in_latch_waits_for_a_new_touch_on_each_lane() {
+    use AutomationMode as M;
+    for out in [M::Read, M::Off, M::Touch, M::Write] {
+        for menu in [true, false] {
+            for away in [60, 0] {
+                let row = format!("{}, by the menu {menu}, {away} frames away", out.label());
+                let mut t = T::new();
+                let (a, volume, pan) = latched_volume_and_pan(&mut t);
+                let left = t.app.engine.transport.position;
+                set_mode(&mut t, a, out, menu);
+                t.frames(away);
+                let back = t.app.engine.transport.position;
+                set_mode(&mut t, a, M::Latch, menu);
+                t.frames(40);
+                let again = t.app.engine.transport.position;
+                touching(&mut t, a, &Lane::Volume, 2);
+                t.frames(30);
+                let stop = t.app.engine.transport.position;
+                t.key("Space");
+                t.frames(3);
+                let (v, p) = (t.points(a, &AutoParam::Volume), t.points(a, &AutoParam::Pan(0)));
+                assert!(between(&volume, back, again).len() >= 8, "{row}: old points after the return");
+                assert_eq!(between(&v, back, again), between(&volume, back, again), "{row}: Volume waits for its touch ({back}..{again})");
+                if out != M::Write {
+                    assert_eq!(between(&v, left, back), between(&volume, left, back), "{row}: Volume while away ({left}..{back})");
+                }
+                assert_eq!(between(&p, left, stop), between(&pan, left, stop), "{row}: Pan was not touched again ({left}..{stop})");
+                let resumed = between(&volume, again, stop);
+                assert!(!resumed.is_empty() && !resumed.iter().any(|x| v.contains(x)), "{row}: the new touch writes on ({again}..{stop}): {v:?}");
+            }
+        }
+    }
+}
+
+/// The other end of the same rule: in a track that stays in Latch both lanes go on being written
+/// until Stop, and after Stop the next Play waits for a new touch too.
+#[test]
+fn latch_goes_on_until_stop_and_the_next_play_waits_for_a_touch() {
+    let mut t = T::new();
+    let (a, volume, pan) = latched_volume_and_pan(&mut t);
+    let from = t.app.engine.transport.position;
+    t.frames(40);
+    let stop = t.app.engine.transport.position;
+    t.key("Space");
+    t.frames(3);
+    let (v, p) = (t.points(a, &AutoParam::Volume), t.points(a, &AutoParam::Pan(0)));
+    for (old, now) in [(&volume, &v), (&pan, &p)] {
+        let run_over = between(old, from, stop);
+        assert!(!run_over.is_empty() && !run_over.iter().any(|x| now.contains(x)), "written until Stop ({from}..{stop}): {now:?}");
+    }
+    t.key("Space");
+    t.frames(40);
+    t.key("Space");
+    t.frames(3);
+    assert_eq!((t.points(a, &AutoParam::Volume), t.points(a, &AutoParam::Pan(0))), (v, p), "the next Play writes nothing untouched");
+}
+
+/// What is left of a plug-in editor's last move (it counts as held for `HOSTED_HOLD_S`) is not a new
+/// touch: Latch, Read and Latch again within that time write nothing more. The editor's next value is
+/// one.
+///
+/// Expected failure before the fix: the lane is still latched after the return (a still value adds
+/// no points until its hold ends, so the latch is what shows it).
+#[test]
+fn the_rest_of_an_editors_move_is_no_new_touch() {
+    let mut t = T::new();
+    t.app.ui.thin_after_write = false;
+    let a = t.with_lane();
+    t.app.add_device(a, "gain").unwrap();
+    t.app.set_automation_mode(a, AutomationMode::Latch).unwrap();
+    write_track(&mut t, "Other");
+    let param = AutoParam::Plugin { slot: 0, param: "gain".into() };
+    t.key("Space");
+    t.frames(4);
+    t.app.apply_edits(vec![(a, 0, "gain".into(), -3.0)]);
+    t.frames(2);
+    assert!(t.app.auto.latched.iter().any(|k| k.0 == a), "the editor's move latched its lane");
+    set_mode(&mut t, a, AutomationMode::Read, true);
+    set_mode(&mut t, a, AutomationMode::Latch, true);
+    t.frames(3);
+    assert!(!t.app.auto.latched.iter().any(|k| k.0 == a), "what is left of the move latches nothing");
+    let settled = t.points(a, &param);
+    assert!(!settled.is_empty());
+    t.frames(30);
+    assert_eq!(t.points(a, &param), settled, "nothing is written without a new touch");
+    t.app.apply_edits(vec![(a, 0, "gain".into(), -6.0)]);
+    t.frames(4);
+    assert!(t.points(a, &param).len() > settled.len(), "the editor's next value is a new touch");
+    t.key("Space");
 }
