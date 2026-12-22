@@ -110,3 +110,44 @@ fn a_map_the_setters_made_is_left_alone() {
     assert_eq!(m.sanitize(), None);
     assert_eq!(m, before);
 }
+
+/// Hostile maps: whatever the rows, every change left is on a bar line of the one before it, every
+/// row is kept, moved or named in a conflict, and the rules for a valid row are as before.
+#[test]
+fn any_file_loads_with_every_change_on_a_bar_line_and_every_row_accounted_for() {
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let (mut moved, mut conflicts) = (0, 0);
+    for round in 0..400 {
+        let mut written: Vec<MeterEvent> = (0..next(12))
+            .map(|_| {
+                let tick = if next(20) == 0 { i64::MAX - next(4_000) as i64 } else { next(400) as i64 * 60 - 240 };
+                meter(tick, next(67) as u32, [0, 1, 2, 3, 4, 8, 16, 32, 64][next(9) as usize])
+            })
+            .collect();
+        let mut m = read(&written);
+        let said = m.sanitize().map(|r| r.repairs).unwrap_or_default();
+        let kept = m.meters();
+        assert_eq!(kept.first().map(|e| e.tick), Some(0), "round {round}: {written:?}");
+        assert!(kept.iter().all(|e| valid_meter(e.numerator, e.denominator)));
+        for pair in kept.windows(2) {
+            let into = pair[1].tick - pair[0].tick;
+            assert!(into > 0 && into % pair[0].ticks_per_bar() == 0, "round {round}: {written:?} loaded as {kept:?}");
+        }
+        written.retain(|e| e.tick >= 0 && valid_meter(e.numerator, e.denominator));
+        written.sort_by_key(|e| e.tick);
+        written.dedup();
+        let invented = usize::from(written.first().is_none_or(|e| e.tick > 0));
+        let lost = said.iter().filter(|r| matches!(r, MeterRepair::Conflict { .. })).count();
+        assert_eq!(kept.len() + lost, written.len() + invented, "round {round}: {written:?} loaded as {kept:?}, said {said:?}");
+        moved += said.len() - lost;
+        conflicts += lost;
+        assert_eq!(m.sanitize(), None, "round {round}");
+    }
+    assert!(moved > 100 && conflicts > 100, "the maps exercise both outcomes: {moved} moved, {conflicts} conflicts");
+}
