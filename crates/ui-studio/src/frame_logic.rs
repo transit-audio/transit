@@ -160,6 +160,7 @@ impl StudioApp {
         // What a save says (a take that could not be moved onto its copy, a frozen recording's
         // report) is what the engine posts while it runs: told in the status line below.
         let save_mark = id.starts_with("session.save").then(|| self.engine.message_pushes());
+        let load_mark = self.engine.notices().mark();
         let result = if id == "track.change_width" {
             self.change_track_width(&params)
         } else if automation::passing(self) {
@@ -179,7 +180,14 @@ impl StudioApp {
                 if replacing {
                     // Collapsed groups and open take lanes belong to the session that was open.
                     self.ui.collapsed.clear();
-                    self.reset_take_lanes_for_session();
+                    // What the load changed in the session, in one line: corrected meter changes
+                    // (#877), then migrated takes.
+                    let migrated = self.reset_take_lanes_for_session();
+                    let corrected = transit_engine::load_notice::text(self.engine.notices().since(load_mark));
+                    let said: Vec<String> = corrected.into_iter().chain(migrated).collect();
+                    if !said.is_empty() {
+                        self.status.set(said.join(" "));
+                    }
                     self.ui.auto_shown.clear();
                     self.ui.auto_lanes.clear();
                     self.reset_device_row_view();

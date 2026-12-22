@@ -327,6 +327,10 @@ impl StudioApp {
                 for m in forwarded {
                     report = format!("{report} {m}");
                 }
+                // What the load of the recovered session corrected in it (#877).
+                if let Some(text) = transit_engine::load_notice::text(self.engine.notices().since(said.notices)) {
+                    report = format!("{report} {text}");
+                }
                 if let Some(why) = refused {
                     report = format!("{report} {}.", transit_engine::takes::pass::refused_note(&why));
                 }
