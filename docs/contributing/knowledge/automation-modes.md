@@ -33,6 +33,24 @@ write step (`end_runs`, `pass.rs`).
 Tests: `crates/ui-studio/src/automation/pass_gap_tests.rs`, and with a real mix
 `stamps_mix_tests.rs` `bus_tracks_written_through_a_real_mix_keep_their_runs_and_their_gaps`.
 
+## A pass is one undo step (#847)
+
+The write pass holds the engine's merge from its first point to its end (`Engine::hold_merge`).
+What joins its step: the points, the thinning, and the controls of the tracks being written (Mute,
+Solo, Record Arm, and every fader, pan, send and parameter move, with its resets). What does not is
+its own step below the pass's, so Undo takes the whole pass first: any other command
+(`run_in_pass`, `Engine::execute_beside_merge`), and a drag of a control on a track that is not
+being written (`run_beside_pass`, `Engine::execute_merged_beside`). A track that leaves its mode
+while others go on names the pass's step and leaves it open. An Undo or a Redo during a pass ends
+its step.
+
+Not covered: an edit that groups its own commands and ends the merge around them
+(`Engine::end_merge`: a note or fade edit, a typed tempo, New FX Channel), and a take placed at a
+punch-out while the pass goes on, still split the pass.
+
+Tests: `crates/ui-studio/src/automation/pass_step_tests.rs`, `stamps_r12_tests.rs`,
+`stamps_r15_tests.rs`, and `crates/engine/src/merge_tests.rs`.
+
 ## Touch suspends the lane while a control is held (#188)
 
 Convention: Logic and Ableton agree. In Logic's Touch mode a touched control replaces its
