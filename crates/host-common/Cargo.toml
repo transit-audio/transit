@@ -20,6 +20,8 @@ test-hooks = []
 
 [dev-dependencies]
 transit-test-support.workspace = true
+# As every other test build has it, so that they share one build.
+transit-rt = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

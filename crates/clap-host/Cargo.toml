@@ -56,3 +56,5 @@ transit-test-support.workspace = true
 transit-clap-host = { path = ".", features = ["test-hooks"] }
 # The DSP crates as every other test build has them, so that they share one build.
 transit-dsp = { workspace = true, features = ["testing"] }
+# The same for the real-time primitives.
+transit-rt = { workspace = true, features = ["testing"] }
