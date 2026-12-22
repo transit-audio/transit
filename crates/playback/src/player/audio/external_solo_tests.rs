@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use transit_model::{ChannelFormat, Clip, ClipId, MidiOutChannel, MidiOutPort, TrackId, TrackKind};
+use transit_model::{AutoParam, AutomationLane, AutomationPoint, ChannelFormat, Clip, ClipId, MidiOutChannel, MidiOutPort, TrackId, TrackKind};
 
 /// A group `G` holding the bare MIDI-out track `In`, and `Out` outside it; each track has a note
 /// at frame 0 for its own port channel.
@@ -252,6 +252,124 @@ fn a_group_mute_during_a_held_note_sends_no_new_notes_and_leaves_nothing_stuck()
     assert_eq!(offs, [(48_000, 60)], "note 60 ends once, at its own end: {got:?}");
     let pedals: Vec<(u64, u8)> = got.iter().filter(|(_, b)| b[0] & 0xF0 == 0xB0 && b[1] == 64).map(|(t, b)| (*t, b[2])).collect();
     assert_eq!(pedals, [(0, 127), (36_000, 0)], "the pedal goes down before the mute and still lifts after it: {got:?}");
+}
+
+/// Gives `t` a Mute lane of `points`.
+fn ride(s: &mut Session, t: TrackId, points: &[(i64, f32)]) {
+    let mut lane = AutomationLane::new(AutoParam::Mute);
+    lane.points = points.iter().map(|&(at, value)| AutomationPoint { at, value }).collect();
+    s.track_mut(t).unwrap().automation.push(lane);
+}
+
+/// What the hardware track `t` sends, as (sample, bytes), over four beats in 512-sample blocks of the
+/// session `at` gives for each position, each session a plan of its own.
+fn sent_over<'a>(t: TrackId, at: impl Fn(i64) -> (&'a Session, u64)) -> Vec<(u64, [u8; 3])> {
+    let (out, mut rx) = crate::player::midi_out::test_ring(4096);
+    let mut external = External::new(out);
+    let mut got = Vec::new();
+    for k in 0..188i64 {
+        let (sess, plan) = at(k * 512);
+        let block = Block {
+            playing: true,
+            position: k * 512,
+            frames: 512,
+            host_ns: Some(1_000_000_000 + k as u64 * 512_000),
+            delay_ns: 0,
+            ns_per_frame: 1_000.0,
+            plan: PlanGeneration::from_raw(plan),
+        };
+        external.block(sess, block);
+        while let Ok(e) = rx.pop() {
+            if e.kind == Kind::Message && e.track == t.0 {
+                got.push(((e.at_ns - 1_000_000_000) / 1_000, e.bytes));
+            }
+        }
+    }
+    got
+}
+
+/// [`session`] with a phrase on the member: note 60 for two beats, note 62 on beat 1, note 64 on beat
+/// 3, and a pedal from the start to beat 1.5; the group in an outer group, and a VCA.
+fn phrase() -> (Session, [TrackId; 4]) {
+    use transit_midi::{CtrlEvent, CtrlKind, Note, Sequence};
+    let q = transit_time::TICKS_PER_QUARTER;
+    let (mut s, g, inside, _) = session();
+    let note = |pitch: u8, start: i64, length: i64| Note { pitch, velocity: 100, release_velocity: 64, channel: 0, start, length };
+    let pedal = |tick: i64, value: i32| CtrlEvent { tick, channel: 0, kind: CtrlKind::Cc(64), value };
+    let seq = Sequence {
+        notes: vec![note(60, 0, 2 * q), note(62, q, q / 2), note(64, 3 * q, q / 2)].into(),
+        ctrls: vec![pedal(0, 127), pedal(3 * q / 2, 0)],
+    };
+    s.track_mut(inside).unwrap().playlist_mut().unwrap().clips[0] = Clip::midi(ClipId(1), "phrase", 0, 4 * 24_000, seq);
+    let outer = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Outer"));
+    s.track_mut(g).unwrap().folder = Some(outer);
+    let v = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("V"));
+    (s, [g, outer, inside, v])
+}
+
+fn note_ons(sent: &[(u64, [u8; 3])]) -> Vec<(u64, u8)> {
+    sent.iter().filter(|(_, b)| b[0] & 0xF0 == 0x90 && b[2] > 0).map(|(t, b)| (*t, b[1])).collect()
+}
+
+/// A Mute lane on a group or a VCA does to a hardware member exactly what the button there does when
+/// it is pressed and released at the same samples: the same messages at the same times. No note starts
+/// while it is muted, the note that sounds ends at its own end, the pedal lifts, nothing is left stuck,
+/// and the next note after it opens is sent.
+#[test]
+fn a_group_or_vca_mute_lane_sends_the_hardware_member_what_the_button_does() {
+    let (s, [g, outer, inside, v]) = phrase();
+    // Block edges, so that a press can land on the same sample: 24 and 118 blocks.
+    let (from, to) = (12_288i64, 60_416i64);
+    let on_vca = |t: TrackId| {
+        let mut x = s.clone();
+        x.track_mut(t).unwrap().mixer.vca = Some(v.0);
+        x
+    };
+    for (what, s, on) in [
+        ("its group", s.clone(), g),
+        ("the group around its group", s.clone(), outer),
+        ("a VCA on its group", on_vca(g), v),
+        ("its VCA", on_vca(inside), v),
+    ] {
+        let mut pressed = s.clone();
+        pressed.track_mut(on).unwrap().mixer.mute = true;
+        let button = sent_over(inside, |pos| {
+            if pos < from {
+                (&s, 1)
+            } else if pos < to {
+                (&pressed, 2)
+            } else {
+                (&s, 3)
+            }
+        });
+        let mut automated = s.clone();
+        ride(&mut automated, on, &[(0, 0.0), (from, 1.0), (to, 0.0)]);
+        let lane = sent_over(inside, |_| (&automated, 1));
+        assert_eq!(note_ons(&button), [(0, 60), (72_000, 64)], "{what}, the button");
+        assert_eq!(lane, button, "{what}: the lane against the button");
+    }
+}
+
+/// The lane is read at each event's own sample: a note on the sample it mutes is withheld, one on the
+/// sample before is sent, and one on the sample it opens is sent, inside a block.
+#[test]
+fn a_mute_lane_cuts_hardware_notes_at_the_sample() {
+    let (s, [g, _, inside, _]) = phrase();
+    let ons = |points: &[(i64, f32)]| {
+        let mut x = s.clone();
+        ride(&mut x, g, points);
+        note_ons(&sent_over(inside, |_| (&x, 1))).iter().map(|(_, n)| *n).collect::<Vec<_>>()
+    };
+    assert_eq!(ons(&[(0, 0.0), (24_000, 1.0), (24_100, 0.0)]), [60, 64], "muted on note 62's sample");
+    assert_eq!(ons(&[(0, 0.0), (24_001, 1.0), (24_100, 0.0)]), [60, 62, 64], "muted one sample after it");
+    assert_eq!(ons(&[(0, 0.0), (20_000, 1.0), (24_000, 0.0)]), [60, 62, 64], "open on its sample");
+    let mut x = s.clone();
+    ride(&mut x, g, &[(0, 1.0)]);
+    x.track_mut(g).unwrap().inactive = true;
+    assert_eq!(note_ons(&sent_over(inside, |_| (&x, 1))).len(), 3, "an inactive group passes no lane on");
+    x.track_mut(g).unwrap().inactive = false;
+    x.track_mut(g).unwrap().mixer.automation_mode = transit_model::AutomationMode::Off;
+    assert_eq!(note_ons(&sent_over(inside, |_| (&x, 1))).len(), 3, "automation Off");
 }
 
 /// The clip side of a silenced track's controllers: a clip bends the pitch and raises the mod wheel,

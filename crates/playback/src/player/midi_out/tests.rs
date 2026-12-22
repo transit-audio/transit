@@ -410,6 +410,25 @@ fn disarming_ends_what_the_echo_holds_and_a_late_echo_cannot_start_a_note() {
     assert_eq!(rig.sent()[4..], [vec![0x80, 60, 0]], "a late echo started a note: {:x?}", rig.sent());
 }
 
+/// Live input follows a Mute lane as it follows the button (the maintainer's ruling of 2026-12-22,
+/// #818): the destination is silent while the lane of the track's group is muted at the playhead, and
+/// not before or after.
+#[test]
+fn live_input_is_silent_while_a_groups_mute_lane_is_muted_at_the_playhead() {
+    use transit_model::{AutoParam, AutomationLane, AutomationPoint, ChannelFormat, MidiOutput, TrackKind};
+    let mut s = Session::default();
+    let g = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("G"));
+    let t = s.add_track(TrackKind::Midi, ChannelFormat::Stereo, Some("Hardware"));
+    let track = s.track_mut(t).unwrap();
+    track.midi_output = MidiOutput::External { port: MidiOutPort::default(), channel: MidiOutChannel::AsRecorded, offset_ms: 0.0 };
+    track.folder = Some(g);
+    let mut lane = AutomationLane::new(AutoParam::Mute);
+    lane.points = [(0, 0.0), (1000, 1.0), (3000, 0.0)].map(|(at, value)| AutomationPoint { at, value }).to_vec();
+    s.track_mut(g).unwrap().automation.push(lane);
+    let silent = |at: i64| Destination::of_session(&s, at)[0].silent;
+    assert_eq!([0, 999, 1000, 2999, 3000].map(silent), [false, false, true, true, false]);
+}
+
 /// Track mute and solo silence the port for live input too (ADR 0022 decision 2; the rule of
 /// ADR 0058 decision 6): a monitored track that is muted, in a muted group, on a muted VCA or soloed
 /// out echoes no new note and no controller; what it held before ends by its own key-up and
@@ -428,7 +447,7 @@ fn live_input_on_a_muted_or_soloed_out_track_is_not_echoed_and_its_releases_pass
         track.mixer.input_monitor = true;
         track.mixer.vca = Some(v.0);
         track.folder = Some(g);
-        Destination::of_session(&s)
+        Destination::of_session(&s, 0)
     });
     type Edit = fn(&mut Session, [TrackId; 4]);
     let silenced: [(&str, Edit); 4] = [
@@ -446,7 +465,7 @@ fn live_input_on_a_muted_or_soloed_out_track_is_not_echoed_and_its_releases_pass
         assert_eq!(rig.sent()[n..], [vec![0x90, 60, 100], vec![0xB0, 64, 127]], "{what}: heard before");
         let mut quiet = s.clone();
         silence(&mut quiet, [t, other, g, v]);
-        rig.out.configure(Destination::of_session(&quiet));
+        rig.out.configure(Destination::of_session(&quiet, 0));
         rig.clock.settle();
         rig.clock.step_to(rig.now() + 100 * MS);
         let n = rig.sent().len();
@@ -458,7 +477,7 @@ fn live_input_on_a_muted_or_soloed_out_track_is_not_echoed_and_its_releases_pass
         assert_eq!(rig.sent()[n..], [vec![0x80, 60, 0], vec![0xB0, 64, 0]], "{what}: only the releases pass");
         rig.clock.step_to(rig.now() + 100 * MS);
         // Heard again: the next key goes out.
-        rig.out.configure(Destination::of_session(&s));
+        rig.out.configure(Destination::of_session(&s, 0));
         rig.clock.settle();
         let n = rig.sent().len();
         assert!(rig.echo.push(message(t.0, 0, [0x90, 64, 100])));
@@ -470,7 +489,7 @@ fn live_input_on_a_muted_or_soloed_out_track_is_not_echoed_and_its_releases_pass
     // Its group soloed: the member is heard, so it echoes.
     let mut soloed = s.clone();
     soloed.track_mut(g).unwrap().mixer.solo = true;
-    rig.out.configure(Destination::of_session(&soloed));
+    rig.out.configure(Destination::of_session(&soloed, 0));
     rig.clock.settle();
     let n = rig.sent().len();
     assert!(rig.echo.push(message(t.0, 0, [0x90, 65, 100])));
@@ -530,9 +549,9 @@ fn an_external_instrument_tracks_destination_has_no_offset() {
     let track = s.track_mut(t).unwrap();
     // A hand-edited file with an offset beside the device: the device's latency is the one knob.
     track.midi_output = MidiOutput::External { port: MidiOutPort::default(), channel: MidiOutChannel::AsRecorded, offset_ms: 12.0 };
-    assert_eq!(Destination::of_session(&s)[0].offset_ns, 12_000_000);
+    assert_eq!(Destination::of_session(&s, 0)[0].offset_ns, 12_000_000);
     s.track_mut(t).unwrap().instrument = Some(Insert::external("In 1"));
-    assert_eq!(Destination::of_session(&s)[0].offset_ns, 0, "ADR 0020: the offset is held at 0");
+    assert_eq!(Destination::of_session(&s, 0)[0].offset_ns, 0, "ADR 0020: the offset is held at 0");
 }
 
 /// B2 of the ADR 0020 slice 1 review: the plan latency A drops mid-note (a latent insert

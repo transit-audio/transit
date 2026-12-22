@@ -252,6 +252,15 @@ fn a_track_the_mix_silences_on_its_external_output_contributes_nothing_to_the_ch
         }),
         heard
     );
+    // A group's Mute lane, read at the jump's position; muted elsewhere only, it silences nothing here.
+    for (points, want) in [([(0, 0.0), (BEAT, 1.0), (3 * BEAT, 0.0)], &alone), ([(0, 1.0), (BEAT, 0.0), (3 * BEAT, 1.0)], &heard)] {
+        let got = silenced_case(|s, _, b| {
+            let g = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, None);
+            s.track_mut(g).unwrap().automation.push(crate::fader_tests::lane(AutoParam::Mute, &points));
+            s.track_mut(b).unwrap().folder = Some(g);
+        });
+        assert_eq!(&got, want, "{points:?}");
+    }
     // An inactive track's solo solos nothing.
     assert_eq!(
         silenced_case(|s, _, _| {
