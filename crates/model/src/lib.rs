@@ -28,6 +28,7 @@ pub mod legacy_sampler;
 pub mod legacy_synth;
 pub use legacy_synth::DEFAULT_INSTRUMENT;
 mod markers;
+mod meter_notes;
 mod midi_effect;
 mod midi_input;
 mod midi_map;
@@ -74,6 +75,7 @@ pub use io_map::{
     live_input_channel, manual_hint, measured_hint, rate_hint, resolve_input,
 };
 pub use markers::{Group, MarkerKind, MemoryLocation};
+pub use meter_notes::is_meter_note;
 pub use midi_effect::{MAX_MIDI_EFFECTS, MIDI_EFFECT_SLOT, MidiEffectSlot};
 pub use midi_input::{MidiInput, MidiPort};
 pub use midi_map::{Control, ControlTarget, MapMode, Mapping, MappingSet, MidiSource, Resolved, Scope, SourceKind, Strip, resolve};
