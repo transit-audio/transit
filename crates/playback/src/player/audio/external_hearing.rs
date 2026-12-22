@@ -93,6 +93,16 @@ impl Hearing {
             t.held = true;
         }
     }
+
+    /// [`Self::hold`] of `track`, before its events of the part.
+    pub(super) fn hold_track(&mut self, track: u64) {
+        self.now.iter_mut().filter(|t| t.track == track).for_each(|t| t.held = true);
+    }
+
+    /// Whether the track at place `k` is held back.
+    pub(super) fn held(&self, k: usize) -> bool {
+        self.now.get(k).is_some_and(|t| t.held)
+    }
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@
 //! first render frame mapped through the converter phase to an output-device frame, and that
 //! frame through the device clock map (or, while the map is unavailable, the host time at
 //! callback entry plus the frames between). See `docs/contributing/knowledge/midi-output.md`.
-use crate::player::midi_out::{Kind, MAX_DESTINATIONS, OutEvent, Producer};
+use crate::player::midi_out::{Kind, MAX_DESTINATIONS, OutEvent, Producer, YIELDS};
 use transit_mix::PlanGeneration;
 use transit_model::{MidiOutput, Session, Track};
 use transit_time::Samples;
@@ -421,9 +421,11 @@ impl External {
                 let at_ns =
                     if jump == transit_mix::Jump::Start { 0 } else { block.stamp(block.host_for(track.external_instrument().is_some()), start) };
                 let quiet = matches!(jump, transit_mix::Jump::Wrap | transit_mix::Jump::Heard);
+                // An opening is paid for by its track: its state goes behind what else is due.
+                let delay_ns = if jump == transit_mix::Jump::Heard { YIELDS } else { 0 };
                 let event = match restore {
                     transit_mix::Restore::Message(m) => {
-                        OutEvent { kind: Kind::Restore { quiet }, track: track.id.0, at_ns, bytes: m.bytes, len: m.len, delay_ns: 0 }
+                        OutEvent { kind: Kind::Restore { quiet }, track: track.id.0, at_ns, bytes: m.bytes, len: m.len, delay_ns }
                     }
                     transit_mix::Restore::Patch { channel, group } => OutEvent {
                         kind: Kind::RestorePatch { quiet, group },
@@ -431,11 +433,17 @@ impl External {
                         at_ns,
                         bytes: [0xB0 | (channel & 0x0F), 0, 0],
                         len: 3,
-                        delay_ns: 0,
+                        delay_ns,
                     },
                 };
                 out.push(event)
             });
+            for &track in self.chase.opened() {
+                // Not told (the ring is full): its notes would not wait, so they are held back.
+                if !self.out.push(OutEvent { kind: Kind::Opened, track, ..OutEvent::default() }) {
+                    self.hearing.hold_track(track);
+                }
+            }
         }
         for (k, (index, track)) in hardware(session).enumerate() {
             let host = block.host_for(track.external_instrument().is_some());
@@ -461,7 +469,7 @@ impl External {
             let restart = part.chase || jumped || (opened && !self.hearing.moved(k));
             // A track the output does not serve, or one whose port has no room to be chased yet: no
             // note goes, and each that starts is reported.
-            let refused = k >= MAX_DESTINATIONS || port.is_some_and(|key| pending.refused(key));
+            let refused = k >= MAX_DESTINATIONS || self.hearing.held(k) || port.is_some_and(|key| pending.refused(key));
             // A latch on a track whose cursors were in force: only the notes it no longer sounds end
             // (their offs were owed and the walk without cursors will not send them); the rest,
             // a held pad included, keep sounding.
