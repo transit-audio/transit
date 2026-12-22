@@ -93,3 +93,39 @@ fn a_crash_right_after_a_refusal_lists_the_kept_file_and_places_nothing() {
     assert!(kept.is_file() && !take.exists(), "no file is written or moved");
     discard(&left[0]);
 }
+
+/// A crash while a refused start's audio is still being recorded: the kept file's header covers less
+/// than the file holds (it is rewritten once a second). Recovery lists the file readable to its end.
+#[test]
+#[ignore = "#846: reproduces a defect (recovery lists a kept file whose header does not cover its audio); unignore with the fix"]
+fn a_crash_leaves_a_kept_file_that_recovery_makes_readable_to_its_end() {
+    use crate::autosave::{Autosaver, discard, leftovers, recover};
+    use crate::io::{Recording, Take};
+    let dir = transit_test_support::TestDir::created("refused-start-header");
+    let root = dir.join("Autosave");
+    let mut e = Engine::default();
+    let track = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Vox"));
+    let take = root.join(crate::io::sanitize_name(&e.session().name)).join("Audio Files/Vox_01.wav");
+    let kept = transit_model::refused_start_file(&take);
+    write_wav(&kept, 480);
+    let mut bytes = std::fs::read(&kept).unwrap();
+    let stale = transit_audio_io::wav_float_header(1, 48_000, 0).unwrap();
+    bytes[..stale.len()].copy_from_slice(&stale);
+    std::fs::write(&kept, bytes).unwrap();
+    // The take holds audio too: its beginning could not be moved into it.
+    write_wav(&take, 96);
+    let plan = Recording { rate: 48_000, takes: vec![Take::new(track, take.clone(), 1)], ..Recording::new(48_000) };
+    let w = Autosaver::new(root.clone());
+    w.write(e.session_arc(), None, Some(plan));
+    drop(w);
+    let left = leftovers(&root);
+    let mut r = Engine::default();
+    recover(&mut r, &left[0]).unwrap();
+    let (_, buffer) = transit_audio_io::decode(&std::fs::read(&kept).unwrap(), Some("wav")).unwrap();
+    assert_eq!(buffer.channels[0].len(), 480, "every frame the file holds");
+    let listed: Vec<String> = r.session().unplaced_takes.iter().map(ToString::to_string).collect();
+    assert_eq!(listed.len(), 2, "both files are listed: {listed:?}");
+    assert!(listed[0].starts_with(&kept.display().to_string()) && listed[1].starts_with(&take.display().to_string()), "{listed:?}");
+    assert!(r.session().track(track).unwrap().clips().is_empty(), "nothing is placed");
+    discard(&left[0]);
+}
