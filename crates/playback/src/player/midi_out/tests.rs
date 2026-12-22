@@ -478,6 +478,35 @@ fn live_input_on_a_muted_or_soloed_out_track_is_not_echoed_and_its_releases_pass
     assert_eq!(rig.sent()[n..], [vec![0x90, 65, 100]], "its group soloed");
 }
 
+/// A controller held while the track is silenced can still come home: its resting value (pitch bend
+/// at center, mod wheel, channel and poly pressure at 0) passes, as a pedal-up does, so the device is
+/// not left bent or modulated. Every other value is held back, before and after.
+#[test]
+fn a_silenced_tracks_controllers_can_return_to_rest_and_not_leave_it() {
+    let silenced = |key: &PortKey| vec![Destination { silent: true, ..destination(1, key, MidiOutChannel::AsRecorded, 0) }];
+    let mut rig = Rig::new(|key| vec![destination(1, key, MidiOutChannel::AsRecorded, 0)]);
+    let pressure = |value: u8| OutEvent { len: 2, ..message(1, 0, [0xD0, value, 0]) };
+    let away =
+        [message(1, 0, [0xE0, 0, 96]), message(1, 0, [0xB0, 1, 90]), pressure(70), message(1, 0, [0xA0, 60, 50]), message(1, 0, [0xB0, 66, 127])];
+    for event in away {
+        assert!(rig.echo.push(event));
+    }
+    rig.clock.settle();
+    assert_eq!(rig.sent().len(), away.len(), "heard: every controller is echoed");
+    rig.out.configure(silenced(&rig.key));
+    rig.clock.settle();
+    rig.clock.step_to(rig.now() + 100 * MS);
+    let n = rig.sent().len();
+    // On the way back: a half-returned bend and wheel are not sent; the resting values are.
+    let home = [message(1, 0, [0xE0, 0, 64]), message(1, 0, [0xB0, 1, 0]), pressure(0), message(1, 0, [0xA0, 60, 0]), message(1, 0, [0xB0, 66, 0])];
+    for event in [message(1, 0, [0xE0, 0, 80]), message(1, 0, [0xE0, 1, 64]), message(1, 0, [0xB0, 1, 45])].into_iter().chain(home).chain(away) {
+        assert!(rig.echo.push(event));
+    }
+    rig.clock.settle();
+    let want = [vec![0xE0, 0, 64], vec![0xB0, 1, 0], vec![0xD0, 0], vec![0xA0, 60, 0], vec![0xB0, 66, 0]];
+    assert_eq!(rig.sent()[n..], want, "silenced: only the returns to rest pass");
+}
+
 #[test]
 fn a_revoked_echo_route_releases_its_notes_and_pedal_even_when_the_destination_is_unchanged() {
     // Input change, channel filter change or the controller unplugged: still armed.
