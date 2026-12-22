@@ -423,6 +423,10 @@ impl TempoMap {
 }
 
 #[cfg(test)]
+#[path = "meter_repair_tests.rs"]
+mod meter_repair_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
