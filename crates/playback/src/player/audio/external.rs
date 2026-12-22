@@ -693,8 +693,8 @@ mod unmute_edge_tests;
 mod unmute_lane_tests;
 
 #[cfg(test)]
-#[path = "external_unmute_onset_tests.rs"]
-mod unmute_onset_tests;
+#[path = "external_unmute_silence_tests.rs"]
+mod unmute_silence_tests;
 
 #[cfg(test)]
 #[path = "external_move_tests.rs"]
