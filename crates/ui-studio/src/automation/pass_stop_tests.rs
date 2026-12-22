@@ -74,6 +74,7 @@ fn step(app: &mut StudioApp, held: bool) {
 }
 
 /// `each` until the transport reaches `phase`.
+#[track_caller]
 fn until(app: &mut StudioApp, phase: TransportPhase, each: impl Fn(&mut StudioApp)) {
     // timing: a stall bound on device-free blocks; the phase is required below.
     for _ in 0..200 {
@@ -144,6 +145,11 @@ fn a_player_restarted_between_two_write_passes_ends_the_latches() {
     until(&mut app, TransportPhase::Playing, |a| step(a, false));
     ride(&mut app, Target::Pan(a), |k| 0.1 + 0.02 * k as f32);
     ride(&mut app, Target::Fader(a), |k| -20.0 - k as f32);
+    // The Player has the ride's last session before the Stop: a start waits for it, and only a host
+    // step hands it over (`messages_only` does not).
+    for _ in 0..5 {
+        step(&mut app, false);
+    }
     assert_eq!(app.auto.latched.iter().filter(|k| k.0 == a).count(), 2, "both latched before the Stop: {:?}", app.auto.latched);
     app.run("transport.stop", json!({})).unwrap();
     until(&mut app, TransportPhase::Stopped, messages_only);
@@ -212,6 +218,7 @@ fn before_the_write_pass(app: &mut StudioApp) {
 }
 
 /// `each` until the transport records.
+#[track_caller]
 fn until_recording(app: &mut StudioApp, each: impl Fn(&mut StudioApp)) {
     // timing: a stall bound on device-free blocks; the phase is required below.
     for _ in 0..400 {
