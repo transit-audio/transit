@@ -16,7 +16,7 @@ use transit_playback::timeline_map::Position;
 const BEAT: i64 = 24_000;
 const TICKS: i64 = transit_time::TICKS_PER_QUARTER;
 /// The device frame the synthetic latch sits at.
-const LATCH: u64 = 10_000;
+pub(crate) const LATCH: u64 = 10_000;
 
 #[test]
 fn transport_locate_finalizes_the_pass_before_restart_failure_and_keeps_the_take() {
@@ -86,7 +86,7 @@ fn app() -> (StudioApp, TrackId) {
     (app, t)
 }
 
-fn on(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
+pub(crate) fn on(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
     CapturedEvent {
         frame,
         track,
@@ -100,12 +100,12 @@ fn on(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
     }
 }
 
-fn off(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
+pub(crate) fn off(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
     CapturedEvent { message: Message::NoteOff { key, velocity: 0, id: NoteId::NONE }, ..on(frame, track, key) }
 }
 
 /// A finished pass whose latch sits at session sample `sample` (device frame [`LATCH`]).
-fn pass(track: TrackId, sample: Option<i64>, events: Vec<CapturedEvent>) -> MidiTake {
+pub(crate) fn pass(track: TrackId, sample: Option<i64>, events: Vec<CapturedEvent>) -> MidiTake {
     let start = sample.map(|sample| Point { host_ns: 0, output_frame: LATCH, position: Position { sample, fraction: 0, denominator: 1 } });
     MidiTake { tracks: vec![track], start, events, dropped: 0, device_rate: 48_000, snapshot: Vec::new() }
 }

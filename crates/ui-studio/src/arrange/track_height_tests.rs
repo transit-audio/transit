@@ -1,6 +1,9 @@
 use super::*;
 use egui::{Event, Modifiers, MouseWheelUnit, PointerButton};
 
+#[path = "track_height_mapped_tests.rs"]
+mod mapped;
+
 struct Rig {
     app: StudioApp,
     ctx: egui::Context,
@@ -751,21 +754,29 @@ fn ordinary_and_control_commands_flush_but_queries_do_not_and_refusal_does_not_r
         assert_eq!(r.row(0).height, 62.0);
         r.app.run("query.track_heights", json!({})).unwrap();
         assert_eq!(r.commits(), 0);
-        let params = json!({"tracks": [r.ids[0].0], "value": true});
-        if control {
-            let (tx, rx) = std::sync::mpsc::channel();
-            r.app.control_rx = Some(rx);
-            let (request, reply) = crate::ControlRequest::new("engine.execute", json!({"command": "mix.mute", "params": params}));
-            tx.send(request).unwrap();
-            r.frame(vec![], Modifiers::ALT, true);
-            assert_eq!(reply.try_recv().unwrap()["ok"], true);
-        } else {
-            r.app.run("mix.mute", params).unwrap();
-        }
+        let send = |r: &mut Rig, command: &str, params: serde_json::Value| {
+            if control {
+                let (tx, rx) = std::sync::mpsc::channel();
+                r.app.control_rx = Some(rx);
+                let (request, reply) = crate::ControlRequest::new("engine.execute", json!({"command": command, "params": params}));
+                tx.send(request).unwrap();
+                r.frame(vec![], Modifiers::ALT, true);
+                assert_eq!(reply.try_recv().unwrap()["ok"], true);
+            } else {
+                r.app.run(command, params).unwrap();
+            }
+        };
+        // Mute changes neither the track list nor the layout: the gesture goes on, whoever sends it.
+        let muted = json!({"tracks": [r.ids[0].0], "value": true});
+        send(&mut r, "mix.mute", muted);
+        assert!(r.app.engine.session().track(r.ids[0]).unwrap().mixer.mute);
+        r.going("mix.mute");
+        // A new track changes the list: the height is committed once, before it.
+        send(&mut r, "track.new", json!({"kind": "audio"}));
         assert_eq!(r.commits(), 1);
         let journal = &r.app.engine.journal;
         let i = journal.iter().position(|(id, _)| id == "track.height").unwrap();
-        assert_eq!(journal[i + 1].0, "mix.mute");
+        assert_eq!(journal[i + 1].0, "track.new");
     }
     let mut r = Rig::new(&[TrackHeight::Small]);
     r.wheel(0, MouseWheelUnit::Line, 1.0);
