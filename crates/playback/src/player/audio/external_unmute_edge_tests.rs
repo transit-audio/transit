@@ -71,13 +71,17 @@ fn a_track_silenced_after_the_last_cut_ends_its_chase() {
     sequence.ctrls.splice(5..5, long_history(0));
     // Heard over ticks 2 to 4, 6 to 8, 10 to 12 and 14 to 16 of the block: eight edges.
     let at = |tick: i64| BAR + tick * TICK;
-    let spans = [(0, at(2)), (at(4), at(6)), (at(8), at(10)), (at(12), at(14)), (at(16), 8 * BAR)];
+    let spans = [(BAR - 1024, at(2)), (at(4), at(6)), (at(8), at(10)), (at(12), at(14)), (at(16), 8 * BAR)];
     let _spans = Spans::set(spans.map(|(a, b)| (on.hardware.0, a, b)).to_vec());
     let mut rig = Rig::new(s, 1024);
-    rig.pos = BAR - 1024;
+    // Heard first, so the start's own chase is over before the silence.
+    rig.pos = BAR - 8 * 1024;
+    rig.play(BAR);
+    assert!(!rig.external.chase.pending());
+    let before = rig.received();
     rig.play(BAR + 1024);
     assert!(rig.external.chase.pending(), "still being read");
     rig.play(BAR + 2048);
     assert!(!rig.external.chase.pending(), "nothing left to read for");
-    assert!(rig.received().is_empty());
+    assert_eq!(rig.received(), before);
 }
