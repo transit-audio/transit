@@ -775,6 +775,8 @@ pub(crate) fn open_left(dir: &Path, origin: Option<&str>, place_unplaced: bool) 
     let path = session.to_string_lossy();
     let missing = if place_unplaced { open_session_reason(&mut r, &path, links)? } else { open_session_retained(&mut r, &path, links)? };
     let mut s = r.session().clone();
+    // What the open said of the session, for `install` to say in the engine it ends up in.
+    s.load_notes.extend(crate::load_notice::text(r.notices().events()));
     s.folder = origin.and_then(|o| Path::new(o).parent()).map(Path::to_path_buf);
     Ok((s, missing))
 }
@@ -790,8 +792,10 @@ pub(crate) fn home_relative(s: &mut Session, origin: Option<&str>) {
     }
 }
 
-/// Make the recovered `s` the open document of `e`, unsaved, to be saved to `origin`.
-pub(crate) fn install(e: &mut Engine, s: Session, origin: Option<String>) {
+/// Make the recovered `s` the open document of `e`, unsaved, to be saved to `origin`; what its load
+/// corrected is said as a notice (its log line was written when it was opened).
+pub(crate) fn install(e: &mut Engine, mut s: Session, origin: Option<String>) {
+    e.notice_load(&std::mem::take(&mut s.load_notes));
     e.replace_session(Session::default());
     *e.session_mut() = s;
     e.path = origin;

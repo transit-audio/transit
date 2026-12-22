@@ -24,6 +24,8 @@ pub mod inspect;
 pub mod io;
 pub mod kept;
 pub mod kept_pass;
+/// What loading a session changed in it, said to the musician as notices (#877).
+pub mod load_notice;
 pub mod locks;
 pub mod midi_journal;
 pub mod midi_take;
