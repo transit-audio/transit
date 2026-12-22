@@ -157,9 +157,8 @@ impl DawprojectJob {
             t.mixer.solo_safe = false;
             // From the session's own mute for every stem: the render copy serves every stem, so a
             // receiver muted for its source's stem plays again in its own. A source's stem is its
-            // main output alone: its receiving tracks are muted (decision 5.5 (c)). A VCA's Mute is
-            // written into the tracks it closes, as in Export Stems (`stem_muted`).
-            t.mixer.mute = stem_muted(&self.session, orig) || receivers.contains(&t.id);
+            // main output alone: its receiving tracks are muted (decision 5.5 (c)).
+            t.mixer.mute = orig.mixer.mute || receivers.contains(&t.id);
             if t.id == track || t.kind == TrackKind::Master {
                 // The archive carries these static controls; printing them into the stem too would
                 // apply them twice. Their lanes are omitted with the other mixer automation. Clip

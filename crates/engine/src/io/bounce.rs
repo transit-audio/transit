@@ -268,27 +268,18 @@ pub(crate) fn stem_track(t: &transit_model::Track) -> bool {
     matches!(t.kind, TrackKind::Audio | TrackKind::Instrument | TrackKind::Midi) || t.audio_from.as_ref().is_some_and(|a| !a.parked)
 }
 
-/// The Mute of `t` in a stem's render copy of `s`: its own, or that of the active VCA it is directly
-/// assigned to; a VCA's own is off. A stem holds what its track adds to the mix as heard with nothing
-/// soloed, but it is rendered by soloing that track, and a VCA's Mute beats every Solo for the members
-/// of a folder it controls (ADR 0058 decision 6, amended 2026-12-14). Written into the tracks whose
-/// gates it closes, the Mute silences what is routed through them and leaves a member routed around
-/// them.
-pub(crate) fn stem_muted(s: &Session, t: &transit_model::Track) -> bool {
-    t.kind != TrackKind::Vca && (t.mixer.mute || s.active_vca_of(t).is_some_and(|v| v.mixer.mute))
-}
-
 /// Sets `copy` (a render copy of `s`) up for the stem of `id` (ADR 0068 decision 5.5): only `id`
 /// soloed, solo-safe cleared on every track (b), and the tracks that take `id`'s instrument outputs
 /// muted (c), so a source's stem is its main output alone and a receiving track's stem leaves its
-/// source soloed out at its fader, its instrument still running. Every other mute is the session's,
-/// a VCA's written into the tracks it closes ([`stem_muted`]).
+/// source soloed out at its fader, its instrument still running. Every other mute is the session's: a
+/// group's or a VCA's silences its members whatever is soloed (ADR 0058 decision 6), so a stem holds
+/// what its track adds to the mix as heard with nothing soloed.
 pub(crate) fn isolate_stem(s: &Session, copy: &mut Session, id: TrackId) {
     let receivers: Vec<TrackId> = transit_model::audio_from::receivers(s, id).map(|t| t.id).collect();
     for (t, orig) in copy.tracks.iter_mut().zip(&s.tracks) {
         t.mixer.solo = t.id == id;
         t.mixer.solo_safe = false;
-        t.mixer.mute = stem_muted(s, orig) || receivers.contains(&t.id);
+        t.mixer.mute = orig.mixer.mute || receivers.contains(&t.id);
     }
 }
 
