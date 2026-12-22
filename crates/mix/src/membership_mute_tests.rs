@@ -317,3 +317,40 @@ fn a_post_fader_key_from_a_muted_groups_member_is_silent() {
     assert!(ducked[0][4000] < plain[0][4000] - 0.01, "K ducks P: {} against {}", ducked[0][4000], plain[0][4000]);
     same("G muted", &live_left(&with(&s, |s| mute(s, &[g]))), &plain);
 }
+
+/// A print's key is as silent as it is live, whichever way the Mute reaches it: `K` (keying `P`, which is
+/// outside) sits in `H`, inside `Outer`. H's or Outer's Mute, a VCA's on either, by the button or by a
+/// Mute lane, each silences K live, so the print does not duck; an inactive H passes none on, so it does.
+/// H carries none of K's sound, an insert or a send of its own into the print.
+#[test]
+fn a_prints_key_is_silent_under_every_mute_that_silences_it_live() {
+    let mut s = Session::default();
+    let (outer, _) = group(&mut s, "Outer", Route::Main);
+    let (h, hb) = group(&mut s, "H", Route::Main);
+    s.track_mut(h).unwrap().folder = Some(outer);
+    let k = dc(&mut s, "K", 0.5, Route::Main);
+    join(&mut s, k, h, hb);
+    let p = dc(&mut s, "P", 0.5, Route::Main);
+    let tr = s.track_mut(p).unwrap();
+    tr.mixer.pan = vec![-1.0];
+    tr.mixer.inserts[0] = Some(ducker(k));
+    let v = vca(&mut s, "V", &[h]);
+    let w = vca(&mut s, "W", &[outer]);
+    let ducked = print_of(&s, p);
+    let plain = print_of(&with(&s, |s| mute(s, &[k])), p);
+    assert!(ducked[0][4000] < plain[0][4000] - 0.01, "K ducks P: {} against {}", ducked[0][4000], plain[0][4000]);
+    let by_lane = |s: &mut Session, t: TrackId| {
+        s.track_mut(t).unwrap().automation.push(crate::fader_tests::lane(AutoParam::Mute, &[(0, 1.0)]));
+    };
+    for (what, t) in [("H", h), ("Outer", outer), ("the VCA on H", v), ("the VCA on Outer", w)] {
+        let button = with(&s, |s| mute(s, &[t]));
+        let lane = with(&s, |s| by_lane(s, t));
+        same(&format!("{what} muted by the button"), &print_of(&button, p), &plain);
+        same(&format!("{what} muted by its lane"), &print_of(&lane, p), &plain);
+    }
+    for m in [h, v] {
+        let off = |s: &Session| with(s, |s| s.track_mut(h).unwrap().inactive = true);
+        same("H inactive, muted by a button", &print_of(&off(&with(&s, |s| mute(s, &[m]))), p), &ducked);
+        same("H inactive, muted by a lane", &print_of(&off(&with(&s, |s| by_lane(s, m))), p), &ducked);
+    }
+}
