@@ -100,7 +100,7 @@ fn allocates_nothing_from_the_first_block(workers: Option<usize>) {
         graph_off();
         return;
     };
-    let (stats, rendered) = std::thread::spawn(move || {
+    let (stats, rendered, on_worker, pooled) = std::thread::spawn(move || {
         let mut rig = rig;
         become_callback();
         let mut player = Player::new(INSTRUMENTS, 9);
@@ -110,14 +110,19 @@ fn allocates_nothing_from_the_first_block(workers: Option<usize>) {
         rig.block();
         transit_mix::unmark_audio_thread();
         let rendered: Vec<u64> = rig.shared.iter().map(|s| s.on_worker.load(Ordering::Relaxed) + s.on_callback.load(Ordering::Relaxed)).collect();
+        let on_worker: u64 = rig.shared.iter().map(|s| s.on_worker.load(Ordering::Relaxed)).sum();
+        let pooled = rig.mix.strip_faults().unwrap().snapshot().blocks;
         drop(rig.mix.into_retired());
-        (stats, rendered)
+        (stats, rendered, on_worker, pooled)
     })
     .join()
     .unwrap();
     graph_off();
     println!("{workers:?} workers: renders per instrument {rendered:?}");
     assert!(rendered.iter().all(|&n| n > 0), "every strip rendered in the measured blocks: {rendered:?}");
+    // Not a serial fallback on the callback, which would also render every strip: the blocks went
+    // through the pool and the workers rendered.
+    assert!(pooled > 0 && on_worker > 0, "the pool path ran: {pooled} pool blocks, {on_worker} worker renders");
     assert!(stats.is_zero(), "{workers:?} workers: the callback allocated or freed from the first block: {stats:?}");
 }
 
