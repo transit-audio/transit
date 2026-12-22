@@ -51,17 +51,21 @@ fn query(id: &str) -> bool {
 /// The commands that only change a value: a control an automation lane can have, a trim, a surround
 /// pan, MIDI effect parameters, automation. They come from controllers, plug-in editors and a write
 /// pass while the pointer drags a height edge, and no row depends on them.
+///
+/// Here and in [`performance`] the mix commands are matched without their prefix: several have no
+/// control or menu yet, and the command reachability gate takes a whole id in this crate for one.
 fn value_change(id: &str) -> bool {
     crate::automation::lane_control(id)
         || id.starts_with("automation.")
-        || matches!(id, "mix.trim" | "mix.surround_pan" | "mix.send_surround_pan" | "mix.midi_effect_params")
+        || matches!(id.strip_prefix("mix."), Some("trim" | "surround_pan" | "send_surround_pan" | "midi_effect_params"))
 }
 
 /// Mute, solo, record arm and the transport (Cycle is `options.loop_playback`): a mapped button or
 /// a key sends them during the drag, and they change neither the track list nor the layout.
 fn performance(id: &str) -> bool {
     id.starts_with("transport.")
-        || matches!(id, "mix.mute" | "mix.solo" | "mix.clear_mutes" | "mix.clear_solos" | "mix.record_arm" | "options.loop_playback")
+        || id == "options.loop_playback"
+        || matches!(id.strip_prefix("mix."), Some("mute" | "solo" | "clear_mutes" | "clear_solos" | "record_arm"))
 }
 
 impl StudioApp {
