@@ -169,6 +169,46 @@ fn a_members_own_solo_is_held_while_its_vca_is_deactivated_and_reactivated() {
     silent(&e, "V active again");
 }
 
+/// A session saved with an inactive VCA and members holding their own state opens the same: the VCA
+/// inactive with its level, Mute and assignments, each member's own Mute, Solo, solo-safe and level;
+/// it sounds the same, and reactivating the VCA in it restores the control it had.
+#[test]
+fn an_inactive_vca_and_its_members_own_state_survive_save_and_open() {
+    let (mut e, [a, b, x, g, v]) = rig();
+    run(&mut e, "track.vca", json!({"tracks": [a.0, b.0, x.0], "vca": v.0}));
+    run(&mut e, "mix.volume", json!({"tracks": [v.0], "db": -6.0}));
+    run(&mut e, "mix.volume", json!({"tracks": [a.0], "db": -3.0}));
+    run(&mut e, "mix.solo", json!({"tracks": [a.0], "value": true}));
+    run(&mut e, "mix.mute", json!({"tracks": [b.0], "value": true}));
+    run(&mut e, "mix.solo_safe", json!({"tracks": [x.0], "value": true}));
+    let active = bounce(e.session());
+    run(&mut e, "track.make_inactive", json!({"tracks": [v.0], "inactive": true}));
+    let inactive = bounce(e.session());
+    assert!(inactive[0][2000] > active[0][2000] + 0.1, "V's -6 dB applies only while active: {} against {}", active[0][2000], inactive[0][2000]);
+    let dir = scratch("vca-inactive-session");
+    let path = dir.join("vca.transit");
+    transit_engine::io::save_session(&mut e, path.to_str().unwrap()).unwrap();
+    let mut back = Engine::new(Session::default());
+    let missing = transit_engine::io::open_session(&mut back, path.to_str().unwrap()).unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+    for t in [a, b, x, g, v] {
+        let (was, is) = (e.session().track(t).unwrap(), back.session().track(t).unwrap());
+        assert_eq!((&is.mixer, is.inactive, is.folder), (&was.mixer, was.inactive, was.folder), "{}", was.name);
+    }
+    let vca = back.session().track(v).unwrap();
+    assert!(vca.inactive && vca.mixer.volume_db == -6.0, "the VCA is inactive at its own level");
+    let state = |t: TrackId| {
+        let m = &back.session().track(t).unwrap().mixer;
+        (m.vca, m.volume_db, m.mute, m.solo, m.solo_safe)
+    };
+    assert_eq!(state(a), (Some(v.0), -3.0, false, true, false), "Alpha");
+    assert_eq!(state(b), (Some(v.0), 0.0, true, false, false), "Beta");
+    assert_eq!(state(x), (Some(v.0), 0.0, false, false, true), "Outside");
+    same("opened, V inactive", &bounce(back.session()), &inactive);
+    run(&mut back, "track.make_inactive", json!({"tracks": [v.0], "inactive": false}));
+    same("opened, V active again", &bounce(back.session()), &active);
+}
+
 fn scratch(name: &str) -> transit_test_support::TestDir {
     transit_test_support::TestDir::created(name)
 }
