@@ -151,3 +151,17 @@ fn any_file_loads_with_every_change_on_a_bar_line_and_every_row_accounted_for() 
     }
     assert!(moved > 100 && conflicts > 100, "the maps exercise both outcomes: {moved} moved, {conflicts} conflicts");
 }
+
+/// 10,000 changes, two of three inside a bar: the pass reads each row once, in order, and never
+/// goes back for one (a retry against the first grid would read rows again).
+#[test]
+fn a_large_map_is_corrected_in_one_forward_pass() {
+    const ROWS: i64 = 10_000;
+    let read = std::cell::Cell::new(0);
+    let rows = (0..ROWS).map(|i| meter(i * 4 * 960 + (i % 3) * 480, 4, 4));
+    let (kept, said) = crate::meter_repair::on_bar_lines(rows.inspect(|_| read.set(read.get() + 1)));
+    assert_eq!(read.get(), ROWS, "rows read");
+    assert_eq!(kept.len(), 10_000);
+    assert!(kept.iter().zip(0..).all(|(e, i)| e.tick == i * 3840));
+    assert_eq!(said.len(), 6_666);
+}
