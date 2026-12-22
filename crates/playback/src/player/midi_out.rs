@@ -232,7 +232,8 @@ pub struct Destination {
     pub echo: bool,
     /// The mix silences the track (muted, in a muted group or on a muted VCA, or soloed out:
     /// [`transit_mix::external_silent`], the rule its clips follow): live input starts nothing on the
-    /// port, while the key-ups and pedal-ups of what already sounds still pass (ADR 0022 decision 2).
+    /// port, while the key-ups and pedal-ups of what already sounds, and a controller's return to
+    /// rest, still pass (ADR 0022 decision 2).
     pub silent: bool,
     /// The track holds an External Instrument: its playback is stamped without the mix's delay
     /// compensation, and so are its releases (ADR 0020 decision 2).

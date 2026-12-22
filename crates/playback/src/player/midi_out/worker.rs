@@ -12,6 +12,19 @@ fn label(port: &MidiOutPort) -> String {
     if port.ordinal == 0 { port.name.clone() } else { format!("{} #{}", port.name, u64::from(port.ordinal) + 1) }
 }
 
+/// A controller coming back to rest: pitch bend at center, mod wheel (CC 1), channel pressure or
+/// poly pressure at 0. A silenced track may send these, as it may a pedal-up, so a device is not left
+/// bent or modulated by what was played before the track went silent.
+fn returns_to_rest(message: &[u8]) -> bool {
+    match *message {
+        [status, 0, 64] if status & 0xF0 == 0xE0 => true,
+        [status, 1, 0] if status & 0xF0 == 0xB0 => true,
+        [status, _, 0] if status & 0xF0 == 0xA0 => true,
+        [status, 0] if status & 0xF0 == 0xD0 => true,
+        _ => false,
+    }
+}
+
 impl Worker {
     pub(super) fn new(
         io: MidiIo,
@@ -558,9 +571,10 @@ impl Worker {
             return;
         }
         if origin == Origin::Echo {
-            // A late echo for a track no longer armed or monitored may only end things, and so may
-            // live input on a track the mix silences.
-            if (!track.destination.echo || track.destination.silent) && !transit_midi_io::is_release(event.message()) {
+            // A late echo for a track no longer armed or monitored may only end things; live input on
+            // a track the mix silences may also bring a controller back to rest.
+            let ends = transit_midi_io::is_release(event.message());
+            if !ends && (!track.destination.echo || (track.destination.silent && !returns_to_rest(event.message()))) {
                 return;
             }
             bytes[0] = (status & 0xF0) | track.destination.channel.resolve(status & 0x0F);
