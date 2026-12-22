@@ -141,6 +141,34 @@ fn deactivating_a_vca_ends_its_control_and_reactivating_or_undo_restores_it_with
     same("reactivated", &bounce(e.session()), &active);
 }
 
+/// A member's own Solo is held while its VCA goes inactive and active again: Beta soloed, routed
+/// around the group whose VCA is muted, is silent under the VCA, heard alone while the VCA is
+/// inactive, and silent again; its Solo button stays on throughout.
+#[test]
+fn a_members_own_solo_is_held_while_its_vca_is_deactivated_and_reactivated() {
+    let (mut e, [a, b, x, _, v]) = rig();
+    run(&mut e, "mix.mute", json!({"tracks": [v.0], "value": true}));
+    run(&mut e, "mix.solo", json!({"tracks": [b.0], "value": true}));
+    let own = |e: &Engine| e.session().track(b).unwrap().mixer.solo;
+    let silent = |e: &Engine, what: &str| {
+        let got = bounce(e.session());
+        assert!(own(e), "{what}: Beta's own Solo is on");
+        assert!(got.iter().flatten().all(|s| s.to_bits() == 0), "{what}: silence, got {}", got[0][2000]);
+    };
+    silent(&e, "V muted, Beta soloed");
+    run(&mut e, "track.make_inactive", json!({"tracks": [v.0], "inactive": true}));
+    let mut alone = e.session().clone();
+    for t in [a, x] {
+        alone.track_mut(t).unwrap().mixer.mute = true;
+    }
+    assert!(own(&e), "V inactive: Beta's own Solo is on");
+    let heard = bounce(e.session());
+    assert!((heard[0][2000] - 0.125).abs() < 1e-4, "V inactive: Beta alone, got {}", heard[0][2000]);
+    same("V inactive: Beta alone", &heard, &bounce(&alone));
+    run(&mut e, "track.make_inactive", json!({"tracks": [v.0], "inactive": false}));
+    silent(&e, "V active again");
+}
+
 fn scratch(name: &str) -> transit_test_support::TestDir {
     transit_test_support::TestDir::created(name)
 }
