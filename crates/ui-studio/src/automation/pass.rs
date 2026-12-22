@@ -650,6 +650,38 @@ pub(crate) fn run_beside_pass(app: &mut StudioApp, id: &str, params: &serde_json
     Ok(r)
 }
 
+/// `now` goes back to `before` where the pass set it (`prior` differs from `before`) and the
+/// command left it as the pass set it.
+fn back<V: PartialEq + Clone>(now: &mut V, prior: &V, before: &V) {
+    if prior != before && now == prior {
+        now.clone_from(before);
+    }
+}
+
+type Params = std::collections::BTreeMap<String, f32>;
+
+/// [`back`] for each parameter on its own: a device the command also changed keeps that change.
+fn params_back(now: &mut Params, prior: &Params, before: &Params) {
+    for k in prior.keys().chain(before.keys()) {
+        if prior.get(k) != before.get(k) && now.get(k) == prior.get(k) {
+            match before.get(k) {
+                Some(v) => now.insert(k.clone(), *v),
+                None => now.remove(k),
+            };
+        }
+    }
+}
+
+/// [`back`] for a device: what the pass can set (its parameters, and the preset name with them).
+/// A device that is not the same one in all three (put in, or in place of another) is the
+/// command's.
+fn device_back(now: &mut transit_model::Insert, prior: &transit_model::Insert, before: &transit_model::Insert) {
+    if now.uid.get() == prior.uid.get() && prior.uid.get() == before.uid.get() {
+        params_back(&mut now.params, &prior.params, &before.params);
+        back(&mut now.preset, &prior.preset, &before.preset);
+    }
+}
+
 /// #847: the document `now` (after an unrelated command) with the running pass's own changes taken
 /// out; `prior` the document just before that command, `before` the pass's base (the document the
 /// pass began from, with every earlier unrelated command already in it), so what differs between
@@ -657,26 +689,50 @@ pub(crate) fn run_beside_pass(app: &mut StudioApp, id: &str, params: &serde_json
 /// track that has left its writing mode since included. Each control the pass can change goes back
 /// only where the pass set it (`prior` differs from `before`) and the command left it as the pass
 /// set it: a command for another track is unrelated in whole, side effects on a written track
-/// included (an exclusive Solo clearing the written track's Solo stays with that command).
+/// included (an exclusive Solo clearing the written track's Solo stays with that command). Sends,
+/// devices, MIDI effects and macros are taken one by one, so a command that adds or changes one
+/// leaves the others to the pass; a device or MIDI effect is known by its identity, wherever the
+/// command moved it.
 fn pass_revert(now: &Session, prior: &Session, before: &Session) -> Session {
-    fn back<V: PartialEq + Clone>(now: &mut V, prior: &V, before: &V) {
-        if prior != before && now == prior {
-            now.clone_from(before);
-        }
-    }
     let mut s = now.clone();
     for t in &mut s.tracks {
         let (Some(p), Some(b)) = (prior.track(t.id), before.track(t.id)) else { continue };
         if p.automation != b.automation {
             t.automation.clone_from(&b.automation);
         }
-        back(&mut t.instrument, &p.instrument, &b.instrument);
+        if let (Some(n), Some(p), Some(b)) = (&mut t.instrument, &p.instrument, &b.instrument) {
+            device_back(n, p, b);
+        }
+        for n in &mut t.midi_effects {
+            let same = |f: &&transit_model::MidiEffectSlot| f.uid.get() == n.uid.get();
+            if let (Some(p), Some(b)) = (p.midi_effects.iter().find(same), b.midi_effects.iter().find(same)) {
+                params_back(&mut n.params, &p.params, &b.params);
+            }
+        }
+        if let (Some(n), Some(p), Some(b)) = (&mut t.rack, &p.rack, &b.rack) {
+            for ((n, p), b) in n.macros.iter_mut().zip(&p.macros).zip(&b.macros) {
+                back(&mut n.value, &p.value, &b.value);
+            }
+        }
         let (n, p, b) = (&mut t.mixer, &p.mixer, &b.mixer);
         back(&mut n.automation_mode, &p.automation_mode, &b.automation_mode);
         back(&mut n.volume_db, &p.volume_db, &b.volume_db);
         back(&mut n.pan, &p.pan, &b.pan);
-        back(&mut n.sends, &p.sends, &b.sends);
-        back(&mut n.inserts, &p.inserts, &b.inserts);
+        for ((n, p), b) in n.sends.iter_mut().zip(&p.sends).zip(&b.sends) {
+            if let (Some(n), Some(p), Some(b)) = (n, p, b)
+                && n.target == p.target
+                && p.target == b.target
+            {
+                back(&mut n.level_db, &p.level_db, &b.level_db);
+                back(&mut n.pan, &p.pan, &b.pan);
+            }
+        }
+        for n in n.inserts.iter_mut().flatten() {
+            let same = |i: &&transit_model::Insert| i.uid.get() == n.uid.get();
+            if let (Some(p), Some(b)) = (p.inserts.iter().flatten().find(same), b.inserts.iter().flatten().find(same)) {
+                device_back(n, p, b);
+            }
+        }
         back(&mut n.mute, &p.mute, &b.mute);
         back(&mut n.solo, &p.solo, &b.solo);
         back(&mut n.record_arm, &p.record_arm, &b.record_arm);
