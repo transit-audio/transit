@@ -675,6 +675,9 @@ impl StudioApp {
         builtin_editor::windows(self, &ctx);
         closing::dialog(self, &ctx); // #789: over the dialogs, once closing has run a moment
         arrange::track_height::boundaries(self, &ctx);
+        if !ctx.input(|i| i.pointer.any_down()) {
+            automation::grab::let_go(self);
+        }
         help::panel(self, &ctx); // last, so it sees the control hovered in this frame
         crate::chrome::focus_ring(&ctx); // over everything, around the widget the keyboard focused
         if self.transport_active() {

@@ -55,6 +55,22 @@ pub(crate) fn end(app: &mut StudioApp, track: TrackId) {
     app.engine.set_grab(track, None);
 }
 
+/// No button is down after a frame was drawn: a drag that is still open lost its control before the
+/// button came up (its strip or header went away), so it ends here. Kept, it would count as a touch
+/// at the next press anywhere (#847).
+pub(crate) fn let_go(app: &mut StudioApp) {
+    if let Some(m) = app.mixer.gesture.take()
+        && let crate::fine::Target::Fader(track) = m.target
+    {
+        end(app, track);
+    }
+    if let Some(crate::arrange::Gesture::Volume { track, .. }) = &app.arrange.gesture {
+        let track = *track;
+        app.arrange.gesture = None;
+        end(app, track);
+    }
+}
+
 /// The pass ended: every grab still waiting for its Took ends, and no origin is kept.
 pub(super) fn pass_ended(app: &mut StudioApp) {
     for (track, id) in std::mem::take(&mut app.auto.grabs.ending) {
