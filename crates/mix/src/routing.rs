@@ -202,8 +202,7 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
     };
     let src_fmt = strip_format(t, buf.len());
     use crate::fader::{MixerLane, mixer_lane};
-    let gates = live.send_block.iter().zip(live.sends.iter_mut());
-    for (i, ((snd, (&hand, counter)), state)) in t.mixer.sends.iter().zip(gates).zip(ramps.sends.iter_mut()).enumerate() {
+    for (i, ((snd, &hand), state)) in t.mixer.sends.iter().zip(live.send_block.iter()).zip(ramps.sends.iter_mut()).enumerate() {
         // The send's hand gate as the strip's render started it (it counts every rendered sample).
         let Some(snd) = snd else {
             state.empty();
@@ -231,25 +230,21 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
         let (level_touch, last) = (level.touch_at(li), pace.at(pos, li));
         let param = AutoParam::SendMute(u8::try_from(i).unwrap_or(u8::MAX));
         let mute = crate::gate::step_lane(t, mixer_lane(t, gains, track, MixerLane::SendMute(i)), &param);
-        // Another plan's lanes move each gate over the switch ramp, never in one sample.
-        let hand = if state.gate.moved(mute, snapshot, n_s) { counter.hand.land(hand) } else { hand };
-        let glide = state.gate.begin(hand.h0, mute, snapshot, n_s);
-        state.gate.rendered(hand, mute, snapshot, n_s, frames, last);
-        let strip_gate = if snd.pre_fader {
+        // Another plan's lanes move each gate over the switch ramp, never in one sample, and what is muted
+        // before and after stays shut; so does a Mute handed between the two gates of a pre-fader send.
+        // A pre-fader send without state yet starts no louder than the fader was.
+        let mut own = state.gate.resume(crate::gate::GateRun::new(hand, mute, n_s, pos, frames, pace), snapshot, None);
+        let mut strip_gate = crate::gate::GateRun::fixed(1.0);
+        if snd.pre_fader {
             let lane = crate::gate::mute_lane(t, gains, track);
-            let glide = state.strip_gate.begin(strip_hand.h0, lane, snapshot, n_s);
-            state.strip_gate.rendered(strip_hand, lane, snapshot, n_s, frames, last);
-            crate::gate::GateRun::new(strip_hand, lane, n_s, pos, frames, pace).gliding(glide)
+            strip_gate = state.strip_gate.resume(crate::gate::GateRun::new(strip_hand, lane, n_s, pos, frames, pace), snapshot, live.before);
+            crate::gate::GateRun::join(&mut own, &mut strip_gate);
+            state.strip_gate.rendered(strip_gate, snapshot, frames, last, |_| None);
         } else {
-            state.strip_gate = crate::gate::GateGlide::default();
-            crate::gate::GateRun::fixed(1.0)
-        };
-        let mut gain = crate::summing::StageGain::Send {
-            level: level.run(pos, frames, pace, run),
-            gate: crate::gate::GateRun::new(hand, mute, n_s, pos, frames, pace).gliding(glide),
-            strip: strip_gate,
-            witness: None,
-        };
+            state.strip_gate = crate::gate::GateState::default();
+        }
+        state.gate.rendered(own, snapshot, frames, last, |_| None);
+        let mut gain = crate::summing::StageGain::Send { level: level.run(pos, frames, pace, run), gate: own, strip: strip_gate, witness: None };
         // Exactly 0 throughout: no audio is read, but the hand state still advances (the source's
         // channel count is all the stage reads of it).
         let src: &[Vec<f32>] = match (read, snd.pre_fader) {

@@ -78,11 +78,6 @@ impl Ramp {
     /// No ramp.
     pub(crate) const NONE: Self = Ramp { k0: 0, n: 0 };
 
-    /// A ramp of `n` samples (at least 1) that starts at the block's first sample.
-    pub(crate) fn start(n: u32) -> Self {
-        Ramp { k0: 0, n: n.max(1) }
-    }
-
     /// True when no ramp runs in the block.
     pub(crate) fn idle(self) -> bool {
         self.n == 0
@@ -143,19 +138,6 @@ impl RampRun {
     #[inline]
     pub(crate) fn at(self, i: usize, t: f64) -> f64 {
         smooth(self.from, t, self.ramp.frac(i))
-    }
-
-    /// The run after `frames` more samples.
-    pub(crate) fn after(self, frames: usize) -> Self {
-        RampRun { from: self.from, ramp: self.ramp.after(frames) }
-    }
-
-    /// Test seam (#742's state record).
-    #[cfg(feature = "testing")]
-    pub(crate) fn record(self, w: &mut transit_state_record::Writer<'_>) {
-        w.f64(self.from);
-        w.u32(self.ramp.k0);
-        w.u32(self.ramp.n);
     }
 
     /// `H` at the sample before the block (the ramp's start value when it starts here) for the
@@ -390,9 +372,9 @@ fn touch_record(t: TouchAt, w: &mut transit_state_record::Writer<'_>) {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct SendRamps {
     pub(crate) route: u64,
-    /// The glides of the send's own gate and, for a pre-fader send, of the strip's gate as it reads it.
-    pub(crate) gate: crate::gate::GateGlide,
-    pub(crate) strip_gate: crate::gate::GateGlide,
+    /// The states of the send's own gate and, for a pre-fader send, of the strip's gate as it reads it.
+    pub(crate) gate: crate::gate::GateState,
+    pub(crate) strip_gate: crate::gate::GateState,
     pub(crate) level: HandRamp,
     pub(crate) rows: [RowRamp; 2],
 }
@@ -427,8 +409,8 @@ impl SendRamps {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct HandRamps {
     pub(crate) fader: HandRamp,
-    /// The glide of the fader stage's gate.
-    pub(crate) gate: crate::gate::GateGlide,
+    /// The state of the fader stage's gate.
+    pub(crate) gate: crate::gate::GateState,
     /// The fader stage's ramp over its last block (the write stamps report where a glide stood and
     /// where it landed, #614 P.8).
     pub(crate) fader_last: RampRun,
