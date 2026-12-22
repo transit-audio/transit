@@ -306,6 +306,24 @@ fn a_latch_sends_what_queued_before_it_first() {
     assert_eq!(withheld(&s), 0);
 }
 
+/// The track that leaves owes the state of two channels, and the other opened one can play only the
+/// first: it is handed nothing for the second.
+#[test]
+fn a_track_is_handed_no_state_for_a_channel_it_does_not_play() {
+    let mut s = Scheduler::new(|key| {
+        [(OPENED, MidiOutChannel::AsRecorded), (BESIDE, MidiOutChannel::Channel(0))].map(|(t, c)| destination(t, key, c, 0)).to_vec()
+    });
+    push(&mut s, opening(B, 2, Content::Small));
+    push(&mut s, [OutEvent { kind: Kind::Opened, track: BESIDE, ..OutEvent::default() }, note_on(BESIDE, B, 0, 60)]);
+    run(&mut s, B, B);
+    let i = s.worker.tracks.iter().position(|t| t.key == OPENED).unwrap();
+    s.worker.leave(i, &OutEvent { at_ns: B, ..OutEvent::default() });
+    run(&mut s, B, B + 50 * MS);
+    let wire = on_wire(&s);
+    assert!(wire.iter().all(|(_, m)| m[0] & 0x0F == 0), "channel 2 is nobody's: {wire:x?}");
+    assert_eq!(patches(&wire, 0), [(60, Some(5), [None, None])], "{wire:x?}");
+}
+
 /// A track leaves the port while its program waits for an opening's group, a third track's note behind
 /// it: the program still goes, and the note sounds on it.
 #[test]
@@ -342,7 +360,10 @@ fn a_track_that_leaves_hands_the_state_another_waits_for_to_it() {
         on_time(&wire, &apart);
         let own = wire.iter().position(|(_, m)| m[..] == [0x90, 60, 100]).expect("the second track's note plays");
         assert!(!s.worker.tracks.iter().any(Track::left), "the first one left");
-        // After the note only the pedal the first one had put down, which it lifts as it leaves.
+        // The pedal is the first one's: up at the end, whether it had put it down or not.
+        let pedal = wire.iter().rfind(|(_, m)| m[..2] == [0xB0, 64]).map(|(_, m)| m[2]);
+        assert!(pedal.is_none_or(|v| v == 0), "a pedal nobody lifts, {half}: {wire:x?}");
+        // After the note only that pedal going up, when it was down.
         assert!(wire[own + 1..].iter().all(|(_, m)| m[0] & 0x0F != 0 || m[..] == [0xB0, 64, 0]), "{half}: {wire:x?}");
         assert!(wire[..own].iter().any(|(_, m)| m[..] == [0xB0, 74, 90]), "behind the state, {half}: {wire:x?}");
         assert_eq!(withheld(&s), 0);
