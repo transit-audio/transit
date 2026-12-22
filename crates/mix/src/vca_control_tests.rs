@@ -8,7 +8,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use super::*;
-use crate::solo_tests::{aux, bounce, dc, mute, peak, safe, same, send, solo, with};
+use crate::solo_tests::{LEN, aux, bounce, dc, mute, peak, safe, same, send, solo, with};
 use transit_model::{BusId, Insert, KeyFrom, KeySource, Tap};
 
 pub(crate) fn group(s: &mut Session, name: &str, out: Route) -> (TrackId, BusId) {
