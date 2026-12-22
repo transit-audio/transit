@@ -36,6 +36,9 @@ fn played(extra: &[Note], way: Way, silent: std::ops::Range<i64>, block: usize) 
         }
     }
     rig.play(5 * BAR);
+    // Every clip note is over: nothing is held, and no end is still expected.
+    let left = rig.external.held.iter().any(|h| h.open.iter().chain(&h.unsent).flatten().any(|&n| n > 0));
+    assert!(!left && rig.external.sent.is_empty(), "the counts return to zero");
     rig.received()
 }
 
@@ -122,6 +125,25 @@ fn a_silent_notes_end_does_not_end_the_note_that_plays_on_its_pitch() {
                 want.extend(mark(key));
             }
             assert_eq!(edges(&got), want, "{what}, {length} ticks: {got:x?}");
+        }
+    });
+}
+
+/// The silent note ends on the very sample the other begins, and the other begins on the first heard
+/// sample while the silent one goes on: each time the one heard plays whole.
+#[test]
+fn a_note_beginning_on_a_silent_notes_end_or_on_the_opening_plays_whole() {
+    let after = 3 * BAR_T + 480;
+    let cases = [
+        [note(50, 0, 2 * BAR_T + 960, after - (2 * BAR_T + 960)), note(50, 0, after, 1_440)],
+        [note(50, 0, 2 * BAR_T + 960, 2 * BAR_T), note(50, 0, 3 * BAR_T, 1_920)],
+        [note(50, 0, 2 * BAR_T + 960, BAR_T), note(50, 0, 3 * BAR_T, 1_920)],
+    ];
+    every_way(|what, way, block| {
+        for (k, notes) in cases.iter().enumerate() {
+            let marks = [note(51, 0, 3 * BAR_T + 1_440, 10), note(52, 0, 3 * BAR_T + 2_400, 10)];
+            let got = played(&[&notes[..], &marks[..]].concat(), way, BAR + BAR / 2..3 * BAR, block);
+            assert_eq!(edges(&got), [(ON, 50), (ON, 51), (OFF, 51), (OFF, 50), (ON, 52), (OFF, 52)], "{what}, case {k}: {got:x?}");
         }
     });
 }
