@@ -23,6 +23,9 @@ const BLOCK: u64 = 256;
 const IDLE: u64 = 20;
 /// Blocks the held worker misses before the Record press: the lane is full and refusing.
 const BEFORE_PRESS: u64 = OBSERVATIONS as u64 + 22;
+/// Device cycles between the refusal and the next press. The refused pass's Stop takes one to
+/// apply and Record waits for it by design; a press before that starts a cycle or two late.
+const STOP_SETTLES: u64 = 2;
 /// Blocks recorded from the press on, the worker still held.
 const TAKE: u64 = 40;
 const LANE: u64 = OBSERVATIONS as u64;
@@ -122,10 +125,11 @@ impl Rig {
 
     /// Records `TAKE` blocks with the worker keeping up, Stops, and returns where the take landed:
     /// its clip's start less the recording's, and the input frame that sounds at the clip's start
-    /// less the output frame the recording started on (the rig's cycles deliver the same frames of
-    /// both, so the two are equal for a start on its own cycle's input).
+    /// less the first frame of the cycle after the press. The recording must have started on that
+    /// frame: a late start fails here, however well its take is placed.
     fn placed_take(&mut self) -> (i64, i64) {
         let before = self.clips().len();
+        let pressed = self.blocks * BLOCK;
         self.t.app.run("transport.record", json!({})).unwrap();
         self.run(TAKE, true);
         let t = &mut self.t;
@@ -135,6 +139,7 @@ impl Rig {
         });
         assert!(t.app.take_plan.is_some(), "the start was not placed: {}", t.app.status.last_text());
         let start = t.app.recorder.as_ref().unwrap().applied_start().expect("recording started");
+        assert_eq!(start.output_frame, pressed, "the recording started on the first frame after the press");
         t.app.run("transport.stop", json!({})).unwrap();
         self.run(15, true);
         let clips = self.clips();
@@ -144,7 +149,7 @@ impl Rig {
         let path = std::path::PathBuf::from(&self.t.app.engine.session().source(*source).unwrap().path);
         let at_start = decoded(&path)[usize::try_from(*offset).unwrap()];
         let frame = (at_start * (1 << 20) as f32) as i64;
-        (clip.start - start.position.sample, frame - i64::try_from(start.output_frame).unwrap())
+        (clip.start - start.position.sample, frame - i64::try_from(pressed).unwrap())
     }
 }
 
@@ -200,6 +205,7 @@ fn a_start_among_dropped_observations_is_refused_kept_and_the_next_one_is_placed
     let status = t.app.status.last_text();
     assert!(status.starts_with(&said), "the status line says {said:?} first: {status:?}");
     assert!(status.contains(&path.display().to_string()), "and names the kept file: {status:?}");
+    assert_eq!(t.app.status.shown(), status, "that report is the line on screen");
 
     // (3) The audio is preserved, whole and unplaced: every frame from the press to the block that
     // ended the pass.
@@ -209,12 +215,14 @@ fn a_start_among_dropped_observations_is_refused_kept_and_the_next_one_is_placed
     assert_eq!(kept.len(), expected.len(), "the kept file's length in frames");
     assert_eq!(kept.iter().zip(&expected).position(|(a, b)| a != b), None, "the first kept frame that is not what was played");
 
-    // (4) Recovery: the same session places its next recording, as the control places its first.
+    // (4) Recovery: once the refused pass has stopped, the same session starts its next recording
+    // on the press and places it, as the control does its first.
+    rig.run(STOP_SETTLES, true);
     let dropped = rig.settle();
     let recovered = rig.placed_take();
     assert_eq!(rig.settle(), dropped, "nothing dropped since the worker caught up");
     assert_eq!(rig.t.app.engine.session().unplaced_takes.len(), 1, "the refused take stays kept");
-    assert_eq!(recovered, (0, 0), "the input of the cycle that began recording sounds at its start");
+    assert_eq!(recovered, (0, 0), "the first frame after the press sounds at the recording's start");
 }
 
 /// Control: the same session and the same blocks with a worker never held. Nothing is dropped and
