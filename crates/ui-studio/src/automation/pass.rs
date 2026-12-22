@@ -769,6 +769,13 @@ pub(crate) fn passing(app: &StudioApp) -> bool {
     app.auto.writing || stamps::waiting(app)
 }
 
+/// Whether a plug-in's own editor is moving a parameter: its last value came less than
+/// `HOSTED_HOLD_S` ago. The app sees no pointer over such an editor, so this is what keeps a run of
+/// its values one gesture across the frames between them.
+pub(crate) fn hosted_touch(app: &StudioApp, now: f64) -> bool {
+    app.auto.touches.iter().any(|x| matches!(x.hold, Hold::Until(u) if now <= u))
+}
+
 impl StudioApp {
     /// Ends the control gesture in progress (a release, a finished wheel or sweep, an idle frame):
     /// the next one is an undo step of its own. During a write pass only a gesture beside the pass

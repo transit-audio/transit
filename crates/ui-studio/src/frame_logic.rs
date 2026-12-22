@@ -422,6 +422,7 @@ impl StudioApp {
         let wheeling = self.drive_wheel(ctx, now) | self.drive_tempo_wheel(ctx, now);
         if !wheeling
             && !self.midi_learn.sweeping()
+            && !automation::hosted_touch(self, now)
             && !ctx.input(|i| i.pointer.any_down())
             && !ctx.egui_wants_keyboard_input()
             && !self.builtin_editor.devices.wheeling
