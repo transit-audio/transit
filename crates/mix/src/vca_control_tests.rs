@@ -386,7 +386,7 @@ fn an_inactive_vca_leaves_the_other_vca_of_the_same_member_in_control() {
 /// over the whole table: its own Mute, its group's Mute, its VCA's Mute and Solo, its own Solo,
 /// its group's Solo, another track's Solo, its own solo-safe and its group's, the VCA active or not, the
 /// VCA on the member or on its group, the member routed through the group or around it, the group active
-/// or not: all 8,192 rows, each a plan of its own, in eight parts at once. The rule
+/// or not: all 8,192 rows, each a plan of its own, in eight tests of 1,024. The rule
 /// (the maintainer's rulings of 2026-12-14 and 2026-12-22; ADR 0058 decision 6), with no exception on
 /// either path and no part for routing:
 /// - any Mute that reaches the member silences it: its own, its active VCA's, its active group's, that
@@ -398,13 +398,48 @@ fn an_inactive_vca_leaves_the_other_vca_of_the_same_member_in_control() {
 /// An inactive group controls nothing and carries no audio: a member routed through it has nowhere to
 /// play in the mix, which is its routing and no Mute, so on those rows the mix is silent whatever the
 /// rule says.
-#[test]
-fn the_mix_and_the_external_output_agree_on_what_silences_a_member() {
-    std::thread::scope(|sc| {
-        for part in 0..8u32 {
-            sc.spawn(move || agree_on_the_rows(part << 10..(part + 1) << 10));
-        }
-    });
+mod the_mix_and_the_external_output_agree_on_what_silences_a_member {
+    use super::agree_on_the_rows;
+
+    #[test]
+    fn part_1_of_8() {
+        agree_on_the_rows(0..1_024);
+    }
+
+    #[test]
+    fn part_2_of_8() {
+        agree_on_the_rows(1_024..2_048);
+    }
+
+    #[test]
+    fn part_3_of_8() {
+        agree_on_the_rows(2_048..3_072);
+    }
+
+    #[test]
+    fn part_4_of_8() {
+        agree_on_the_rows(3_072..4_096);
+    }
+
+    #[test]
+    fn part_5_of_8() {
+        agree_on_the_rows(4_096..5_120);
+    }
+
+    #[test]
+    fn part_6_of_8() {
+        agree_on_the_rows(5_120..6_144);
+    }
+
+    #[test]
+    fn part_7_of_8() {
+        agree_on_the_rows(6_144..7_168);
+    }
+
+    #[test]
+    fn part_8_of_8() {
+        agree_on_the_rows(7_168..8_192);
+    }
 }
 
 /// The rows `bits` names of [`the_mix_and_the_external_output_agree_on_what_silences_a_member`].
