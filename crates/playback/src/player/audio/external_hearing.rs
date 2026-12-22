@@ -21,8 +21,6 @@ struct Heard {
     held: bool,
     /// It was silent, or not a hardware track, and is heard from this part's first sample on.
     opened: bool,
-    /// It was heard at another port or channel up to this part.
-    moved: bool,
     /// It was heard and is silent from this part's first sample on.
     closed: bool,
 }
@@ -57,23 +55,15 @@ impl Hearing {
             let was = self.before.get(k).filter(|b| b.track == id).or_else(|| self.before.iter().find(|b| b.track == id));
             let silent = transit_mix::external_silent(session, t, any_solo) || lane_silent(session, t, position);
             let destination = was.filter(|_| !part.edited).map_or_else(|| destination_key(&t.midi_output), |b| b.destination);
-            // A track held back since it moved has still not been opened at the new place.
-            let moved = !silent && was.is_some_and(|b| (!b.silent && b.destination != destination) || (b.held && b.moved));
-            let opened = !chase && !silent && (moved || was.is_none_or(|b| b.silent || b.held));
+            let opened = !chase && !silent && was.is_none_or(|b| b.silent || b.held || b.destination != destination);
             let closed = !chase && silent && was.is_some_and(|b| !b.silent);
-            self.now.push(Heard { track: id, destination, silent, held: false, opened, moved, closed });
+            self.now.push(Heard { track: id, destination, silent, held: false, opened, closed });
         }
     }
 
     /// Whether the hardware track at place `k` became heard at this part's start.
     pub(super) fn opened(&self, k: usize) -> bool {
         self.now.get(k).is_some_and(|t| t.opened)
-    }
-
-    /// Whether the hardware track at place `k`, heard before, is at another port or channel from this
-    /// part's start on.
-    pub(super) fn moved(&self, k: usize) -> bool {
-        self.now.get(k).is_some_and(|t| t.moved)
     }
 
     /// Whether the hardware track at place `k` was silenced at this part's start.
