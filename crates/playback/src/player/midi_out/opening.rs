@@ -388,14 +388,26 @@ impl Worker {
     }
 
     /// `track` leaves its port: what it owes there that another opened track's notes wait for is that
-    /// track's to send.
+    /// track's to send, on the channels that track's output can play. Not a pedal held down (sustain,
+    /// sostenuto, soft, hold 2): only its writer would lift it, and that plays elsewhere now.
     pub(super) fn hand_over(&mut self, track: u64) {
-        for o in self.owed.iter_mut().filter(|o| o.item.event.track == track) {
-            let other = self.tracks.iter().find(|t| t.key != track && t.port == o.port && o.item.arrival <= t.opened);
-            if let Some(t) = other {
+        let tracks = &self.tracks;
+        self.owed.retain_mut(|o| {
+            if o.item.event.track != track {
+                return true;
+            }
+            if holds(o.item.event.message()) {
+                return false;
+            }
+            let channel = o.channel();
+            let plays = |t: &&Track| t.port == o.port && o.item.arrival <= t.opened && t.destination.channel.resolve(channel) == channel;
+            // One whose output is that channel before one that sends on whichever its notes carry.
+            let others = tracks.iter().filter(|t| t.key != track).filter(plays);
+            if let Some(t) = others.min_by_key(|t| t.destination.channel == MidiOutChannel::AsRecorded) {
                 o.item.event.track = t.key;
             }
-        }
+            true
+        });
     }
 
     /// The waiting messages whose state has gone are sent, each once its port's wire is free, in order;
