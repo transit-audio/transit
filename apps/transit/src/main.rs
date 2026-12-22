@@ -688,9 +688,11 @@ fn main() -> eframe::Result {
                     for f in &files {
                         transit_ui_studio::drops::open_path(&mut app, f);
                     }
-                    // The graphics fell back to the platform default (#762): say so in the window.
+                    // The graphics fell back to the platform default (#762): say so in the window, before
+                    // what opening the files said.
                     if let Some(notice) = notice {
-                        app.status.set(notice);
+                        let said = format!("{notice} {}", app.status.shown());
+                        app.status.set(said.trim_end());
                     }
                     let mut app = App::new(app, logger, device_watch);
                     app.5 = window_hwnd(cc);
