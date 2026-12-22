@@ -99,6 +99,11 @@ impl Hearing {
         self.now.iter_mut().filter(|t| t.track == track).for_each(|t| t.held = true);
     }
 
+    /// [`Self::hold`] of every track, before the part's events.
+    pub(super) fn hold_all(&mut self) {
+        self.now.iter_mut().for_each(|t| t.held = true);
+    }
+
     /// Whether the track at place `k` is held back.
     pub(super) fn held(&self, k: usize) -> bool {
         self.now.get(k).is_some_and(|t| t.held)

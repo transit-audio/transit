@@ -111,6 +111,7 @@ impl Rig {
     pub(super) fn planned(s: Session, block: usize) -> Self {
         let mut rig = Self { planned: true, ..Self::new(s, block) };
         let destinations = Destination::of_session(&rig.s);
+        rig.external.announce_plans();
         rig.wire.issue(PlanGeneration::from_raw(rig.plan), destinations.clone());
         rig.wire.request(destinations);
         rig

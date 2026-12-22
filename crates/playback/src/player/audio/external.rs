@@ -71,6 +71,10 @@ pub(in crate::player) struct External {
     held: Vec<Held>,
     /// The plan the previous block played: another one means an edit was adopted.
     plan: Option<PlanGeneration>,
+    /// Each plan played is announced to the output, whose destinations change with it (#888), and the
+    /// one announced last while playing.
+    announces: bool,
+    announced: Option<PlanGeneration>,
     /// Samples played since this path was made: the clock of the clip events' ownership window
     /// (ADR 0066 section 3).
     played: u64,
@@ -117,6 +121,8 @@ struct Part {
     first: bool,
     /// An edit was adopted with this part.
     edited: bool,
+    /// The output knows the plan played.
+    told: bool,
 }
 
 /// One track's clip notes on its external destination: the note-ons sent and not yet ended, per
@@ -198,6 +204,8 @@ impl External {
             anchor: None,
             held: Vec::with_capacity(MAX_DESTINATIONS),
             plan: None,
+            announces: false,
+            announced: None,
             played: 0,
             chase: transit_mix::ExternalChase::new(),
             jumped: Vec::with_capacity(MAX_DESTINATIONS),
@@ -206,6 +214,11 @@ impl External {
             follow_span: None,
             hearing: Hearing::new(),
         }
+    }
+
+    /// The output takes each plan's destinations from the book control writes them in.
+    pub(in crate::player) fn announce_plans(&mut self) {
+        self.announces = true;
     }
 
     /// Clock follow: the session samples the next block covers (`None`: its frames).
@@ -300,6 +313,7 @@ impl External {
             // carried over: a move made while stopped is no move when it plays (#888).
             self.held.clear();
             self.hearing.clear();
+            self.announced = None;
             own.clear();
             self.chase.retire();
             self.re_anchored = false;
@@ -317,6 +331,13 @@ impl External {
             own.clear();
         } else if edited && self.was_playing {
             self.release_edited(session, own, &block);
+        }
+        // Behind what the plan before still ends, ahead of anything of this one. Not taken (the ring is
+        // full): nothing may go to a place the output does not know yet, so every track is held back.
+        let mut told = true;
+        if self.announces && self.announced != Some(block.plan) {
+            told = self.out.push(OutEvent { kind: Kind::Plan(block.plan), at_ns: at(0), delay_ns: block.delay_ns, ..OutEvent::default() });
+            self.announced = told.then_some(block.plan);
         }
         let frame = self.played;
         self.played = self.played.saturating_add(block.frames as u64);
@@ -351,7 +372,7 @@ impl External {
             let to = cut.map_or(scan, |n| from + n);
             let first = from == 0;
             let frames = if first && to == scan { block.frames } else { to - from };
-            let part = Part { from, to, frames, chase: chase && first, first, edited: edited && first };
+            let part = Part { from, to, frames, chase: chase && first, first, edited: edited && first, told };
             self.part(session, own, &block, frame, part, &to_frame);
             from = to;
             if from >= scan {
@@ -377,6 +398,9 @@ impl External {
         let start = to_frame(part.from);
         let any_solo = transit_mix::any_solo(session);
         self.hearing.at(session, any_solo, position, &part);
+        if !part.told {
+            self.hearing.hold_all();
+        }
         // A recording latch moved a samples-timebase track's clip events back to their stored place
         // (ADR 0066 sections 5 and 7): what the track holds ends now, then its port is chased and
         // what sounds there started again, as at a jump, for this track alone.
@@ -419,7 +443,7 @@ impl External {
         // The chase goes after the jump's release and before the block's own events, at the
         // landing stamp of the track it travels with (a start's at once), so at equal deadlines the
         // output thread sends it ahead of the first note that depends on it.
-        if self.chase.pending() {
+        if part.told && self.chase.pending() {
             let out = &mut self.out;
             self.chase.part(session, own, position, part.frames, |track, jump, restore| {
                 let at_ns =
