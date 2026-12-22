@@ -1067,6 +1067,7 @@ mod press_writer;
 mod start_fallback;
 mod starved_worker;
 mod take_origin_writer;
+mod undecided_audio;
 
 /// The duplex input ordinal is eligible only where each device cycle's capture precedes its render
 /// (ASIO, JACK): a paired input whose capture and render loops are separate (paired WASAPI) publishes
