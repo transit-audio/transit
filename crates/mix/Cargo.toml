@@ -40,7 +40,8 @@ transit-test-support.workspace = true
 transit-state-record.workspace = true
 serde_json.workspace = true
 transit-rt = { workspace = true, features = ["testing"] }
-transit-mix = { path = ".", features = ["testing"] }
+# `oracle` is for other crates' tests; it is on here so that every test build shares one build of the mix.
+transit-mix = { path = ".", features = ["testing", "oracle"] }
 transit-clap-host = { workspace = true, features = ["test-hooks"] }
 # A test never scans the machine's plug-in folders (the hosts' test default, #365).
 transit-vst3-host = { workspace = true, features = ["test-hooks"] }

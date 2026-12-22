@@ -63,6 +63,8 @@ transit-plugin-host = { workspace = true, features = ["testing"] }
 transit-rt = { workspace = true, features = ["testing"] }
 # The test-only MIDI effect fixtures (`midi_test_generator`, ADR 0057 slice P2).
 transit-dsp = { workspace = true, features = ["testing"] }
+# The mix as every other test build has it, so that they share one build of it.
+transit-mix = { workspace = true, features = ["testing", "oracle"] }
 serde_json.workspace = true
 transit-midi-io = { workspace = true, features = ["fake"] }
 # A test never scans the machine's plug-in folders (the hosts' test default, #365).
