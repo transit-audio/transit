@@ -134,6 +134,51 @@ fn muted_inactive_and_solo_safe_tracks_do_not_change_the_isolated_stem() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A deactivated group passes no Mute on to its members, its own or its VCA's, automated or by hand
+/// (the maintainer's ruling of 2026-12-22, #818). The export activates it so that its members' material
+/// is heard through it, and its Mute stays released: the stem holds the member, routed through the
+/// group or around it. While the group is active its lane is heard in the stem, as in playback.
+#[test]
+fn a_deactivated_groups_mute_lane_does_not_silence_its_members_stem() {
+    let dir = scratch("consolidated-inactive-group");
+    let mut s = Session::default();
+    let source = tone(&mut s);
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Member"));
+    let clip = s.new_clip_id();
+    s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(clip, "tone", source, 0, 0, 4800));
+    let vca = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("V"));
+    let mut e = Engine::new(s);
+    let r = e.execute("track.new", &serde_json::json!({"kind": "folder", "name": "Group"})).unwrap();
+    let group = transit_model::TrackId(r["tracks"][0].as_u64().unwrap());
+    e.execute("track.move_to_folder", &serde_json::json!({"tracks": [track.0], "folder": group.0})).unwrap();
+    e.execute("track.vca", &serde_json::json!({"tracks": [group.0], "vca": vca.0})).unwrap();
+    let base = e.session().clone();
+    let mut n = 0;
+    let mut stem = |around: bool, on: transit_model::TrackId, active: bool| {
+        let mut s = base.clone();
+        if around {
+            s.track_mut(track).unwrap().mixer.output = transit_model::Route::Main;
+        }
+        let mut lane = transit_model::AutomationLane::new(transit_model::AutoParam::Mute);
+        lane.set_point(0, 1.0);
+        s.track_mut(on).unwrap().automation.push(lane);
+        s.track_mut(group).unwrap().inactive = !active;
+        n += 1;
+        let sub = dir.join(format!("{n}"));
+        let files = paths(&run(&mut Engine::new(s), &sub), "files");
+        let member = files.iter().find(|p| p.to_string_lossy().contains("Member")).unwrap();
+        let (_, decoded) = transit_audio_io::decode(&std::fs::read(member).unwrap(), Some("wav")).unwrap();
+        decoded.channels[0][2000]
+    };
+    for around in [false, true] {
+        for on in [group, vca] {
+            assert_eq!(stem(around, on, false), 0.5, "the group inactive, around it {around}, the lane on {on:?}");
+            assert_eq!(stem(around, on, true), 0.0, "the group active, around it {around}, the lane on {on:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn looped_midi_is_written_as_it_sounds_and_empty_instruments_get_an_smf() {
     let dir = scratch("consolidated-loops");
