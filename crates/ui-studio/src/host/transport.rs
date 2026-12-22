@@ -256,6 +256,8 @@ impl StudioApp {
         if !lifecycle::resume_ready(&t, self.lifecycle.requests.owed_since().is_some(), fresh.playing) {
             return;
         }
+        // Playback stopped, though the lifecycle goes on to the new pass without being Stopped.
+        self.auto.playback_stopped();
         self.retain(at);
         self.set_cursor(at, None);
         self.engine.transport.position = at;

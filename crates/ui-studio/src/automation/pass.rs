@@ -232,7 +232,8 @@ pub(super) fn end_track_runs(app: &mut StudioApp, t: TrackId) {
 
 impl AutoState {
     /// Playback stopped: called where every Stop and every natural end goes through (the simulated
-    /// transport's `complete_stop`; with a Player, the lifecycle entering Stopped), not where the
+    /// transport's `complete_stop`; with a Player, the lifecycle entering Stopped, or the
+    /// `resume_check` of a locate while recording, which never enters it), not where the
     /// write pass next looks, since the transport can play again before that (a sequencer's restart
     /// sends Stop, Song Position and Continue together). The latches end here, with what is left of
     /// a plug-in editor's last move; the pass ends when the write pass next runs, before it writes
