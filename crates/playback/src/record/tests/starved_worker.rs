@@ -14,7 +14,8 @@
 //! - **reported**: a take may lose its beginning, but its reason then says how much, in frames and
 //!   milliseconds. Never a silent truncation.
 //!
-//! The first implies the second. Neither holds today.
+//! The first implies the second. Neither holds today. The last test is the same loss on a punch's
+//! press lead, on a take that is placed.
 use super::*;
 use crate::device_clock::{Quality, Stamp, held, stepped};
 use transit_audio_backend as ab;
@@ -25,6 +26,10 @@ const T0: u64 = 1_000_000_000;
 const HELD_FRAMES: u64 = 4 * RATE;
 /// The start lies this many frames after the first frame captured after arm.
 const START: u64 = 200;
+/// The punch: pressed 40 ms before arm, latched 100 ms after it, so that the history, which lets go
+/// of the first 80 ms after arm, still holds the latch itself.
+const PRESS_BEFORE_ARM: u64 = 1_920;
+const PUNCH_START: u64 = 4_800;
 /// Blocks after the worker runs again.
 const AFTER: u64 = 2;
 
@@ -108,6 +113,8 @@ struct Pass {
     start: u64,
     /// Frames the writer drained while the worker was held.
     behind: u64,
+    /// The writer's decision on the press lead (a punch only).
+    press: Option<press::PressDecision>,
 }
 
 /// One pass: the worker runs for the 1.2 s before arm, is held from arm while the writer drains
@@ -188,7 +195,8 @@ fn pass_with(tag: &str, block: u64, behind: u64, start_after: u64, pressed_befor
     let kept = file.map(|file| decode(&file).remove(0));
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(&kept_apart);
-    Pass { kept, not_placed, error, placed_at, armed_at, end, start: armed_at + start_after, behind: behind * block }
+    let press = input.recorder.press_decision();
+    Pass { kept, not_placed, error, placed_at, armed_at, end, start: armed_at + start_after, behind: behind * block, press }
 }
 
 impl Pass {
@@ -294,6 +302,37 @@ fn a_worker_held_past_the_history_at_a_large_buffer_reports_a_missing_beginning(
 #[ignore = "#846: reproduces a defect (a take that lost its first frames does not say so); unignore with the fix"]
 fn a_worker_held_past_the_history_at_a_small_buffer_reports_a_missing_beginning() {
     small("starved-small-said").assert_loss_is_reported("64-frame blocks");
+}
+
+/// The same loss on a punch in on the fly, whose take is placed: held from arm, the worker maps the
+/// latch once the history has let go of the press lead's first frames, and the take starts at the
+/// earliest frame left.
+///
+/// Pins the contract "every frame" for a press lead. Unlike the takes above this one is not silent:
+/// the writer's decision and the file's descriptor say SHORTENED, and Stop tells the musician that
+/// the beginning was unavailable (ADR 0073 amendment 2026-12-13, part 5), without the amount. The
+/// maintainer approved keeping a shortened lead (2026-12-15), so whether the missing frames are a
+/// defect at all awaits a ruling; the shortening itself is pinned as it is by
+/// `a_latch_placed_after_the_buffer_let_go_of_the_leads_start_keeps_what_it_holds_shortened`.
+#[test]
+#[ignore = "#846: a held clock worker shortens a punch's press lead on a placed take (reported, without the amount); awaits a ruling"]
+fn a_worker_held_past_the_history_keeps_a_placed_punchs_whole_press_lead() {
+    let pass = pass_with("starved-punch", 5_760, 34, PUNCH_START, Some(PRESS_BEFORE_ARM));
+    let from = pass.begins_at("a punch");
+    assert_eq!(pass.not_placed, None, "the punch's take is placed");
+    let decision = pass.press.expect("the writer decided the press lead");
+    let press = pass.armed_at - PRESS_BEFORE_ARM;
+    let missing = from.saturating_sub(press);
+    assert!(
+        missing <= 1,
+        "the writer drained {} frames ({:.0} ms) while the clock worker was held; the punch's take is placed, but the first {missing} frames ({:.1} ms) after its press are missing: {} of {} lead frames kept; its descriptor says shortened: {}",
+        pass.behind,
+        ms(pass.behind),
+        ms(missing),
+        decision.lead_frames,
+        PRESS_BEFORE_ARM + PUNCH_START,
+        decision.flags & transit_audio_io::take_origin::flags::SHORTENED != 0
+    );
 }
 
 /// Control: the same pass with the worker held for as many whole blocks as the history holds. The
