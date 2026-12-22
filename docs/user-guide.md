@@ -867,7 +867,8 @@ start at bar 1, as before.
 
 The MIDI files of a consolidated export write each clip as it plays: a note that starts past the
 clip's end is left out, a note held over the end stops there, and a looped clip's repeats are
-written out. Muted tracks are included. Consolidated exports move markers before the export start to
+written out. Muted tracks are included, and so is what a Mute lane silences, whether the Mute is the
+track's own, its group's or its VCA's. Consolidated exports move markers before the export start to
 the start and say how many were moved.
 
 With Opus the bit depth row gives way to **Bitrate**: 96, 128, 160 (the default), 192 or 256 kb/s
