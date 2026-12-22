@@ -148,6 +148,57 @@ fn a_late_refusal_keeps_every_frame_from_the_first_captured() {
     assert!(kept.unwrap() == frames(ARM..end));
 }
 
+/// Stop while the start still waits for the device clock (the output may even have gone quiet, so
+/// that no output frame ever ends the wait): the audio is kept, not placed, and says why.
+#[test]
+fn stop_while_the_start_waits_keeps_the_audio() {
+    let mut pass = Pass::new("undecided-waiting");
+    assert!(pass.publisher.waiting(pass.reader.ticket()));
+    pass.deliver(2 * BLOCK);
+    pass.reader.cancel();
+    write_block(&pass.shared, &mut pass.gate, &mut pass.takes, &[], 1);
+    let end = pass.next;
+    let (((takes, problem), unplaced), _, kept) = pass.close();
+    assert!(takes.is_empty() && problem.is_none());
+    let unplaced = unplaced.unwrap();
+    assert_eq!((unplaced.reason.as_str(), unplaced.at_stop), (start::STOPPED_WAITING, true));
+    assert!(kept.unwrap() == frames(ARM..end));
+}
+
+/// A start that fails (no output clock, or no map of an external clock) does not end the recording:
+/// what is played after it is kept too, not placed, with the failure's reason.
+#[test]
+fn a_failed_start_keeps_the_audio_until_stop() {
+    let mut pass = Pass::new("undecided-failed");
+    let ticket = pass.reader.ticket();
+    assert!(pass.publisher.waiting(ticket));
+    pass.deliver(8 * HELD as u64);
+    assert!(pass.publisher.fail(ticket, Some(start::StartFailure::Clock)));
+    pass.deliver(8 * BLOCK);
+    assert!(pass.shared.armed(), "the capture goes on");
+    let end = pass.next;
+    let (((takes, problem), unplaced), _, kept) = pass.close();
+    assert!(takes.is_empty() && problem.is_none());
+    assert_eq!(unplaced.unwrap().reason, start::StartFailure::Clock.reason());
+    assert!(kept.unwrap() == frames(ARM..end));
+}
+
+/// Control: Stop during a count-in keeps nothing, however long it was (the recording had not
+/// reached its start and the musician ended it), and leaves no file.
+#[test]
+fn stop_during_a_count_in_keeps_nothing() {
+    let mut pass = Pass::new("undecided-count-in");
+    assert!(pass.publisher.counting_in(pass.reader.ticket()));
+    pass.deliver(8 * HELD as u64);
+    assert!(!pass.kept().exists(), "audio before the count-in's end is not kept on disk");
+    pass.reader.cancel();
+    write_block(&pass.shared, &mut pass.gate, &mut pass.takes, &[], 1);
+    assert!(!pass.shared.armed());
+    let (((takes, problem), unplaced), take, kept) = pass.close();
+    assert!(takes.is_empty() && problem.is_none());
+    assert_eq!((unplaced, take, kept), (None, None, None));
+}
+
 /// Stop behind a clock worker that never decides the start: the writer gives up after a bounded
 /// number of its own passes, and the audio is kept, not placed.
 #[test]
