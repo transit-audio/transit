@@ -307,3 +307,33 @@ fn a_print_is_at_unity_whatever_the_printed_tracks_vca_does() {
     let ride = crate::fader_tests::lane(AutoParam::Volume, &[(0, -6.0), (LEN as Samples, -18.0)]);
     same("V's Volume lane", &print_of(&with(&s, |s| s.track_mut(v).unwrap().automation.push(ride)), a), &want);
 }
+
+/// Pins current behavior pending a decision: whether a VCA's Mute beats solo-safe as it beats Solo.
+/// Today a solo-safe member routed around its group is not reached by the muted VCA on that group:
+/// it plays, with the VCA soloed too and with its own Solo on. (Its hardware counterpart is silent:
+/// `external_silent` reads the mutes before solo-safe.) The other choice silences `B` in both.
+#[test]
+fn pins_a_solo_safe_member_routed_around_its_group_plays_under_the_groups_muted_vca() {
+    let (s, [v, _, a, b, x, _]) = scene();
+    // B at its own output and through its pre-fader send to Q; A behind G's closed strip; X out.
+    let b_plays = bounce(&with(&s, |s| mute(s, &[a, x])));
+    assert!(peak(&b_plays) > 0.1, "B plays: {}", peak(&b_plays));
+    same(
+        "V soloed and muted, B solo-safe",
+        &bounce(&with(&s, |s| {
+            solo(s, &[v]);
+            mute(s, &[v]);
+            safe(s, &[b]);
+        })),
+        &b_plays,
+    );
+    same(
+        "V muted, B solo-safe with its own Solo on",
+        &bounce(&with(&s, |s| {
+            solo(s, &[b]);
+            mute(s, &[v]);
+            safe(s, &[b]);
+        })),
+        &b_plays,
+    );
+}
