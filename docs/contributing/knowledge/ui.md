@@ -12,12 +12,22 @@ clips, recording overlays, lane headers, drop targets and scroll bounds use this
 accumulator. Geometry reads the preview; session queries continue to read committed heights.
 
 `frame_logic.rs` owns frame and command dispatch. `before_height_command` flushes a changed
-preview before ordinary UI commands. What the command changes decides, not where it comes from: a
-value change (`value_change`: faders, pans, sends, device parameters, macros, automation) leaves the
-gesture going, so a mapped fader, a plug-in's editor or an automation pass cannot cut a drag short
-(#847, ADR 0044's amendment proposed 2026-12-22). A new command that only changes a value belongs in
-that list. Session lifecycle commands drop the preview. `commit_height_preview` takes the
-gesture out of UI state before executing one ordinary `track.height`; no-op and refusal
+preview before ordinary UI commands. What the command changes decides, not where it comes from
+(#847, ADR 0044's amendment proposed 2026-12-22), so a controller, a plug-in's editor or an
+automation pass cannot cut a drag short:
+
+| Command | The height gesture |
+|---|---|
+| A value (`value_change`: faders, pans, sends, trims, device parameters, macros, `automation.*`) | Goes on |
+| Mute, solo, record arm, `transport.*`, Cycle (`performance`) | Goes on |
+| A query | Goes on |
+| Tracks added, deleted, moved, grouped; zoom and scroll; another height command | Is committed first |
+| Anything else: undo, save, selection, clip and note edits, devices, the automation mode | Is committed first |
+| `session.new`, `open`, `close`, `revert` | Is dropped |
+
+A new command that only changes a value belongs in `value_change`. What the app does by itself
+goes around the boundary: `run_follow_up` selects a placed take, and paging after the playhead uses
+`execute`. `commit_height_preview` takes the gesture out of UI state before executing one ordinary `track.height`; no-op and refusal
 never retry. Input boundaries use pointer, modifier and focus events, without timers.
 `automation/lane_height.rs` owns finite base validation and conversion between displayed
 lane height and its transient base; `auto_lanes` and `auto_shown` retain their serde skips.
