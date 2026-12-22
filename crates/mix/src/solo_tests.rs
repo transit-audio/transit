@@ -82,7 +82,7 @@ pub(crate) fn same(what: &str, got: &[Vec<f32>], want: &[Vec<f32>]) {
     for (c, (g, w)) in got.iter().zip(want).enumerate() {
         assert_eq!(g.len(), w.len(), "{what}: channel {c} length");
         if let Some(n) = g.iter().zip(w).position(|(a, b)| a.to_bits() != b.to_bits()) {
-            panic!("{what}: channel {c} sample {n}: got {}, want {} (sample 2000: got {}, want {})", g[n], w[n], g[2000], w[2000]);
+            panic!("{what}: channel {c} sample {n}: got {}, want {} (sample 2000: got {:?}, want {:?})", g[n], w[n], g.get(2000), w.get(2000));
         }
     }
 }
