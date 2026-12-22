@@ -221,3 +221,79 @@ fn a_print_inside_a_group_holds_the_track_under_the_groups_mute_lane() {
     assert!(keyed[0][2500] > keyed[0][500] + 0.01, "the key's gap is heard: {} against {}", keyed[0][2500], keyed[0][500]);
     same("K on V, V's lane", &print_of(&with(&apart, |s| ride(s, &[v], &RIDE)), p), &keyed);
 }
+
+/// Three blocks of 512 samples, each of its own plan: `muted`, `open`, `muted`; the left channel.
+fn swapped(muted: &Session, open: &Session) -> Vec<f32> {
+    let mut rig = PlanRig::new(512);
+    rig.eng.serial = true;
+    let mut out = Vec::new();
+    for (k, s) in [muted, open, muted].into_iter().enumerate() {
+        rig.publish(s);
+        out.extend(rig.render(k as i64 * 512).swap_remove(0));
+    }
+    out
+}
+
+/// A plan in which a Mute lane no longer applies, or applies again, moves the gate over the switch ramp
+/// as the button does, never in one sample: the lane's group or VCA deactivated, its automation switched
+/// Off, its Mute held in Touch, the lane deleted. For a group's lane, its VCA's and the track's own, in
+/// the track's output and in its pre-fader send, whose own Mute lane does the same.
+#[test]
+fn a_mute_lane_that_stops_or_starts_applying_while_playing_ramps_as_the_button_does() {
+    let (s, [v, g, a, b, _, q]) = scene();
+    let output = with(&s, |s| {
+        s.track_mut(a).unwrap().playlist_mut().unwrap().clips.clear();
+        s.track_mut(b).unwrap().mixer.sends[0] = None;
+        mute(s, &[q]);
+    });
+    let sent = with(&s, |s| {
+        s.track_mut(a).unwrap().playlist_mut().unwrap().clips.clear();
+        s.track_mut(b).unwrap().mixer.output = Route::None;
+    });
+    type Edit = fn(&mut Track);
+    let ways: [(&str, Edit); 4] = [
+        ("inactive", |t| t.inactive = true),
+        ("automation Off", |t| t.mixer.automation_mode = AutomationMode::Off),
+        ("held in Touch", |t| {
+            t.mixer.automation_mode = AutomationMode::Touch;
+            t.mixer.touched.push(AutoParam::Mute);
+        }),
+        ("the lane deleted", |t| t.automation.clear()),
+    ];
+    let near = |what: &str, got: &[f32], want: &[f32]| {
+        for (n, (x, y)) in got.iter().zip(want).enumerate() {
+            assert!((x - y).abs() < 1e-6, "{what}, sample {n}: {x}, the button gives {y}");
+        }
+    };
+    for (path, s) in [("the output", &output), ("the pre-fader send", &sent)] {
+        let button = swapped(&with(s, |s| mute(s, &[b])), s);
+        assert!(button[1000] > button[500] + 0.05 && button[1000] > button[1500] + 0.05, "{path}: B is heard between");
+        for on in [g, v, b] {
+            for (way, set) in ways.iter().filter(|(way, _)| on != b || *way != "inactive") {
+                let muted = with(s, |s| ride(s, &[on], &[(0, 1.0)]));
+                let open = with(&muted, |s| set(s.track_mut(on).unwrap()));
+                near(&format!("{path}, {on:?} {way}"), &swapped(&muted, &open), &button);
+            }
+        }
+    }
+    let own = with(&sent, |s| s.track_mut(b).unwrap().automation.push(lane(AutoParam::SendMute(0), &[(0, 1.0)])));
+    let button = swapped(&with(&sent, |s| s.track_mut(b).unwrap().mixer.sends[0].as_mut().unwrap().mute = true), &sent);
+    near("the send's own lane deleted", &swapped(&own, &sent), &button);
+}
+
+/// The Mute handed from the lane to the button in one edit, and back, leaves the track silent throughout.
+#[test]
+fn a_mute_handed_between_the_lane_and_the_button_lets_nothing_through() {
+    let (s, [_, g, a, b, x, _]) = scene();
+    let s = with(&s, |s| mute(s, &[x]));
+    for on in [g, b] {
+        // B alone.
+        let s = with(&s, |s| s.track_mut(a).unwrap().playlist_mut().unwrap().clips.clear());
+        let lane = with(&s, |s| ride(s, &[on], &[(0, 1.0)]));
+        let button = with(&s, |s| mute(s, &[on]));
+        for (what, first, second) in [("lane to button", &lane, &button), ("button to lane", &button, &lane)] {
+            let got = swapped(first, second);
+            assert!(got.iter().all(|x| x.to_bits() == 0), "{on:?}, {what}: silence, got {}", peak(&[got.clone()]));
+        }
+    }
+}
