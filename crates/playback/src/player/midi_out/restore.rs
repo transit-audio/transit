@@ -24,8 +24,9 @@ impl Worker {
     /// behind it (a bank the chase sends before the landing block's program); channels with no note
     /// to come go last. A release (or Stop) keeps its place: each run of the batch between two of
     /// them is ordered on its own, so nothing due before a release moves after it and nothing due
-    /// after it moves before it (a note the release must end is sent before it). A batch with
-    /// nothing to restore is untouched.
+    /// after it moves before it (a note the release must end is sent before it). A channel restored a
+    /// second time in the batch (#888) begins a run too, so what was played on its first state stays
+    /// ahead of the second. A batch with nothing to restore is untouched.
     pub(super) fn order_restoration(&self, batch: &mut [Pending]) {
         if !batch.iter().any(restoring) {
             return;
@@ -73,11 +74,26 @@ impl Worker {
         };
         let mut start = 0;
         while start < batch.len() {
-            let end = batch.get(start..).and_then(|rest| rest.iter().position(|p| !p.event.kind.for_track())).map_or(batch.len(), |k| start + k);
+            // Per port and channel of the run: restored, and the earliest arrival played after that.
+            let mut run: Vec<[Option<u64>; 16]> = vec![[None; 16]; self.ports.len()];
+            let mut again = |p: &Pending| {
+                let slot = port_of(p.event.track).and_then(|port| run.get_mut(port)?.get_mut(channel(p)));
+                let Some(slot) = slot.filter(|_| p.origin == Origin::Playback && p.event.kind.for_track()) else { return false };
+                if restoring(p) {
+                    return slot.replace(slot.unwrap_or(u64::MAX)).is_some_and(|played| played < p.arrival);
+                }
+                *slot = slot.map(|played| played.min(p.arrival));
+                false
+            };
+            let end = batch
+                .get(start..)
+                .and_then(|rest| rest.iter().position(|p| !p.event.kind.for_track() || again(p)))
+                .map_or(batch.len(), |k| start + k);
+            let release = batch.get(end).is_some_and(|p| !p.event.kind.for_track());
             if let Some(run) = batch.get_mut(start..end) {
                 run.sort_by_key(key);
             }
-            start = end + 1;
+            start = end + usize::from(release);
         }
     }
 
