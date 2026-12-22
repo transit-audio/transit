@@ -33,6 +33,32 @@ fn an_edit_after_a_move_made_while_stopped_does_not_chase_again() {
     assert_eq!(got.iter().map(|a| (a.0, a.1.cc[1])).collect::<Vec<_>>(), [(64, Some(99))]);
 }
 
+/// The ring refuses a part of a restoration and has room again for what follows, at an unmute and at a
+/// locate, whichever message it is: no note plays without the refused value. Those of that block are
+/// withheld and reported, and the state goes with the next.
+#[test]
+fn a_restoration_the_ring_refused_a_part_of_goes_before_any_note() {
+    for (locate, refuse) in [(false, 1), (false, 2), (true, 1), (true, 2)] {
+        let (s, on) = sequences((0..6).map(|k| note(70 + k, 0, 3 * BAR_T + 1 + i64::from(k) * 60, 20)).collect());
+        let mut rig = Rig::new(s, 512);
+        rig.play(BAR);
+        if !locate {
+            rig.edit(|s| mute(s, on.hardware, true));
+            rig.play(3 * BAR);
+            rig.edit(|s| mute(s, on.hardware, false));
+        }
+        rig.pos = 3 * BAR;
+        rig.external.out.refuse = refuse;
+        rig.play(4 * BAR + BAR / 4);
+        assert_eq!(rig.external.out.refuse, 0, "the seam was used");
+        let got: Vec<_> = attacks(&rig.received(), 0).into_iter().filter(|a| a.0 >= 64).collect();
+        let case = format!("locate {locate}, {refuse} refused");
+        got.iter().for_each(|(_, d)| from_bar_3(d));
+        assert!((73..76).chain([64]).all(|k| got.iter().any(|a| a.0 == k)), "{case}: the later notes play: {got:?}");
+        assert!(rig.wire.withheld() >= 1, "{case}: the first note is reported");
+    }
+}
+
 /// One track whose silence changes at every second tick of a block of 1024 samples (40 ticks),
 /// `edges` times, and heard again from tick 60 on: a note a tick long at each odd tick, a program at
 /// each even one.

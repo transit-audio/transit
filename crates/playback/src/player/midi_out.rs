@@ -202,6 +202,9 @@ struct Counters {
 pub struct Producer {
     tx: rtrb::Producer<OutEvent>,
     counters: Arc<Counters>,
+    /// Test seam: this many of the next restorations find the ring full, and room is there again after.
+    #[cfg(test)]
+    pub(in crate::player) refuse: usize,
 }
 
 impl Producer {
@@ -209,6 +212,13 @@ impl Producer {
     pub fn push(&mut self, event: OutEvent) -> bool {
         let free = self.tx.slots();
         let room = if event.protected() { free > 0 } else { free > RELEASE_RESERVE };
+        #[cfg(test)]
+        let room = if self.refuse > 0 && matches!(event.kind, Kind::Restore { .. } | Kind::RestorePatch { .. }) {
+            self.refuse -= 1;
+            false
+        } else {
+            room
+        };
         if room && self.tx.push(event).is_ok() {
             return true;
         }
@@ -453,8 +463,18 @@ impl Out {
                 error: None,
                 monitor: None,
             },
-            Producer { tx: playback_tx, counters: Arc::clone(&counters) },
-            Producer { tx: echo_tx, counters },
+            Producer {
+                tx: playback_tx,
+                counters: Arc::clone(&counters),
+                #[cfg(test)]
+                refuse: 0,
+            },
+            Producer {
+                tx: echo_tx,
+                counters,
+                #[cfg(test)]
+                refuse: 0,
+            },
         )
     }
 
@@ -822,7 +842,7 @@ mod worker;
 #[cfg(test)]
 pub(super) fn test_ring(capacity: usize) -> (Producer, rtrb::Consumer<OutEvent>) {
     let (tx, rx) = rtrb::RingBuffer::new(capacity);
-    (Producer { tx, counters: Arc::default() }, rx)
+    (Producer { tx, counters: Arc::default(), refuse: 0 }, rx)
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
