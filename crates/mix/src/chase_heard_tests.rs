@@ -95,6 +95,12 @@ fn while_the_state_goes_out_over_several_blocks_only_the_opened_tracks_notes_wai
     assert_eq!(first, CHASE_PER_BLOCK);
     assert!(chase.pending() && chase.waits(key, 15, a.0), "A waits for the rest");
     assert!(!chase.waits(key, 15, b.0), "B does not");
+    // Another track opened meanwhile takes the chase over; B still depends on none of it.
+    let c = ext_track_on(&mut s, "Synth", channel(3));
+    add_clip(&mut s, c, 0, 16 * BEAT, vec![ctrl(0, 3, CtrlKind::Program, 4)]);
+    open(&mut chase, &s, c, 6 * BEAT + 512);
+    assert!(chase.waits(key, 15, a.0) && chase.waits(key, 3, c.0));
+    assert!(!chase.waits(key, 15, b.0), "B does not after the takeover either");
 }
 
 /// Silenced again before its state was read: nothing of it goes, and nothing stays pending.

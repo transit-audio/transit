@@ -98,7 +98,7 @@ impl ExternalChase {
             // would send it. A start's goes at this instant now: the port is already playing.
             Some(old) => PortChase {
                 jump: if old.jump == Jump::Start { Jump::Locate } else { old.jump },
-                scope: if old.turned { old.left } else { old.scope & old.left },
+                scope: old.scope & old.left,
                 left: history | old.left,
                 history: history | old.left,
                 ..new
