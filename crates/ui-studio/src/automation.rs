@@ -373,6 +373,8 @@ pub struct AutoState {
     /// The tracks that were in Latch when that was last looked at (`pass::release_left_latches`): one
     /// that is not among them has just entered it.
     in_latch: Vec<TrackId>,
+    /// Playback stopped since the write pass last ran (`playback_stopped`).
+    stopped: bool,
     pub(crate) writing: bool,
     pub points_written: usize,
     /// The tracks the running pass wrote to (thinned when the pass or their Write ends).

@@ -137,6 +137,7 @@ impl StudioApp {
         self.show_state();
         self.engine.transport.playing = false;
         self.engine.transport.recording = false;
+        self.auto.playback_stopped();
         // Adapted: the cursor stays where it was (Ableton), so Stop then Play starts the same
         // place again; the stopped position is the cursor.
         self.engine.transport.position = self.cursor();

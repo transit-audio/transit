@@ -44,6 +44,7 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
     // while playing (P.8).
     stamps::follow_tempo(app);
     stamps::receive(app);
+    let stopped = std::mem::take(&mut app.auto.stopped);
     if !may {
         // Stopped: nothing new is written, and a click leaves no pulse for the next Play. The
         // reports of what played before the Stop reached the mix are still written (P.8).
@@ -56,8 +57,9 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
         }
         return;
     }
-    if stamps::waiting(app) {
-        // Played again before the last pass's reports were all in: that pass ends first.
+    if stopped || stamps::waiting(app) {
+        // Played again before this ran, or before the last pass's reports were all in: that pass
+        // ends first.
         finish(app);
     }
     // A track whose Write ended while others go on: thin what it wrote.
@@ -226,8 +228,22 @@ pub(super) fn end_track_runs(app: &mut StudioApp, t: TrackId) {
     end_runs(app, &runs);
 }
 
-/// The lanes latched on a track last until Stop ([`finish`]) or until the track leaves Latch: back in
-/// Latch, each lane waits for a new touch. A touch made before the track entered Latch is not one:
+impl AutoState {
+    /// Playback stopped: called where every Stop and every natural end goes through (the simulated
+    /// transport's `complete_stop`; with a Player, the lifecycle entering Stopped), not where the
+    /// write pass next looks, since the transport can play again before that (a sequencer's restart
+    /// sends Stop, Song Position and Continue together). The latches end here, with what is left of
+    /// a plug-in editor's last move; the pass ends when the write pass next runs, before it writes
+    /// anything for the new playback.
+    pub(crate) fn playback_stopped(&mut self) {
+        self.latched.clear();
+        self.touches.retain(|x| !matches!(x.hold, Hold::Until(_)));
+        self.stopped = true;
+    }
+}
+
+/// The lanes latched on a track last until Stop ([`AutoState::playback_stopped`]) or until the track
+/// leaves Latch: back in Latch, each lane waits for a new touch. A touch made before the track entered Latch is not one:
 /// what is left of a plug-in editor's or a mapped knob's last move ([`Hold::Until`]) is let go at the
 /// entry, and a click already released latches nothing; a control the pointer still holds is a touch.
 /// Called at every mode change (a track can leave and return between two frames) and every frame, for
