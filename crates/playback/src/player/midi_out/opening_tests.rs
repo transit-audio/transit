@@ -433,38 +433,43 @@ fn a_channel_restored_twice_in_one_late_pass_keeps_each_note_on_its_own_state() 
     assert_eq!(s.at(B + 2 * MS), [[0xB0, 74, 10], [0x90, 60, 100], [0xB0, 74, 20], [0x90, 61, 100]]);
 }
 
-/// A track silenced and heard again every block (5 ms), with another filter value each time and a note
-/// that needs it, on a wire that takes 100 ms for its state of 16 channels: what is owed stays one state
-/// and what the notes still waiting need, and the last values stand at the end.
+/// A track silenced and heard again every block (5 ms), with another filter value each time, on a wire
+/// that takes 100 ms for its state of 16 channels: each value of each channel is owed once at any time,
+/// however often it toggles, and with a note on channel 1 at each opening once more there for each note
+/// still waiting for the older one. The last values stand at the end.
 #[test]
-fn a_track_toggled_every_block_owes_its_state_once() {
-    let mut s = port();
-    let block = 5 * MS;
-    let filter = |k: u64| (k % 100) as u8;
-    let mut most = 0;
-    for k in 0..200u64 {
-        let at = B + k * block;
-        let state = opening(at, 16, Content::Full).into_iter().map(|mut e| {
-            if e.kind != Kind::Opened && e.bytes[0] & 0xF0 == 0xB0 && e.bytes[1] == 74 {
-                e.bytes[2] = filter(k);
+fn a_track_toggled_every_block_owes_each_value_once() {
+    for (toggles, notes) in [(40u64, false), (200, false), (200, true)] {
+        let mut s = port();
+        let block = 5 * MS;
+        let filter = |k: u64| (k % 100) as u8;
+        for k in 0..toggles {
+            let at = B + k * block;
+            let state = opening(at, 16, Content::Full).into_iter().map(|mut e| {
+                if e.kind != Kind::Opened && e.bytes[0] & 0xF0 == 0xB0 && e.bytes[1] == 74 {
+                    e.bytes[2] = filter(k);
+                }
+                e
+            });
+            push(&mut s, state);
+            push(&mut s, notes.then(|| note_on(OPENED, at, 0, 60)));
+            for until in [at, at + block - 1] {
+                run(&mut s, at, until);
+                let waiting = s.worker.waiting.len();
+                for ((_, kind), n) in s.worker.owed_each() {
+                    let needed = if kind.0 == 0 { waiting } else { 0 };
+                    assert!(n <= 1 + needed, "{toggles} toggles, notes {notes}, at {k}: {kind:x?} is owed {n} times, {waiting} waiting");
+                }
             }
-            e
-        });
-        push(&mut s, state);
-        push(&mut s, [note_on(OPENED, at, 0, 60)]);
-        run(&mut s, at, at + block - 1);
-        most = most.max(s.worker.owed.len());
+        }
+        run(&mut s, B + toggles * block, B + 2_000 * MS);
+        let wire = on_wire(&s);
+        for c in 0..16u8 {
+            let last = wire.iter().rfind(|(_, m)| m[..2] == [0xB0 | c, 74]).unwrap_or_else(|| panic!("no filter on channel {c}"));
+            assert_eq!(last.1[2], filter(toggles - 1), "channel {c}");
+        }
+        assert_eq!(s.worker.counters.dropped.load(Ordering::Relaxed), 0);
     }
-    // 16 channels of 5 kinds; two notes can wait at once, each for one older state of its channel; and a
-    // group begun.
-    assert!(most <= 16 * 5 + 2 * 5 + 4, "{most} owed");
-    run(&mut s, B + 200 * block, B + 2_000 * MS);
-    let wire = on_wire(&s);
-    for c in 0..16u8 {
-        let last = wire.iter().rfind(|(_, m)| m[..2] == [0xB0 | c, 74]).unwrap_or_else(|| panic!("no filter on channel {c}"));
-        assert_eq!(last.1[2], filter(199), "channel {c}");
-    }
-    assert_eq!(s.worker.counters.dropped.load(Ordering::Relaxed), 0);
 }
 
 /// The same all at one instant, with a note on every channel between, so that every older value is

@@ -162,6 +162,16 @@ impl Worker {
         }
     }
 
+    /// How many restorations of each port, channel and kind are owed, a group begun aside.
+    #[cfg(test)]
+    pub(super) fn owed_each(&self) -> std::collections::BTreeMap<(usize, OwedKind), usize> {
+        let mut each = std::collections::BTreeMap::new();
+        for o in self.owed.iter().filter(|o| !o.begun) {
+            *each.entry((o.port, o.kind())).or_default() += 1;
+        }
+        each
+    }
+
     fn owed_on(&self, port: usize) -> usize {
         self.owed.iter().filter(|o| o.port == port).count()
     }
