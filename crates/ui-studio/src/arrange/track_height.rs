@@ -111,7 +111,9 @@ impl StudioApp {
         let result = if crate::automation::beside_pass(self, id, params) {
             crate::automation::run_beside_pass(self, id, params, key)
         } else {
-            self.engine.execute_merged(id, params, key)
+            let result = self.engine.execute_merged(id, params, key);
+            crate::automation::note_merged(self, id, params);
+            result
         };
         let _ = self.admit(crate::host::Cause::Commands);
         result

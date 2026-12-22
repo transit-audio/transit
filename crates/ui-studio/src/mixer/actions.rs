@@ -151,14 +151,10 @@ impl StudioApp {
         }
         // A pass goes on: on a written track the value joins its step, on another track it is a
         // step of its own beside it (the key is its own).
-        if !passing {
-            self.engine.end_merge();
-        }
+        self.end_gesture();
         self.mixer.serial += 1;
         let r = self.set_value_merged(t, v, Some(&format!("set:{}", self.mixer.serial)));
-        if !passing {
-            self.engine.end_merge();
-        }
+        self.end_gesture();
         r
     }
 
@@ -186,8 +182,8 @@ impl StudioApp {
             Target::Fader(_) | Target::Send(..) => (fine::DB_MIN, super::controls::FADER_TOP_DB.max(cur)),
         };
         let v = fine::nudge(cur, notches, step).clamp(lo, hi);
-        if self.mixer.wheel.map(|w| w.target) != Some(t) && !crate::automation::passing(self) {
-            self.engine.end_merge();
+        if self.mixer.wheel.map(|w| w.target) != Some(t) {
+            self.end_gesture();
         }
         self.mixer.wheel = Some(fine::WheelMerge { target: t, rect, last: now });
         let _ = self.set_value_merged(t, v, Some(&t.wheel_key()));
@@ -203,9 +199,7 @@ impl StudioApp {
             return true;
         }
         self.mixer.wheel = None;
-        if !crate::automation::passing(self) {
-            self.engine.end_merge();
-        }
+        self.end_gesture();
         false
     }
 

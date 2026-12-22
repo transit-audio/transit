@@ -427,12 +427,8 @@ impl StudioApp {
             && !self.builtin_editor.devices.wheeling
             && !crate::sampler_panel::kit_presets::stepping(self)
         {
-            if automation::passing(self) {
-                // A write pass (slice 7) holds its merge until Stop: only a gesture beside it ends.
-                self.engine.end_beside();
-            } else {
-                self.engine.end_merge();
-            }
+            // A write pass (slice 7) holds its merge until Stop: only a gesture beside it ends.
+            self.end_gesture();
         }
         self.step_host_devices();
         self.save_good_audio();

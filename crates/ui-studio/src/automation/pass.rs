@@ -583,17 +583,18 @@ pub(crate) fn note_pass_edit(app: &mut StudioApp) {
     }
 }
 
+/// Whether a track in `mode` is written by a pass.
+fn writes(mode: AutomationMode) -> bool {
+    matches!(mode, AutomationMode::Write | AutomationMode::Touch | AutomationMode::Latch | AutomationMode::TouchLatch)
+}
+
 /// Whether the tracks a command names (`tracks`, or `track`) are all being written (in Write,
 /// Touch, Latch or Touch-Latch). `None` when it names none.
 fn names_written(app: &StudioApp, params: &serde_json::Value) -> Option<bool> {
     let one = params.get("track").map(std::slice::from_ref);
     let ids = params.get("tracks").and_then(serde_json::Value::as_array).map(Vec::as_slice).or(one).filter(|v| !v.is_empty())?;
     let s = app.engine.session();
-    Some(ids.iter().all(|v| {
-        v.as_u64().and_then(|n| s.track(TrackId(n as _))).is_some_and(|t| {
-            matches!(t.mixer.automation_mode, AutomationMode::Write | AutomationMode::Touch | AutomationMode::Latch | AutomationMode::TouchLatch)
-        })
-    }))
+    Some(ids.iter().all(|v| v.as_u64().and_then(|n| s.track(TrackId(n as _))).is_some_and(|t| writes(t.mixer.automation_mode))))
 }
 
 /// #847, the pass's own controls: a Mute, Solo, Record Arm or Volume command (a strip or header
@@ -603,16 +604,39 @@ fn pass_control(app: &StudioApp, id: &str, params: &serde_json::Value) -> bool {
     matches!(id, "mix.mute" | "mix.solo" | "mix.record_arm" | "mix.volume") && names_written(app, params) == Some(true)
 }
 
-/// #847: a step of a control's drag, wheel or sweep (a control an automation lane can have) on a
-/// track that is not being written, while the pass holds the undo merge: it is no part of the pass
-/// and runs beside it ([`run_beside_pass`]). The same controls of a written track join the pass.
+/// The merged commands of the controls an automation lane can have (a drag, a wheel, a sweep, a
+/// preset's values).
+fn lane_control(id: &str) -> bool {
+    matches!(
+        id,
+        "mix.volume"
+            | "mix.pan"
+            | "mix.send_level"
+            | "mix.insert_param"
+            | "mix.insert_params"
+            | "mix.instrument_param"
+            | "mix.midi_effect_param"
+            | "rack.macro"
+    )
+}
+
+/// #847: a merged command that is no part of the pass while it holds the undo merge, so it runs
+/// beside it ([`run_beside_pass`]): a step of a control ([`lane_control`]) on a track that is not
+/// being written, and on any track a device edit no lane records (a rack's zones and macro ranges,
+/// the Sampler's pads and zones). The controls of a written track join the pass.
 pub(crate) fn beside_pass(app: &StudioApp, id: &str, params: &serde_json::Value) -> bool {
     app.engine.merge_held()
-        && matches!(
-            id,
-            "mix.volume" | "mix.pan" | "mix.send_level" | "mix.insert_param" | "mix.instrument_param" | "mix.midi_effect_param" | "rack.macro"
-        )
-        && names_written(app, params) == Some(false)
+        && (matches!(id, "rack.zone" | "rack.macro_map")
+            || id.starts_with("mix.sampler_")
+            || (lane_control(id) && names_written(app, params) == Some(false)))
+}
+
+/// A merged command that ran under the pass's key was a written track's control: the pass is still
+/// the newest step ([`note_pass_edit`]).
+pub(crate) fn note_merged(app: &mut StudioApp, id: &str, params: &serde_json::Value) {
+    if app.engine.merge_held() && lane_control(id) && names_written(app, params) == Some(true) {
+        note_pass_edit(app);
+    }
 }
 
 /// #847: a merged command of a gesture beside the pass ([`beside_pass`]): the gesture is one undo
@@ -687,4 +711,22 @@ pub(crate) fn run_in_pass(
 /// for the mix's last reports included (a gesture made during that wait joins the pass's step).
 pub(crate) fn passing(app: &StudioApp) -> bool {
     app.auto.writing || stamps::waiting(app)
+}
+
+impl StudioApp {
+    /// Ends the control gesture in progress (a release, a finished wheel or sweep, an idle frame):
+    /// the next one is an undo step of its own. During a write pass only a gesture beside the pass
+    /// ends (#847): the pass's step stays open until the pass ends. So it does while a moved
+    /// control of a written track waits for the pass's next write step, which opens the pass with
+    /// the point of that move.
+    pub(crate) fn end_gesture(&mut self) {
+        let s = self.engine.session();
+        let opening = self.engine.merge_held()
+            && self.auto.touches.iter().any(|x| x.fresh && s.track(x.track).is_some_and(|t| writes(t.mixer.automation_mode)));
+        if opening || passing(self) {
+            self.engine.end_beside();
+        } else {
+            self.engine.end_merge();
+        }
+    }
 }

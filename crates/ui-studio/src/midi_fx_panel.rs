@@ -229,7 +229,7 @@ fn param_control(
             });
             if let Some(v) = picked.filter(|v| v.to_bits() != stored.to_bits()) {
                 app.set_midi_effect_param(t, index, pi.id, v);
-                app.engine.end_merge();
+                app.end_gesture();
             }
             resp
         }
@@ -241,7 +241,7 @@ fn param_control(
             let resp = fu.put(field, egui::Button::new(egui::RichText::new(if on { "On" } else { "Off" }).size(10.5)).selected(on));
             if resp.clicked() {
                 app.set_midi_effect_param(t, index, pi.id, if on { 0.0 } else { 1.0 });
-                app.engine.end_merge();
+                app.end_gesture();
             }
             resp
         }
@@ -278,7 +278,7 @@ fn value_field(
         app.set_midi_effect_param(t, index, pi.id, v);
     }
     if resp.drag_stopped() || resp.lost_focus() {
-        app.engine.end_merge();
+        app.end_gesture();
     }
     Some(resp)
 }

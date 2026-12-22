@@ -311,7 +311,7 @@ pub(crate) fn set_many(app: &mut StudioApp, dev: Dev, values: &[(&str, f32)]) {
     if values.iter().any(|(id, _)| app.refuse_shifted_param(t, slot, id)) {
         return;
     }
-    app.engine.end_merge();
+    app.end_gesture();
     let merge = format!("macro_osc_route:{}:{slot}", t.0);
     for (id, v) in values {
         let Some(p) = dev.param(id) else { continue };
@@ -326,7 +326,7 @@ pub(crate) fn set_many(app: &mut StudioApp, dev: Dev, values: &[(&str, f32)]) {
             app.status.set(e.to_string());
         }
     }
-    app.engine.end_merge();
+    app.end_gesture();
 }
 
 /// What every control does after drawing: its help entry, its MIDI Learn menu and mark, the value

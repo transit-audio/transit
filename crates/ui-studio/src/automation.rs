@@ -34,7 +34,7 @@ pub(crate) mod grab;
 mod pass;
 mod shifted;
 pub(crate) mod stamps;
-pub(crate) use pass::{beside_pass, note_pass_edit, passing, run_beside_pass, run_in_pass, write_pass};
+pub(crate) use pass::{beside_pass, note_merged, note_pass_edit, passing, run_beside_pass, run_in_pass, write_pass};
 use pass::{end_track_runs, thin_after_pass};
 
 use crate::StudioApp;
