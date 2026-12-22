@@ -129,6 +129,7 @@ fn pass(tag: &str, setup: Setup, apply: bool, onset_frame: u64) -> Landing {
                 .unwrap();
             });
             block += 1;
+            super::placement_rig::keep_up_with_the_input_clock(t, u64::from(block));
             t.frames(1);
             *compensation = (*compensation).max(t.app.engine.path_latency.engine);
             if t.app.record_engaged() {
@@ -161,15 +162,18 @@ fn pass(tag: &str, setup: Setup, apply: bool, onset_frame: u64) -> Landing {
     run(&mut t, 40, &mut compensation, &mut outlooks);
     if apply {
         // The heard delay reaches the plan on the host once the audio thread published it: waited
-        // for itself, never assumed after a number of blocks.
+        // for itself, never assumed after a number of blocks. A pass that ended first (a refused
+        // start) is said with its reason below.
         transit_rt::testing::stall::until("the heard shift is latched into the plan", || {
             t.frames(1);
-            t.app.take_plan.as_ref().is_some_and(|p| p.takes.iter().all(|k| k.placement.is_some_and(|p| p.shift.is_some())))
+            t.app.take_plan.as_ref().is_none_or(|p| p.takes.iter().all(|k| k.placement.is_some_and(|p| p.shift.is_some())))
         });
+        super::placement_rig::assert_starts_placed(&t, tag);
         note(&t, &mut outlooks);
     }
     t.app.run("transport.stop", json!({})).unwrap();
     run(&mut t, 15, &mut compensation, &mut idle);
+    super::placement_rig::assert_starts_placed(&t, tag);
     let folder = dir.join("Autosave").join(transit_engine::io::sanitize_name(&t.app.engine.session().name));
     let s = t.app.engine.session();
     let clips: Vec<_> = s.track(take).unwrap().playlists.iter().flat_map(|p| p.clips.iter()).collect();
