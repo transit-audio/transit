@@ -3,7 +3,7 @@ title: Vertical track zoom: session track heights, individual and all-track resi
 -->
 # ADR 0044: Vertical track zoom: per-track heights in the session, resize gestures and lanes that follow
 
-- **Status:** proposed 2026-11-04 (#314); decision 6's take-lane sentence and its gate line amended by [ADR 0039](0039-takes-and-comping.md) on 2026-12-07: the take-lane minimum height is 44 points (amendment S.1); decisions 2, 6 and 7 and their gate lines amended on 2026-12-10, decided by the maintainer and built 2026-12-10 (#516): a track's own row is never shorter than 24 points (Amendment 2026-12-10 below)
+- **Status:** proposed 2026-11-04 (#314); decision 6's take-lane sentence and its gate line amended by [ADR 0039](0039-takes-and-comping.md) on 2026-12-07: the take-lane minimum height is 44 points (amendment S.1); decisions 2, 6 and 7 and their gate lines amended on 2026-12-10, decided by the maintainer and built 2026-12-10 (#516): a track's own row is never shorter than 24 points (Amendment 2026-12-10 below); an amendment of decisions 3 and 5 and their gate lines proposed 2026-12-22 (#847): value changes leave a height gesture going, and a height step stands beside an automation pass's step (Amendment 2026-12-22 below)
 - **Date:** 2026-11-04
 - **Reopen when:** real editing sessions need heights above 440 points, independent take-lane sizes, or a different bulk-resize rule; or saved lane proportions need to travel between machines. Treat recompilation for non-audio session edits as a separate future issue if its cost warrants changing the shared session/player path.
 
@@ -128,7 +128,8 @@ bindings differ; these are the concrete references, checked 2026-11-04:
    height restores the captured per-track preview heights and commits nothing.
    This is the agreed all-track operation using Live's modifier, not a selected-track shortcut.
    One undo restores every original height, including unequal variants.
-   Changing modifiers after press does not change scope. An unrelated command ends the drag first;
+   Changing modifiers after press does not change scope. An unrelated command ends the drag first
+   *(Proposed to be superseded by the Amendment 2026-12-22 below: a value change does not)*;
    do not resume it until another press. No gesture writes the model directly.
 
 4. **Wheel, keys and Reset.** Alt alone plus vertical wheel over a visible track's main header or
@@ -173,8 +174,9 @@ bindings differ; these are the concrete references, checked 2026-11-04:
    leaves that track's main header/row, Alt is released, focus is lost, or a modal opens. Idle
    frames do not end it; there is no elapsed-time threshold. Both gestures also commit before
    any other command is dispatched, including undo, save, selection, horizontal zoom, another
-   gesture, automation/MIDI commands and commands from the control channel. Query/inspection
-   requests only observe and do not split a gesture.
+   gesture, automation/MIDI commands and commands from the control channel. *(Proposed
+   to be superseded by the Amendment 2026-12-22 below: value changes leave the gesture going.)*
+   Query/inspection requests only observe and do not split a gesture.
 
    At that boundary, remove the pending gesture from UI state, then call ordinary
    `Engine::execute("track.height", {"tracks": [captured IDs], "height": final_points})` once.
@@ -195,6 +197,8 @@ bindings differ; these are the concrete references, checked 2026-11-04:
    `execute` pushes its own undo snapshot and clears the active merge key on a document change
    (`crates/engine/src/lib.rs:681`, 686), retaining `merge_hold`. The next merged automation/MIDI edit
    starts a new undo group under its existing key (`lib.rs:748`, 806); the pass/sweep continues.
+   *(Proposed to be superseded by the Amendment 2026-12-22 below: during an automation pass the
+   height is a step of its own beside the pass's, which stays one step.)*
    A no-op or refusal leaves that group intact, as any ordinary command does today.
 
 6. **Lanes follow their own parent.** Let `D = 46` and `H` be the parent's bounded main height,
@@ -329,8 +333,9 @@ Follow [gates.md](../contributing/evidence/gates.md); any fixture rendering four
 - Replace, reset and reopen the session mid-drag and mid-wheel in separate cases: discard the
   preview and commit nothing, even when the new session reuses the captured track IDs. No preview
   is serialized. An intervening ordinary command, including a control-channel command, commits
-  once before that command; a read-only query does not. A refused commit drops the preview,
-  preserves stored heights and reports its error without retrying.
+  once before that command; a read-only query does not. *(Proposed
+  to be superseded by the Amendment 2026-12-22 below: nor does a value change.)* A refused commit
+  drops the preview, preserves stored heights and reports its error without retrying.
 - Alt-drag with a nonempty selection changes all tracks to the anchor height, including a hidden
   child, collapsed folder, frozen track and Master. Undo restores their different originals;
   reopening the folder shows the stored result. Before release only preview geometry changes;
@@ -348,7 +353,8 @@ Follow [gates.md](../contributing/evidence/gates.md); any fixture rendering four
   auto-repeat does not. Text editing and piano roll do not resize tracks. Verify exact modifier
   matching and the Alt+Shift nudge reservation. During automation write and a MIDI Learn sweep,
   a changed height command creates its own step, splits the existing merge group, retains the
-  hold and lets the pass/sweep continue in a new group; a no-op does not split it.
+  hold and lets the pass/sweep continue in a new group; a no-op does not split it. *(Proposed to be
+  superseded by the Amendment 2026-12-22 below for the automation pass: its group is not split.)*
 - Drag, wheel, numeric command, preset stepping and Fit reads respect 16 and 440 *(Superseded by the Amendment 2026-12-10 below: 24 and 440.)*; values beyond
   both ends clamp. No-op endpoints add no undo; malformed values and missing IDs change nothing.
   Toggle on/off restores heights, and resizing while toggled then undoing obeys rule 2.
@@ -412,3 +418,17 @@ Historical responses retained below; the round-3 coordinator direction supersede
 - **Decision 7.** The header and clip forms under 24 points are withdrawn, and with them the small filled automation mode tile that #516 had added to the under-24 header. From 24 to 45 the compact header with its toggles and the mode's letter chip applies.
 - **Gate.** The gate lines read 24 and 440: drag, wheel, numeric command, preset stepping and Fit reads respect 24 and 440; a session with Micro, or with Custom or Fit under 24, opens at 24 without dirtying and keeps a Custom or Fit payload on an unedited save; paint at 24 (including a stored Custom 16), 46, 88 and 440.
 - **ADR 0039.** Its mentions of Micro as a reachable 16-point height are historical: Micro now reads as Mini and the 16-point cases cannot occur. Its 44-point take-lane rule (amendment S.1) is accepted and still to be built, and this amendment does not affect it.
+
+## Amendment 2026-12-22: value changes leave a height gesture going (#847)
+
+- **Status:** proposed 2026-12-22, for a judging round. It writes down the maintainer's ruling of 2026-12-22: "Controller fader movement must not interrupt an unrelated track-height drag." Built with #847.
+- **Reason.** Someone resizes a track while a hand rides a mapped fader, a plug-in's own window reports a moved knob, or an automation pass writes. Under the old sentence the first such value ended the drag: the row stopped following the pointer with the button still down, and the rest of the movement was lost. A fader's level does not change which rows there are or how they are laid out, so nothing about it needs the height first.
+- **Decision 5, which commands commit first.** What the command changes decides, not who sends it (the pointer, a key, a controller, a plug-in's editor, an automation pass, the control channel):
+  - **A value change never commits or ends a height gesture**, on the resized track or on another one: `mix.volume`, `mix.pan`, `mix.surround_pan`, `mix.send_level`, `mix.send_surround_pan`, `mix.trim`; device, instrument, MIDI effect and rack macro parameters (`mix.insert_param`, `mix.insert_params`, `mix.instrument_param`, `mix.midi_effect_param`, `mix.midi_effect_params`, `rack.macro`); and every `automation.` command, by hand or by a pass.
+  - **A command that changes the track list or the layout the drag depends on always commits it first**: deleting, adding, moving, reordering, grouping, showing or hiding tracks, horizontal zoom and scroll, a second height gesture or height command.
+  - **Every other command still commits first**, as before: undo and redo, save, selection, transport, clip and note edits, mute, solo and record arm, the automation mode, adding or removing a device. A command added later is in this class until it is listed above.
+  - **A session replacement** still drops the preview, and a **query** still leaves it going.
+- **Decision 5, undo.** The gesture stays one `track.height` command and one undo step, committed at its release, so its step comes after the values that moved during it. In an automation pass the height does not start a new undo group of the pass: it is a step of its own beside the pass's, below it in the history, so the pass stays one step and one Undo takes the whole pass and leaves the height. Outside a pass (a MIDI Learn sweep without one) an ordinary command still ends the sweep's group, and the sweep's next move starts a new one.
+- **Decision 3.** "An unrelated command ends the drag first" reads with the classes above.
+- **Unchanged.** Release, focus loss, a modal, the pointer leaving the row and Alt let go still end the gesture as decision 5 says; the preview is still local and never serialized; a refused commit is still not retried.
+- **Gate.** A mapped fader moves during a height drag, on the dragged track and on another: the drag goes on, nothing is committed, and the release commits the exact height once. The same with a parameter moved in a plug-in's editor, and with `mix.volume`, `mix.pan` and `automation.set_point` sent as plain commands. Deleting a track, and `mix.mute` from a command or the control channel, commit first and once. A height drag during an automation pass leaves one step for the pass and one for the height.
