@@ -20,7 +20,9 @@ An external destination replaces the hosted instrument for that track. Clip note
 go to the port; the instrument receives only note-offs, so switching destination mid-note cannot
 leave a voice stuck. Live input on an armed or monitored track is echoed to the port and does not
 reach the instrument, but it is still captured for a MIDI recording, so a MIDI track with no
-instrument can record. Track mute and solo silence the port (note-offs still pass). Track
+instrument can record. Track mute and solo silence the port (note-offs still pass), for clips and
+for live input alike: both read `transit_mix::external_silent` (the track's own mute, a muted group
+around it, a muted active VCA, or soloed out), live input through `Destination::silent`. Track
 automation lanes do not generate MIDI CCs today, so there is nothing of theirs to forward; clip
 controllers (CC, pitch bend, pressure, program) are sent.
 
