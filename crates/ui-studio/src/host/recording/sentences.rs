@@ -31,6 +31,9 @@ pub(crate) fn still_recording_note(why: &str, tracks: &[String]) -> String {
     format!("{why} The audio{on} is still being recorded: Stop keeps it, not placed.")
 }
 
+/// What a line that says why a recording stopped says of a pass that left nothing.
+pub(crate) const NOTHING_RECORDED: &str = "Nothing was recorded.";
+
 /// `report` with `note` after it: its final period dropped and `separator` between them, or the
 /// note alone when there is no report yet.
 pub(crate) fn append_note(report: &str, separator: &str, note: &str) -> String {

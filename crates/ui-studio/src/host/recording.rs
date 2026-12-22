@@ -5,12 +5,12 @@ mod journal;
 /// The status line's sentences of a recording pass.
 mod sentences;
 use journal::held_of;
-use sentences::refused_report;
 pub(crate) use sentences::still_recording_note;
 pub(crate) use sentences::{
     HALF_SPEED_WHILE_RECORDING, PLACEMENT_PENDING, PLACEMENT_PENDING_AFTER, append_note, before_count_in_note, counted, events_lost,
     record_speed_refusal, refused_start_note,
 };
+use sentences::{NOTHING_RECORDED, refused_report};
 
 impl StudioApp {
     /// Adapted from `SoundApp::start_recording`: without Cycle, recording starts at the cursor
@@ -649,6 +649,7 @@ impl StudioApp {
             if let Some(journal) = journal {
                 journal.discard();
             }
+            self.pass_not_placed = Some(NOTHING_RECORDED.to_string());
             return;
         }
         let audio = finished.is_some();
@@ -904,7 +905,21 @@ impl StudioApp {
         if !report.is_empty() {
             self.status.set(report.as_str());
         }
+        self.pass_not_placed = if refused.is_some() || plan.unplaced.is_some() || pass.refused.is_some() {
+            Some(report.clone())
+        } else {
+            placed.is_empty().then(|| NOTHING_RECORDED.to_string())
+        };
         self.pass_report = Some(report);
+    }
+
+    /// What became of the recording an event of the device or the disk just ended, for the line that
+    /// says why it stopped: "The take is kept up to there." only when it is on the timeline.
+    pub(super) fn ended_take(&mut self) -> String {
+        match self.pass_not_placed.take() {
+            Some(said) => format!("{}.", said.trim_end_matches('.')),
+            None => "The take is kept up to there.".to_string(),
+        }
     }
 
     /// #707: a take whose count-in pickups start it before where recording began, and before the

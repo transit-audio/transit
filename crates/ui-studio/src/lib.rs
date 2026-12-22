@@ -386,6 +386,10 @@ pub struct StudioApp {
     /// The report the last placed pass said (its placement, warnings and lap notes), for the lap
     /// limit's own Note (tables E: never read back from the status line).
     pub(crate) pass_report: Option<String>,
+    /// What the last ended pass left when it is not simply a take on the timeline: its report (kept,
+    /// not placed, and where), or that nothing was recorded. For the lines that say why a recording
+    /// stopped ([`Self::ended_take`]).
+    pub(crate) pass_not_placed: Option<String>,
     /// Ages the status line's message out (#203); the line keeps the last one presented for the
     /// diagnostics report.
     pub(crate) status_age: status::StatusAge,
@@ -619,6 +623,7 @@ impl StudioApp {
             cursor_map,
             status: host::lifecycle::StatusLine::default(),
             pass_report: None,
+            pass_not_placed: None,
             // The crate's tests hold status messages: their harnesses frame through wall-clock
             // waits, so aging there would be host-speed dependent (#203, E49).
             status_age: if cfg!(test) { status::StatusAge::held() } else { status::StatusAge::default() },

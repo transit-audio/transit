@@ -48,7 +48,8 @@ impl StudioApp {
             self.stop_for_reopen();
             let now = self.last_frame.unwrap_or_default();
             if self.reopen.trouble(cause, now) || recording || playing {
-                self.status.set(reopen_note(&self.reopen, recording, playing));
+                let kept = if recording { self.ended_take() } else { String::new() };
+                self.status.set(reopen_note(&self.reopen, recording.then_some(&*kept), playing));
             }
             return;
         }
@@ -59,7 +60,7 @@ impl StudioApp {
             self.stop_play();
         }
         self.status.set(if recording {
-            format!("Recording stopped: {cause}. The take is kept up to there. {then}")
+            format!("Recording stopped: {cause}. {} {then}", self.ended_take())
         } else if playing {
             format!("Playback stopped: {cause}. {then}")
         } else {
@@ -110,7 +111,8 @@ impl StudioApp {
                     self.stop_for_reopen();
                     let now = self.last_frame.unwrap_or_default();
                     if self.reopen.trouble(cause, now) || recording {
-                        self.status.set(reopen_note(&self.reopen, recording, false));
+                        let kept = if recording { self.ended_take() } else { String::new() };
+                        self.status.set(reopen_note(&self.reopen, recording.then_some(&*kept), false));
                     }
                     return;
                 }
@@ -119,7 +121,7 @@ impl StudioApp {
             Trouble::Disk(what) => (what, "Check the disk, then record again."),
         };
         self.status.set(if recording {
-            format!("Recording stopped: {what}. The take is kept up to there. {then}")
+            format!("Recording stopped: {what}. {} {then}", self.ended_take())
         } else {
             format!("Audio input: {what}. {then}")
         });
@@ -190,6 +192,7 @@ impl StudioApp {
     /// A device event of the step (V1, V2, V3) through the lifecycle, inside the step's own
     /// admission frame.
     fn device_event(&mut self, event: lifecycle::Event) {
+        self.pass_not_placed = None;
         let outer = std::mem::replace(&mut self.admission.active, true);
         self.lifecycle_admit(event, None);
         self.admission.active = outer;
@@ -208,7 +211,8 @@ impl StudioApp {
         {
             let (recording, playing) = (self.record_engaged(), self.is_playing());
             self.stop_for_reopen();
-            self.status.set(reopen_note(&self.reopen, recording, playing));
+            let kept = if recording { self.ended_take() } else { String::new() };
+            self.status.set(reopen_note(&self.reopen, recording.then_some(&*kept), playing));
         }
         // The backend is asked only once an attempt is due, not every frame.
         if !self.reopen.due(now, false) {
@@ -327,15 +331,15 @@ const STATE_FROM_DOCUMENT: &str = "Audio recovered from the document state; live
 
 /// The status line when a driver reset (or a driver that stopped calling back) stops the device
 /// and the app reopens it.
-fn reopen_note(reopen: &transit_playback::reopen::Reopener, recording: bool, playing: bool) -> String {
+fn reopen_note(reopen: &transit_playback::reopen::Reopener, recording: Option<&str>, playing: bool) -> String {
     let what = reopen.cause().map_or("driver reset", ReopenCause::text);
     let next = if reopen.gave_up() {
         format!("The device did not reopen after {} attempts; use Audio › Reconnect Device.", transit_playback::reopen::REOPEN_ATTEMPTS)
     } else {
         "Reopening the device.".to_owned()
     };
-    if recording {
-        format!("Recording ended: {what}. The take is kept up to there. {next}")
+    if let Some(kept) = recording {
+        format!("Recording ended: {what}. {kept} {next}")
     } else if playing {
         format!("Playback stopped: {what}. {next}")
     } else {
