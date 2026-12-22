@@ -34,7 +34,9 @@ pub(crate) mod grab;
 mod pass;
 mod shifted;
 pub(crate) mod stamps;
-pub(crate) use pass::{beside_pass, hosted_touch, note_merged, note_pass_edit, passing, run_beside_pass, run_in_pass, write_pass};
+pub(crate) use pass::{
+    beside_pass, hosted_touch, note_merged, note_pass_edit, passing, release_left_latches, run_beside_pass, run_in_pass, write_pass,
+};
 use pass::{end_track_runs, thin_after_pass};
 
 use crate::StudioApp;
@@ -357,7 +359,8 @@ pub struct AutoState {
     pub layout: AutoLayout,
     serial: u64,
     /// The write pass: where each lane last wrote, the playhead at the last write, the latched
-    /// lanes of Latch tracks, and how many points it wrote.
+    /// lanes of Latch tracks (until Stop or until the track leaves Latch), and how many points it
+    /// wrote.
     pub(crate) last: HashMap<(TrackId, String), Samples>,
     last_at: Option<Samples>,
     /// Per lane: the value last written, and where a still value skipped its latest step.
@@ -515,7 +518,9 @@ impl StudioApp {
             end_track_runs(self, t);
             self.auto.passed.retain(|x| *x != t);
             thin_after_pass(self, &[t], false);
-            return self.execute_ui_merged("mix.automation_mode", &params, PASS).map_err(|e| e.to_string());
+            let r = self.execute_ui_merged("mix.automation_mode", &params, PASS).map_err(|e| e.to_string());
+            release_left_latches(self);
+            return r;
         }
         self.run("mix.automation_mode", params)
     }

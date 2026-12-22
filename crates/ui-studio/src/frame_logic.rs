@@ -174,6 +174,8 @@ impl StudioApp {
         } else {
             self.engine.execute(id, &params)
         };
+        // A track the command (or its Undo) took out of Latch is no longer latched.
+        automation::release_left_latches(self);
         let result = match result {
             Ok(v) => {
                 if replacing {
