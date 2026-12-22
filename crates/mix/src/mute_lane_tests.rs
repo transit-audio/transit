@@ -15,6 +15,7 @@ use crate::tests::PlanRig;
 use crate::vca_control_tests::{ducker, group, join, live_left, print_of, scene, vca};
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
+use transit_audio_io::AudioBuffer;
 use transit_model::{AutomationMode, Insert};
 
 type Points<'a> = &'a [(Samples, f32)];
@@ -295,5 +296,238 @@ fn a_mute_handed_between_the_lane_and_the_button_lets_nothing_through() {
             let got = swapped(first, second);
             assert!(got.iter().all(|x| x.to_bits() == 0), "{on:?}, {what}: silence, got {}", peak(&[got.clone()]));
         }
+    }
+}
+
+/// The block sizes the handoff tests render at: the result is one, bit for bit.
+const SIZES: [usize; 4] = [64, 97, 512, 1];
+
+/// B's delay in the tests with latency.
+const LATENCY: usize = 4_096;
+
+/// One thing done before the sample it is given with.
+enum Act<'a> {
+    Publish(&'a Session),
+    Locate(Samples),
+}
+
+/// Renders `total` samples from 0 in blocks of `size`, cut where an act is due (`acts` in order, the
+/// first at 0 a publish), B's first insert a delay of [`LATENCY`] samples when the session has one there;
+/// the main mix.
+fn acted(b: TrackId, size: usize, total: usize, acts: &[(usize, Act<'_>)]) -> Vec<Vec<f32>> {
+    let mut rig = PlanRig::new(512).fake(b, 0, Delay::new(Arc::new(AtomicUsize::new(LATENCY))));
+    rig.eng.serial = true;
+    let mut buf = vec![vec![0.0f32; 512]; 2];
+    let mut out = vec![Vec::new(); 2];
+    let (mut done, mut pos, mut next) = (0usize, 0 as Samples, 0usize);
+    while done < total {
+        while let Some((_, act)) = acts.get(next).filter(|(at, _)| *at == done) {
+            match act {
+                Act::Publish(s) => rig.publish(s),
+                Act::Locate(to) => pos = *to,
+            }
+            next += 1;
+        }
+        let due = acts.get(next).map_or(total, |(at, _)| *at).min(total);
+        let n = size.min(due - done);
+        rig.eng.render_active(pos, n, &mut buf);
+        for (o, x) in out.iter_mut().zip(&buf) {
+            o.extend_from_slice(&x[..n]);
+        }
+        done += n;
+        pos += n as Samples;
+    }
+    out
+}
+
+/// [`acted`] at every block size of [`SIZES`], which must agree bit for bit; the left channel.
+fn at_every_size(what: &str, b: TrackId, total: usize, acts: &[(usize, Act<'_>)]) -> Vec<f32> {
+    let mut first: Option<Vec<Vec<f32>>> = None;
+    for size in SIZES {
+        let got = acted(b, size, total, acts);
+        let want = first.get_or_insert_with(|| got.clone());
+        same(&format!("{what}, blocks of {size} against {}", SIZES[0]), &got, want);
+    }
+    first.unwrap().swap_remove(0)
+}
+
+/// Silent from `from` to `to`.
+fn hushed(what: &str, x: &[f32], from: usize, to: usize) {
+    if let Some(n) = x[from..to].iter().position(|v| v.to_bits() != 0) {
+        let peak = x[from..to].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        panic!("{what}: sample {} lets {} through, {peak} at most", from + n, x[from + n]);
+    }
+}
+
+/// B alone, heard through its output only, and through its pre-fader send only.
+fn alone() -> ([(&'static str, Session); 2], [TrackId; 6]) {
+    let (s, ts) = scene();
+    let [_, _, a, b, x, q] = ts;
+    // One long clip: the scene's ends at 4,800 samples, inside the latency.
+    let s = with(&s, |s| {
+        let src = transit_model::SourceId(8_818);
+        s.pool.insert(src, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.125; 20_000]] })));
+        let c = s.new_clip_id();
+        let clips = &mut s.track_mut(b).unwrap().playlist_mut().unwrap().clips;
+        clips.clear();
+        clips.push(transit_model::Clip::audio(c, "long", src, 0, 0, 20_000));
+        s.track_mut(a).unwrap().playlist_mut().unwrap().clips.clear();
+        mute(s, &[x]);
+    });
+    let output = with(&s, |s| {
+        s.track_mut(b).unwrap().mixer.sends[0] = None;
+        mute(s, &[q]);
+    });
+    let sent = with(&s, |s| s.track_mut(b).unwrap().mixer.output = Route::None);
+    ([("the output", output), ("the pre-fader send", sent)], ts)
+}
+
+fn delayed(s: &Session, b: TrackId) -> Session {
+    with(s, |s| s.track_mut(b).unwrap().mixer.inserts[0] = Some(Insert::new("clap:test.delay")))
+}
+
+/// A lane that closes shortly before the edit that hands its Mute to the button: behind a plug-in's
+/// latency the fader still reads the lane open there, while the pre-fader send already reads it closed.
+/// Nothing the send had silenced comes back; the fader only closes.
+#[test]
+fn a_lane_handed_to_the_button_inside_the_latency_reopens_nothing() {
+    let (paths, [_, g, _, b, ..]) = alone();
+    let closes = 9_000;
+    for (path, s) in &paths {
+        let s = delayed(s, b);
+        for on in [g, b] {
+            let lane = with(&s, |s| ride(s, &[on], &[(0, 0.0), (closes, 1.0)]));
+            let button = with(&s, |s| mute(s, &[on]));
+            for after in [240usize, 1_000, 4_000] {
+                let edit = closes as usize + after;
+                let what = format!("{path}, {on:?}, the edit {after} samples after the breakpoint");
+                let got = at_every_size(&what, b, edit + 1_024, &[(0, Act::Publish(&lane)), (edit, Act::Publish(&button))]);
+                assert!(got[8_000] > 0.05, "{what}: B is heard before");
+                if *path == "the output" {
+                    assert!(got[edit - 1..].windows(2).all(|w| w[1] <= w[0]), "{what}: the fader only closes");
+                    hushed(&what, &got, edit + 239, edit + 1_024);
+                } else {
+                    hushed(&what, &got, edit, edit + 1_024);
+                }
+            }
+        }
+    }
+}
+
+/// The Mute handed from the button to a lane that closed just before the edit, or closes at it, lets
+/// nothing through, for the track's Mute, a group's and the send's own, with and without latency.
+#[test]
+fn the_button_handed_to_a_lane_that_just_closed_lets_nothing_through() {
+    let (paths, [_, g, _, b, ..]) = alone();
+    let edit = 9_000usize;
+    for (path, s) in &paths {
+        for latent in [false, true] {
+            // Behind the latency the fader reads the audio from before the breakpoint, which the lane plays.
+            if latent && *path == "the output" {
+                continue;
+            }
+            let s = if latent { delayed(s, b) } else { s.clone() };
+            for before in [0, 1, 10, 120, 239, 240, 500] {
+                let points = [(0, 0.0), (edit as Samples - before, 1.0)];
+                for on in [g, b] {
+                    let what = format!("{path}, {on:?}, latent {latent}, the lane closed {before} samples before the edit");
+                    let button = with(&s, |s| mute(s, &[on]));
+                    let lane = with(&s, |s| ride(s, &[on], &points));
+                    let got = at_every_size(&what, b, edit + 1_024, &[(0, Act::Publish(&button)), (edit, Act::Publish(&lane))]);
+                    hushed(&what, &got, 0, edit + 1_024);
+                }
+                if *path == "the pre-fader send" {
+                    let what = format!("the send's own Mute, latent {latent}, the lane closed {before} samples before the edit");
+                    let button = with(&s, |s| s.track_mut(b).unwrap().mixer.sends[0].as_mut().unwrap().mute = true);
+                    let lane = with(&s, |s| s.track_mut(b).unwrap().automation.push(lane(AutoParam::SendMute(0), &points)));
+                    let got = at_every_size(&what, b, edit + 1_024, &[(0, Act::Publish(&button)), (edit, Act::Publish(&lane))]);
+                    hushed(&what, &got, 0, edit + 1_024);
+                    let got = at_every_size(&what, b, edit + 1_024, &[(0, Act::Publish(&lane)), (edit, Act::Publish(&button))]);
+                    if before >= 240 {
+                        hushed(&format!("{what}, back"), &got, edit, edit + 1_024);
+                    } else {
+                        assert!(got[edit - 1..].windows(2).all(|w| w[1] <= w[0]), "{what}, back: only closes");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A pre-fader send has two gates, the track's and its own. The Mute handed from one to the other in one
+/// edit, button or lane, lets nothing through either, and a send made pre-fader in the edit that hands
+/// the lane to the button starts as silent as the track was.
+#[test]
+fn a_mute_handed_between_the_track_and_its_send_lets_nothing_through() {
+    let ([_, (_, s)], [_, _, _, b, ..]) = alone();
+    let edit = 2_000usize;
+    let closed = [(0, 1.0)];
+    let track = [with(&s, |s| mute(s, &[b])), with(&s, |s| ride(s, &[b], &closed))];
+    let own = [
+        with(&s, |s| s.track_mut(b).unwrap().mixer.sends[0].as_mut().unwrap().mute = true),
+        with(&s, |s| s.track_mut(b).unwrap().automation.push(lane(AutoParam::SendMute(0), &closed))),
+    ];
+    for (i, t) in track.iter().enumerate() {
+        for (j, o) in own.iter().enumerate() {
+            for (way, first, second) in [("track to send", t, o), ("send to track", o, t)] {
+                let what = format!("{way}, track by {}, send by {}", ["button", "lane"][i], ["button", "lane"][j]);
+                // Then opened: it plays again.
+                let acts = [(0, Act::Publish(first)), (edit, Act::Publish(second)), (3_000, Act::Publish(&s))];
+                let got = at_every_size(&what, b, 4_000, &acts);
+                hushed(&what, &got, 0, 3_000);
+                assert!(got[3_100] > 0.01 && got[3_999] > 0.05, "{what}: open again");
+            }
+        }
+    }
+    let post = with(&track[1], |s| s.track_mut(b).unwrap().mixer.sends[0].as_mut().unwrap().pre_fader = false);
+    let got = at_every_size("made pre-fader", b, 3_000, &[(0, Act::Publish(&post)), (edit, Act::Publish(&track[0]))]);
+    hushed("made pre-fader", &got, 0, 3_000);
+}
+
+/// A plan that takes a Mute lane away, or brings it back, renders the same at every block size, as the
+/// button does; and an edit back halfway turns the gate around where it stands.
+#[test]
+fn a_mute_lane_taken_away_and_brought_back_plays_the_same_at_every_block_size() {
+    let (paths, [_, g, _, b, ..]) = alone();
+    for (path, s) in &paths {
+        let button = with(s, |s| mute(s, &[g]));
+        let lane = with(s, |s| ride(s, &[g], &[(0, 1.0)]));
+        for back in [1_120usize, 1_700] {
+            let play = |what: &str, shut: &Session| {
+                let what = format!("{path}, {what}, closed again at {back}");
+                at_every_size(&what, b, 2_400, &[(0, Act::Publish(shut)), (1_000, Act::Publish(s)), (back, Act::Publish(shut))])
+            };
+            let got = play("the lane", &lane);
+            assert!(got[1_100] > 0.01 && got[2_399] == 0.0, "{path}: opens, then closes");
+            same(&format!("{path}, closed again at {back}: as the button"), &[got], &[play("the button", &button)]);
+        }
+    }
+}
+
+/// A Locate or a loop wrap while the gate moves plays the new position's audio at the moving gain for the
+/// rest of the move, as it does while the button's Mute moves: here the gate opens over a constant, so
+/// the jump leaves no mark at all, with and without a lane that rules at both places.
+#[test]
+fn a_locate_or_a_loop_wrap_while_the_gate_moves_goes_on_with_the_move() {
+    let (paths, [_, g, _, b, ..]) = alone();
+    for (path, s) in &paths {
+        let lane = with(s, |s| ride(s, &[g], &[(0, 1.0)]));
+        // Another lane in its place: open around both positions, closed between.
+        let other = with(s, |s| ride(s, &[g], &[(0, 0.0), (3_000, 1.0), (5_000, 0.0)]));
+        for open in [s, &other] {
+            let straight = at_every_size(path, b, 2_100, &[(0, Act::Publish(&lane)), (1_000, Act::Publish(open))]);
+            assert!(straight[1_100] > 0.01 && straight[1_100] < straight[1_999] - 0.01, "{path}: halfway open at the jump");
+            // Forward past the closed part (a Locate), and back (a loop wrap).
+            for to in [8_000, 300] {
+                let acts = [(0, Act::Publish(&lane)), (1_000, Act::Publish(open)), (1_100, Act::Locate(to))];
+                let got = at_every_size(&format!("{path}, to {to}"), b, 2_100, &acts);
+                same(&format!("{path}, to {to}"), &[got], &[straight.clone()]);
+            }
+        }
+        // Into the closed part: the move turns around from where it stands and closes.
+        let acts = [(0, Act::Publish(&lane)), (1_000, Act::Publish(&other)), (1_100, Act::Locate(4_000))];
+        let got = at_every_size(&format!("{path}, into the closed part"), b, 2_100, &acts);
+        assert!(got[1_100] > 0.0 && got[1_100..1_200].windows(2).all(|w| w[1] <= w[0]), "{path}: closes from where it stood");
+        hushed(path, &got, 1_200, 2_100);
     }
 }
