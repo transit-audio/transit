@@ -1,6 +1,6 @@
 //! The maintainer's VCA ruling of 2026-12-14 (#818; ADR 0058 decision 6, amended 2026-12-14),
-//! through the commands the mixer and the track list run: a VCA's Mute beats Solo for every member
-//! it controls whatever their routing; deactivating a VCA (`track.make_inactive`) ends its control
+//! through the commands the mixer and the track list run: a VCA's Mute silences every member it
+//! controls whatever their routing and whatever is soloed (2026-12-22: a group's own Mute likewise); deactivating a VCA (`track.make_inactive`) ends its control
 //! without writing any member's state, and reactivating it, or Undo, restores that control exactly.
 //! What is heard is rendered and compared bit for bit with the session the rule says it equals.
 
@@ -63,16 +63,18 @@ fn run(e: &mut Engine, cmd: &str, args: serde_json::Value) {
     e.execute(cmd, &args).unwrap_or_else(|err| panic!("{cmd}: {err}"));
 }
 
-/// The VCA's S and M pressed by the commands: Beta, routed around the group, is silent with the
-/// group's strip; no member's own Solo or Mute is written; releasing both restores the mix.
+/// The VCA's S and M pressed by the commands, M first with nothing soloed: Beta, routed around the
+/// group, is silent with the group's strip; no member's own Solo or Mute is written; releasing both restores the mix.
 #[test]
 fn a_vcas_solo_and_mute_from_the_commands_silence_a_member_routed_around_its_group() {
     let (mut e, [a, b, x, _, v]) = rig();
     let before = bounce(e.session());
     let mut plain = e.session().clone();
-    plain.track_mut(a).unwrap().mixer.mute = true;
+    for t in [a, b] {
+        plain.track_mut(t).unwrap().mixer.mute = true;
+    }
     run(&mut e, "mix.mute", json!({"tracks": [v.0], "value": true}));
-    same("V muted, nothing soloed: Beta and Outside play by routing", &bounce(e.session()), &bounce(&plain));
+    same("V muted, nothing soloed: Outside alone", &bounce(e.session()), &bounce(&plain));
     run(&mut e, "mix.solo", json!({"tracks": [v.0], "value": true}));
     let got = bounce(e.session());
     assert!(got.iter().flatten().all(|s| s.to_bits() == 0), "V soloed and muted: silence, peak {}", got[0][2000]);
@@ -83,6 +85,33 @@ fn a_vcas_solo_and_mute_from_the_commands_silence_a_member_routed_around_its_gro
     run(&mut e, "mix.solo", json!({"tracks": [v.0], "value": false}));
     run(&mut e, "mix.mute", json!({"tracks": [v.0], "value": false}));
     same("released", &bounce(e.session()), &before);
+}
+
+/// The group's own M pressed by the command, with a member in every state of its own: each keeps its
+/// Mute, Solo and solo-safe as stored, both are silent, and releasing the group restores the mix.
+#[test]
+fn a_groups_mute_from_the_command_silences_a_member_routed_around_it_and_writes_no_member() {
+    let (mut e, [a, b, x, g, _]) = rig();
+    run(&mut e, "mix.solo_safe", json!({"tracks": [b.0], "value": true}));
+    let before = bounce(e.session());
+    let mut plain = e.session().clone();
+    for t in [a, b] {
+        plain.track_mut(t).unwrap().mixer.mute = true;
+    }
+    let stored = others(e.session(), g);
+    run(&mut e, "mix.mute", json!({"tracks": [g.0], "value": true}));
+    same("Group 1 muted: Outside alone", &bounce(e.session()), &bounce(&plain));
+    assert_eq!(others(e.session(), g), stored, "the group's Mute writes no other track");
+    run(&mut e, "mix.mute", json!({"tracks": [g.0], "value": false}));
+    same("released", &bounce(e.session()), &before);
+    // Another track soloed: Beta is solo-safe and plays beside it, until the group is muted.
+    run(&mut e, "mix.solo", json!({"tracks": [x.0], "value": true}));
+    let mut without_alpha = e.session().clone();
+    without_alpha.track_mut(x).unwrap().mixer.solo = false;
+    without_alpha.track_mut(a).unwrap().mixer.mute = true;
+    same("Outside soloed, Beta solo-safe", &bounce(e.session()), &bounce(&without_alpha));
+    run(&mut e, "mix.mute", json!({"tracks": [g.0], "value": true}));
+    same("and the group muted", &bounce(e.session()), &bounce(&plain));
 }
 
 /// Every track but `v`, as stored.
@@ -276,13 +305,22 @@ fn a_frozen_or_bounced_track_on_a_vca_sounds_as_it_did() {
     }
 }
 
-/// Groups and VCAs with every way a member can meet a muted VCA, nothing soloed:
-/// `Outer` (on `V`, muted) holds `Inner`, `Gamma` (0.25, routed around, also on `W` at -6 dB), `Delta`
-/// (0.0625, through Outer) and the aux `Room` (routed around); `Inner` holds `Alpha` (0.5, through both
-/// groups) and `Beta` (0.125, routed around both). `Kappa` (0.03125) is on V directly; `Outside`
-/// (0.015625) also sends to Room at 0 dB. W is itself assigned to V, which is not followed (one level).
-/// Returns the engine and each track with its name and what it adds to the mix.
-fn stem_rig() -> (Engine, [(TrackId, &'static str, f32); 6]) {
+/// What is muted in a [`stem_rig`]: nothing, the VCA `V`, or the group `Inner` by its own Mute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Muted {
+    Nothing,
+    V,
+    Inner,
+}
+
+/// Groups and VCAs with every way a member can meet a Mute, nothing soloed: `Outer` (on `V`) holds
+/// `Inner`, `Gamma` (0.25, routed around, also on `W` at -6 dB), `Delta` (0.0625, through Outer) and the
+/// aux `Room` (routed around); `Inner` holds `Alpha` (0.5, through both groups) and `Beta` (0.125,
+/// routed around both). `Kappa` (0.03125) is on V directly; `Outside` (0.015625) also sends to Room at
+/// 0 dB. W is itself assigned to V, which is not followed (one level). Returns the engine and each
+/// track with its name and what it adds to the mix under `muted`: a Mute silences every member of what
+/// it is on, whatever its routing.
+fn stem_rig(muted: Muted) -> (Engine, [(TrackId, &'static str, f32); 6]) {
     let mut s = Session::default();
     let a = dc(&mut s, "Alpha", 0.5);
     let b = dc(&mut s, "Beta", 0.125);
@@ -305,7 +343,11 @@ fn stem_rig() -> (Engine, [(TrackId, &'static str, f32); 6]) {
     run(&mut e, "track.vca", json!({"tracks": [outer.0, k.0, w.0], "vca": v.0}));
     run(&mut e, "track.vca", json!({"tracks": [c.0], "vca": w.0}));
     run(&mut e, "mix.volume", json!({"tracks": [w.0], "db": -6.0}));
-    run(&mut e, "mix.mute", json!({"tracks": [v.0], "value": true}));
+    match muted {
+        Muted::Nothing => {}
+        Muted::V => run(&mut e, "mix.mute", json!({"tracks": [v.0], "value": true})),
+        Muted::Inner => run(&mut e, "mix.mute", json!({"tracks": [inner.0], "value": true})),
+    }
     let s = e.session_mut();
     let bus = s.add_bus("Room In", ChannelFormat::Stereo);
     let room = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Room"));
@@ -318,7 +360,14 @@ fn stem_rig() -> (Engine, [(TrackId, &'static str, f32); 6]) {
     s.track_mut(o).unwrap().mixer.sends[0] = Some(send);
     assert_eq!(s.track(inner).unwrap().folder, Some(outer), "Inner is nested");
     let gamma = 0.25 * transit_dsp::db_to_gain(-6.0);
-    (e, [(a, "Alpha", 0.0), (b, "Beta", 0.125), (c, "Gamma", gamma), (d, "Delta", 0.0), (k, "Kappa", 0.0), (o, "Outside", 0.031_25)])
+    let [alpha, beta, gamma, delta, kappa, outside] = match muted {
+        Muted::Nothing => [0.5, 0.125, gamma, 0.0625, 0.031_25, 0.031_25],
+        // Outside keeps its own output; Room, a member of Outer, is silent.
+        Muted::V => [0.0, 0.0, 0.0, 0.0, 0.0, 0.015_625],
+        Muted::Inner => [0.0, 0.0, gamma, 0.0625, 0.031_25, 0.031_25],
+    };
+    let tracks = [(a, "Alpha", alpha), (b, "Beta", beta), (c, "Gamma", gamma), (d, "Delta", delta), (k, "Kappa", kappa), (o, "Outside", outside)];
+    (e, tracks)
 }
 
 /// `stem` holds what the track adds to the mix as heard with nothing soloed: the mix less the mix
@@ -331,33 +380,37 @@ fn check_stem(what: &str, e: &Engine, (t, name, adds): (TrackId, &str, f32), ste
     assert!((stem - heard).abs() < 1e-4, "{what}: {name}'s stem is {stem}, and it adds {heard} to the mix");
 }
 
-/// Export Stems: a stem's own solo must not turn a muted VCA on a group against the members routed
-/// around the group, which play in the mix.
+/// Export Stems: a stem holds what its track adds to the mix, silence for a member of a muted group
+/// wherever its output goes.
 #[test]
-fn export_stems_hold_what_each_track_adds_to_the_mix_with_a_muted_vca_on_a_group() {
-    let (mut e, tracks) = stem_rig();
-    let dir = scratch("vca-muted-stems");
-    let args = json!({"dir": dir.to_string_lossy(), "format": "wav", "bit_depth": "32f", "start": 0, "end": LEN});
-    let r = e.execute("file.bounce_stems", &args).unwrap();
-    for x in tracks {
-        check_stem("file.bounce_stems", &e, x, left_at(&by_name(&r, x.1), 2000));
+fn export_stems_hold_what_each_track_adds_to_the_mix_under_a_muted_group_or_vca() {
+    for muted in [Muted::Nothing, Muted::V, Muted::Inner] {
+        let (mut e, tracks) = stem_rig(muted);
+        let dir = scratch(&format!("muted-stems-{muted:?}"));
+        let args = json!({"dir": dir.to_string_lossy(), "format": "wav", "bit_depth": "32f", "start": 0, "end": LEN});
+        let r = e.execute("file.bounce_stems", &args).unwrap();
+        for x in tracks {
+            check_stem(&format!("file.bounce_stems, muted: {muted:?}"), &e, x, left_at(&by_name(&r, x.1), 2000));
+        }
     }
 }
 
 /// The DAWproject export's stems, the same.
 #[test]
-fn dawproject_stems_hold_what_each_track_adds_to_the_mix_with_a_muted_vca_on_a_group() {
-    let (mut e, tracks) = stem_rig();
-    let dir = scratch("vca-muted-dawproject");
-    let path = dir.join("vca.dawproject");
-    e.execute("file.export_dawproject", &json!({"path": path.to_string_lossy()})).unwrap();
-    let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
-    for x in tracks {
-        use std::io::Read as _;
-        let i = e.session().track_index(x.0).unwrap();
-        let mut bytes = Vec::new();
-        archive.by_name(&format!("audio/track-{i}.wav")).unwrap().read_to_end(&mut bytes).unwrap();
-        let stem = transit_audio_io::decode(&bytes, Some("wav")).unwrap().1.channels[0][2000];
-        check_stem("file.export_dawproject", &e, x, stem);
+fn dawproject_stems_hold_what_each_track_adds_to_the_mix_under_a_muted_group_or_vca() {
+    for muted in [Muted::Nothing, Muted::V, Muted::Inner] {
+        let (mut e, tracks) = stem_rig(muted);
+        let dir = scratch(&format!("muted-dawproject-{muted:?}"));
+        let path = dir.join("muted.dawproject");
+        e.execute("file.export_dawproject", &json!({"path": path.to_string_lossy()})).unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        for x in tracks {
+            use std::io::Read as _;
+            let i = e.session().track_index(x.0).unwrap();
+            let mut bytes = Vec::new();
+            archive.by_name(&format!("audio/track-{i}.wav")).unwrap().read_to_end(&mut bytes).unwrap();
+            let stem = transit_audio_io::decode(&bytes, Some("wav")).unwrap().1.channels[0][2000];
+            check_stem(&format!("file.export_dawproject, muted: {muted:?}"), &e, x, stem);
+        }
     }
 }
