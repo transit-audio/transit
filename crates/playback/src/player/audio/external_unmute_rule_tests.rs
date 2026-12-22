@@ -269,9 +269,9 @@ fn an_unmute_on_recorded_channels_restores_only_the_channels_its_clips_write() {
 }
 
 /// Sets the spans of silence by position for one test, and none after it.
-struct Spans;
+pub(super) struct Spans;
 impl Spans {
-    fn set(spans: Vec<(u64, i64, i64)>) -> Self {
+    pub(super) fn set(spans: Vec<(u64, i64, i64)>) -> Self {
         hearing::SPANS.set(spans);
         Spans
     }

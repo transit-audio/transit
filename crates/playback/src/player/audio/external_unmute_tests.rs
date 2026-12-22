@@ -145,6 +145,22 @@ impl Rig {
         }
     }
 
+    /// A block of the stopped transport.
+    pub(super) fn stop(&mut self) {
+        let block = Block {
+            playing: false,
+            position: self.pos,
+            frames: self.block,
+            host_ns: Some(H0 + (self.rendered + self.ahead) * NS),
+            delay_ns: 0,
+            ns_per_frame: NS as f64,
+            plan: PlanGeneration::from_raw(self.plan),
+        };
+        self.external.block(&self.s, block);
+        self.rendered += self.block as u64;
+        self.wire.pass(H0 + self.rendered * NS);
+    }
+
     /// The loop wraps from `end`, where playback stands, to `start`.
     pub(super) fn wrap(&mut self, start: i64, end: i64) {
         assert_eq!(self.pos, end, "a wrap is made at the loop's end");

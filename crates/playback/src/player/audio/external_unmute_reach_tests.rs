@@ -73,6 +73,53 @@ fn a_port_beyond_those_chased_at_once_never_plays_a_note_on_the_wrong_state() {
     }
 }
 
+/// Every port chased at once is taken by a jump; one port more holds a muted track with controllers
+/// and a heard one with none. The heard one plays as soon as there is room, though it has nothing of
+/// its own to restore.
+#[test]
+fn a_track_with_no_controllers_on_a_refused_port_plays_once_there_is_room() {
+    let (mut s, mut tracks) = each_on_its_port(transit_mix::CHASE_PORTS + 1);
+    let (muted, last) = tracks.last().unwrap().clone();
+    mute(&mut s, muted, true);
+    let notes = (0..12).map(|b| note(80 + b as u8, 0, 2 * BAR_T + b * 960 + 10, 480)).collect();
+    let plain = add_track(&mut s, &last, CH1, Vec::new(), notes);
+    let mut rig = served(s, &tracks);
+    tracks.push((plain, last.clone()));
+    rig.wire.route(&tracks.iter().map(|(t, p)| (t.0, p.clone(), CH1)).collect::<Vec<_>>());
+    rig.pos = 2 * BAR + BAR / 2;
+    rig.play(4 * BAR);
+    rig.received();
+    let got: Vec<u8> = attacks(&rig.wire.received_on(&last), 0).iter().map(|a| a.0).collect();
+    assert!(got.ends_with(&[83, 84, 85, 86, 87]), "only the notes at the start may be withheld: {got:?}");
+}
+
+/// A track moved to a port that has no room to be chased yet: a note sounding at the move ended at the
+/// old port and does not start at the new one when room is found; the next note plays on its state.
+#[test]
+fn a_note_sounding_at_a_move_to_a_refused_port_is_not_struck_when_there_is_room() {
+    let (mut s, mut tracks) = each_on_its_port(transit_mix::CHASE_PORTS);
+    tracks.iter().for_each(|(t, _)| mute(&mut s, *t, true));
+    let ctrls = vec![ctrl(0, 0, CtrlKind::Program, 9)];
+    let notes = vec![note(48, 0, 2 * BAR_T + 100, 3 * BAR_T), note(50, 0, 3 * BAR_T, 480)];
+    let (old, new) = (port("Old"), port("New"));
+    let track = add_track(&mut s, &old, CH1, ctrls, notes);
+    tracks.push((track, old.clone()));
+    let mut rig = served(s, &tracks);
+    rig.wire.add_port("New");
+    rig.pos = 2 * BAR;
+    rig.play(2 * BAR + BAR / 2);
+    tracks.last_mut().unwrap().1 = new.clone();
+    rig.edit(|s| {
+        s.tracks.iter_mut().for_each(|t| t.mixer.mute = false);
+        s.track_mut(track).unwrap().midi_output = MidiOutput::External { port: new.clone(), channel: CH1, offset_ms: 0.0 };
+    });
+    rig.wire.route(&tracks.iter().map(|(t, p)| (t.0, p.clone(), CH1)).collect::<Vec<_>>());
+    rig.play(4 * BAR);
+    rig.received();
+    let got: Vec<(u8, Option<u8>)> = attacks(&rig.wire.received_on(&new), 0).iter().map(|a| (a.0, a.1.program)).collect();
+    assert_eq!(got, [(50, Some(9))]);
+}
+
 /// More hardware tracks than the output serves: a track past them sends nothing, and its notes are
 /// counted and said; its later patch is not taken for a served track of its channel; it plays, on its
 /// state, once a track before it leaves room.
