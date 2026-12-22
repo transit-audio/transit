@@ -36,27 +36,46 @@ latches end there.
 Where the latch ends, the lane has a vertical edge: the held value up to there, then the old curve.
 Latch has no return ramp. The short ramp on release is Touch's.
 
-A touch counts only if it is made in Latch, or still held when the track enters it:
+A touch counts only if it is made in Latch, or still going on when the track enters it:
 
 - A control the pointer holds when the track comes back is being touched.
 - What is left of the last value of a plug-in editor or of a knob mapped to a plug-in parameter
-  (`HOSTED_HOLD_S`) is not a touch, wherever it was made; its next value is. It is let go when the
-  track enters Latch (`release_left_latches`, `pass.rs`) and at Stop.
+  (`HOSTED_HOLD_S`) is not a touch when the track comes from Read or Off; its next value is. It is
+  let go when the track enters Latch (`release_left_latches`, `pass.rs`) and at Stop. From Touch or
+  Write the pass is writing that ride already, so it goes on into Latch without a gap.
 - A drag whose control went away before the button came up ends with the button (`let_go`,
   `grab.rs`), so the next press is not its touch.
 
 Stop ends the latches where it happens (`playback_stopped`, `pass.rs`), not when the write pass
 next runs: a sequencer's restart sends Stop, Song Position and Continue together, and playback can
 be under way again before that. `complete_stop` calls it for the simulated transport; with a Player,
-the lifecycle entering Stopped does, which every Stop, natural end and fault goes through. A session
-replacement calls it as well: the new document reuses the old one's track ids. The pass ends too, so
-the stretch after a restart is an undo step of its own.
+the lifecycle entering Stopped does, which every Stop, natural end and fault goes through. A locate
+while recording never enters Stopped, so the step that starts its new recording (`resume_check`)
+calls it. The pass ends too, so the stretch after a restart is an undo step of its own; what the mix
+reports after the old pass's Stopped report is not written.
 
 TouchLatch, which the menu leaves out, counts as Latch.
 
 Tests, in `crates/ui-studio/src/automation/`: `pass_gap_tests.rs` (from
 `a_track_back_in_latch_waits_for_a_new_touch_on_each_lane` on), `pass_stop_tests.rs`, and with a
 real mix `stamps_latch_tests.rs`.
+
+## Leaving a session during a pass (#847)
+
+A new document reuses the old one's track ids, so nothing of a running pass may reach it. Both
+session resets (`reset_session` and the simulated one, `crates/ui-studio/src/host/admission.rs`)
+call `discard` (`pass.rs`), which writes nothing: open holds, spans to thin, touches, latches and the
+mix's pending reports go. New, Open, Close, Revert, an opened DAWproject and a crash recovery all go
+through `Engine::replace_session` and so through that reset, which also clears the undo history: no
+Undo crosses a session. With a Player the old audio plays until the reset's Stop is in; until then
+the write pass treats playback as stopped.
+
+What was played stays in the session it was played in. New, Open and Quit count a running pass as an
+unsaved change (`unfinished`), and the save question stops playback, as it does for a take, and
+shows only once the pass is written (`question_waits`). A command that replaces the session without
+asking (the control channel) drops the pass with the other unsaved changes.
+
+Tests: `crates/ui-studio/src/automation/pass_swap_tests.rs`.
 
 ## A pass replaces only what it writes (#826)
 
