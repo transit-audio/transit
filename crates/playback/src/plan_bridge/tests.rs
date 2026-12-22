@@ -829,8 +829,8 @@ fn low_latency_status_from_another_device_is_discarded() {
 #[test]
 fn a_plans_destinations_are_found_until_a_later_plan_plays() {
     let table = |channel: u8| {
-        vec![Destination {
-            track: TrackId(1),
+        vec![crate::player::midi_out::Destination {
+            track: transit_model::TrackId(1),
             port: transit_model::MidiOutPort::default(),
             channel: transit_model::MidiOutChannel::Channel(channel),
             offset_ns: 0,
