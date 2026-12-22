@@ -140,6 +140,9 @@ pub(super) struct Lead {
     /// Whether the history before the arm was read, and what it held ([`Lead::secure`]).
     looked: bool,
     secured: Option<Secured>,
+    /// Frames between the press, as the host took it on, and the first one kept: neither the
+    /// history nor the capture has them.
+    missing: u64,
 }
 
 /// Input frames from `from` to the arm, interleaved, copied out of the input's history.
@@ -171,6 +174,22 @@ impl Lead {
             data.truncate(((arm - span.from) as usize).saturating_mul(channels.max(1)));
             self.secured = Some(Secured { from: span.from, data });
         }
+        let first = self.secured.as_ref().map_or(arm, |secured| secured.from);
+        let press = reader.press().and_then(|press| press.fallback).filter(|f| f.generation == shared.history.generation());
+        self.missing = press.map_or(0, |press| first.saturating_sub(press.frame));
+    }
+
+    /// The frames before the arm, for a file that keeps the audio of a start that is not placed
+    /// (#846), each invalid sample as zero. All of them: where the press lies among them is known
+    /// only from a placed start. Empty for a take without a press, and once the start is decided.
+    pub(super) fn before_arm(&self) -> Vec<f32> {
+        let data = self.secured.iter().flat_map(|secured| &secured.data);
+        data.map(|x| if x.is_finite() { *x } else { 0.0 }).collect()
+    }
+
+    /// How many frames after the press are missing before [`Self::before_arm`]'s first.
+    pub(super) fn missing(&self) -> u64 {
+        self.missing
     }
 
     /// The latch is placed at input frame `latch`: decide where the take starts. A punch take's

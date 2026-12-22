@@ -135,14 +135,16 @@ impl Slot {
 }
 
 /// The input the writer's bounded pre-start buffer let go of while the start was not decided
-/// (#846), in the takes' kept files: one unbroken run of input frames from `first`. Timing
+/// (#846), in the takes' kept files: one unbroken run of input frames from `first`, and before them
+/// in the same files, for a punch, the `lead` frames its input delivered before the arm. Timing
 /// uncertainty never discards captured audio, so what no longer fits in memory waits on disk until
 /// the start is placed (it then moves into the takes, [`Spill::move_into`]) or refused (the files
 /// are then the takes' kept files, [`Refused::of_spill`]).
 pub(super) struct Spill {
     files: Files,
     first: u64,
-    /// The frames every file holds.
+    lead: u64,
+    /// The frames every file holds, the lead included.
     len: u64,
     /// How many of them the takes have, once the start is placed.
     moved: u64,
@@ -156,7 +158,20 @@ const PER_PASS: u64 = 4 * PIECE;
 impl Spill {
     /// For `takes` takes, beginning at input frame `first`.
     pub(super) fn new(takes: usize, first: u64) -> Spill {
-        Spill { files: Files::new(takes), first, len: 0, moved: 0 }
+        Spill { files: Files::new(takes), first, lead: 0, len: 0, moved: 0 }
+    }
+
+    /// Before anything else: the frames right before `first` ([`super::press::Lead::before_arm`]). A
+    /// start placed late never takes them from here (the press lead writes its own); one that is
+    /// not placed leaves them at the head of the kept files.
+    pub(super) fn write_lead(&mut self, takes: &[TakeWriter], lead: &[f32], channels: usize) {
+        self.lead = (lead.len() / channels.max(1)) as u64;
+        self.write(takes, lead, channels);
+    }
+
+    /// The input frame at the files' head.
+    pub(super) fn head(&self) -> u64 {
+        self.first.saturating_sub(self.lead)
     }
 
     /// Append `block`; false when a file did not take it (nothing later is appended either).
@@ -169,14 +184,14 @@ impl Spill {
         whole
     }
 
-    /// The first input frame held.
+    /// The first input frame the buffer let go of: where the run starts can be placed on begins.
     pub(super) fn first(&self) -> u64 {
         self.first
     }
 
     /// The input frame after the last one every file holds.
     pub(super) fn end(&self) -> u64 {
-        self.first.saturating_add(self.len)
+        self.head().saturating_add(self.len)
     }
 
     /// The disk refused a part: what the files hold ends before what the writer's buffer holds.
@@ -190,7 +205,7 @@ impl Spill {
 
     /// The take begins at input frame `start`, held here: what [`Self::move_into`] moves first.
     pub(super) fn begin_at(&mut self, start: u64) {
-        self.moved = start.saturating_sub(self.first);
+        self.moved = start.saturating_sub(self.head());
     }
 
     /// Move the next frames into the takes, in order: at most [`PER_PASS`], or all of them (`all`).
@@ -208,7 +223,7 @@ impl Spill {
 
     /// The input frame up to which the takes have the audio.
     pub(super) fn moved_to(&self) -> u64 {
-        self.first.saturating_add(self.moved)
+        self.head().saturating_add(self.moved)
     }
 
     /// The takes hold everything of these files that belongs to the recording.
@@ -227,16 +242,23 @@ pub(super) struct Refused {
     reason: &'static str,
     at_stop: bool,
     files: Files,
+    /// Frames of the recording before the files' first one that nothing holds.
+    beginning: u64,
 }
 
 impl Refused {
     pub(super) fn new(reason: &'static str, at_stop: bool, takes: usize) -> Self {
-        Refused { reason, at_stop, files: Files::new(takes) }
+        Refused { reason, at_stop, files: Files::new(takes), beginning: 0 }
+    }
+
+    /// `frames` of the recording lie before everything kept, and are gone.
+    pub(super) fn missing_before(&mut self, frames: u64) {
+        self.beginning = frames;
     }
 
     /// The files `spill` began are the kept files.
     pub(super) fn of_spill(reason: &'static str, at_stop: bool, spill: Spill) -> Self {
-        Refused { reason, at_stop, files: spill.files }
+        Refused { reason, at_stop, files: spill.files, beginning: 0 }
     }
 
     /// Append `block` to each take's kept file ([`Files::write`]).
@@ -275,7 +297,7 @@ impl Refused {
                             log::warn!("recording: {error}; the kept file holds what was written before it");
                             unplaced.incomplete.push(file.path.clone());
                         }
-                        let held = transit_model::Capture { rate: file.rate, end, ..transit_model::Capture::default() };
+                        let held = transit_model::Capture { rate: file.rate, beginning: self.beginning, end, ..transit_model::Capture::default() };
                         unplaced.captures.push((file.path.clone(), held));
                         unplaced.kept.push((take.id, file.path.clone()));
                     }

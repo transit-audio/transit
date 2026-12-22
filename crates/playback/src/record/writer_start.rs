@@ -129,14 +129,26 @@ impl WriterStart {
         }
         // A start that ended by itself with nothing captured leaves nothing to report.
         self.quiet_if_empty = told == Told::Stage || reason == start::STOPPED_WAITING;
-        let at_stop = told == Told::AtStop;
-        let mut refused = match self.spill.take() {
-            Some(spill) => Refused::of_spill(reason, at_stop, spill),
-            None => Refused::new(reason, at_stop, takes.len()),
-        };
-        refused.write(takes, self.history.retained(), channels);
+        self.lead.secure(shared, &self.reader, channels);
+        let mut refused = self.keep_held(takes, channels, reason, told == Told::AtStop);
         refused.write(takes, block, channels);
         self.refused = Some(refused);
+    }
+
+    /// The takes' kept files with everything captured so far: a punch's frames before the arm, what
+    /// the buffer let go of, then what it holds.
+    fn keep_held(&mut self, takes: &[TakeWriter], channels: usize, reason: &'static str, at_stop: bool) -> Refused {
+        let mut refused = match self.spill.take() {
+            Some(spill) => Refused::of_spill(reason, at_stop, spill),
+            None => {
+                let mut refused = Refused::new(reason, at_stop, takes.len());
+                refused.write(takes, &self.lead.before_arm(), channels);
+                refused
+            }
+        };
+        refused.missing_before(self.lead.missing());
+        refused.write(takes, self.history.retained(), channels);
+        refused
     }
 
     pub(super) fn write(&mut self, shared: &Shared, takes: &mut [TakeWriter], block: &[f32], channels: usize) -> Result<(), String> {
@@ -199,7 +211,7 @@ impl WriterStart {
             return Err("recording input arrived without a device position".into());
         }
         if !self.placed {
-            self.keep_evicted(takes, first, block, channels);
+            self.keep_evicted(shared, takes, first, block, channels);
         }
         match self.history.push(first, block, |data| takes.iter_mut().for_each(|take| take.write(data, channels))) {
             // The start lies before the audio by more than the writer may move it (#846): it cannot
@@ -224,7 +236,7 @@ impl WriterStart {
     /// The start is not decided: what the pre-start buffer lets go of to hold `block` (at input
     /// frame `first`) goes to disk. During a count-in that lies before the start, so it is not kept
     /// (count-in audio is ADR 0052's), unless files are already under way: those stay unbroken.
-    fn keep_evicted(&mut self, takes: &[TakeWriter], first: u64, block: &[f32], channels: usize) {
+    fn keep_evicted(&mut self, shared: &Shared, takes: &[TakeWriter], first: u64, block: &[f32], channels: usize) {
         if self.spill.is_none() && self.stage == Status::CountingIn {
             return;
         }
@@ -233,10 +245,15 @@ impl WriterStart {
             return;
         }
         let from = self.history.oldest().unwrap_or(first);
+        let opened = self.spill.is_none();
         let spill = self.spill.get_or_insert_with(|| Spill::new(takes.len(), from));
         #[cfg(any(test, feature = "test-hooks"))]
         if self.refuse_spill {
             spill.refuse_for_test();
+        }
+        // A punch's frames before the arm go first, while they still join what follows.
+        if opened && from == shared.first_frame.load(Ordering::Acquire) {
+            spill.write_lead(takes, &self.lead.before_arm(), channels);
         }
         spill.write(takes, &evicted, channels);
     }
