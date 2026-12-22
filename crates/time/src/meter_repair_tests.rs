@@ -51,3 +51,48 @@ fn a_change_inside_the_first_bar_conflicts_with_the_first_meter() {
     assert_eq!(m.meters(), [meter(0, 4, 4), meter(7680, 6, 8)], "the bar line keeps its meter; the change after it still counts in 4/4");
     assert_eq!(said.unwrap().repairs, [MeterRepair::Conflict { stays: written[0], not_applied: written[1], from: at(1, 3, 0) }]);
 }
+
+#[test]
+fn a_change_moved_onto_another_change_is_a_reported_conflict() {
+    // Onto a change that was on its bar line all along.
+    let written = [meter(0, 4, 4), meter(3840, 3, 4), meter(4800, 5, 4)];
+    let mut m = read(&written);
+    let said = m.sanitize();
+    assert_eq!(m.meters(), written[..2]);
+    assert_eq!(said.unwrap().repairs, [MeterRepair::Conflict { stays: written[1], not_applied: written[2], from: at(2, 2, 0) }]);
+    // Onto one that was itself moved there: both are said, and the one that stays is named where it is.
+    let written = [meter(0, 4, 4), meter(4800, 3, 4), meter(5760, 5, 4)];
+    let mut m = read(&written);
+    let said = m.sanitize();
+    assert_eq!(m.meters(), [meter(0, 4, 4), meter(3840, 3, 4)]);
+    assert_eq!(
+        said.unwrap().repairs,
+        [
+            MeterRepair::Moved { meter: written[1], from: at(2, 2, 0) },
+            MeterRepair::Conflict { stays: meter(3840, 3, 4), not_applied: written[2], from: at(2, 3, 0) }
+        ]
+    );
+    // The same signature conflicts too: it restarted the bar where it stood.
+    let written = [meter(0, 4, 4), meter(960, 4, 4)];
+    let mut m = read(&written);
+    let said = m.sanitize();
+    assert_eq!(m.meters(), written[..1]);
+    assert_eq!(said.unwrap().repairs, [MeterRepair::Conflict { stays: written[0], not_applied: written[1], from: at(1, 2, 0) }]);
+}
+
+/// Two changes at one tick: the first is kept, as before, and the other is never dropped unsaid.
+#[test]
+fn two_changes_at_one_tick_are_a_reported_conflict() {
+    for tick in [3840, 4800] {
+        let written = [meter(0, 4, 4), meter(tick, 3, 4), meter(tick, 5, 4)];
+        let mut m = read(&written);
+        let said = m.sanitize();
+        assert_eq!(m.meters(), [meter(0, 4, 4), meter(3840, 3, 4)]);
+        let conflict = MeterRepair::Conflict { stays: meter(3840, 3, 4), not_applied: written[2], from: at(2, 1 + (tick - 3840) / 960, 0) };
+        assert_eq!(said.unwrap().repairs.last(), Some(&conflict), "tick {tick}");
+    }
+    // One change written twice says nothing: nothing of it is lost.
+    let mut m = read(&[meter(0, 4, 4), meter(3840, 3, 4), meter(3840, 3, 4)]);
+    assert_eq!(m.sanitize(), None);
+    assert_eq!(m.meters(), [meter(0, 4, 4), meter(3840, 3, 4)]);
+}
