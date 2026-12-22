@@ -12,7 +12,7 @@ use crate::click_latency_tests::Delay;
 use crate::fader_tests::{lane, render_parts};
 use crate::solo_tests::{LEN, aux, bounce, dc, mute, peak, safe, same, send, solo, with};
 use crate::tests::PlanRig;
-use crate::vca_control_tests::{group, join, scene, vca};
+use crate::vca_control_tests::{ducker, group, join, live_left, print_of, scene, vca};
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use transit_model::{AutomationMode, Insert};
@@ -185,4 +185,39 @@ fn a_return_inside_a_group_follows_the_groups_mute_lane() {
     s.track_mut(r).unwrap().folder = Some(g);
     send(&mut s, x, 0, rb, false);
     same("G's lane", &bounce(&with(&s, |s| ride(s, &[g], &RIDE))), &bounce(&with(&s, |s| ride(s, &[g, a, b, r], &RIDE))));
+}
+
+/// A print (freeze, Commit, Bounce in Place) leaves out the Mute lanes that reach the track from the
+/// groups around it, as it leaves out their buttons: they apply live to the printed audio. `P` is inside
+/// `F`, goes around it, and is ducked by F's own sum (`K`, through F), so F runs in the print.
+#[test]
+fn a_print_inside_a_group_holds_the_track_under_the_groups_mute_lane() {
+    let mut s = Session::default();
+    let (f, fb) = group(&mut s, "F", Route::None);
+    let k = dc(&mut s, "K", 0.5, Route::None);
+    join(&mut s, k, f, fb);
+    let p = dc(&mut s, "P", 0.5, Route::Main);
+    let tr = s.track_mut(p).unwrap();
+    tr.folder = Some(f);
+    tr.mixer.pan = vec![-1.0];
+    tr.mixer.inserts[0] = Some(ducker(f));
+    let v = vca(&mut s, "V", &[f]);
+    let want = live_left(&s);
+    let plain = live_left(&with(&s, |s| mute(s, &[k])));
+    assert!(want[0][2500] < plain[0][2500] - 0.01, "F's sum ducks P: {} against {}", want[0][2500], plain[0][2500]);
+    same("no Mute", &print_of(&s, p), &want);
+    for on in [f, v] {
+        same("under a lane", &print_of(&with(&s, |s| ride(s, &[on], &RIDE)), p), &want);
+        same("under the button", &print_of(&with(&s, |s| mute(s, &[on])), p), &want);
+    }
+    // A key that V's lane reaches without F keeps it: K on V itself is silent in the print where V says.
+    let apart = with(&s, |s| {
+        let key = s.track_mut(k).unwrap();
+        key.folder = None;
+        key.mixer.vca = Some(v.0);
+        s.track_mut(p).unwrap().mixer.inserts[0] = Some(ducker(k));
+    });
+    let keyed = print_of(&with(&apart, |s| ride(s, &[k], &RIDE)), p);
+    assert!(keyed[0][2500] > keyed[0][500] + 0.01, "the key's gap is heard: {} against {}", keyed[0][2500], keyed[0][500]);
+    same("K on V, V's lane", &print_of(&with(&apart, |s| ride(s, &[v], &RIDE)), p), &keyed);
 }
