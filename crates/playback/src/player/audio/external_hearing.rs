@@ -17,6 +17,8 @@ struct Heard {
     /// Its port and channel ([`destination_key`]).
     destination: Option<u64>,
     silent: bool,
+    /// Heard, but its notes are held back to the end of this block ([`Hearing::hold`]).
+    held: bool,
     /// It was silent, or not a hardware track, and is heard from this part's first sample on.
     opened: bool,
     /// It was heard at another port or channel up to this part.
@@ -55,10 +57,11 @@ impl Hearing {
             let was = self.before.get(k).filter(|b| b.track == id).or_else(|| self.before.iter().find(|b| b.track == id));
             let silent = transit_mix::external_silent(session, t, any_solo) || lane_silent(session, t, position);
             let destination = was.filter(|_| !part.edited).map_or_else(|| destination_key(&t.midi_output), |b| b.destination);
-            let moved = was.is_some_and(|b| !b.silent && b.destination != destination);
-            let opened = !chase && !silent && (moved || was.is_none_or(|b| b.silent));
+            // A track held back since it moved has still not been opened at the new place.
+            let moved = !silent && was.is_some_and(|b| (!b.silent && b.destination != destination) || (b.held && b.moved));
+            let opened = !chase && !silent && (moved || was.is_none_or(|b| b.silent || b.held));
             let closed = !chase && silent && was.is_some_and(|b| !b.silent);
-            self.now.push(Heard { track: id, destination, silent, opened, moved, closed });
+            self.now.push(Heard { track: id, destination, silent, held: false, opened, moved, closed });
         }
     }
 
@@ -83,11 +86,11 @@ impl Hearing {
         self.now.get(k).map_or_else(|| transit_mix::external_silent(session, t, any_solo) || lane_silent(session, t, position), |t| t.silent)
     }
 
-    /// Events of the track at place `k` were held back in this part: it is silent until a later part
-    /// finds it heard.
-    pub(super) fn silenced(&mut self, k: usize) {
+    /// Events of the track at place `k` were held back in this part, though it was heard at its start:
+    /// the next part that finds it heard opens it, and one that finds it silent closes it.
+    pub(super) fn hold(&mut self, k: usize) {
         if let Some(t) = self.now.get_mut(k) {
-            t.silent = true;
+            t.held = true;
         }
     }
 }

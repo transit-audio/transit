@@ -440,7 +440,10 @@ impl External {
         for (k, (index, track)) in hardware(session).enumerate() {
             let host = block.host_for(track.external_instrument().is_some());
             // ADR 0058 decision 6 as amended 2026-12-13 (#818), one rule with the chase's.
-            let mut silent = self.hearing.silent(k, session, track, any_solo, position);
+            let silent = self.hearing.silent(k, session, track, any_solo, position);
+            // Held back from its first silent event on: only in the block's last part does silence change
+            // inside a part.
+            let mut held_back = false;
             let opened = self.hearing.opened(k);
             let (out, held, pending) = (&mut self.out, &mut self.held, &mut self.chase);
             // A kind playback sends is not chased after it (ADR 0071 C2).
@@ -470,10 +473,13 @@ impl External {
             }
             let (len, frame) = (part.to - part.from, frame.saturating_add(start as u64));
             transit_mix::external_midi_events_owned(session, track, owned, position, len, frame, restart, |event| {
-                // A muted track still ends its notes. An event held back inside the part (its silence
-                // began there and no cut was left) keeps the track silent to the part's end.
-                silent |= hearing::lane_silent(session, track, position.saturating_add(event.offset as Samples));
-                if silent && !transit_midi_io::is_release(event.message()) {
+                // A muted track still ends its notes. Past the last cut the track is held back from the
+                // first silent event to the block's end.
+                let silent_now = hearing::lane_silent(session, track, position.saturating_add(event.offset as Samples));
+                held_back |= silent_now;
+                let release = transit_midi_io::is_release(event.message());
+                let missed = (silent || held_back) && !release;
+                if missed && silent_now {
                     return;
                 }
                 let message = OutEvent {
@@ -485,6 +491,14 @@ impl External {
                     delay_ns: 0,
                 };
                 let (status, key) = (event.bytes[0], usize::from(event.bytes[1] & 0x7F));
+                if missed {
+                    // Heard again past the last cut: late openings wait for the next block, and each of
+                    // their notes is reported. One of a track silent by the session's own rules is not.
+                    if status & 0xF0 == 0x90 && !event.restarted && !transit_mix::external_silent(session, track, any_solo) {
+                        out.push(OutEvent { kind: Kind::Withheld { reading: false }, ..message });
+                    }
+                    return;
+                }
                 if refused && !transit_midi_io::is_release(event.message()) {
                     if status & 0xF0 == 0x90 && (part.chase || !event.restarted) {
                         out.push(OutEvent { kind: Kind::Withheld { reading: true }, ..message });
@@ -547,8 +561,8 @@ impl External {
                     }
                 }
             });
-            if silent || refused {
-                self.hearing.silenced(k);
+            if held_back || refused {
+                self.hearing.hold(k);
             }
         }
     }
