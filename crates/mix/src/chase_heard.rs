@@ -4,9 +4,8 @@
 //!
 //! * only the destination channels the track wrote before the position are restored
 //!   ([`PortChase::chased`]), quietly: the output skips what the port was last sent;
-//! * until the port's values are read, only that track's notes wait ([`ExternalChase::waits`]);
-//!   another track's are on the state they had. Once part of a channel's state has gone, every note
-//!   there waits for the rest, as after a jump.
+//! * only that track's notes wait for them ([`ExternalChase::waits`]), from the reading to the last
+//!   message; another track's go out at their time, on the state the channel has then.
 //!
 //! A chase still pending on the port is taken over from the new position with what it had left, so
 //! there is never more than one chase a port, however often a track is silenced and opened.
@@ -141,13 +140,19 @@ impl ExternalChase {
         }
     }
 
+    /// The tracks that became heard whose port had its turn in the last [`Self::part`], as an opening's
+    /// ([`Jump::Heard`]): what was pushed there so far is what their notes wait for.
+    #[must_use]
+    pub fn opened(&self) -> &[u64] {
+        &self.opened
+    }
+
     /// Whether a note of `track` on the port `key` and zero-based `channel` has to wait: the channel
-    /// is [`Self::continuing`], and either part of its state has gone or the track depends on the
-    /// state still being read.
+    /// is [`Self::continuing`], and it is owed a jump's state there or the track became heard.
     #[must_use]
     pub fn waits(&self, key: u64, channel: u8, track: u64) -> bool {
         let bit = 1 << (channel & 15);
-        self.ports.iter().any(|p| p.key == key && p.left & bit != 0 && (p.turned || p.scope & bit != 0 || self.heard.contains(&(key, track))))
+        self.ports.iter().any(|p| p.key == key && p.left & bit != 0 && (p.scope & bit != 0 || self.heard.contains(&(key, track))))
     }
 }
 
