@@ -9,6 +9,9 @@ mod step;
 #[path = "pass_release_tests.rs"]
 mod release;
 
+#[path = "pass_gesture_tests.rs"]
+mod gesture;
+
 #[test]
 fn height_commands_split_a_write_pass_only_when_changed() {
     let mut t = T::new();
