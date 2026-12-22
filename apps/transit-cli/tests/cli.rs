@@ -137,3 +137,61 @@ fn usage_lists_the_root_flags() {
     let help = String::from_utf8_lossy(&o.stdout).into_owned();
     assert!(help.contains("--automation-read-root DIR") && help.contains("--automation-write-root DIR"), "{help}");
 }
+
+/// A session file whose meter changes are `meters`, each (tick, numerator, denominator), at `path`.
+fn session_with_meters(path: &std::path::Path, meters: &[(i64, u32, u32)]) {
+    let made = run(&["run", "--save", path.to_str().unwrap()]);
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    v["tempo"]["meters"] = meters.iter().map(|(t, n, d)| serde_json::json!({"tick": t, "numerator": n, "denominator": d})).collect();
+    std::fs::write(path, v.to_string()).unwrap();
+}
+
+const CORRECTED: &str = "Meter change not applied: 5/4 at bar 2, beat 3 (3/4 stays at the start of bar 2). \
+                         Meter change moved to a bar line: 3/4 from bar 2, beat 2 to the start of bar 2. \
+                         A meter change starts on a bar line, and each bar line holds one.";
+
+/// #877: a run that opens and saves a session says what the open changed in it, on stderr.
+#[test]
+fn opening_a_session_with_a_meter_change_inside_a_bar_says_so_on_stderr() {
+    let dir = tmpdir("off-bar-meters");
+    let path = dir.join("off.transit");
+    let p = path.to_str().unwrap();
+    session_with_meters(&path, &[(0, 4, 4), (4800, 3, 4), (5760, 5, 4)]);
+    let warned = format!("warning: {CORRECTED}\n");
+    let info = run(&["info", p]);
+    assert!(info.status.success());
+    assert_eq!(String::from_utf8_lossy(&info.stderr).replace('\r', ""), warned);
+    let saved = run(&["run", "--in", p, "--save", p]);
+    assert!(saved.status.success());
+    assert_eq!(String::from_utf8_lossy(&saved.stderr).replace('\r', ""), warned);
+    // The file is corrected now: nothing more to say.
+    let again = run(&["info", p]);
+    assert_eq!(String::from_utf8_lossy(&again.stderr), "");
+}
+
+/// Past the few a status line names, stderr has every change, once.
+#[test]
+fn every_corrected_meter_change_is_named_on_stderr() {
+    let dir = tmpdir("many-off-bar-meters");
+    let path = dir.join("off.transit");
+    let meters: Vec<_> = std::iter::once((0, 4, 4)).chain((1..=150).map(|i| (i * 3840 + 960, 4, 4))).collect();
+    session_with_meters(&path, &meters);
+    let info = run(&["info", path.to_str().unwrap()]);
+    let said = String::from_utf8_lossy(&info.stderr).replace('\r', "");
+    assert_eq!(said.lines().count(), 1, "{said}");
+    assert_eq!(said.matches("beat ").count(), 150, "{said}");
+    assert!(!said.contains(" more."), "{said}");
+}
+
+#[test]
+fn the_mcp_open_tool_returns_what_the_open_changed() {
+    let dir = tmpdir("off-bar-meters-mcp");
+    let path = dir.join("off.transit");
+    session_with_meters(&path, &[(0, 4, 4), (4800, 3, 4), (5760, 5, 4)]);
+    let read = format!("--automation-read-root={}", dir.to_str().unwrap());
+    let (success, stderr, replies) = mcp_session(&[&read], &[("open_session", serde_json::json!({"path": path.to_str().unwrap()}))]);
+    assert!(success, "{stderr}");
+    let reply: Value = serde_json::from_str(text(&replies[0])).unwrap();
+    assert_eq!(reply["notes"], serde_json::json!([CORRECTED]), "{reply}");
+}

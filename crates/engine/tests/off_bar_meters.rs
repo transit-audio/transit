@@ -53,6 +53,30 @@ fn opening_says_what_changed_and_the_session_is_modified_until_saved() {
     assert!(again.messages.is_empty() && notices(&again).is_empty() && !again.is_dirty(), "said once: {:?}", again.messages);
 }
 
+/// The reply of an open or a revert has every load note, for a caller that shows no status line.
+#[test]
+fn the_reply_has_the_load_notes() {
+    let dir = transit_test_support::TestDir::new("off-bar-meters-reply");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Song.transit").to_string_lossy().into_owned();
+    std::fs::write(&path, off_bar(&Session::default())).unwrap();
+    let mut e = Engine::default();
+    assert_eq!(e.execute("session.open", &json!({"path": path})).unwrap()["notes"], json!([SAID]));
+    assert_eq!(e.execute("session.revert", &json!({})).unwrap()["notes"], json!([SAID]));
+    e.execute("session.save", &json!({})).unwrap();
+    assert_eq!(e.execute("session.open", &json!({"path": path})).unwrap()["notes"], json!([]), "nothing to say of a corrected file");
+
+    // More changes than the status line names: the reply has the one note that names all of them,
+    // whatever else was said after it.
+    let mut v: Value = serde_json::from_str(&Session::default().to_json().unwrap()).unwrap();
+    v["tempo"]["meters"] = (0..=150).map(|i| json!({"tick": i * 3840 + 960 * i.min(1), "numerator": 4, "denominator": 4})).collect();
+    std::fs::write(&path, v.to_string()).unwrap();
+    let reply = e.execute("session.open", &json!({"path": path})).unwrap();
+    let notes = reply["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "{reply}");
+    assert_eq!(notes[0].as_str().unwrap().matches("beat ").count(), 150, "{reply}");
+}
+
 /// The engine keeps its last 100 messages: a session with more missing files than that still says
 /// what became of its meter changes.
 #[test]
