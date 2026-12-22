@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::solo_tests::{aux, bounce, dc, mute, peak, safe, same, send, solo, with};
-use transit_model::BusId;
+use transit_model::{BusId, Insert, KeyFrom, KeySource, Tap};
 
 fn group(s: &mut Session, name: &str, out: Route) -> (TrackId, BusId) {
     let (g, b) = aux(s, name, out);
@@ -224,4 +224,86 @@ fn an_inactive_vcas_volume_lane_moves_no_member() {
     let off = with(&s, |s| s.track_mut(v).unwrap().inactive = true);
     same("V inactive, its Volume lane", &bounce(&off), &free);
     same("V reactivated, its Volume lane", &bounce(&with(&off, |s| s.track_mut(v).unwrap().inactive = false)), &heard);
+}
+
+/// A compressor that only a loud signal moves (threshold -20 dB, ratio 20), keyed by `from` after
+/// its fader.
+fn ducker(from: TrackId) -> Insert {
+    let mut c = Insert::new("compressor");
+    for p in transit_dsp::plugin_info("compressor").unwrap().params {
+        c.params.insert(p.id.to_string(), p.default);
+    }
+    for (k, v) in [("threshold", -20.0), ("ratio", 20.0), ("attack", 0.5), ("release", 10.0), ("knee", 0.0)] {
+        c.params.insert(k.into(), v);
+    }
+    c.key = Some(KeySource { from: KeyFrom::Track(from), tap: Tap::Post });
+    c
+}
+
+/// `P` (0.5) with a compressor keyed by `K` (0.5, routed nowhere), K on the VCA `V`; P is panned hard
+/// left, where the pan law is exactly unity, so the mix's left channel is P's strip at its fader.
+fn keyed() -> (Session, [TrackId; 3]) {
+    let mut s = Session::default();
+    let k = dc(&mut s, "K", 0.5, Route::None);
+    let p = dc(&mut s, "P", 0.5, Route::Main);
+    let tr = s.track_mut(p).unwrap();
+    tr.mixer.pan = vec![-1.0];
+    tr.mixer.inserts[0] = Some(ducker(k));
+    let v = vca(&mut s, "V", &[k]);
+    (s, [v, k, p])
+}
+
+/// A track's print (freeze, Commit, Bounce in Place) as its one channel, and the live mix's left.
+fn print_of(s: &Session, t: TrackId) -> Vec<Vec<f32>> {
+    render_track_pre_fader(s, t, Range::new(0, LEN as Samples))
+}
+
+fn live_left(s: &Session) -> Vec<Vec<f32>> {
+    let mut out = render_range(s, Range::new(0, LEN as Samples), 1024);
+    out.truncate(1);
+    out
+}
+
+/// A print's sidechain key is heard at the level it has live: the VCA on the key's track keeps its
+/// level, its Volume lane and its Mute in the print; an inactive one applies nothing there either;
+/// and a Solo on that VCA solos nothing in the print.
+#[test]
+fn a_print_hears_its_key_at_the_level_its_vca_gives_it() {
+    let (s, [v, k, p]) = keyed();
+    let plain = live_left(&s);
+    type Edit = fn(&mut Track);
+    let cases: [(&str, Edit); 3] = [
+        ("at -10 dB", |v| v.mixer.volume_db = -10.0),
+        ("muted", |v| v.mixer.mute = true),
+        ("a Volume lane", |v| v.automation.push(crate::fader_tests::lane(AutoParam::Volume, &[(0, -3.0), (LEN as Samples, -18.0)]))),
+    ];
+    for (what, set) in cases {
+        let on = with(&s, |s| set(s.track_mut(v).unwrap()));
+        let live = live_left(&on);
+        assert!(live[0].iter().zip(&plain[0]).any(|(a, b)| (a - b).abs() > 0.01), "V {what} changes how far P ducks live");
+        same(&format!("V {what}"), &print_of(&on, p), &live);
+        same(&format!("V {what} and soloed"), &print_of(&with(&on, |s| solo(s, &[v])), p), &live);
+        let off = with(&on, |s| s.track_mut(v).unwrap().inactive = true);
+        same(&format!("V {what}, inactive"), &print_of(&off, p), &plain);
+        // P on the same VCA: its own VCA is live state, applied after the print; the key's stays.
+        same(&format!("V {what}, P on V too"), &print_of(&with(&on, |s| s.track_mut(p).unwrap().mixer.vca = Some(v.0)), p), &live);
+    }
+    assert!(s.track(k).unwrap().mixer.vca.is_some(), "the session itself is not written");
+}
+
+/// A print holds its track at unity whatever its own VCA does: the VCA's level (and lane) applies
+/// live to the printed audio, so a print that held it would apply it twice, and a muted VCA would
+/// print silence.
+#[test]
+fn a_print_is_at_unity_whatever_the_printed_tracks_vca_does() {
+    let mut s = Session::default();
+    let a = dc(&mut s, "A", 0.5, Route::Main);
+    let want = print_of(&s, a);
+    assert!(want[0].iter().all(|x| x.to_bits() == 0.5f32.to_bits()), "the clip at unity: {}", want[0][0]);
+    let v = vca(&mut s, "V", &[a]);
+    same("V at -10 dB", &print_of(&with(&s, |s| s.track_mut(v).unwrap().mixer.volume_db = -10.0), a), &want);
+    same("V muted", &print_of(&with(&s, |s| mute(s, &[v])), a), &want);
+    same("V soloed", &print_of(&with(&s, |s| solo(s, &[v])), a), &want);
+    let ride = crate::fader_tests::lane(AutoParam::Volume, &[(0, -6.0), (LEN as Samples, -18.0)]);
+    same("V's Volume lane", &print_of(&with(&s, |s| s.track_mut(v).unwrap().automation.push(ride)), a), &want);
 }
