@@ -345,6 +345,32 @@ fn a_take_that_fails_while_its_beginning_moves_leaves_the_kept_file_whole() {
     assert!(kept.unwrap() == frames(ARM..end), "every frame captured");
 }
 
+/// Every take's file failed before the start was decided, and the pass ends while all of it is still
+/// in memory: the kept file takes it. In a count-in there is nothing to keep.
+#[test]
+fn takes_that_all_failed_before_the_start_was_decided_keep_what_is_in_memory() {
+    for counting in [false, true] {
+        let mut pass = Pass::new("undecided-all-failed");
+        if counting {
+            assert!(pass.publisher.counting_in(pass.reader.ticket()));
+        } else {
+            pass.start(ARM + 104);
+        }
+        pass.deliver(2 * BLOCK);
+        pass.takes[0].fail("the disk is full (test)");
+        pass.reader.cancel();
+        let end = pass.next;
+        let (((takes, problem), unplaced), _, kept) = pass.close();
+        assert!(takes.is_empty() && problem.unwrap().contains("the disk is full"));
+        if counting {
+            assert_eq!((unplaced, kept), (None, None));
+        } else {
+            assert_eq!(unplaced.expect("said").reason, start::TAKE_FAILED);
+            assert!(kept.expect("kept") == frames(ARM..end));
+        }
+    }
+}
+
 /// A punch whose latch lies before everything still held (the disk refused the rest) is kept, not
 /// placed, and its own descriptor says so before its first audio byte: a crash before the host
 /// marks the plan never finds a file that claims to begin at its latch.
