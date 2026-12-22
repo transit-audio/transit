@@ -13,12 +13,25 @@ them. Lanes, points and modes live in `crates/model/src/automation.rs`; the mix 
 | Read | Yes | Nothing |
 | Touch | Yes, except a parameter whose control is held (below) | The held control, while it is held |
 | Latch | Yes | The moved control, from the first move until Stop |
-| Write | Not the Volume lane | Volume, and any moved control, while playing |
+| Write | Not the Volume lane | Volume while playing, and any other control while it is held |
 
 The mode menu offers Off, Read, Touch, Latch and Write (Logic's terms). The model also has
 TouchLatch and Trim, which the menu leaves out. The mode is the track's, for every lane, so it is
 shown and set on the track header, left of A (#516, `crates/ui-studio/src/arrange/mode_chip.rs`;
 also A's right-click menu and the track menu's Automation Mode submenu), never on a lane header.
+
+## A pass replaces only what it writes (#826)
+
+A lane's run ends where the lane stops being written: its track leaves the mode, a control other
+than the fader is let go in Write, a Touch control is released. A control that was still up to
+there is written up to there, since Write and Latch replace what they run over. The lane's next
+point in the same pass starts a new run, so the automation between the two runs stays as it was.
+For the lanes the mix stamps (Volume, the trim lane, Mute) the mix reports the end
+(`end_unnamed`, `crates/mix/src/write_stamp.rs`); for the others the pass ends the run at its next
+write step (`end_runs`, `pass.rs`).
+
+Tests: `crates/ui-studio/src/automation/pass_gap_tests.rs`, and with a real mix
+`stamps_mix_tests.rs` `bus_tracks_written_through_a_real_mix_keep_their_runs_and_their_gaps`.
 
 ## Touch suspends the lane while a control is held (#188)
 
