@@ -204,7 +204,7 @@ impl Worker {
         self.drain();
         self.pending.retain(|p| !(p.origin == Origin::Playback && p.event.track == track && p.event.kind.for_track()));
         self.end_opening(track, u64::MAX);
-        self.waiting.retain(|w| w.event.track != track);
+        self.waiting.retain(|w| !w.is_of(track));
         if let Some(i) = self.tracks.iter().position(|t| t.key == track)
             && let Some(mut t) = self.take_track(i)
         {
@@ -230,7 +230,7 @@ impl Worker {
     pub(super) fn release_echo(&mut self, track: u64, generation: u64) {
         self.drain();
         self.send_due();
-        self.send_waiting_echo(track);
+        self.end_echo(track);
         if let Some(i) = self.tracks.iter().position(|t| t.key == track)
             && let Some(mut t) = self.take_track(i)
         {
@@ -250,6 +250,7 @@ impl Worker {
                 Some(d) if d.port == track.destination.port && d.channel == track.destination.channel => {
                     if track.destination.echo && !d.echo {
                         // Disarmed or unmonitored: the key-up will not be echoed.
+                        self.end_echo(track.key);
                         self.release_track(&mut track, Some(Origin::Echo), false);
                     }
                     track.destination = d.clone();
@@ -258,6 +259,7 @@ impl Worker {
                 _ => {
                     let waited = self.drop_opening(track.destination.track.0, u64::MAX);
                     (0..waited).for_each(|_| self.withhold_on(track.destination.track.0, track.port, WithheldWhy::Restoring));
+                    self.waiting.retain(|w| !w.is_of(track.key));
                     self.release_track(&mut track, None, true);
                     self.pending.retain(|p| p.event.track != track.destination.track.0 || !p.event.kind.for_track());
                     track.last = 0;
@@ -561,7 +563,10 @@ impl Worker {
             self.counters.max_late_ns.fetch_max(late, Ordering::Relaxed);
             let Some(i) = self.tracks.iter().position(|t| t.key == p.event.track) else { continue };
             match p.event.kind {
-                Kind::Release if self.tracks.get(i).is_some_and(Track::left) => self.finish_leaving(i, p.arrival),
+                Kind::Release if self.tracks.get(i).is_some_and(Track::left) => match self.still_queued(p.event.track, now) {
+                    Some(deadline) => self.schedule_at(Pending { deadline, ..p }),
+                    None => self.finish_leaving(i, p.arrival),
+                },
                 Kind::Release => {
                     self.end_opening(p.event.track, p.arrival);
                     if let Some(mut track) = self.take_track(i) {
@@ -571,7 +576,7 @@ impl Worker {
                 }
                 Kind::Message => {
                     if self.queues(i, &p) {
-                        self.waiting.push(p);
+                        self.wait_turn(i, p);
                     } else if p.origin == Origin::Echo {
                         self.play(i, &p);
                     } else if let Some(until) = self.restoration_ahead(i, &p, &batch) {

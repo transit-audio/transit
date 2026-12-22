@@ -775,7 +775,7 @@ struct Worker {
     /// Restorations that yield, due and not sent yet, and the playback that waits for them, each in
     /// order ([`opening`]).
     owed: Vec<opening::Owed>,
-    waiting: Vec<Pending>,
+    waiting: Vec<opening::Waiting>,
     seq: u64,
     /// The destinations control asked for last, and the plan whose destinations `tracks` holds
     /// (`None`: no plan was announced, `tracks` follows control; [`table`]).
