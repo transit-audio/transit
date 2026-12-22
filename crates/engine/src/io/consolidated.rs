@@ -196,26 +196,22 @@ impl ConsolidatedBounce {
                 && let Some(path) = self.tracks[self.next].stem.clone()
             {
                 let id = self.tracks[self.next].id;
-                let mut copy = (*self.session).clone();
-                // A deactivated group passes no Mute on to its members (ADR 0058 decision 6, amended
-                // 2026-12-22): it is activated below to carry their audio, and its Mutes stay released,
-                // its lanes and its VCA's too.
-                let released: Vec<TrackId> = copy.tracks.iter().filter(|t| t.inactive && t.is_folder()).map(|t| t.id).collect();
-                copy.release_group_mutes(&released);
-                let mut solo = Arc::new(copy);
+                let mut solo = Arc::clone(&self.session);
                 // Only the stem's track is soloed: implied solo hears every aux and folder on its
                 // downstream path (ADR 0058 decision 6, #658), and soloing a folder on that path would
                 // play the folder's other members too (#818). A source's stem is its main output
                 // alone (ADR 0068 decision 5.5 (c)): its receiving tracks are muted after every other
-                // mute is cleared. Inactive tracks are activated so their material is kept; a VCA has
-                // none, and an inactive VCA controls nothing (ADR 0058 decision 6, amended
-                // 2026-12-14), so it stays as it is and the stem carries its level only when it is
-                // active, as playback does.
+                // mute is cleared, the buttons and the Mute lanes alike (one effective state, ADR 0058
+                // decision 6, amended 2026-12-22). Inactive tracks are activated so their material is
+                // kept; a VCA has none, and an inactive VCA controls nothing (ADR 0058 decision 6,
+                // amended 2026-12-14), so it stays as it is and the stem carries its level only when it
+                // is active, as playback does.
                 let receivers: Vec<TrackId> = transit_model::audio_from::receivers(&self.session, id).map(|t| t.id).collect();
                 for track in &mut Arc::make_mut(&mut solo).tracks {
                     track.mixer.solo = track.id == id;
                     track.mixer.solo_safe = false;
                     track.mixer.mute = receivers.contains(&track.id);
+                    track.automation.retain(|lane| lane.param != transit_model::AutoParam::Mute);
                     if track.kind != transit_model::TrackKind::Vca {
                         track.inactive = false;
                     }
