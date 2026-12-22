@@ -415,6 +415,8 @@ fn the_unmutes_output_is_the_same_at_every_render_worker_count() {
         let target = RenderTarget { device: DeviceGeneration(1), sample_rate: 48_000, max_block: FRAMES as u32, out_channels: 0, in_channels: 0 };
         let mut mix = MixEngine::realtime(target);
         MixEngine::force_serial(false);
+        // Every strip is waited for: no block of this test ends by the clock.
+        mix.set_strip_deadline(Some(std::time::Duration::from_secs(60)));
         assert_eq!(mix.start_render_workers_with(64, workers), workers);
         let mut compiler = PlanCompiler::new(target, PlanLimits::default());
         let mut maker =
