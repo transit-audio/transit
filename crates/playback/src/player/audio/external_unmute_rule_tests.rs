@@ -412,8 +412,12 @@ fn a_group_of_32_opened_at_once_stays_within_the_bounds_and_every_note_has_its_s
     }
 }
 
-/// The real plans and their ownership of the clips, the strips rendered by 0, 1, 2, 4 and 8 render
-/// workers beside the output path: what leaves for the port is the same.
+/// The real plans and their ownership of the clips, with 0, 1, 2, 4 and 8 render workers: what leaves
+/// for the port is the same. What this proves is narrow: the output path takes its events and its
+/// ownership from the plan the engine holds, and running, adopting and rendering with workers does not
+/// change them from one block to the next. It does not run the output path while strips are away on
+/// workers: as in the callback, it runs on this thread before the block's strips are handed out, and
+/// it shares nothing with them.
 #[test]
 fn the_unmutes_output_is_the_same_at_every_render_worker_count() {
     use transit_mix::{Adoption, DeviceGeneration, InstanceSpec, MixEngine, PlanCompiler, PlanLimits, RenderTarget};
@@ -439,9 +443,8 @@ fn the_unmutes_output_is_the_same_at_every_render_worker_count() {
         for (plan, session, until) in [(1, &silent, 3 * BAR), (2, &heard, 4 * BAR + BAR / 4)] {
             let mut env =
                 compiler.compile(std::sync::Arc::new(session.clone()), compiler.active(), PlanGeneration::from_raw(plan), &mut maker).unwrap();
-            while !mix.render_workers_settled() {
-                std::hint::spin_loop();
-            }
+            // Bounded: a worker that never returns fails the test at the shared stall bound.
+            transit_rt::testing::stall::until("the render workers settle", || mix.render_workers_settled());
             assert_eq!(mix.adopt_plan(&mut env), Adoption::Adopted);
             compiler.reclaim(env);
             while pos < until {

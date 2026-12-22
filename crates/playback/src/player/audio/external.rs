@@ -98,7 +98,10 @@ fn hardware(session: &Session) -> impl Iterator<Item = (u32, &Track)> {
     (0u32..).zip(&session.tracks).filter(|(_, t)| t.kind.is_midi() && !t.inactive && !t.midi_output.is_internal())
 }
 
-/// Parts a block is played in at most ([`External::block_owned`]).
+/// Parts a block is played in at most ([`External::block_owned`]). What a block costs with them: the
+/// chase's messages and reading are one allowance for the whole block, however many parts; the walk of
+/// each hardware track's clips and the hearing pass run once a part, so at most eight times what an
+/// uncut block does. A block is cut only where a track's silence changes inside it.
 const PARTS: usize = 8;
 
 /// The session samples `from..to` of a block, from its first: played as a block of their own.
