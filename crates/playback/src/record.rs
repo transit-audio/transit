@@ -343,6 +343,8 @@ pub struct Recorder {
     writer: Option<(std::thread::JoinHandle<Written>, Vec<(TrackId, Arc<Mutex<LiveTake>>)>)>,
     /// The last finished pass's refused start: what became of its captured audio, until taken.
     unplaced: Option<Unplaced>,
+    /// What of the last pass's takes is not in their files ([`Recorder::take_apart`]).
+    apart: Vec<Apart>,
     /// The callback count last seen, and since when.
     seen: (u64, Instant),
 }
@@ -618,6 +620,7 @@ impl Recorder {
             sample_format: Some(achieved.format.sample),
             writer: None,
             unplaced: None,
+            apart: Vec::new(),
             seen,
         })
     }
@@ -680,6 +683,7 @@ impl Recorder {
             sample_format: None,
             writer: None,
             unplaced: None,
+            apart: Vec::new(),
             seen: (0, Instant::now()),
         }
     }
@@ -815,6 +819,7 @@ impl Recorder {
         *self.shared.failed.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self.shared.refused.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.unplaced = None;
+        self.apart = Vec::new();
         *self.shared.unplaced.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.shared.first_frame.store(u64::MAX, Ordering::Relaxed);
         self.shared.lead.reset();
@@ -963,6 +968,11 @@ impl Recorder {
             w.join().unwrap_or_else(|_| ((Vec::new(), Some("the recording writer stopped unexpectedly; check the take files".into())), None))
         });
         self.unplaced = unplaced;
+        self.apart = self.unplaced.as_mut().map(|unplaced| std::mem::take(&mut unplaced.apart)).unwrap_or_default();
+        if !self.apart.is_empty() {
+            // Nothing more than parts of takes that have audio: no start was refused.
+            self.unplaced = self.unplaced.take().filter(|unplaced| !unplaced.kept.is_empty() || !unplaced.lost.is_empty());
+        }
         // A refusal the host had not polled yet is told by the pass's report, never after it.
         *self.shared.refused.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let lost = self.shared.dropped.swap(0, Ordering::Relaxed) / self.channels.max(1);
@@ -1011,6 +1021,13 @@ impl Recorder {
     /// refused (none when its start was placed, or it had none); taken once.
     pub fn take_unplaced(&mut self) -> Option<Unplaced> {
         self.unplaced.take()
+    }
+
+    /// The takes of the last finished pass whose files hold audio, but not all of it: which part,
+    /// how much, and the file beside the take that holds it (#846). Apart from
+    /// [`Self::take_unplaced`]: these takes' own files are placed, or not, as any other. Taken once.
+    pub fn take_apart(&mut self) -> Vec<Apart> {
+        std::mem::take(&mut self.apart)
     }
 }
 
@@ -1155,10 +1172,10 @@ mod tests;
 #[cfg(test)]
 pub(crate) use tests::{KeptForTest, keep_for_test};
 mod unplaced;
-pub use unplaced::Unplaced;
 #[cfg(any(test, feature = "test-hooks"))]
 #[doc(hidden)]
 pub use unplaced::partially_kept_for_test;
+pub use unplaced::{Apart, Part, Unplaced};
 
 mod monitor;
 pub use monitor::{ALIGNED_BACKLOG_BLOCKS_PAIRED, ALIGNED_BACKLOG_BLOCKS_UNPAIRED, Coordinates, InputRing, MonitorTelemetry};

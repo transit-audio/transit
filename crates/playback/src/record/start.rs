@@ -970,10 +970,6 @@ pub const UNANSWERED: &str = "the audio input's clock did not answer before Stop
 /// Why the audio of a take whose own file could not be written is kept in the file beside it.
 pub const TAKE_FAILED: &str = "the take file could not be written";
 
-/// Why the beginning of a take is kept in a file of its own: the disk refused a part of it, or it
-/// could not be moved into the take.
-pub const BEGINNING_APART: &str = "the beginning of the take could not be written into the take file";
-
 /// The take writer's refusal of a start before the first retained input frame.
 pub const OUTSIDE_HISTORY: &str = "recording start fell outside retained input history";
 

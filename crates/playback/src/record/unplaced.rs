@@ -32,6 +32,34 @@ pub struct Unplaced {
     pub captures: Vec<(PathBuf, transit_model::Capture)>,
     /// Refused while Stop finalized the take, not while recording.
     pub at_stop: bool,
+    /// Takes that have audio in their own files, but not all of it (#846). Nothing to do with a
+    /// refused start: [`super::Recorder::take_apart`] hands them out on their own.
+    pub apart: Vec<Apart>,
+}
+
+/// Which part of a take is not in its file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    /// What precedes the file's first frame.
+    Beginning,
+    /// What follows the file's last frame, until Stop.
+    Rest,
+}
+
+/// A take whose file holds audio, but not all of it: the disk failed while its start was not
+/// decided, or while its beginning moved into it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Apart {
+    pub track: TrackId,
+    pub part: Part,
+    /// Frames of the take that are not in its file.
+    pub frames: u64,
+    /// How many of them `file` holds. The others are lost.
+    pub held: u64,
+    /// The file beside the take that holds them; None when it holds none.
+    pub file: Option<PathBuf>,
+    /// Frames a second, of both files.
+    pub rate: u32,
 }
 
 /// One take's kept file while the writer runs.
@@ -41,6 +69,8 @@ enum Slot {
     Open(Box<TakeWriter>),
     /// The file could not be created.
     Failed(String),
+    /// The take has everything itself: no file.
+    Taken,
 }
 
 /// One kept file per take of the pass (the same order), and the frames a failing disk did not take.
@@ -94,42 +124,52 @@ impl Files {
         }
     }
 
-    /// Append `frames` frames of each kept file, from its frame `from`, to its take. Err: the first
-    /// file that could not be read or take that could not be written; that take is failed.
-    fn copy(&self, takes: &mut [TakeWriter], from: u64, frames: u64) -> Result<(), String> {
-        for (slot, take) in self.slots.iter().zip(takes) {
-            let Slot::Open(file) = slot else { return Err("no kept file to read the take's beginning from".into()) };
-            match file.read_back(from, frames) {
-                Ok(data) => take.write_own(&data),
-                Err(error) => take.fail(error),
-            }
-            if let Some(error) = &take.error {
-                return Err(error.clone());
+    /// Append `frames` frames of each kept file, from its frame `from`, to its take. A file that
+    /// cannot be read fails its take. A take that failed takes nothing more, and costs the others
+    /// nothing: its file keeps everything.
+    fn copy(&self, takes: &mut [TakeWriter], from: u64, frames: u64) {
+        for (slot, take) in self.slots.iter().zip(takes).filter(|(_, take)| take.error.is_none()) {
+            match slot {
+                Slot::Open(file) => match file.read_back(from, frames) {
+                    Ok(data) => take.write_own(&data),
+                    Err(error) => take.fail(error),
+                },
+                Slot::Waiting | Slot::Failed(_) | Slot::Taken => take.fail("no kept file to read the take's beginning from"),
             }
         }
-        Ok(())
     }
 
-    /// Remove every file: the takes hold all of theirs that belongs to the recording.
-    fn remove(self) {
-        for slot in self.slots {
-            if let Slot::Open(file) = slot {
-                let path = file.path.clone();
-                drop(file);
-                if let Err(error) = std::fs::remove_file(&path) {
-                    log::warn!("recording: {} could not be removed: {error}", path.display());
-                }
+    /// Remove the file of each take that `keeps` does not name: that take holds all of its audio
+    /// that belongs to the recording. True when a file stays.
+    fn remove(&mut self, takes: &[TakeWriter], keeps: impl Fn(&TakeWriter) -> bool) -> bool {
+        let mut stays = false;
+        for (slot, take) in self.slots.iter_mut().zip(takes) {
+            if keeps(take) {
+                stays = true;
+            } else {
+                std::mem::replace(slot, Slot::Taken).remove();
             }
         }
+        stays
     }
 }
 
 impl Slot {
     fn error(&self) -> Option<&str> {
         match self {
-            Slot::Waiting => None,
+            Slot::Waiting | Slot::Taken => None,
             Slot::Open(file) => file.error.as_deref(),
             Slot::Failed(error) => Some(error),
+        }
+    }
+
+    /// Remove the file, if there is one.
+    fn remove(self) {
+        let Slot::Open(file) = self else { return };
+        let path = file.path.clone();
+        drop(file);
+        if let Err(error) = std::fs::remove_file(&path) {
+            log::warn!("recording: {} could not be removed: {error}", path.display());
         }
     }
 }
@@ -209,16 +249,16 @@ impl Spill {
     }
 
     /// Move the next frames into the takes, in order: at most [`PER_PASS`], or all of them (`all`).
-    /// Ok(true): the takes have every frame. The files are only read: until they are removed they
-    /// hold everything, so a crash or a failure in between loses nothing.
-    pub(super) fn move_into(&mut self, takes: &mut [TakeWriter], all: bool) -> Result<bool, String> {
+    /// True once every take that did not fail has every frame. The files are only read: until they
+    /// are removed they hold everything, so a crash or a failure in between loses nothing.
+    pub(super) fn move_into(&mut self, takes: &mut [TakeWriter], all: bool) -> bool {
         let end = if all { self.len } else { self.len.min(self.moved.saturating_add(PER_PASS)) };
         while self.moved < end {
             let frames = PIECE.min(end - self.moved);
-            self.files.copy(takes, self.moved, frames)?;
+            self.files.copy(takes, self.moved, frames);
             self.moved += frames;
         }
-        Ok(self.moved >= self.len)
+        self.moved >= self.len
     }
 
     /// The input frame up to which the takes have the audio.
@@ -227,13 +267,136 @@ impl Spill {
     }
 
     /// The takes hold everything of these files that belongs to the recording.
-    pub(super) fn remove(self) {
-        self.files.remove();
+    pub(super) fn remove(mut self, takes: &[TakeWriter]) {
+        self.files.remove(takes, |_| false);
+    }
+
+    /// The takes, which begin at input frame `begins`, have everything, those that failed excepted:
+    /// their files stay, and what follows joins them ([`Beside::write`]). None: every take is whole.
+    pub(super) fn rest(mut self, takes: &[TakeWriter], begins: u64) -> Option<Beside> {
+        let head = self.head();
+        let stays = self.files.remove(takes, |take| take.error.is_some());
+        stays.then_some(Beside { files: self.files, head, wants: begins, begins, part: Part::Rest })
+    }
+
+    /// The takes begin at input frame `begins`, in what the buffer held: of what the recording has
+    /// from input frame `wants` on, these files hold a part (the disk refused what follows it).
+    pub(super) fn beginning(self, wants: u64, begins: u64) -> Beside {
+        Beside { head: self.head(), files: self.files, wants, begins, part: Part::Beginning }
     }
 
     #[cfg(any(test, feature = "test-hooks"))]
     pub(super) fn refuse_for_test(&mut self) {
         self.files.slots.iter_mut().for_each(|slot| *slot = Slot::Failed("the disk refused the file (test seam)".into()));
+    }
+
+    /// Tests: the disk fails the file of the take at `index`, which keeps what it holds.
+    #[cfg(test)]
+    pub(super) fn fail_file_for_test(&mut self, index: usize) {
+        if let Some(Slot::Open(file)) = self.files.slots.get_mut(index) {
+            file.fail("the disk is full (test seam)");
+        }
+    }
+}
+
+/// Files kept beside takes that have audio of their own: each holds, from input frame `head` on, a
+/// part of its take that the take's file does not.
+pub(super) struct Beside {
+    files: Files,
+    head: u64,
+    /// The input frame the recording begins at, and the one the takes' files do.
+    wants: u64,
+    begins: u64,
+    part: Part,
+}
+
+impl Beside {
+    /// What is captured from now on: it joins the files of takes that failed (nothing else can hold
+    /// it), and no others.
+    pub(super) fn write(&mut self, takes: &[TakeWriter], block: &[f32], channels: usize) {
+        if self.part == Part::Rest {
+            self.files.write(takes, block, channels);
+        }
+    }
+
+    pub(super) fn error(&self) -> Option<String> {
+        self.files.error()
+    }
+
+    pub(super) fn write_headers(&mut self) {
+        self.files.write_headers();
+    }
+
+    /// The takes lack nothing these files hold.
+    pub(super) fn remove(mut self, takes: &[TakeWriter]) {
+        self.files.remove(takes, |_| false);
+    }
+
+    /// Does any of the files hold something its take lacks?
+    pub(super) fn holds_any(&self) -> bool {
+        self.files.slots.iter().any(|slot| matches!(slot, Slot::Open(file) if self.held(file.frames, self.wants, self.begins) > 0))
+    }
+
+    /// Of the input frames `from..to`, how many a file of `frames` frames holds.
+    fn held(&self, frames: u64, from: u64, to: u64) -> u64 {
+        to.min(self.head.saturating_add(frames)).saturating_sub(from.max(self.head))
+    }
+
+    /// Close the files, the input having ended at input frame `end`: each take's part that is not
+    /// in its file, counted. A take whose file got no frame at all has nothing on the timeline: its
+    /// audio is kept, not placed.
+    pub(super) fn finish(mut self, takes: &[TakeWriter], end: u64) -> Unplaced {
+        let mut unplaced = Unplaced { at_stop: true, ..Unplaced::default() };
+        let slots = std::mem::take(&mut self.files.slots);
+        for (mut slot, take) in slots.into_iter().zip(takes) {
+            if matches!(slot, Slot::Taken) {
+                continue;
+            }
+            let (from, to) = match self.part {
+                _ if take.frames == 0 => (self.wants, end),
+                Part::Beginning => (self.wants, self.begins),
+                Part::Rest => (self.begins.saturating_add(take.frames), end),
+            };
+            let (frames, held) = match &mut slot {
+                Slot::Open(file) => {
+                    file.write_header();
+                    (to.saturating_sub(from), self.held(file.frames, from, to))
+                }
+                _ => (to.saturating_sub(from), 0),
+            };
+            let file = match &slot {
+                Slot::Open(file) if held > 0 => Some(file.path.clone()),
+                _ => None,
+            };
+            if let Some(error) = slot.error() {
+                log::warn!("recording: {error}; the kept file holds what was written before it");
+            }
+            log::warn!("recording: {}: {frames} frames are not in the take file, {held} of them are kept beside it", take.path.display());
+            match file {
+                _ if frames == 0 => slot.remove(),
+                Some(file) if take.frames == 0 => {
+                    let missing = frames - held;
+                    unplaced.reason = super::start::TAKE_FAILED.to_string();
+                    unplaced.captures.push((file.clone(), transit_model::Capture { rate: take.rate, end: missing, ..Default::default() }));
+                    if missing > 0 {
+                        unplaced.incomplete.push(file.clone());
+                    }
+                    unplaced.kept.push((take.id, file));
+                }
+                None if take.frames == 0 => {
+                    unplaced.reason = super::start::TAKE_FAILED.to_string();
+                    unplaced.lost.push((take.id, slot.error().or(take.error.as_deref()).unwrap_or(super::start::TAKE_FAILED).to_string()));
+                    slot.remove();
+                }
+                file => {
+                    if file.is_none() {
+                        slot.remove();
+                    }
+                    unplaced.apart.push(Apart { track: take.id, part: self.part, frames, held, file, rate: take.rate });
+                }
+            }
+        }
+        unplaced
     }
 }
 
@@ -281,7 +444,7 @@ impl Refused {
         let mut unplaced = Unplaced { reason: self.reason.to_string(), at_stop: self.at_stop, ..Unplaced::default() };
         for ((slot, end), take) in self.files.slots.into_iter().zip(self.files.lost).zip(takes) {
             match slot {
-                Slot::Waiting => {}
+                Slot::Waiting | Slot::Taken => {}
                 Slot::Failed(error) => unplaced.lost.push((take.id, error)),
                 Slot::Open(mut file) => {
                     file.write_header();
