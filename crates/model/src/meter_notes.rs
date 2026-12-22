@@ -4,30 +4,29 @@
 use transit_time::{BarBeat, MeterEvent, MeterRepair};
 
 /// The most changes of one outcome named in the note shown; past it, two are named and the rest
-/// are counted, and a note with the full list goes before it, for the log.
+/// are counted.
 const NAMED: usize = 3;
 
 const WHY: &str = "A meter change starts on a bar line, and each bar line holds one.";
 
-/// What the shown note starts with when it names only some of the changes: where all of them are
-/// comes before the names, so a line cut to fit still says it.
-const SHORTENED: &str = "Meter changes corrected; the log lists every one.";
+/// What the shown note starts with, after their number, when there is more than one change: how many
+/// and where all of them are come before the names, so a line cut to fit still says it.
+const LEAD: &str = "meter changes corrected; the log lists every one.";
 
-/// Whether `note` repeats, shortened for the status line, the full list in the note before it: a
-/// surface that shows every load note leaves it out.
-pub fn is_shortened_meter_note(note: &str) -> bool {
-    note.starts_with(SHORTENED)
+/// Whether `note` is the status line's form ([`LEAD`]) of the note before it, which has every
+/// change: a surface that shows every load note leaves it out.
+pub fn is_meter_status_note(note: &str) -> bool {
+    note.split_once(' ').is_some_and(|(_, rest)| rest.starts_with(LEAD))
 }
 
-/// Whether `note`, a session load note, is the one to show for corrected meter changes (never the
-/// full list that goes before it).
-pub fn is_meter_note(note: &str) -> bool {
-    note.starts_with("Meter change") && note.ends_with(WHY)
+/// The one of the session load notes `notes` to show for corrected meter changes.
+pub fn meter_note_to_show(notes: &[String]) -> Option<&String> {
+    notes.iter().find(|n| is_meter_status_note(n)).or_else(|| notes.iter().find(|n| n.starts_with("Meter change") && n.ends_with(WHY)))
 }
 
-/// The load notes for `repairs`: one note naming what was not applied, then what was moved; before
-/// it, when that note names only some of the changes, one that names all of them. The outcomes and
-/// their counts come before the names, so nothing that shortens the line hides that there were more.
+/// The load notes for `repairs`: one naming every change, what was not applied, then what was moved;
+/// after it, when there is more than one change, the one to show ([`LEAD`]), which past [`NAMED`] of
+/// an outcome names only some.
 pub(crate) fn load_notes(repairs: &[MeterRepair]) -> Vec<String> {
     if repairs.is_empty() {
         return Vec::new();
@@ -55,12 +54,13 @@ pub(crate) fn load_notes(repairs: &[MeterRepair]) -> Vec<String> {
         })
         .collect::<String>()
     };
-    let shown = said(NAMED);
-    if lost.len().max(moved.len()) > NAMED {
-        vec![format!("Every corrected meter change. {}", said(usize::MAX).trim_end()), format!("{SHORTENED} {shown}{WHY}")]
-    } else {
-        vec![format!("{shown}{WHY}")]
+    let shown = format!("{}{WHY}", said(NAMED));
+    if repairs.len() == 1 {
+        return vec![shown];
     }
+    let every =
+        if lost.len().max(moved.len()) > NAMED { format!("Every corrected meter change. {}", said(usize::MAX).trim_end()) } else { shown.clone() };
+    vec![every, format!("{} {LEAD} {shown}", repairs.len())]
 }
 
 fn signature(m: &MeterEvent) -> String {

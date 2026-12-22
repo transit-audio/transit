@@ -22,16 +22,12 @@ pub fn text<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<String> {
     (!said.is_empty()).then(|| said.join(" "))
 }
 
-/// Those of the load notes `notes` that are said as notices too.
-pub(crate) fn noticed(notes: &[String]) -> impl Iterator<Item = &String> {
-    notes.iter().filter(|n| transit_model::is_meter_note(n))
-}
-
 impl Engine {
     /// What loading the open session said of it, in order: every load note, however many (the
     /// message list keeps only the last ones), and none left out or shortened. For a caller without
     /// a status line or a log: the command line and the reply of `session.open`. Missing media are
-    /// not in it; the open returns those.
+    /// not in it; the open returns those. Empty after a recovery, which puts the session in place
+    /// without loading it here: its log and its notices say what its load changed.
     pub fn load_notes(&self) -> &[String] {
         &self.load_notes
     }
@@ -39,17 +35,17 @@ impl Engine {
     /// Say a note of the load that just replaced the session: a message, kept for
     /// [`Engine::load_notes`].
     pub(crate) fn load_note(&mut self, note: String) {
-        if !transit_model::is_shortened_meter_note(&note) {
+        if !transit_model::is_meter_status_note(&note) {
             self.load_notes.push(note.clone());
         }
         self.message(note);
     }
 
-    /// Say as notices what the load notes `notes` of one load hold for them ([`noticed`]).
+    /// Say as a notice what the load notes `notes` of one load say of its meter changes.
     pub(crate) fn notice_load(&mut self, notes: &[String]) {
         let occurrence = Occurrence::Load(self.notices.mark().0);
         let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        for note in noticed(notes) {
+        if let Some(note) = transit_model::meter_note_to_show(notes) {
             self.notices.say(METERS_CORRECTED, occurrence, Subject::Session, note.as_str(), at);
         }
     }

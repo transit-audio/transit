@@ -75,7 +75,7 @@ pub use io_map::{
     live_input_channel, manual_hint, measured_hint, rate_hint, resolve_input,
 };
 pub use markers::{Group, MarkerKind, MemoryLocation};
-pub use meter_notes::{is_meter_note, is_shortened_meter_note};
+pub use meter_notes::{is_meter_status_note, meter_note_to_show};
 pub use midi_effect::{MAX_MIDI_EFFECTS, MIDI_EFFECT_SLOT, MidiEffectSlot};
 pub use midi_input::{MidiInput, MidiPort};
 pub use midi_map::{Control, ControlTarget, MapMode, Mapping, MappingSet, MidiSource, Resolved, Scope, SourceKind, Strip, resolve};
