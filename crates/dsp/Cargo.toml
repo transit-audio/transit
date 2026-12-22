@@ -28,6 +28,13 @@ testing = [
     "transit-modal-voice/testing",
     "transit-granular/testing",
     "transit-random-sequencer/testing",
+    # A workspace test run also builds these four as packages of their own, with their default
+    # features. Naming `default` (it is `std`, which this crate asks for anyway) gives every test
+    # build the same feature list, and so one build of each.
+    "transit-instrument-core/default",
+    "transit-sampler-core/default",
+    "transit-parametric-eq/default",
+    "transit-multiband-dynamics/default",
 ]
 
 [dependencies]
