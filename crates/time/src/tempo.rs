@@ -60,6 +60,12 @@ fn valid_meter(numerator: u32, denominator: u32) -> bool {
     (1..=64).contains(&numerator) && [1, 2, 4, 8, 16, 32, 64].contains(&denominator)
 }
 
+/// How many bars of `per_bar` ticks it takes to cover `ticks`, a part of a bar counted whole. Holds
+/// up to the last tick, which a file can name.
+fn bars_covering(ticks: i64, per_bar: i64) -> i64 {
+    ticks / per_bar + i64::from(ticks % per_bar != 0)
+}
+
 impl TempoMap {
     pub fn new(bpm: f64, numerator: u32, denominator: u32) -> Result<Self, TimeError> {
         let mut m = TempoMap::default();
@@ -381,7 +387,7 @@ impl TempoMap {
         for (i, m) in self.meters.iter().enumerate() {
             let next_tick = self.meters.get(i + 1).map(|n| n.tick);
             let tpb = m.ticks_per_bar();
-            let bars_in_seg = next_tick.map(|nt| ((nt - cur_tick) + tpb - 1) / tpb);
+            let bars_in_seg = next_tick.map(|nt| bars_covering(nt - cur_tick, tpb));
             match bars_in_seg {
                 Some(n) if bar >= cur_bar + n => {
                     cur_bar += n;
@@ -411,7 +417,7 @@ impl TempoMap {
             if let Some(n) = self.meters.get(i + 1)
                 && tick >= n.tick
             {
-                bar += ((n.tick - seg_tick) + tpb - 1) / tpb;
+                bar += bars_covering(n.tick - seg_tick, tpb);
                 seg_tick = n.tick;
                 continue;
             }
