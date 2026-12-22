@@ -116,7 +116,7 @@ impl Session {
     /// above `t`, active or not) that is directly assigned to an active VCA Master whose Mute is on:
     /// that VCA then controls `t` through the folder (ADR 0058 decision 6, amended 2026-12-14). Its
     /// Mute takes precedence over every Solo for `t`, whatever `t`'s audio routing, so the mix closes
-    /// `t`'s gate while solo is in force (unless `t` is solo-safe). One level of assignment: a VCA's
+    /// `t`'s gate while solo is in force, solo-safe or not. One level of assignment: a VCA's
     /// VCA is not followed. `t`'s own assignment is not looked at (its own VCA's Mute closes its gate
     /// directly). Allocation-free.
     #[must_use]

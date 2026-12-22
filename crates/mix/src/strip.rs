@@ -502,12 +502,13 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     // active soloed routing folder, or on the downstream path of an active soloed track or such a
     // folder's member, resolved once per plan (`compile::gain_index::implied_solo`). A strip past
     // the plan's table (none in a compiled plan) has no implied solo.
-    // A VCA's Mute beats Solo for every member it controls (amended 2026-12-14): a track inside a
-    // folder on an active muted VCA is not opened by any Solo, its own, a folder's, a VCA's or
-    // implied; with nothing soloed its routing decides, as for any folder mute.
+    // A VCA's Mute beats Solo and solo-safe for every member it controls (amended 2026-12-14 and
+    // 2026-12-22): a track inside a folder on an active muted VCA is not opened by any Solo, its own,
+    // a folder's, a VCA's or implied, nor by solo-safe, which protects from solo exclusion and not
+    // from a Mute; with nothing soloed its routing decides, as for any folder mute.
     let implied = gains.track(track).is_some_and(|e| e.implied_solo);
     let vca_muted = gains.track(track).is_some_and(|e| e.folder_vca_muted);
-    let soloed_out = any_solo && !t.mixer.solo_safe && (!(t.mixer.solo || implied) || vca_muted);
+    let soloed_out = any_solo && (vca_muted || !(t.mixer.solo || t.mixer.solo_safe || implied));
     if strip.key_pre || t.mixer.sends.iter().flatten().any(|x| x.pre_fader) {
         for (d, src) in strip.pre.iter_mut().zip(strip.buf.iter()) {
             d.clear();

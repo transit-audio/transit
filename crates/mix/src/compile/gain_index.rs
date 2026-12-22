@@ -58,8 +58,8 @@ pub(crate) struct TrackGain {
     /// gate reads it; see [`implied_solo`] for the rule.
     pub(crate) implied_solo: bool,
     /// The track sits inside a routing folder on an active muted VCA (`Session::in_folder_on_muted_vca`):
-    /// that VCA's Mute beats every Solo for it, whatever its routing (ADR 0058 decision 6, amended
-    /// 2026-12-14), so while solo is in force its gate closes unless it is solo-safe.
+    /// that VCA's Mute beats every Solo and solo-safe for it, whatever its routing (ADR 0058 decision
+    /// 6, amended 2026-12-14 and 2026-12-22), so while solo is in force its gate closes.
     pub(crate) folder_vca_muted: bool,
 }
 
