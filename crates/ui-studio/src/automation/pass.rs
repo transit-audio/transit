@@ -626,7 +626,7 @@ fn pass_control(app: &StudioApp, id: &str, params: &serde_json::Value) -> bool {
 
 /// The merged commands of the controls an automation lane can have (a drag, a wheel, a sweep, a
 /// preset's values).
-fn lane_control(id: &str) -> bool {
+pub(crate) fn lane_control(id: &str) -> bool {
     matches!(
         id,
         "mix.volume"

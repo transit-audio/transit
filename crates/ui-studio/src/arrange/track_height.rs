@@ -48,6 +48,15 @@ fn query(id: &str) -> bool {
     transit_engine::cmd::command_specs().iter().any(|s| s.id == id && !s.journal && !s.undoable && !s.view)
 }
 
+/// The commands that only change a value: a control an automation lane can have, a trim, a surround
+/// pan, MIDI effect parameters, automation. They come from controllers, plug-in editors and a write
+/// pass while the pointer drags a height edge, and no row depends on them.
+fn value_change(id: &str) -> bool {
+    crate::automation::lane_control(id)
+        || id.starts_with("automation.")
+        || matches!(id, "mix.trim" | "mix.surround_pan" | "mix.send_surround_pan" | "mix.midi_effect_params")
+}
+
 impl StudioApp {
     pub(crate) fn drop_height_preview(&mut self) {
         self.arrange.height_gesture = None;
@@ -78,10 +87,13 @@ impl StudioApp {
         }
     }
 
+    /// What command `id` does to a height gesture in progress, whoever sends it (ADR 0044, decision
+    /// 5 and its amendment of 2026-12-22): a session replacement drops it, a query or a value change
+    /// leaves it going, any other command commits it first.
     pub(crate) fn before_height_command(&mut self, id: &str) {
         if replacing(id) {
             self.drop_height_preview();
-        } else if !query(id) {
+        } else if !value_change(id) && !query(id) {
             self.commit_height_preview();
         }
     }
