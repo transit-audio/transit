@@ -94,6 +94,7 @@ mod disk_tests;
 mod events;
 mod external;
 mod external_midi;
+mod external_mute;
 /// The fader stage per sample (ADR 0058, slice G1).
 mod fader;
 #[cfg(test)]
@@ -274,6 +275,7 @@ pub use events::{
 };
 pub use external::{ExternalReport, ExternalState, external_report};
 pub use external_midi::{ExternalMidi, external_midi_events, external_midi_events_owned, external_notes_across, external_notes_across_owned};
+pub use external_mute::{external_silent_at, lane_silent, mute_lane_reaches};
 #[cfg(feature = "testing")]
 pub use fingerprint::{AudioFact, MidiFact, Nudge, Poison, PrintHasher, StripFacts, StripPrint};
 #[cfg(feature = "testing")]

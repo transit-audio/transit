@@ -772,7 +772,8 @@ pub fn any_solo(s: &Session) -> bool {
 /// VCA's) and its active VCA's; an inactive group or VCA controls nothing. With a solo in force
 /// (`any_solo`, [`any_solo`]) a track is silent unless it is soloed, inside a soloed group, on a
 /// soloed VCA, solo-safe or inside a solo-safe group. A silenced track still ends its notes, but
-/// sends no other event and contributes nothing to a chase. The walks allocate nothing.
+/// sends no other event and contributes nothing to a chase. The walks allocate nothing. The Mute lanes
+/// that reach the track silence it too, by position: [`crate::external_silent_at`].
 #[must_use]
 pub fn external_silent(s: &Session, t: &Track, any_solo: bool) -> bool {
     let muted = t.mixer.mute || s.inside_muted_folder(t) || s.active_vca_of(t).is_some_and(|v| v.mixer.mute);
@@ -1276,7 +1277,7 @@ impl ExternalChase {
                 if !take(budget, TRACK_COST) {
                     return false;
                 }
-                if !plays_to(t, port.key, reference) || external_silent(s, t, solo) {
+                if !plays_to(t, port.key, reference) || crate::external_silent_at(s, t, solo, port.at) {
                     *f = f.next_track();
                     continue;
                 }
@@ -1337,7 +1338,7 @@ impl ExternalChase {
                 if !take(budget, TRACK_COST) {
                     return false;
                 }
-                if !plays_to(t, port.key, reference) || external_silent(s, t, solo) {
+                if !plays_to(t, port.key, reference) || crate::external_silent_at(s, t, solo, port.at) {
                     *f = f.next_track();
                     continue;
                 }

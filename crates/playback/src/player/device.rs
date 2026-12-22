@@ -406,7 +406,7 @@ impl Player {
         {
             let mut midi = self.midi.try_borrow_mut().map_err(|_| PlayerError::Busy)?;
             let status = midi.as_mut().map(|midi| {
-                midi.service(&mut owner, self.epoch);
+                midi.service(&mut owner, self.epoch, self.position());
                 midi.output_status()
             });
             drop(midi);

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use transit_midi_io::{Direction, InputBoundary, InputConfig, InputConsumer, InputHandle, MidiIo, PortInfo, PortKey};
 use transit_mix::{EngineEpoch, INSTRUMENT_SLOT, SlotGen};
 use transit_model::{MidiInput, MidiOutPort, MidiPort};
+use transit_time::Samples;
 
 type Owner = RuntimeControl<Command, ActionResult>;
 const POLL: Duration = Duration::from_millis(100);
@@ -692,7 +693,8 @@ impl Native {
         Ok(())
     }
 
-    pub(super) fn service(&mut self, owner: &mut Owner, epoch: EngineEpoch) {
+    /// `at` is the playhead: the destinations follow the Mute lanes there, once per service.
+    pub(super) fn service(&mut self, owner: &mut Owner, epoch: EngineEpoch, at: Samples) {
         // The hosted transport sender's guard request (the maps reach it through the book).
         self.settle_sync_guard();
         // Clock follow's log line.
@@ -769,7 +771,7 @@ impl Native {
         self.retired.retain(|request| {
             if owner.source_status(*request) == Ok(sources::State::Revoked) { owner.release_source(*request).is_err() } else { true }
         });
-        self.out.configure(midi_out::Destination::of_session(owner.requested_session()));
+        self.out.configure(midi_out::Destination::of_session(owner.requested_session(), at));
         Self::follow_session(&mut self.muted, &mut self.status, owner.requested_session());
         let mut echo_revoked = Vec::new();
         let routes: Vec<_> = owner

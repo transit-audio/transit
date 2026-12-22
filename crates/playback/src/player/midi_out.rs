@@ -231,9 +231,9 @@ pub struct Destination {
     /// holds; while false, echoed note-ons and pedal-downs are not sent.
     pub echo: bool,
     /// The mix silences the track (muted, in a muted group or on a muted VCA, or soloed out:
-    /// [`transit_mix::external_silent`], the rule its clips follow): live input starts nothing on the
-    /// port, while the key-ups and pedal-ups of what already sounds, and a controller's return to
-    /// rest, still pass (ADR 0022 decision 2).
+    /// [`transit_mix::external_silent_at`], the rule its clips follow, at the playhead): live input
+    /// starts nothing on the port, while the key-ups and pedal-ups of what already sounds, and a
+    /// controller's return to rest, still pass (ADR 0022 decision 2).
     pub silent: bool,
     /// The track holds an External Instrument: its playback is stamped without the mix's delay
     /// compensation, and so are its releases (ADR 0020 decision 2).
@@ -241,9 +241,10 @@ pub struct Destination {
 }
 
 impl Destination {
-    /// Every active MIDI track of `session` with an external destination.
+    /// Every active MIDI track of `session` with an external destination, as it is with the playhead at
+    /// `at` (a Mute lane that reaches a track silences its live input while it is muted there).
     #[must_use]
-    pub fn of_session(session: &Session) -> Vec<Self> {
+    pub fn of_session(session: &Session, at: transit_time::Samples) -> Vec<Self> {
         let any_solo = transit_mix::any_solo(session);
         session
             .tracks
@@ -257,7 +258,7 @@ impl Destination {
                     // Held at 0 on an External Instrument track (ADR 0020 decision 1).
                     offset_ns: (f64::from(t.midi_out_offset_ms()) * 1e6) as i64,
                     echo: t.mixer.record_arm || t.mixer.input_monitor,
-                    silent: transit_mix::external_silent(session, t, any_solo),
+                    silent: transit_mix::external_silent_at(session, t, any_solo, at),
                     device: t.external_instrument().is_some(),
                 }),
                 transit_model::MidiOutput::Internal => None,
