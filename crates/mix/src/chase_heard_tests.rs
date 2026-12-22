@@ -75,6 +75,28 @@ fn while_the_port_is_read_only_the_opened_tracks_notes_wait() {
     assert!(!chase.waits(key, 0, a.0));
 }
 
+/// More state than a block's allowance: from its first message to its last only the opened track's
+/// notes wait; a track beside it on the same channel plays on.
+#[test]
+fn while_the_state_goes_out_over_several_blocks_only_the_opened_tracks_notes_wait() {
+    let mut s = Session::default();
+    let a = ext_track_on(&mut s, "Synth", MidiOutChannel::AsRecorded);
+    let b = ext_track_on(&mut s, "Synth", channel(15));
+    let numbers = (7..32u8).chain(64..80).filter(|n| *n != 32);
+    let ctrls: Vec<CtrlEvent> = numbers.flat_map(|n| (0..16).map(move |c| ctrl(0, c, CtrlKind::Cc(n), 9))).collect();
+    let all = ctrls.len();
+    assert!(all > CHASE_PER_BLOCK, "{all} messages");
+    add_clip(&mut s, a, 0, 16 * BEAT, ctrls);
+    add_clip(&mut s, b, 0, 16 * BEAT, vec![ctrl(0, 15, CtrlKind::Program, 3)]);
+    let key = port_key(&s.track(a).unwrap().midi_output).unwrap();
+    let mut chase = ExternalChase::new();
+    open(&mut chase, &s, a, 6 * BEAT);
+    let first = messages(ext_block(&mut chase, &s, &mut [], 6 * BEAT)).len();
+    assert_eq!(first, CHASE_PER_BLOCK);
+    assert!(chase.pending() && chase.waits(key, 15, a.0), "A waits for the rest");
+    assert!(!chase.waits(key, 15, b.0), "B does not");
+}
+
 /// Silenced again before its state was read: nothing of it goes, and nothing stays pending.
 #[test]
 fn a_track_silenced_again_while_its_port_is_read_sends_nothing() {

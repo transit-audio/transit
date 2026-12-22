@@ -778,6 +778,8 @@ struct Worker {
     stopped: bool,
 }
 
+#[cfg(test)]
+mod opening_tests;
 mod restore;
 pub mod sync;
 pub mod sync_host;
