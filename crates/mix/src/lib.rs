@@ -146,6 +146,8 @@ mod send_tests;
 #[cfg(test)]
 mod solo_group_tests;
 #[cfg(test)]
+mod solo_safe_tests;
+#[cfg(test)]
 mod solo_tests;
 #[cfg(test)]
 mod solo_vca_tests;
