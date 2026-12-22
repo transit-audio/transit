@@ -27,7 +27,7 @@ pub(super) const LANE_SLACK: u64 = 32;
 /// [`LANE_SLACK`] blocks, waits until the worker has taken all `pumped`. A dropped observation
 /// fails at once, naming the drop.
 pub(super) fn keep_up_with_the_input_clock(t: &mut T, pumped: u64) {
-    if pumped % LANE_SLACK != 0 {
+    if !pumped.is_multiple_of(LANE_SLACK) {
         return;
     }
     let recorder = &mut t.app.recorder;
