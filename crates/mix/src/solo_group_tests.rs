@@ -267,28 +267,27 @@ fn a_group_solo_is_identical_at_every_block_size_and_pressed_while_playing() {
     same("after the group solo's ramp", &tail(&got), &tail(&want));
 }
 
-/// Membership solo and routing mute side by side (#818 ruling): a group soloed and muted at once.
-/// Its mute closes its own strip, so a member's main output through the group is silent; the same
-/// member's independent send to an aux outside the group still plays (its own strip is open under
-/// the group's solo), and so does a member routed around the group.
+/// Membership solo and membership mute side by side (the maintainer's ruling of 2026-12-22): a group
+/// soloed and muted at once is silent whole. Its Mute silences a member routed through it, that
+/// member's independent send to an aux outside the group, and a member routed around the group.
 #[test]
-fn a_soloed_and_muted_group_silences_its_bus_but_not_a_bypassing_member_or_an_independent_send() {
+fn a_soloed_and_muted_group_silences_a_bypassing_member_and_an_independent_send() {
     let (mut s, [g, a, b, x]) = band();
     let (_, rb) = aux(&mut s, "Reverb", Route::Main);
     send(&mut s, a, 0, rb, false);
     s.track_mut(b).unwrap().mixer.output = Route::Main;
-    let want = bounce(&with(&s, |s| mute(s, &[g, x])));
+    let soloed = bounce(&with(&s, |s| solo(s, &[g])));
     let without_send = bounce(&with(&s, |s| {
-        mute(s, &[g, x]);
+        solo(s, &[g]);
         s.track_mut(a).unwrap().mixer.sends[0] = None;
     }));
-    assert!(peak(&want) > peak(&without_send) + 0.1, "A's send plays: {} against {}", peak(&want), peak(&without_send));
-    same(
-        "G soloed and muted",
-        &bounce(&with(&s, |s| {
-            solo(s, &[g]);
-            mute(s, &[g]);
-        })),
-        &want,
-    );
+    assert!(peak(&soloed) > peak(&without_send) + 0.1, "A's send plays under G's solo: {} against {}", peak(&soloed), peak(&without_send));
+    let got = bounce(&with(&s, |s| {
+        solo(s, &[g]);
+        mute(s, &[g]);
+    }));
+    assert!(got.iter().flatten().all(|v| v.to_bits() == 0), "G soloed and muted: silence, got a peak of {}", peak(&got));
+    let outside = bounce(&with(&s, |s| mute(s, &[a, b])));
+    assert!(peak(&outside) > 0.15 && peak(&bounce(&with(&s, |s| mute(s, &[a, b, x])))) == 0.0, "X alone plays with A and B muted");
+    same("G muted: X alone", &bounce(&with(&s, |s| mute(s, &[g]))), &outside);
 }

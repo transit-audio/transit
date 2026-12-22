@@ -1,6 +1,6 @@
-//! The maintainer's VCA ruling of 2026-12-14 (#818; ADR 0058 decision 6, amended 2026-12-14): a
-//! VCA's Mute takes precedence over Solo for every member it controls, whatever their audio
-//! routing, and an inactive VCA controls nothing. A VCA controls the tracks assigned to it and every
+//! The maintainer's VCA rulings of 2026-12-14 and 2026-12-22 (#818; ADR 0058 decision 6): a VCA's
+//! Mute silences every member it controls, whatever their audio routing and whatever is soloed, and
+//! an inactive VCA controls nothing. A VCA controls the tracks assigned to it and every
 //! track inside a routing folder assigned to it (one level of assignment). Each test compares a
 //! render with the same session where the tracks that must go quiet are muted by hand: at rest both
 //! gates are exactly 0 or 1, so the two must be equal bit for bit.
@@ -11,19 +11,19 @@ use super::*;
 use crate::solo_tests::{aux, bounce, dc, mute, peak, safe, same, send, solo, with};
 use transit_model::{BusId, Insert, KeyFrom, KeySource, Tap};
 
-fn group(s: &mut Session, name: &str, out: Route) -> (TrackId, BusId) {
+pub(crate) fn group(s: &mut Session, name: &str, out: Route) -> (TrackId, BusId) {
     let (g, b) = aux(s, name, out);
     s.track_mut(g).unwrap().kind = TrackKind::Folder;
     (g, b)
 }
 
-fn join(s: &mut Session, t: TrackId, g: TrackId, b: BusId) {
+pub(crate) fn join(s: &mut Session, t: TrackId, g: TrackId, b: BusId) {
     let tr = s.track_mut(t).unwrap();
     tr.folder = Some(g);
     tr.mixer.output = Route::Bus(b);
 }
 
-fn vca(s: &mut Session, name: &str, members: &[TrackId]) -> TrackId {
+pub(crate) fn vca(s: &mut Session, name: &str, members: &[TrackId]) -> TrackId {
     let v = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some(name));
     for m in members {
         s.track_mut(*m).unwrap().mixer.vca = Some(v.0);
@@ -31,13 +31,13 @@ fn vca(s: &mut Session, name: &str, members: &[TrackId]) -> TrackId {
     v
 }
 
-fn silent(what: &str, x: &[Vec<f32>]) {
+pub(crate) fn silent(what: &str, x: &[Vec<f32>]) {
     assert!(x.iter().flatten().all(|v| v.to_bits() == 0), "{what}: silence, got a peak of {}", peak(x));
 }
 
 /// Group `G` holds `A` (0.5), routed through G's bus, and `B` (0.125), routed straight to the main
 /// mix with a pre-fader send to the aux `Q` outside G; `X` (0.25) is outside; G is on the VCA `V`.
-fn scene() -> (Session, [TrackId; 6]) {
+pub(crate) fn scene() -> (Session, [TrackId; 6]) {
     let mut s = Session::default();
     let (g, gb) = group(&mut s, "G", Route::Main);
     let (q, qb) = aux(&mut s, "Q", Route::Main);
@@ -53,14 +53,14 @@ fn scene() -> (Session, [TrackId; 6]) {
 
 /// The ruling's first case: a VCA soloed and muted at once silences the member routed around its
 /// group (and that member's pre-fader send), not only the group's own strip. Any other Solo that
-/// would open the member (the group's, its own) loses to the VCA's Mute too. With nothing soloed,
-/// audio Mute stays routing-based: the bypassing member plays.
+/// would open the member (the group's, its own) loses to the VCA's Mute too. With nothing soloed the
+/// Mute silences it as well (the ruling of 2026-12-22): only the track outside plays.
 #[test]
 fn a_vcas_mute_beats_every_solo_for_a_member_routed_around_its_group() {
     let (s, [v, g, a, b, x, q]) = scene();
-    let plain = bounce(&with(&s, |s| mute(s, &[a])));
-    assert!(peak(&plain) > 0.3, "B and X play with A muted: {}", peak(&plain));
-    same("V muted, nothing soloed: routing-based", &bounce(&with(&s, |s| mute(s, &[v]))), &plain);
+    let outside = bounce(&with(&s, |s| mute(s, &[a, b, q])));
+    assert!(peak(&outside) > 0.15, "X plays: {}", peak(&outside));
+    same("V muted, nothing soloed", &bounce(&with(&s, |s| mute(s, &[v]))), &outside);
     for (what, soloed) in [("V soloed and muted", v), ("G soloed, V muted", g), ("B soloed, V muted", b)] {
         silent(
             what,
@@ -136,7 +136,7 @@ fn a_vca_on_an_outer_or_an_inner_folder_controls_a_nested_bypassing_member() {
         let x = dc(&mut s, "X", 0.25, Route::Main);
         let v = vca(&mut s, "V", &[if on_outer { g1 } else { g2 }]);
         let what = if on_outer { "on G1" } else { "on G2" };
-        same(&format!("V {what} muted: M plays by routing"), &bounce(&with(&s, |s| mute(s, &[v]))), &bounce(&with(&s, |s| mute(s, &[n]))));
+        same(&format!("V {what} muted: X alone"), &bounce(&with(&s, |s| mute(s, &[v]))), &bounce(&with(&s, |s| mute(s, &[m, n]))));
         silent(
             &format!("V {what} soloed and muted"),
             &bounce(&with(&s, |s| {
@@ -237,7 +237,7 @@ fn an_inactive_vcas_volume_lane_moves_no_member() {
 
 /// A compressor that only a loud signal moves (threshold -20 dB, ratio 20), keyed by `from` after
 /// its fader.
-fn ducker(from: TrackId) -> Insert {
+pub(crate) fn ducker(from: TrackId) -> Insert {
     let mut c = Insert::new("compressor");
     for p in transit_dsp::plugin_info("compressor").unwrap().params {
         c.params.insert(p.id.to_string(), p.default);
@@ -263,11 +263,11 @@ fn keyed() -> (Session, [TrackId; 3]) {
 }
 
 /// A track's print (freeze, Commit, Bounce in Place) as its one channel, and the live mix's left.
-fn print_of(s: &Session, t: TrackId) -> Vec<Vec<f32>> {
+pub(crate) fn print_of(s: &Session, t: TrackId) -> Vec<Vec<f32>> {
     render_track_pre_fader(s, t, Range::new(0, LEN as Samples))
 }
 
-fn live_left(s: &Session) -> Vec<Vec<f32>> {
+pub(crate) fn live_left(s: &Session) -> Vec<Vec<f32>> {
     let mut out = render_range(s, Range::new(0, LEN as Samples), 1024);
     out.truncate(1);
     out
@@ -375,7 +375,7 @@ fn an_inactive_vca_leaves_the_other_vca_of_the_same_member_in_control() {
     // V1 inactive, V2 in control.
     silent("V1 inactive, V2 soloed and muted", &on(&[v2], &[v2], v1));
     same("V1 inactive and muted, V2 soloed", &on(&[v2], &[v1], v1), &without_v1(&[x]));
-    same("V1 inactive and soloed, V2 muted: nothing is soloed", &on(&[v1], &[v2], v1), &without_v1(&[a]));
+    same("V1 inactive and soloed, V2 muted: nothing is soloed", &on(&[v1], &[v2], v1), &without_v1(&[a, t]));
     // V2 inactive, V1 in control.
     silent("V2 inactive, V1 soloed and muted", &on(&[v1], &[v1], v2));
     same("V2 inactive and muted, V1 soloed", &on(&[v1], &[v2], v2), &with_v1(&[a, x]));

@@ -135,6 +135,8 @@ mod key;
 #[cfg(test)]
 mod loop_wrap_tests;
 mod low_latency;
+#[cfg(test)]
+mod membership_mute_tests;
 mod pace;
 #[cfg(test)]
 mod pan_tests;
