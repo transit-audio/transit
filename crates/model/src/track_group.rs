@@ -99,17 +99,18 @@ impl Session {
         self.active_vca_of(t).is_some_and(|v| v.mixer.solo)
     }
 
-    /// Whether `t` sits inside a routing folder that is muted, by its own stored mute or by the mute
-    /// of the active VCA Master it is directly assigned to (a group or a rack, at any depth up to 64
-    /// folders above `t`, the folder active or not; an inactive VCA controls nothing; one level of
-    /// assignment, a VCA's VCA is not followed). Mute follows membership (#818; ADR 0058 decision 6,
+    /// Whether `t` sits inside an active routing folder that is muted, by its own stored mute or by the
+    /// mute of the active VCA Master it is directly assigned to (a group or a rack, at any depth up to
+    /// 64 folders above `t`; one level of assignment, a VCA's VCA is not followed). A deactivated folder
+    /// passes no mute on to its members, its own or its VCA's, as a deactivated VCA controls nothing;
+    /// the walk goes on above it, so an active folder around it still reaches them. Mute follows membership (#818; ADR 0058 decision 6,
     /// amended 2026-12-22): such a track is silent whatever its audio routing, its Solo and its
     /// solo-safe, and its own mute button is left alone. The mix and the external MIDI output both ask
     /// this. `t`'s own mute and VCA are not looked at. Allocation-free and lock-free (the external MIDI
     /// path asks it per block).
     #[must_use]
     pub fn inside_muted_folder(&self, t: &Track) -> bool {
-        self.any_enclosing_folder(t, |folder| folder.mixer.mute || self.active_vca_of(folder).is_some_and(|v| v.mixer.mute))
+        self.any_enclosing_folder(t, |folder| !folder.inactive && (folder.mixer.mute || self.active_vca_of(folder).is_some_and(|v| v.mixer.mute)))
     }
 
     /// The routing folders around `t`, innermost first, by the walk of [`Self::inside_muted_folder`].
@@ -309,8 +310,8 @@ mod tests {
         assert!(!s.inside_soloed_folder(s.track(outside).unwrap()), "a soloed audio track holds nothing");
     }
 
-    /// #818 review: the external MIDI path's mutes. A muted folder at any depth above a track,
-    /// active or not; not a muted non-folder parent; a member's own VCA, one level only.
+    /// #818 review: the external MIDI path's mutes. A muted folder at any depth above a track while it
+    /// is active (the ruling of 2026-12-22); not a muted non-folder parent; a member's own VCA, one level only.
     #[test]
     fn a_track_inside_a_muted_folder_and_its_vca() {
         let mut s = Session::default();
