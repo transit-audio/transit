@@ -261,6 +261,16 @@ fn a_state_that_spans_blocks_costs_its_neighbors_nothing() {
     assert_eq!(withheld(&s), 0);
 }
 
+/// Two jumps' restorations of one channel in one late pass (two recording latches), a note behind each:
+/// each note goes on its own jump's state.
+#[test]
+fn a_channel_restored_twice_in_one_late_pass_keeps_each_note_on_its_own_state() {
+    let mut s = port();
+    let state = |at, value| OutEvent { kind: Kind::Restore { quiet: false }, ..message(OPENED, at, [0xB0, 74, value]) };
+    push(&mut s, [state(B, 10), note_on(OPENED, B, 0, 60), state(B + MS, 20), note_on(OPENED, B + MS, 0, 61)]);
+    assert_eq!(s.at(B + 2 * MS), [[0xB0, 74, 10], [0x90, 60, 100], [0xB0, 74, 20], [0x90, 61, 100]]);
+}
+
 /// A jump while an opening's state is still leaving: nothing older follows the jump's own state, and
 /// the opened track's note that waited is reported.
 #[test]
