@@ -101,6 +101,41 @@ fn toggling_a_mute_every_block_sends_each_value_once() {
     }
 }
 
+/// Opened for two blocks and silenced again while its long history is still being read: nothing of a
+/// silent track goes to the port, where another track may play the same channel. By an edit (its
+/// Mute), and by position with no edit (as a Mute lane).
+#[test]
+fn a_track_silenced_again_before_its_state_is_read_sends_nothing() {
+    for by_position in [false, true] {
+        let (mut s, on) = sequences(Vec::new());
+        let clip = s.track_mut(on.hardware).unwrap().playlist_mut().unwrap().clips.get_mut(0).unwrap();
+        let transit_model::ClipContent::Midi { sequence } = &mut clip.content else { panic!("a MIDI clip") };
+        sequence.ctrls.splice(5..5, long_history(0));
+        let opened = 3 * BAR..3 * BAR + 1024;
+        let spans = [(BAR + BAR / 2, opened.start), (opened.end, 8 * BAR)];
+        let _spans = Spans::set(if by_position { spans.map(|(a, b)| (on.hardware.0, a, b)).to_vec() } else { Vec::new() });
+        let set = |rig: &mut Rig, silent: bool| {
+            if !by_position {
+                rig.edit(|s| mute(s, on.hardware, silent));
+            }
+        };
+        let mut rig = Rig::new(s, 512);
+        rig.pos = BAR;
+        rig.play(BAR + BAR / 2);
+        set(&mut rig, true);
+        rig.play(opened.start);
+        let before = rig.received();
+        set(&mut rig, false);
+        rig.play(opened.end);
+        assert!(rig.external.chase.pending(), "still being read");
+        set(&mut rig, true);
+        rig.play(opened.end + 512);
+        assert!(!rig.external.chase.pending(), "nothing left to read for (by position {by_position})");
+        rig.play(4 * BAR);
+        assert_eq!(rig.received(), before, "by position {by_position}");
+    }
+}
+
 /// The edit that opens the track also changes what it plays: the state is the edited clip's.
 #[test]
 fn an_unmute_adopted_with_an_edit_restores_the_edited_clips_state() {
@@ -249,7 +284,7 @@ fn an_opening_inside_a_block_restores_the_state_before_the_note_on_its_own_sampl
             ctrl(opens - 1, channel, CtrlKind::Program, 9),
             ctrl(opens - 1, channel, CtrlKind::Cc(1), 90),
         ];
-        let notes = vec![note(60, channel, 0, 50), note(61, channel, 150, 10), note(64, channel, opens, 50)];
+        let notes = vec![note(60, channel, 0, 50), note(61, channel, 150, 10), note(64, channel, opens, 10)];
         add_track(s, &port("Synth"), MidiOutChannel::Channel(channel), ctrls, notes)
     };
     let mut s = Session::default();
