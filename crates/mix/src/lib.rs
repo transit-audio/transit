@@ -244,8 +244,8 @@ use automation::apply_params;
 #[cfg(test)]
 use automation::transport_at;
 pub use chase::{
-    BankProgram, BankProgramSent, CHANNEL_COST, CHASE_PER_BLOCK, CHASE_PORTS, CHASE_SCAN_PER_BLOCK, ControllerKind, ExternalChase, GROUP_PLACES,
-    HISTORY_LOOKS, Jump, PASSES_PER_UNIT, Restore, SCAN_COST, SentState, TRACK_COST, any_solo, external_silent, port_key,
+    BankProgram, BankProgramSent, CHANNEL_COST, CHASE_PER_BLOCK, CHASE_PORTS, CHASE_SCAN_PER_BLOCK, CHASE_TRACKS, ControllerKind, ExternalChase,
+    GROUP_PLACES, HISTORY_LOOKS, Jump, PASSES_PER_UNIT, Restore, SCAN_COST, SentState, TRACK_COST, any_solo, external_silent, port_key,
 };
 #[cfg(feature = "testing")]
 pub use chase::{chase_history_clips, chase_passed_events, chase_scanned_events};
