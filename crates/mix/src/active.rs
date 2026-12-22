@@ -10,7 +10,14 @@ use transit_rt::phase_marker::Phase;
 /// The keys a pool block hands its plain path when the graph path fills the plan's own.
 static NO_KEYS: KeyBank = KeyBank::EMPTY;
 
-/// The Session of an engine without a plan.
+/// The main meter and the Session of an engine without a plan. Both initializations allocate (the
+/// Session about 23 times), so neither may be first used on the audio thread. Today neither is: a
+/// realtime engine is given a plan when it is made ([`MixEngine::realtime`]) and keeps one until
+/// [`MixEngine::into_retired`] consumes it (on the control thread), so the audio thread's reads
+/// (`session`, `active_main_meter`, `external_midi`, from playback's callback) always find the
+/// plan's own and these fallbacks are never initialized there. A change that lets a live engine be
+/// without a plan while the callback runs would make the callback their first user (#874; the
+/// knowledge card "First use allocates on macOS").
 static NO_METER: std::sync::LazyLock<StripMeter> = std::sync::LazyLock::new(StripMeter::default);
 static NO_SESSION: std::sync::LazyLock<Arc<Session>> = std::sync::LazyLock::new(|| Arc::new(Session::default()));
 
