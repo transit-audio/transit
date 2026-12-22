@@ -337,3 +337,43 @@ fn pins_a_solo_safe_member_routed_around_its_group_plays_under_the_groups_muted_
         &b_plays,
     );
 }
+
+/// Overlapping membership with one of the two VCAs inactive: the inactive one applies nothing and the
+/// other applies its Mute, Solo and level as if it were alone. `T` (0.5, routed around G) is on `V1`
+/// (at -6 dB) and inside G, which is on `V2`; `A` (0.125) goes through G; `X` (0.25) is outside.
+#[test]
+fn an_inactive_vca_leaves_the_other_vca_of_the_same_member_in_control() {
+    let mut s = Session::default();
+    let (g, gb) = group(&mut s, "G", Route::Main);
+    let a = dc(&mut s, "A", 0.125, Route::Main);
+    join(&mut s, a, g, gb);
+    let t = dc(&mut s, "T", 0.5, Route::Main);
+    s.track_mut(t).unwrap().folder = Some(g);
+    let x = dc(&mut s, "X", 0.25, Route::Main);
+    let v1 = vca(&mut s, "V1", &[t]);
+    s.track_mut(v1).unwrap().mixer.volume_db = -6.0;
+    let v2 = vca(&mut s, "V2", &[g]);
+    let on = |soloed: &[TrackId], muted: &[TrackId], off: TrackId| {
+        bounce(&with(&s, |s| {
+            solo(s, soloed);
+            mute(s, muted);
+            s.track_mut(off).unwrap().inactive = true;
+        }))
+    };
+    // The same session with V1's assignment gone and `muted` muted by hand.
+    let without_v1 = |muted: &[TrackId]| {
+        bounce(&with(&s, |s| {
+            s.track_mut(t).unwrap().mixer.vca = None;
+            mute(s, muted);
+        }))
+    };
+    let with_v1 = |muted: &[TrackId]| bounce(&with(&s, |s| mute(s, muted)));
+    // V1 inactive, V2 in control.
+    silent("V1 inactive, V2 soloed and muted", &on(&[v2], &[v2], v1));
+    same("V1 inactive and muted, V2 soloed", &on(&[v2], &[v1], v1), &without_v1(&[x]));
+    same("V1 inactive and soloed, V2 muted: nothing is soloed", &on(&[v1], &[v2], v1), &without_v1(&[a]));
+    // V2 inactive, V1 in control.
+    silent("V2 inactive, V1 soloed and muted", &on(&[v1], &[v1], v2));
+    same("V2 inactive and muted, V1 soloed", &on(&[v1], &[v2], v2), &with_v1(&[a, x]));
+    same("V2 inactive and soloed, V1 muted: nothing is soloed", &on(&[v2], &[v1], v2), &with_v1(&[t]));
+}
