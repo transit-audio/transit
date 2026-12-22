@@ -40,6 +40,7 @@ impl Wire {
                     channel,
                     offset_ns,
                     echo: false,
+                    silent: false,
                     device: false,
                 })
                 .collect(),
@@ -85,6 +86,7 @@ impl Wire {
                     channel: *channel,
                     offset_ns: 0,
                     echo: false,
+                    silent: false,
                     device: false,
                 })
                 .collect(),

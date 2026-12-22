@@ -17,7 +17,7 @@ fn port_of(key: &PortKey) -> MidiOutPort {
 }
 
 fn destination(track: u64, key: &PortKey, channel: MidiOutChannel, offset_ms: i64) -> Destination {
-    Destination { track: TrackId(track), port: port_of(key), channel, offset_ns: offset_ms * 1_000_000, echo: true, device: false }
+    Destination { track: TrackId(track), port: port_of(key), channel, offset_ns: offset_ms * 1_000_000, echo: true, silent: false, device: false }
 }
 
 fn message(track: u64, at_ns: u64, bytes: [u8; 3]) -> OutEvent {
@@ -312,8 +312,8 @@ fn a_port_absent_at_load_is_missing_and_sends_nothing_until_it_appears() {
     let absent = MidiOutPort { backend: "fake".into(), name: "Synth OUT".into(), ordinal: 0, id: "usb-synth".into() };
     let foreign = MidiOutPort { backend: "coremidi".into(), name: "Synth OUT".into(), ordinal: 0, id: String::new() };
     out.configure(vec![
-        Destination { track: TrackId(1), port: absent, channel: MidiOutChannel::AsRecorded, offset_ns: 0, echo: true, device: false },
-        Destination { track: TrackId(2), port: foreign, channel: MidiOutChannel::AsRecorded, offset_ns: 0, echo: true, device: false },
+        Destination { track: TrackId(1), port: absent, channel: MidiOutChannel::AsRecorded, offset_ns: 0, echo: true, silent: false, device: false },
+        Destination { track: TrackId(2), port: foreign, channel: MidiOutChannel::AsRecorded, offset_ns: 0, echo: true, silent: false, device: false },
     ]);
     until("both are missing", || {
         let s = out.status();

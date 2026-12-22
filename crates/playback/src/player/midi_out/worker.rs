@@ -558,8 +558,9 @@ impl Worker {
             return;
         }
         if origin == Origin::Echo {
-            // A late echo for a track no longer armed or monitored may only end things.
-            if !track.destination.echo && !transit_midi_io::is_release(event.message()) {
+            // A late echo for a track no longer armed or monitored may only end things, and so may
+            // live input on a track the mix silences.
+            if (!track.destination.echo || track.destination.silent) && !transit_midi_io::is_release(event.message()) {
                 return;
             }
             bytes[0] = (status & 0xF0) | track.destination.channel.resolve(status & 0x0F);

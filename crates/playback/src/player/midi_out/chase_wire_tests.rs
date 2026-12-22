@@ -136,8 +136,24 @@ impl Rig {
         out.sync_outputs(vec![sync_host::SyncOutput { port: port_of(&clock_port), config: clock_only }]);
         out.sync_idle_tempo(120.0);
         out.configure(vec![
-            Destination { track: TrackId(1), port: port_of(&synth), channel: MidiOutChannel::AsRecorded, offset_ns: 0, echo: false, device: false },
-            Destination { track: TrackId(2), port: port_of(&drums), channel: MidiOutChannel::AsRecorded, offset_ns: 0, echo: false, device: false },
+            Destination {
+                track: TrackId(1),
+                port: port_of(&synth),
+                channel: MidiOutChannel::AsRecorded,
+                offset_ns: 0,
+                echo: false,
+                silent: false,
+                device: false,
+            },
+            Destination {
+                track: TrackId(2),
+                port: port_of(&drums),
+                channel: MidiOutChannel::AsRecorded,
+                offset_ns: 0,
+                echo: false,
+                silent: false,
+                device: false,
+            },
         ]);
         clock.settle();
         if let Some((revision, _)) = out.sync_status().guard {

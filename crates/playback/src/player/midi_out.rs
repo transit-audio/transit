@@ -230,6 +230,10 @@ pub struct Destination {
     /// Live input is echoed (the track is armed or monitored). Going false ends what the echo
     /// holds; while false, echoed note-ons and pedal-downs are not sent.
     pub echo: bool,
+    /// The mix silences the track (muted, in a muted group or on a muted VCA, or soloed out:
+    /// [`transit_mix::external_silent`], the rule its clips follow): live input starts nothing on the
+    /// port, while the key-ups and pedal-ups of what already sounds still pass (ADR 0022 decision 2).
+    pub silent: bool,
     /// The track holds an External Instrument: its playback is stamped without the mix's delay
     /// compensation, and so are its releases (ADR 0020 decision 2).
     pub device: bool,
@@ -239,6 +243,7 @@ impl Destination {
     /// Every active MIDI track of `session` with an external destination.
     #[must_use]
     pub fn of_session(session: &Session) -> Vec<Self> {
+        let any_solo = transit_mix::any_solo(session);
         session
             .tracks
             .iter()
@@ -251,6 +256,7 @@ impl Destination {
                     // Held at 0 on an External Instrument track (ADR 0020 decision 1).
                     offset_ns: (f64::from(t.midi_out_offset_ms()) * 1e6) as i64,
                     echo: t.mixer.record_arm || t.mixer.input_monitor,
+                    silent: transit_mix::external_silent(session, t, any_solo),
                     device: t.external_instrument().is_some(),
                 }),
                 transit_model::MidiOutput::Internal => None,
