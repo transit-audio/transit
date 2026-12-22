@@ -967,6 +967,9 @@ pub const STOPPED_WAITING: &str = "recording stopped before the audio output had
 /// Why a take is kept not placed when Stop gave up waiting for the input clock's worker.
 pub const UNANSWERED: &str = "the audio input's clock did not answer before Stop";
 
+/// Why the audio of a take whose own file could not be written is kept in the file beside it.
+pub const TAKE_FAILED: &str = "the take file could not be written";
+
 /// Why the beginning of a take is kept in a file of its own: the disk refused a part of it, or it
 /// could not be moved into the take.
 pub const BEGINNING_APART: &str = "the beginning of the take could not be written into the take file";

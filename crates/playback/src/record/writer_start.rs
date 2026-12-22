@@ -384,13 +384,14 @@ impl WriterStart {
     }
 
     /// The writer is done: finish moving a late take's beginning, and close the kept files. A start
-    /// that failed since the last write, or is still undecided here (every take failed first), keeps
-    /// what is on disk and in the buffer.
+    /// that ended since the last write, or is still undecided here (every take failed first), keeps
+    /// what is on disk and in memory, a count-in's excepted.
     pub(super) fn close(mut self, takes: &mut [TakeWriter]) -> Option<Unplaced> {
         let ended = match self.reader.status() {
             Status::Failed(failure) => Some(failure.reason()),
-            _ if self.spill.is_some() => Some(start::STOPPED_WAITING),
-            _ => None,
+            Status::Cancelled if self.reader.cancelled_in_count_in() => None,
+            Status::Cancelled => Some(start::STOPPED_WAITING),
+            Status::Pending | Status::CountingIn | Status::Waiting | Status::Started(_) => Some(start::TAKE_FAILED),
         };
         if self.moving {
             if let Some(mut spill) = self.spill.take() {
@@ -404,15 +405,14 @@ impl WriterStart {
             }
         } else if !self.placed
             && self.refused.is_none()
-            && let Some(reason) = ended
         {
-            let mut refused = match self.spill.take() {
-                Some(spill) => Refused::of_spill(reason, true, spill),
-                None => Refused::new(reason, true, takes.len()),
-            };
-            let channels = self.history.channels();
-            refused.write(takes, self.history.retained(), channels);
-            (self.refused, self.quiet_if_empty) = (Some(refused), true);
+            if let Some(reason) = ended {
+                let channels = self.history.channels();
+                let refused = self.keep_held(takes, channels, reason, true);
+                (self.refused, self.quiet_if_empty) = (Some(refused), true);
+            } else if let Some(spill) = self.spill.take() {
+                spill.remove();
+            }
         }
         let quiet = self.quiet_if_empty;
         let unplaced = self.refused.or(self.apart).map(|refused| refused.finish(takes))?;
