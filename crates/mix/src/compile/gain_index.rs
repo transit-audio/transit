@@ -54,9 +54,9 @@ pub(crate) struct TrackGain {
     pub(crate) sends: [SendLanes; SEND_SLOTS],
     /// Implied solo (ADR 0058 decision 6, amended 2026-12-10 for #658 and 2026-12-13 for #818): the
     /// track sits inside an active soloed routing folder, is on an active soloed VCA, or lies on the downstream audio path of an
-    /// active soloed track or of such a folder's or VCA's member, or on the output path of an active
-    /// solo-safe track (amended 2026-12-22), so solo does not close its gate. The fader's gate reads
-    /// it; see [`implied_solo`] for the rule.
+    /// active soloed track or of such a folder's or VCA's member, or is solo-safe, sits inside an active
+    /// solo-safe folder, or lies on the output path of such a track (amended 2026-12-22), so solo does
+    /// not close its gate. The fader's gate reads it; see [`implied_solo`] for the rule.
     pub(crate) implied_solo: bool,
     /// The track sits inside a muted routing folder, by the folder's own Mute or its active VCA's
     /// (`Session::inside_muted_folder`): its gate is closed whatever its routing, its Solo and its
@@ -241,9 +241,10 @@ pub(super) fn build(s: &Session) -> GainIndexes {
 /// ruling of 2026-12-22), so the strips its main output runs through stay open for it
 /// (`RouteGraph::output_path`: every aux and routing folder on the way to the main mix, no send, no
 /// instrument output); every other source of those strips has its own gate, so nothing else is heard
-/// through them. Solo-safe solos nothing, and a solo-safe folder or aux opens no member and no
-/// source. A mute beats solo and solo-safe (the gate closes on a mute
-/// whatever this says). No member's own solo is read or written for this.
+/// through them. A solo-safe group or rack protects every track inside it the same way, while it is
+/// active and at any depth (`Session::inside_solo_safe_folder`). Solo-safe solos nothing, a solo-safe
+/// aux opens no source, and no send inherits it: a return keeps its own solo-safe. A mute beats solo
+/// and solo-safe (the gate closes on a mute whatever this says). No member's own solo is read or written for this.
 ///
 /// Computed once per plan on the control thread, from the plan's own session, and read per block
 /// from [`TrackGain`]; the audio thread never walks the graph.
@@ -257,9 +258,10 @@ pub(crate) fn implied_solo(s: &Session) -> Vec<bool> {
     let active = |i: usize| s.tracks.get(i).is_some_and(|t| !t.inactive);
     let graph = s.route_graph();
     let mut heard = graph.downstream(from, active);
-    let safe = graph.output_path(|i| s.tracks.get(i).is_some_and(|t| t.mixer.solo_safe && !t.inactive), active);
-    for ((h, i), safe) in heard.iter_mut().zip(&inside).zip(&safe) {
-        *h |= *i || *safe;
+    let protected: Vec<bool> = s.tracks.iter().map(|t| !t.inactive && (t.mixer.solo_safe || s.inside_solo_safe_folder(t))).collect();
+    let safe_path = graph.output_path(|i| protected.get(i).copied().unwrap_or(false), active);
+    for (((h, i), p), path) in heard.iter_mut().zip(&inside).zip(&protected).zip(&safe_path) {
+        *h |= *i || *p || *path;
     }
     heard
 }
