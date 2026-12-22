@@ -14,8 +14,14 @@
 //!
 //! **A refused start is said.** A start the product refused (or any pass it kept but did not
 //! place) ends the pass with its take kept unplaced; a test reading a shift or a clip would then
-//! fail on a missing value that names nothing. [`assert_starts_placed`] fails instead with the
-//! product's own reason.
+//! fail on a missing value that names nothing. [`assert_starts_placed`] fails instead, naming what
+//! the product said. It reads the engine's messages and the status line's last text, and finds in
+//! them, anywhere in the text, each sentence the product builds for a pass not placed (every form
+//! of the refused-start note, and the kept-but-not-placed note the engine and the autosave report
+//! use), taking the reason that follows. Failing those (a status line overwritten since, with no
+//! engine message), it names the kept-unplaced recording notices, which give the kept file, not the
+//! reason. A refused start that kept no file and whose report is no longer on the status line is
+//! not seen.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
@@ -42,16 +48,46 @@ pub(super) fn keep_up_with_the_input_clock(t: &mut T, pumped: u64) {
     assert_eq!(dropped, 0, "the input clock worker's lane dropped observations by block {pumped}: the rig outran it");
 }
 
-/// Every pass the product kept but did not place, each with its reason as the product says it:
-/// the refused start's report on the status line ("Recording kept but not placed: <reason>. ..."),
-/// a refusal the engine warned of in the same words, and otherwise the kept-unplaced recording
-/// notice itself (which names the kept file, not the reason).
+/// The openings of every sentence the product builds for a pass not placed, each ending where
+/// the reason begins: built by the product's own builders around a marker reason.
+fn not_placed_leads() -> Vec<String> {
+    const MARK: &str = "<the reason>";
+    let unplaced = |kept: bool| transit_playback::record::Unplaced {
+        reason: MARK.to_string(),
+        kept: if kept { vec![(transit_model::TrackId(0), std::path::PathBuf::from("kept"))] } else { Vec::new() },
+        ..transit_playback::record::Unplaced::default()
+    };
+    let mut notes: Vec<String> = [(true, false), (true, true), (false, false), (false, true)]
+        .into_iter()
+        .map(|(kept, midi)| crate::host::refused_start_note(&unplaced(kept), midi))
+        .collect();
+    notes.push(transit_engine::takes::pass::refused_note(MARK));
+    let mut leads: Vec<String> = Vec::new();
+    for note in &notes {
+        let lead = note.split(MARK).next().unwrap_or(note).to_string();
+        if !lead.is_empty() && !leads.contains(&lead) {
+            leads.push(lead);
+        }
+    }
+    leads
+}
+
+/// Every pass the product kept but did not place, each with its reason as the product says it
+/// (see the module docs for where it looks and what it cannot see).
 pub(super) fn starts_not_placed(t: &T) -> Vec<String> {
-    let lead = transit_engine::takes::pass::refused_note("");
-    let cause = |m: &str| m.strip_prefix(lead.as_str()).map(|why| why.split(". ").next().unwrap_or(why).trim_end_matches('.').to_string());
-    let mut out: Vec<String> = t.app.engine.messages_since(0).iter().filter_map(|m| cause(m)).collect();
-    if let Some(why) = cause(&t.app.status.last_text()).filter(|why| !out.contains(why)) {
-        out.push(why);
+    let leads = not_placed_leads();
+    let status = t.app.status.last_text();
+    let mut out: Vec<String> = Vec::new();
+    for text in t.app.engine.messages_since(0).iter().map(String::as_str).chain(std::iter::once(status.as_str())) {
+        for lead in &leads {
+            for (at, _) in text.match_indices(lead.as_str()) {
+                let rest = &text[at + lead.len()..];
+                let why = rest.split(". ").next().unwrap_or(rest).trim_end_matches('.').to_string();
+                if !out.contains(&why) {
+                    out.push(why);
+                }
+            }
+        }
     }
     if out.is_empty() {
         let unplaced = transit_engine::recording_notice::UNPLACED.id;
