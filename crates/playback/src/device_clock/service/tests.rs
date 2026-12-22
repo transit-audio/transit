@@ -226,6 +226,43 @@ fn native_service_can_stop_with_no_ui_pump_and_wakes_its_worker() {
     assert!(service.report().map.is_none());
 }
 
+/// A clock worker held still by the test gate (a worker the scheduler does not run): the lane
+/// keeps the oldest [`OBSERVATIONS`] observations and refuses the newest, nothing is published
+/// meanwhile, and after the release the worker takes exactly the kept ones, then reads what comes
+/// next with no further loss. Control: the same offers to a worker never held lose nothing.
+#[test]
+fn a_held_worker_overflows_its_lane_and_drains_what_was_kept_after_the_release() {
+    use crate::device_clock::{OBSERVATIONS, held};
+    let kept = OBSERVATIONS as u64;
+    for hold in [true, false] {
+        let gate = held::WorkerGate::default();
+        let _installed = held::install(&gate);
+        let (callback, reader) = crate::device_clock::stream_clock(Direction::Input, 48_000).unwrap();
+        let mut observer = callback.observer;
+        let service = ClockService::start(reader).unwrap();
+        // Invalid stamps: each observation the worker takes is counted once.
+        let taken = |n: u64| {
+            transit_rt::testing::stall::until("the worker took the observations", || service.report().fitting.invalid == n);
+        };
+        let held = hold.then(|| gate.hold());
+        for n in 1..=kept + 5 {
+            assert_eq!(observer.record(64, Stamp::INVALID), !hold || n <= kept, "observation {n}, held {hold}");
+            if !hold && n.is_multiple_of(kept / 4) {
+                taken(n);
+            }
+        }
+        if hold {
+            assert_eq!(service.report().fitting.invalid, 0, "a held worker publishes nothing");
+        }
+        drop(held);
+        let lost = if hold { 5 } else { 0 };
+        taken(kept + 5 - lost);
+        assert!(observer.record(64, Stamp::INVALID), "the drained lane takes the next observation");
+        taken(kept + 6 - lost);
+        assert_eq!(service.report().publication.dropped, lost, "held {hold}");
+    }
+}
+
 #[test]
 fn dropping_service_does_not_join_a_worker_paused_by_the_scheduler() {
     let (_, pump, ui, audio) = fixture();

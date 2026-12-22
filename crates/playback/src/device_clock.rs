@@ -639,6 +639,9 @@ pub mod service;
 
 #[cfg(any(test, feature = "test-hooks"))]
 #[doc(hidden)]
+pub mod held;
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
 pub mod stepped;
 
 /// Native device clocks are maintained independently of UI progress.
