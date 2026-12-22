@@ -325,7 +325,7 @@ fn a_worker_held_past_the_history_keeps_a_placed_punchs_whole_press_lead() {
     let missing = from.saturating_sub(press);
     assert!(
         missing <= 1,
-        "the writer drained {} frames ({:.0} ms) while the clock worker was held; the punch's take is placed, but the first {missing} frames ({:.1} ms) after its press are missing: {} of {} lead frames kept; its descriptor says shortened: {}",
+        "the writer drained {} frames ({:.0} ms) while the clock worker was held; the punch's take is placed, but the first {missing} frames ({:.1} ms) after its press are missing: {} of {} lead frames kept; the writer's decision says shortened: {}",
         pass.behind,
         ms(pass.behind),
         ms(missing),
