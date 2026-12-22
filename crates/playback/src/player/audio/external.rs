@@ -8,6 +8,7 @@
 //! callback entry plus the frames between). See `docs/contributing/knowledge/midi-output.md`.
 use crate::player::midi_out::{Kind, MAX_DESTINATIONS, OutEvent, Producer, YIELDS};
 use transit_mix::PlanGeneration;
+use transit_mix::WithheldWhy;
 use transit_model::{MidiOutput, Session, Track};
 use transit_time::Samples;
 
@@ -469,7 +470,8 @@ impl External {
             let restart = part.chase || jumped || (opened && !self.hearing.moved(k));
             // A track the output does not serve, or one whose port has no room to be chased yet: no
             // note goes, and each that starts is reported.
-            let refused = k >= MAX_DESTINATIONS || self.hearing.held(k) || port.is_some_and(|key| pending.refused(key));
+            let untold = self.hearing.held(k);
+            let refused = k >= MAX_DESTINATIONS || untold || port.is_some_and(|key| pending.refused(key));
             // A latch on a track whose cursors were in force: only the notes it no longer sounds end
             // (their offs were owed and the walk without cursors will not send them); the rest,
             // a held pad included, keep sounding.
@@ -503,13 +505,13 @@ impl External {
                     // Heard again past the last cut: late openings wait for the next block, and each of
                     // their notes is reported. One of a track silent by the session's own rules is not.
                     if status & 0xF0 == 0x90 && !event.restarted && !transit_mix::external_silent(session, track, any_solo) {
-                        out.push(OutEvent { kind: Kind::Withheld { reading: false }, ..message });
+                        out.push(OutEvent { kind: Kind::Withheld { why: WithheldWhy::Toggled }, ..message });
                     }
                     return;
                 }
                 if refused && !transit_midi_io::is_release(event.message()) {
                     if status & 0xF0 == 0x90 && (part.chase || !event.restarted) {
-                        out.push(OutEvent { kind: Kind::Withheld { reading: true }, ..message });
+                        out.push(OutEvent { kind: Kind::Withheld { why: if untold { WithheldWhy::Busy } else { WithheldWhy::NoRoom } }, ..message });
                     }
                     return;
                 }
@@ -532,7 +534,8 @@ impl External {
                     // in time (ADR 0071 C2): withheld and reported, so its note-off is not sent.
                     0x90 if event.bytes[2] > 0 && waits => {
                         let reading = port.is_some_and(|key| pending.reading(key));
-                        out.push(OutEvent { kind: Kind::Withheld { reading }, ..message });
+                        let why = if reading { WithheldWhy::Reading } else { WithheldWhy::Restoring };
+                        out.push(OutEvent { kind: Kind::Withheld { why }, ..message });
                     }
                     // A program on a channel whose chased bank has not gone yet goes later, from the
                     // chase, behind that bank: never on another bank (ADR 0071 C2).

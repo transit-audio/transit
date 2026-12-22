@@ -251,7 +251,7 @@ impl Worker {
                 }
                 _ => {
                     let waited = self.drop_opening(track.destination.track.0, u64::MAX);
-                    (0..waited).for_each(|_| self.withhold_on(track.destination.track.0, track.port, false));
+                    (0..waited).for_each(|_| self.withhold_on(track.destination.track.0, track.port, WithheldWhy::Restoring));
                     self.release_track(&mut track, None, true);
                     self.pending.retain(|p| p.event.track != track.destination.track.0 || !p.event.kind.for_track());
                     track.last = 0;
@@ -583,7 +583,7 @@ impl Worker {
                     self.supersede(i, &p);
                     self.restore_patch(i, p.event, quiet, group);
                 }
-                Kind::Withheld { reading } => self.withhold(i, reading),
+                Kind::Withheld { why } => self.withhold(i, why),
                 Kind::Stop | Kind::Opened => {}
             }
         }
@@ -825,12 +825,12 @@ impl Worker {
         let withheld_on = self
             .withheld_on
             .iter()
-            .map(|&(run, track, port, reading)| WithheldOn {
+            .map(|&(run, track, port, why)| WithheldOn {
                 run,
                 track: TrackId(track),
                 port,
                 label: self.ports.get(port).map(|p| p.label.clone()).unwrap_or_default(),
-                reading,
+                why,
             })
             .collect();
         *status = (ports, tracks, self.error.clone(), labels, withheld_on);

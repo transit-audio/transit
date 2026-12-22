@@ -15,6 +15,21 @@ use super::*;
 /// Tracks that can be waiting on a chase of this kind at once.
 pub const CHASE_TRACKS: usize = 256;
 
+/// Why a note was not sent to a MIDI output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WithheldWhy {
+    /// Its channel's state would have reached the synth too long after it.
+    Restoring,
+    /// The state was still being read from the session.
+    Reading,
+    /// Its port waits for room among the [`CHASE_PORTS`] restored at once.
+    NoRoom,
+    /// Its track was silenced and heard again more often in one block than a block is cut.
+    Toggled,
+    /// The queue to the output was full.
+    Busy,
+}
+
 impl PortChase {
     /// The destination channels this chase restores.
     pub(super) fn chased(&self) -> u16 {

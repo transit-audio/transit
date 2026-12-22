@@ -125,7 +125,7 @@ impl Worker {
     pub(super) fn end_opening(&mut self, track: u64, arrival: u64) {
         let notes = self.drop_opening(track, arrival);
         if let Some(i) = self.place_of(track) {
-            (0..notes).for_each(|_| self.withhold(i, false));
+            (0..notes).for_each(|_| self.withhold(i, WithheldWhy::Restoring));
         }
     }
 
@@ -222,7 +222,7 @@ impl Worker {
             self.waiting.remove(k);
             let Some(i) = place else { continue };
             if owes {
-                self.keep_back(i, p.event.message(), false);
+                self.keep_back(i, p.event.message(), WithheldWhy::Restoring);
             } else {
                 self.play(i, &p);
             }

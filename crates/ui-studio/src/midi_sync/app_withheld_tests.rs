@@ -68,7 +68,7 @@ fn a_note_withheld_on_a_din_port_is_said_once_naming_the_port_and_the_track() {
     r.run("transport.locate", json!({"at": at})).unwrap();
     r.until("the note withheld at the output", |r| withheld(r) > 0);
     r.steps(4);
-    let sentence = "Some notes at the start were not sent to Synth: restoring the synth's state took longer than 6 ms. Track: Bass.";
+    let sentence = "Some notes were not sent to Synth: restoring the synth's state took longer than 6 ms. Track: Bass.";
     assert_eq!(notices(&r), 1, "one notice for the track and port in this run");
     assert_eq!(r.app.status.last_text(), sentence);
     r.steps(16);

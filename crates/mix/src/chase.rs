@@ -1285,7 +1285,7 @@ use read::Fill;
 
 #[path = "chase_heard.rs"]
 mod heard;
-pub use heard::CHASE_TRACKS;
+pub use heard::{CHASE_TRACKS, WithheldWhy};
 
 #[path = "chase_sent.rs"]
 mod sent;

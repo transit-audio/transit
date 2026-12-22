@@ -134,18 +134,18 @@ impl Worker {
             self.counters.max_restore_late_ns.fetch_max(late, Ordering::Relaxed);
             return false;
         }
-        self.keep_back(i, message, false);
+        self.keep_back(i, message, WithheldWhy::Restoring);
         true
     }
 
     /// The note-on `message` of track `i` is not sent: its note-off is owed to nobody, and it is
     /// counted and reported ([`Self::withhold`]).
-    pub(super) fn keep_back(&mut self, i: usize, message: &[u8], reading: bool) {
+    pub(super) fn keep_back(&mut self, i: usize, message: &[u8], why: WithheldWhy) {
         let &[status, key, ..] = message else { return };
         if let Some(w) = self.tracks.get_mut(i).and_then(|t| t.withheld.get_mut(usize::from(status & 0x0F))?.get_mut(usize::from(key & 0x7F))) {
             *w = w.saturating_add(1);
         }
-        self.withhold(i, reading);
+        self.withhold(i, why);
     }
 
     /// The outstanding restoration of track `i`'s playback note-on `p`: the latest deadline of a
@@ -205,7 +205,7 @@ impl Worker {
         let release = |q: &Pending| follows(q) && q.event.kind == Kind::Release;
         let crosses = rest.iter().any(release) || self.pending.iter().any(|q| q.deadline <= until && release(q));
         if p.waited || crosses || until.saturating_sub(p.due) > RESTORE_BOUND_NS {
-            self.keep_back(i, p.event.message(), false);
+            self.keep_back(i, p.event.message(), WithheldWhy::Restoring);
             return u64::MAX;
         }
         let mut moved = vec![Pending { deadline: until, waited: true, ..p }];
@@ -233,29 +233,29 @@ impl Worker {
     }
 
     /// A note-on of track `i` withheld (here, or by the audio side while its channel's chase was
-    /// still continuing, `reading` when the port's state was still being read): counted, and the
+    /// still continuing), for the reason `why`: counted, and the
     /// track and its port reported once in this playing run.
-    pub(super) fn withhold(&mut self, i: usize, reading: bool) {
+    pub(super) fn withhold(&mut self, i: usize, why: WithheldWhy) {
         let Some((track, port)) = self.tracks.get(i).map(|t| (t.destination.track.0, t.port)) else { return };
-        self.withhold_on(track, port, reading);
+        self.withhold_on(track, port, why);
     }
 
     /// [`Self::withhold`] of `track` on `port`.
-    pub(super) fn withhold_on(&mut self, track: u64, port: usize, reading: bool) {
+    pub(super) fn withhold_on(&mut self, track: u64, port: usize, why: WithheldWhy) {
         self.counters.withheld.fetch_add(1, Ordering::Relaxed);
-        self.report_withheld(track, port, reading);
+        self.report_withheld(track, port, why);
     }
 
     /// A note-on of a track past the [`MAX_DESTINATIONS`] served, reported on no port.
     pub(super) fn unserved(&mut self, track: u64) {
         self.counters.withheld.fetch_add(1, Ordering::Relaxed);
-        self.report_withheld(track, usize::MAX, false);
+        self.report_withheld(track, usize::MAX, WithheldWhy::NoRoom);
     }
 
-    fn report_withheld(&mut self, track: u64, port: usize, reading: bool) {
+    fn report_withheld(&mut self, track: u64, port: usize, why: WithheldWhy) {
         let run = self.run;
         if !self.withheld_on.iter().any(|w| (w.0, w.1, w.2) == (run, track, port)) && self.withheld_on.len() < self.withheld_on.capacity() {
-            self.withheld_on.push((run, track, port, reading));
+            self.withheld_on.push((run, track, port, why));
             self.dirty = true;
         }
     }

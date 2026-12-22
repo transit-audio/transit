@@ -20,6 +20,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use transit_midi_io::{Direction, MidiIo, OutputHandle, PortInfo, PortKey, PortWatcher};
+use transit_mix::WithheldWhy;
 use transit_model::{MidiOutChannel, MidiOutPort, Session, TrackId};
 
 /// Events each ring holds. At 3125 messages a second (a saturated DIN link) this is over a
@@ -97,9 +98,8 @@ pub enum Kind {
     RestorePatch { quiet: bool, group: transit_mix::BankProgram },
     /// A note-on for `track` (in `bytes`) the audio side did not push: its channel's chase was still
     /// continuing in later blocks, beyond the bound ([`RESTORE_BOUND_NS`]). Reported, never sent; its
-    /// note-off is not pushed either. With `reading`, the port's state was still being read from
-    /// the session (transit's own work, not the restoration's length).
-    Withheld { reading: bool },
+    /// note-off is not pushed either.
+    Withheld { why: WithheldWhy },
     /// The state pushed so far for `track`, which became heard while playing (#888), is what its notes
     /// wait for; other tracks' do not.
     Opened,
@@ -127,9 +127,8 @@ pub struct WithheldOn {
     /// is empty for a track past the [`MAX_DESTINATIONS`] served, which has no port there.
     pub port: usize,
     pub label: String,
-    /// The first withheld note's reason here: the session was still being read (else restoring the
-    /// synth's state would have taken longer than the bound).
-    pub reading: bool,
+    /// The first withheld note's reason here.
+    pub why: WithheldWhy,
 }
 
 /// One entry of either ring. Copy and fixed size, so pushing never allocates.
@@ -789,9 +788,9 @@ struct Worker {
     sync: sync_host::SyncHost,
     /// The wire rate of each port named by control ([`Control::WireRates`]).
     rates: Vec<(MidiOutPort, WireRate)>,
-    /// (run, track, port index, reading) with a withheld note, one entry each per run: the current
+    /// (run, track, port index, reason) with a withheld note, one entry each per run: the current
     /// run's and the one before it ([`OutputStatus::withheld_on`]).
-    withheld_on: Vec<(u64, u64, usize, bool)>,
+    withheld_on: Vec<(u64, u64, usize, WithheldWhy)>,
     /// The playing run (see [`WithheldOn::run`]), and whether a Stop ended it.
     run: u64,
     stopped: bool,
