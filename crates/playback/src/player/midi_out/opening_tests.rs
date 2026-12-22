@@ -13,6 +13,8 @@ const MESSAGE_NS: u64 = 3 * BYTE_NS;
 /// The opened track, and one beside it.
 const OPENED: u64 = 1;
 const BESIDE: u64 = 2;
+/// One on a channel of its own.
+const APART: u64 = 3;
 
 /// Both tracks on one DIN port.
 fn port() -> Scheduler {
@@ -121,24 +123,81 @@ fn a_neighbors_controller_stream_keeps_its_order_and_time() {
     assert_eq!(withheld(&s), 0);
 }
 
-/// A neighbor's program on the opened track's channel falls between the messages of the opening's bank
-/// and program: these go first, whole, so neither program lands on the other's bank; its note follows.
+/// The most a neighbor's bank select or program waits for an opening on its channel: a message on the
+/// wire and the opening's whole bank and program group, 3.52 ms.
+const GROUP_WAIT_NS: u64 = MESSAGE_NS + (3 + 3 + 2) * BYTE_NS;
+
+/// A program of the track beside the opened one.
+fn program(at_ns: u64, channel: u8) -> OutEvent {
+    OutEvent { len: 2, ..message(BESIDE, at_ns, [0xC0 | channel, 40, 0]) }
+}
+
+/// A neighbor's program on the opened track's channel, at every tenth of a millisecond of the
+/// opening's state (of one channel and of three): the opening's bank and program leave whole, on one
+/// side of it, so neither program lands on the other's bank. It waits for no more than the message on
+/// the wire and that group (and what comes due meanwhile on other channels), its note goes right behind
+/// it, and a track on another channel, with notes due while the program waits, never has more than
+/// one message ahead of it that would not be there without the opening.
 #[test]
 fn a_neighbors_program_never_splits_an_openings_bank_and_program() {
+    const { assert!(GROUP_WAIT_NS == 3_520_000 && GROUP_WAIT_NS < RESTORE_BOUND_NS) };
+    let mut longest = 0;
+    for channels in [1, 3] {
+        for (tenth, live, busy) in (0..60u64).flat_map(|t| [(t, false, 0), (t, false, 2), (t, true, 0), (t, true, 2)]) {
+            let channel = channels - 1;
+            let at = B + tenth * MS / 10;
+            let beside = [program(at, channel), note_on(BESIDE, at, channel, 70)];
+            let apart: Vec<OutEvent> = (1..=busy).map(|k| note_on(APART, at + k * MESSAGE_NS + k, 9, 80 + k as u8)).collect();
+            let played = |opens: bool| {
+                let mut s = Scheduler::new(|key| [OPENED, BESIDE, APART].map(|t| destination(t, key, MidiOutChannel::AsRecorded, 0)).to_vec());
+                push(&mut s, opening(B, channels, Content::Full).into_iter().filter(|_| opens));
+                push(&mut s, beside.into_iter().filter(|_| !live));
+                push(&mut s, apart.clone());
+                run(&mut s, B, at - u64::from(live && at > B));
+                beside.into_iter().filter(|_| live).for_each(|e| assert!(s.echo.push(e)));
+                run(&mut s, at, B + 100 * MS);
+                assert_eq!(withheld(&s), 0);
+                on_wire(&s)
+            };
+            let (wire, alone) = (played(true), played(false));
+            let case = format!("{channels} channels, program at {tenth}, live {live}, {busy} notes apart: {wire:x?}");
+            let on: Vec<(u64, &[u8])> = wire.iter().filter(|(_, m)| m[0] & 0x0F == channel).map(|(t, m)| (*t, &m[..])).collect();
+            let place = |m: &[u8]| on.iter().position(|(_, o)| *o == m).unwrap_or_else(|| panic!("{m:x?} is missing, {case}"));
+            let (bank, own) = (place(&[0xB0 | channel, 0, 1]), place(&[0xC0 | channel, 40]));
+            assert_eq!([on[bank + 1].1, on[bank + 2].1], [&[0xB0 | channel, 32, 2][..], &[0xC0 | channel, 5]], "whole, {case}");
+            assert_eq!(on[own + 1].1, [0x90 | channel, 70, 100], "its note on its program, {case}");
+            assert!(bank < own, "the older program is not the last one, {case}");
+            let late = on[own].0 - at;
+            assert!(late <= GROUP_WAIT_NS + busy * MESSAGE_NS, "{late} ns late, {case}");
+            if busy == 0 {
+                longest = longest.max(late);
+            }
+            for e in &apart {
+                let start = |wire: &[(u64, Vec<u8>)]| wire.iter().find(|(_, m)| m[..] == *e.message()).expect("it plays").0;
+                let costs = start(&wire).saturating_sub(start(&alone));
+                assert!(costs <= MESSAGE_NS, "{costs} ns later on another channel than without the opening, {case}");
+            }
+        }
+    }
+    assert!(longest > GROUP_WAIT_NS - MS / 5, "the longest wait is met: {longest}");
+}
+
+/// A route that ends while its live program waits for an opening's group: the program is not lost, and
+/// nothing of the route sounds after its release.
+#[test]
+fn a_live_route_that_ends_while_its_program_waits_leaves_nothing_sounding() {
     let mut s = port();
     push(&mut s, opening(B, 1, Content::Full));
-    // The pedal leaves at B, the bank's first half from B + 0.96 ms.
-    let at = B + MS;
-    push(
-        &mut s,
-        [message(BESIDE, at, [0xC0, 40, 0]), note_on(BESIDE, at, 0, 70)].map(|e| if e.bytes[0] == 0xC0 { OutEvent { len: 2, ..e } } else { e }),
-    );
-    run(&mut s, B, B + 50 * MS);
+    run(&mut s, B, B + MS);
+    for e in [program(B + MS, 0), note_on(BESIDE, B + MS, 0, 70)] {
+        assert!(s.echo.push(e));
+    }
+    s.at(B + MS + 1);
+    s.worker.release_echo(BESIDE, 1);
+    run(&mut s, B + MS + 2, B + 50 * MS);
     let wire: Vec<Vec<u8>> = on_wire(&s).into_iter().map(|(_, m)| m).collect();
-    let group = [vec![0xB0, 0, 1], vec![0xB0, 32, 2], vec![0xC0, 5]];
-    let from = wire.iter().position(|m| *m == group[0]).unwrap();
-    assert_eq!(wire[from..from + 5], [&group[..], &[vec![0xC0, 40], vec![0x90, 70, 100]]].concat(), "{wire:x?}");
-    assert_eq!(withheld(&s), 0);
+    let place = |m: &[u8]| wire.iter().position(|w| w == m).unwrap_or_else(|| panic!("{m:x?} is missing: {wire:x?}"));
+    assert!(place(&[0xC0, 5]) < place(&[0xC0, 40]) && place(&[0x90, 70, 100]) < place(&[0x80, 70, 64]), "{wire:x?}");
 }
 
 /// The state of four channels in pieces, a block (5 ms) apart, with a neighbor's note every 3 ms on

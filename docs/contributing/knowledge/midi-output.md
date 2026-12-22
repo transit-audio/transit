@@ -97,8 +97,9 @@ sends it at `H + destination offset`.
   played in parts cut at those edges. The chase is `ExternalChase::start_heard` (`mix/src/chase_heard.rs`).
 - **That track pays for its state, not its neighbors** (`midi_out/opening.rs`): its restorations carry `YIELDS`, go behind
   everything else due on the port and one at a time, each only when nothing is on the wire. `Kind::Opened` names the track
-  whose notes wait for them. A value a neighbor wrote later replaces the owed one; a neighbor's bank select or program sends
-  the owed bank and program group first. A jump's restorations go as before, in one pass.
+  whose notes wait for them. A value a neighbor wrote later replaces the owed one; a neighbor's bank select or program
+  waits for the owed bank and program group, whole, and what follows it on that channel waits with it (on DIN at most 3.52 ms:
+  a message on the wire and the group). Other channels never wait for more than the message on the wire. A jump's restorations go as before, in one pass.
 - **Rig check, open:** does the synth cut, change or leave a sounding note when a program change or sustain-off reaches its
   channel (an unmute on a channel another track is playing, and on a track that held a note through its silence)?
 - **Same-time order** (ADR 0071 C1): at one sample a track's clips send note-offs and clip-end releases, then controllers

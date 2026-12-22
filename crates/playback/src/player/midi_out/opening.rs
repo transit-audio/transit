@@ -1,7 +1,7 @@
 //! The state of a track that became heard while playing (ADR 0071 C2, #888) on its way out. That track
 //! pays for it, not the tracks beside it: everything else due on the port goes first, and a
-//! restoration message is handed to the port only when nothing is on the wire, so what comes due next
-//! has at most that one message ahead of it. Only the opened track's own notes wait for its state,
+//! restoration message, and each message that waited for one, is handed to the port only when nothing is
+//! on the wire, so what comes due next has at most that one message ahead of it. Only the opened track's own notes wait for its state,
 //! and what follows them on that track with them: late within [`RESTORE_BOUND_NS`], else withheld and
 //! reported.
 //!
@@ -10,8 +10,10 @@
 //!
 //! * a controller, bend or pressure that arrived after the restoration is the later write: the older
 //!   value is not sent behind it;
-//! * a bank select or a program meets the restoration's bank and program group first, whole: neither
-//!   program may land on the other's bank.
+//! * a bank and program group is one indivisible unit on its channel: a neighbor's bank select or
+//!   program waits for the whole of the restoration's, which then goes ahead of all else owed, and what
+//!   follows it on that channel waits with it. Neither program may land on the other's bank. On a DIN
+//!   port that is at most a message on the wire and a group: 3.52 ms.
 use super::restore::note_on;
 use super::*;
 
@@ -55,6 +57,14 @@ const fn is_patch(set: (u8, u8)) -> bool {
     matches!(set, (0xB0, 0 | 32) | (0xC0, _))
 }
 
+/// Messages that keep their order among themselves while they wait: a track's own of one origin on one
+/// channel. Another channel's never wait with them.
+type Line = (u64, bool, u8);
+
+fn line(p: &Pending) -> Line {
+    (p.event.track, p.origin == Origin::Echo, p.event.bytes[0] & 0x0F)
+}
+
 impl Worker {
     fn place_of(&self, track: u64) -> Option<usize> {
         self.tracks.iter().position(|t| t.key == track)
@@ -67,16 +77,41 @@ impl Worker {
         }
     }
 
-    /// Whether playback `p` of track `i` has to wait: a note of it whose channel's state is still
-    /// owed, or anything behind such a note.
+    /// The zero-based channel message `p` of track `i` leaves on.
+    fn channel_of(&self, i: usize, p: &Pending) -> u8 {
+        let channel = p.event.bytes[0] & 0x0F;
+        match (p.origin, self.tracks.get(i)) {
+            (Origin::Echo, Some(t)) => t.destination.channel.resolve(channel),
+            _ => channel,
+        }
+    }
+
+    /// Whether message `p` of track `i` has to wait: a note whose channel's state is still owed, a
+    /// bank select or program that meets an owed group, or anything behind such a message.
     pub(super) fn queues(&self, i: usize, p: &Pending) -> bool {
-        self.waiting.iter().any(|w| w.event.track == p.event.track) || self.owes(i, p)
+        self.waiting.iter().any(|w| line(w) == line(p)) || self.owes(i, p) || self.meets_group(i, p)
+    }
+
+    /// Whether `p` is a bank select or a program on a channel whose bank and program group of an
+    /// earlier arrival is owed.
+    fn meets_group(&self, i: usize, p: &Pending) -> bool {
+        let Some(port) = self.tracks.get(i).filter(|t| p.origin == Origin::Playback || t.destination.echo).map(|t| t.port) else {
+            return false;
+        };
+        let channel = self.channel_of(i, p);
+        sets(p.event.message()).is_some_and(is_patch)
+            && self
+                .owed
+                .iter()
+                .any(|o| o.port == port && o.channel() == channel && o.patch() && o.item.arrival < p.arrival && self.would_send(&o.item, port))
     }
 
     /// Whether track `i`'s note-on `p` depends on a restoration of its opening that has not gone:
     /// owed now, or due later (another track's output offset).
     fn owes(&self, i: usize, p: &Pending) -> bool {
-        let Some(track) = self.tracks.get(i).filter(|t| t.opened != 0 && note_on(p.event.message())) else { return false };
+        let Some(track) = self.tracks.get(i).filter(|t| t.opened != 0 && p.origin == Origin::Playback && note_on(p.event.message())) else {
+            return false;
+        };
         let channel = p.event.bytes[0] & 0x0F;
         let before = |q: &Pending| q.event.bytes[0] & 0x0F == channel && q.arrival < p.arrival && q.arrival <= track.opened;
         self.owed.iter().any(|o| o.port == track.port && before(&o.item) && self.would_send(&o.item, o.port))
@@ -100,15 +135,6 @@ impl Worker {
             self.owed.retain(|o| {
                 o.port != port || o.channel() != channel || o.item.arrival >= arrival || o.patch() || sets(o.item.event.message()) != Some(set)
             });
-        }
-    }
-
-    /// Live input `p` echoed to track `i` is a write like playback's ([`Self::meet_owed`]).
-    pub(super) fn meet_echo(&mut self, i: usize, p: &Pending) {
-        let Some(d) = self.tracks.get(i).map(|t| &t.destination) else { return };
-        if d.echo || transit_midi_io::is_release(p.event.message()) {
-            let channel = d.channel.resolve(p.event.bytes[0] & 0x0F);
-            self.meet_owed(i, channel, p.event.message(), p.arrival);
         }
     }
 
@@ -136,20 +162,30 @@ impl Worker {
     /// Drops what `track`'s openings owe and what waits on it up to `arrival`: the notes among it.
     pub(super) fn drop_opening(&mut self, track: u64, arrival: u64) -> usize {
         self.owed.retain(|o| o.item.event.track != track || o.item.arrival > arrival);
-        let ends = |w: &Pending| w.event.track == track && w.arrival <= arrival;
+        let ends = |w: &Pending| w.event.track == track && w.origin == Origin::Playback && w.arrival <= arrival;
         let notes = self.waiting.iter().filter(|w| ends(w) && note_on(w.event.message())).count();
         self.waiting.retain(|w| !ends(w));
         notes
     }
 
-    /// Stop, a panic or the exit: nothing is owed and nothing waits.
+    /// Stop, a panic or the exit: nothing is owed and no playback waits. Live input goes on.
     pub(super) fn forget_openings(&mut self) {
         self.owed.clear();
-        self.waiting.clear();
+        self.waiting.retain(|w| w.origin == Origin::Echo);
     }
 
-    /// Behind everything due at `now`: on every port with nothing on the wire the next owed message,
-    /// and the playback whose state has gone.
+    /// The live input of `track` that waits goes out now, behind the group it waits for: its route ends.
+    pub(super) fn send_waiting_echo(&mut self, track: u64) {
+        while let Some(k) = self.waiting.iter().position(|w| w.event.track == track && w.origin == Origin::Echo) {
+            let p = self.waiting.remove(k);
+            if let Some(i) = self.place_of(track) {
+                self.play(i, &p);
+            }
+        }
+    }
+
+    /// Behind everything due at `now`: on every port with nothing on the wire the next message that
+    /// waited and whose state has gone, else the next owed one.
     pub(super) fn send_openings(&mut self, now: u64) {
         if self.owed.is_empty() && self.waiting.is_empty() {
             return;
@@ -161,8 +197,8 @@ impl Worker {
         }
     }
 
-    /// The owed restoration to send at `now`, on a port whose wire is free: the rest of a group begun,
-    /// then the channel whose note is due first among those waiting or due within the bound, then the
+    /// The owed restoration to send at `now`, on a port whose wire is free: the group a neighbor's bank
+    /// select or program waits for, then the rest of a group begun, then the channel whose note is due first among those waiting or due within the bound, then the
     /// order of arrival. What would send nothing is dropped.
     fn next_owed(&mut self, now: u64) -> Option<usize> {
         let mut owed = std::mem::take(&mut self.owed);
@@ -170,15 +206,22 @@ impl Worker {
         self.owed = owed;
         let free = |o: &&Owed| self.ports.get(o.port).is_none_or(|p| p.wire_free <= now);
         let port = self.owed.iter().find(free)?.port;
+        let mut wanted = 0u16;
+        for w in self.waiting.iter().filter(|w| sets(w.event.message()).is_some_and(is_patch)) {
+            if let Some(i) = self.place_of(w.event.track).filter(|&i| self.tracks.get(i).is_some_and(|t| t.port == port)) {
+                wanted |= 1 << self.channel_of(i, w);
+            }
+        }
         let mut first = [u64::MAX; 16];
-        let soon = self.pending.iter().take_while(|p| p.deadline <= now.saturating_add(RESTORE_BOUND_NS)).filter(|p| p.origin == Origin::Playback);
-        for p in self.waiting.iter().chain(soon).filter(|p| note_on(p.event.message())) {
+        let soon = self.pending.iter().take_while(|p| p.deadline <= now.saturating_add(RESTORE_BOUND_NS));
+        for p in self.waiting.iter().chain(soon).filter(|p| p.origin == Origin::Playback && note_on(p.event.message())) {
             let opened = self.place_of(p.event.track).and_then(|i| self.tracks.get(i)).is_some_and(|t| t.port == port && t.opened != 0);
             if let Some(slot) = first.get_mut(usize::from(p.event.bytes[0] & 0x0F)).filter(|_| opened) {
                 *slot = (*slot).min(p.due);
             }
         }
-        let turn = |o: &Owed| (!o.begun, first.get(usize::from(o.channel())).copied().unwrap_or(u64::MAX), o.item.arrival);
+        let waited = |o: &Owed| o.patch() && wanted & (1 << o.channel()) != 0;
+        let turn = |o: &Owed| (!waited(o), !o.begun, first.get(usize::from(o.channel())).copied().unwrap_or(u64::MAX), o.item.arrival);
         self.owed.iter().enumerate().filter(|(_, o)| o.port == port).min_by_key(|(_, o)| turn(o)).map(|(k, _)| k)
     }
 
@@ -212,27 +255,26 @@ impl Worker {
         }
     }
 
-    /// The waiting playback whose state has gone is sent, in each track's order; a note past the bound
-    /// is withheld and reported.
+    /// The waiting messages whose state has gone are sent, each once its port's wire is free, in each
+    /// line's order; a note past the bound is withheld and reported.
     fn let_go(&mut self, now: u64) {
-        let mut held: Vec<u64> = Vec::new();
+        let mut held: Vec<Line> = Vec::new();
         let mut k = 0;
         while let Some(&p) = self.waiting.get(k) {
-            let track = p.event.track;
-            if held.contains(&track) {
+            if held.contains(&line(&p)) {
                 k += 1;
                 continue;
             }
-            let place = self.place_of(track);
-            let owes = place.is_some_and(|i| self.owes(i, &p));
-            if owes && now <= p.due.saturating_add(RESTORE_BOUND_NS) {
-                held.push(track);
+            let place = self.place_of(p.event.track);
+            let turn = place.map_or(0, |i| self.turn_of(i, &p));
+            if turn > now {
+                held.push(line(&p));
                 k += 1;
                 continue;
             }
             self.waiting.remove(k);
             let Some(i) = place else { continue };
-            if owes {
+            if self.owes(i, &p) {
                 self.keep_back(i, p.event.message(), WithheldWhy::Restoring);
             } else {
                 self.play(i, &p);
@@ -240,10 +282,22 @@ impl Worker {
         }
     }
 
-    /// Playback `p` of track `i` goes out, unless its note is held back ([`Self::held_back`]).
+    /// When the waiting message `p` of track `i`, the first of its line, is to be decided: past the
+    /// bound while what it waits for is owed, else when its port's wire is free.
+    fn turn_of(&self, i: usize, p: &Pending) -> u64 {
+        if self.owes(i, p) || self.meets_group(i, p) {
+            return p.due.saturating_add(RESTORE_BOUND_NS + 1);
+        }
+        self.tracks.get(i).and_then(|t| self.ports.get(t.port)).map_or(0, |port| port.wire_free)
+    }
+
+    /// Message `p` of track `i` goes out, unless its note is held back ([`Self::held_back`]).
     pub(super) fn play(&mut self, i: usize, p: &Pending) {
-        self.meet_owed(i, p.event.bytes[0] & 0x0F, p.event.message(), p.arrival);
-        if !self.held_back(i, p.due, p.event.message()) {
+        let echo = p.origin == Origin::Echo;
+        if !echo || self.tracks.get(i).is_some_and(|t| t.destination.echo) || transit_midi_io::is_release(p.event.message()) {
+            self.meet_owed(i, self.channel_of(i, p), p.event.message(), p.arrival);
+        }
+        if echo || !self.held_back(i, p.due, p.event.message()) {
             self.deliver(i, p.origin, p.event);
         }
     }
@@ -252,6 +306,14 @@ impl Worker {
     /// note is past the bound.
     pub(super) fn opening_due(&self) -> Option<u64> {
         let free = self.owed.iter().map(|o| self.ports.get(o.port).map_or(0, |p| p.wire_free));
-        free.chain(self.waiting.iter().map(|w| w.due.saturating_add(RESTORE_BOUND_NS + 1))).min()
+        let mut seen: Vec<Line> = Vec::new();
+        let turns = self.waiting.iter().filter_map(|w| {
+            if seen.contains(&line(w)) {
+                return None;
+            }
+            seen.push(line(w));
+            Some(self.place_of(w.event.track).map_or(0, |i| self.turn_of(i, w)))
+        });
+        free.chain(turns).min()
     }
 }

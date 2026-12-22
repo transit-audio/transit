@@ -204,6 +204,7 @@ impl Worker {
         self.drain();
         self.pending.retain(|p| !(p.origin == Origin::Playback && p.event.track == track && p.event.kind.for_track()));
         self.end_opening(track, u64::MAX);
+        self.waiting.retain(|w| w.event.track != track);
         if let Some(i) = self.tracks.iter().position(|t| t.key == track)
             && let Some(mut t) = self.take_track(i)
         {
@@ -226,9 +227,10 @@ impl Worker {
     /// note-on cannot follow the release; then its notes and pedals end, and echo events stamped
     /// with an older generation (checked against the route before the revocation, pushed after
     /// it) are dropped from now on.
-    fn release_echo(&mut self, track: u64, generation: u64) {
+    pub(super) fn release_echo(&mut self, track: u64, generation: u64) {
         self.drain();
         self.send_due();
+        self.send_waiting_echo(track);
         if let Some(i) = self.tracks.iter().position(|t| t.key == track)
             && let Some(mut t) = self.take_track(i)
         {
@@ -568,11 +570,10 @@ impl Worker {
                     }
                 }
                 Kind::Message => {
-                    if p.origin == Origin::Echo {
-                        self.meet_echo(i, &p);
-                        self.deliver(i, p.origin, p.event);
-                    } else if self.queues(i, &p) {
+                    if self.queues(i, &p) {
                         self.waiting.push(p);
+                    } else if p.origin == Origin::Echo {
+                        self.play(i, &p);
                     } else if let Some(until) = self.restoration_ahead(i, &p, &batch) {
                         again |= self.wait_for(i, p, until, &mut batch) <= now;
                     } else {
