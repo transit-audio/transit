@@ -548,9 +548,10 @@ impl Worker {
         }
         let mut batch: std::collections::VecDeque<Pending> = self.pending.drain(..due).collect();
         // An opening's restorations wait behind everything else due ([`opening`]).
+        let mut added = Vec::new();
         if batch.iter().any(|p| p.event.yields()) {
             let (owed, rest) = batch.into_iter().partition::<Vec<_>, _>(|p| p.event.yields());
-            owed.into_iter().for_each(|p| self.owe(p));
+            added.extend(owed.into_iter().filter_map(|p| self.owe(p)));
             batch = rest.into();
         }
         self.order_restoration(batch.make_contiguous());
@@ -596,6 +597,9 @@ impl Worker {
                 Kind::Withheld { why } => self.withhold(i, why),
                 Kind::Stop | Kind::Opened | Kind::Plan(_) => {}
             }
+        }
+        if !added.is_empty() {
+            self.merge_owed(added);
         }
         again
     }

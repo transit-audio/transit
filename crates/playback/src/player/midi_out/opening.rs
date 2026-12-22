@@ -25,6 +25,9 @@
 //! needs the earlier group) adds its own bytes and that note's: 10.88 ms for two groups of 14 and one
 //! note. What other channels have due meanwhile adds its time too. Nothing goes faster past a limit: a
 //! neighbor's notes there are late.
+//!
+//! What is owed is bounded: a newer value replaces the older one of its kind, unless something waiting
+//! between the two needs the older ([`Worker::merge_owed`]).
 use super::restore::note_on;
 use super::*;
 
@@ -123,15 +126,98 @@ impl Waiting {
     }
 }
 
+/// The most restorations owed on one port. The kinds of 16 channels are under half of it; more are
+/// older values that waiting messages need.
+pub(super) const MAX_OWED: usize = 4_096;
+
 impl Worker {
     fn place_of(&self, track: u64) -> Option<usize> {
         self.tracks.iter().position(|t| t.key == track)
     }
 
-    /// The due restoration `item` waits for its turn on its port.
-    pub(super) fn owe(&mut self, item: Pending) {
-        if let Some(port) = self.place_of(item.event.track).and_then(|i| self.tracks.get(i)).map(|t| t.port) {
-            self.owed.push(Owed { port, item, begun: false });
+    /// The due restoration `item` waits for its turn on its port. Its port and kind, for
+    /// [`Self::merge_owed`] at the end of the pass.
+    pub(super) fn owe(&mut self, item: Pending) -> Option<(usize, OwedKind)> {
+        let port = self.place_of(item.event.track).and_then(|i| self.tracks.get(i)).map(|t| t.port)?;
+        let new = Owed { port, item, begun: false };
+        let kind = new.kind();
+        self.owed.push(new);
+        Some((port, kind))
+    }
+
+    /// A pass added restorations of these ports and kinds, and what it played stands in `waiting` or is
+    /// gone: each older value of the kinds that nothing needs is dropped, so a track silenced and heard
+    /// again and again owes its state once. No port owes more than [`MAX_OWED`].
+    pub(super) fn merge_owed(&mut self, mut added: Vec<(usize, OwedKind)>) {
+        added.sort_unstable();
+        added.dedup();
+        for &(port, kind) in &added {
+            self.merge(port, kind, false);
+        }
+        added.dedup_by_key(|a| a.0);
+        for (port, _) in added {
+            if self.owed_on(port) > MAX_OWED {
+                self.shed(port);
+            }
+        }
+    }
+
+    fn owed_on(&self, port: usize) -> usize {
+        self.owed.iter().filter(|o| o.port == port).count()
+    }
+
+    /// Of the restorations of one `kind` owed on `port`, each older one that nothing between it and the
+    /// next needs is dropped: with `all`, a needed one too, counted. A track that waited for the older
+    /// waits for the newer.
+    fn merge(&mut self, port: usize, kind: OwedKind, all: bool) {
+        let alike = |o: &Owed| !o.begun && o.port == port && o.kind() == kind;
+        let mut arrivals: Vec<u64> = self.owed.iter().filter(|o| alike(o)).map(|o| o.item.arrival).collect();
+        arrivals.sort_unstable();
+        let mut stale: Vec<u64> = Vec::new();
+        for (&older, &newer) in arrivals.iter().zip(arrivals.iter().skip(1)) {
+            if self.needed(port, kind, older, newer) {
+                if !all {
+                    continue;
+                }
+                self.counters.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+            stale.push(older);
+            for t in self.tracks.iter_mut().filter(|t| t.port == port && (older..newer).contains(&t.opened)) {
+                t.opened = newer;
+            }
+        }
+        self.owed.retain(|o| !(alike(o) && stale.contains(&o.item.arrival)));
+    }
+
+    /// Whether a message that arrived between `from` and `to` needs the restoration of `kind` that
+    /// arrived at `from` on `port`: an opened track's note, or for a bank and program a neighbor's.
+    fn needed(&self, port: usize, kind: OwedKind, from: u64, to: u64) -> bool {
+        self.waiting.iter().map(|w| &w.item).chain(&self.pending).filter(|m| from < m.arrival && m.arrival < to).any(|m| {
+            let Some(i) = self.place_of(m.event.track) else { return false };
+            let Some(t) = self.tracks.get(i).filter(|t| t.port == port) else { return false };
+            let note = m.origin == Origin::Playback && note_on(m.event.message()) && t.opened >= from;
+            self.channel_of(i, m) == kind.0 && (note || (kind.1.is_none() && changes_patch(m)))
+        })
+    }
+
+    /// Too much is owed on `port`: the notes that keep older values there are withheld and reported, and
+    /// of each kind only the newest value is kept. A bank and program group a neighbor's program waited
+    /// for is dropped and counted.
+    fn shed(&mut self, port: usize) {
+        let mut notes: Vec<Pending> = self.waiting.iter().map(|w| w.item).chain(self.pending.iter().copied()).collect();
+        notes.retain(|p| p.event.kind == Kind::Message && self.on_port(p, port).is_some_and(|i| self.owes(i, p, true)));
+        self.waiting.retain(|w| !notes.iter().any(|n| n.arrival == w.item.arrival));
+        self.pending.retain(|p| !notes.iter().any(|n| n.arrival == p.arrival));
+        for p in notes {
+            if let Some(i) = self.place_of(p.event.track) {
+                self.keep_back(i, p.event.message(), WithheldWhy::Restoring);
+            }
+        }
+        let mut kinds: Vec<OwedKind> = self.owed.iter().filter(|o| o.port == port).map(Owed::kind).collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        for kind in kinds {
+            self.merge(port, kind, true);
         }
     }
 
