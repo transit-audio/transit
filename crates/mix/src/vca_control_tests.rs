@@ -209,3 +209,19 @@ fn an_inactive_vca_controls_nothing_and_reactivated_controls_as_before() {
         same(&format!("V reactivated, its {what}"), &bounce(&with(&off, |s| s.track_mut(v).unwrap().inactive = false)), &heard);
     }
 }
+
+/// An inactive VCA's Volume lane moves no member; active again, it does as before.
+#[test]
+fn an_inactive_vcas_volume_lane_moves_no_member() {
+    let mut s = Session::default();
+    let a = dc(&mut s, "A", 0.5, Route::Main);
+    let free = bounce(&s);
+    let v = vca(&mut s, "V", &[a]);
+    let ride = crate::fader_tests::lane(AutoParam::Volume, &[(0, -6.0), (crate::solo_tests::LEN as Samples, -18.0)]);
+    s.track_mut(v).unwrap().automation.push(ride);
+    let heard = bounce(&s);
+    assert!(peak(&heard) < 0.6 * peak(&free), "the lane rides A while V is active: {} against {}", peak(&heard), peak(&free));
+    let off = with(&s, |s| s.track_mut(v).unwrap().inactive = true);
+    same("V inactive, its Volume lane", &bounce(&off), &free);
+    same("V reactivated, its Volume lane", &bounce(&with(&off, |s| s.track_mut(v).unwrap().inactive = false)), &heard);
+}

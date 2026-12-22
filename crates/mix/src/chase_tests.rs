@@ -241,6 +241,17 @@ fn a_track_the_mix_silences_on_its_external_output_contributes_nothing_to_the_ch
         }),
         alone
     );
+    // The same VCA inactive: it controls nothing (ADR 0058 decision 6, amended 2026-12-14).
+    assert_eq!(
+        silenced_case(|s, _, b| {
+            let v = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, None);
+            let vca = s.track_mut(v).unwrap();
+            vca.mixer.mute = true;
+            vca.inactive = true;
+            s.track_mut(b).unwrap().mixer.vca = Some(v.0);
+        }),
+        heard
+    );
     // An inactive track's solo solos nothing.
     assert_eq!(
         silenced_case(|s, _, _| {

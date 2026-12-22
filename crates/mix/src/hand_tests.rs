@@ -411,6 +411,27 @@ fn deactivating_and_reactivating_a_vca_glide_its_member_without_a_step() {
     }
 }
 
+/// The same with the VCA's Volume lane moving across both changes: the member glides from the lane
+/// to its own level and back onto the moving lane, never by a step.
+#[test]
+fn deactivating_and_reactivating_a_vca_with_a_moving_lane_makes_no_step() {
+    let (mut s, t) = dc(48_000);
+    let v = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, None);
+    s.track_mut(t).unwrap().mixer.vca = Some(v.0);
+    s.track_mut(v).unwrap().automation.push(lane(AutoParam::Volume, &[(0, -6.0), (12_288, -12.0)]));
+    let off = with(&s, |x| x.track_mut(v).unwrap().inactive = true);
+    let acts = vec![(4_096, Act::Publish(off)), (8_192, Act::Publish(s.clone()))];
+    let low = db_to_gain_f64_unrounded(-12.0, FADER_CAP_DB);
+    for c in &every_partition("VCA lane", &s, 48_000, 12_288, &acts) {
+        assert!(c[4_095] < 0.45, "on the lane before the change: {}", c[4_095]);
+        assert_eq!(c[8_191].to_bits(), 1.0f32.to_bits(), "at its own level while the VCA is inactive");
+        assert!((f64::from(c[12_287]) - low).abs() < 1e-3, "back on the lane: {}", c[12_287]);
+        // The 20 ms ramp over at most the whole distance, plus the lane's own slope (below 1e-4).
+        let most = c.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(f64::from(most) <= (1.0 - low) / 960.0 + 1e-4, "largest step {most}");
+    }
+}
+
 /// Deactivating a muted VCA opens its member's hand gate over the 5 ms switch ramp (decision 6);
 /// reactivating closes it the same way, at every partition.
 #[test]
