@@ -430,7 +430,7 @@ pub use consolidated::{ConsolidatedBounce, ConsolidatedBounced, bounce_consolida
 pub mod kit_presets;
 /// Hosted plug-ins' user preset files (issue #68), through the checked file access.
 pub mod presets;
-pub(crate) use bounce::{bounce_layout, check_bounce_range};
+pub(crate) use bounce::{bounce_layout, check_bounce_range, stem_muted};
 
 /// Where a bounce is written: its part file.
 enum Out {
