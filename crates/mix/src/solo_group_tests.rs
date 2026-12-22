@@ -122,7 +122,7 @@ fn a_member_soloed_with_its_group_and_the_group_released() {
     same("A soloed after G released", &bounce(&with(&s, |s| solo(s, &[a]))), &bounce(&with(&s, |s| mute(s, &[x, b]))));
 }
 
-/// Solo-safe keeps its own strip open and implies nothing (ADR 0058 decision 6, unchanged): a
+/// Solo-safe solos nothing and opens no member (ADR 0058 decision 6): a
 /// solo-safe track outside a soloed group plays; a solo-safe group header while another track is
 /// soloed opens its own strip only, so its members stay soloed out.
 #[test]

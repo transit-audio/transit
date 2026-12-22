@@ -499,9 +499,10 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     let gains: &crate::compile::GainIndexes = live.gains;
     let track = usize::from(strip.track);
     // Solo (ADR 0058 decision 6, amended for #658 and #818): heard when soloed, solo-safe, inside an
-    // active soloed routing folder, or on the downstream path of an active soloed track or such a
-    // folder's member, resolved once per plan (`compile::gain_index::implied_solo`). A strip past
-    // the plan's table (none in a compiled plan) has no implied solo.
+    // active soloed routing folder, on the downstream path of an active soloed track or such a
+    // folder's member, or on the output path of an active solo-safe track, resolved once per plan
+    // (`compile::gain_index::implied_solo`). A strip past the plan's table (none in a compiled plan)
+    // has no implied solo.
     // Mute follows membership (the rulings of 2026-12-22): a track inside a muted folder, by the
     // folder's own Mute or its active VCA's, is closed whatever its routing, soloed or not. No Solo
     // opens it, and no solo-safe, which protects from solo exclusion and not from a Mute. The external
