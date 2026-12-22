@@ -26,14 +26,36 @@ A touch latches one lane, and the lane is written until the first of two ends: S
 leaving Latch (to Off, Read, Touch or Write, by the menu, a command or an Undo). After either,
 nothing is written until a control is touched again, so a track that comes back to Latch in the
 same pass waits. The rule is per lane, like the latch itself: a new touch of the fader resumes
-Volume, and a Pan that was latched before waits for its own. A loop or a locate ends no latch.
+Volume, and a Pan that was latched before waits for its own.
 
-A control the pointer still holds when the track comes back is being touched. What is left of a
-plug-in editor's last value (`HOSTED_HOLD_S`) is not a touch: its next value is
-(`release_left_latches`, `pass.rs`). TouchLatch, which the menu leaves out, counts as Latch.
+A loop, a locate and a punch-out (Record pressed again while playing) end no latch: playback goes
+on. A locate while recording does, because it stops playback and starts a new recording pass. A
+track whose take may be shifted is an exception: nothing is written on it while it records, and its
+latches end there.
 
-Tests: `a_track_back_in_latch_waits_for_a_new_touch_on_each_lane` and the two after it in
-`crates/ui-studio/src/automation/pass_gap_tests.rs`.
+Where the latch ends, the lane has a vertical edge: the held value up to there, then the old curve.
+Latch has no return ramp. The short ramp on release is Touch's.
+
+A touch counts only if it is made in Latch, or still held when the track enters it:
+
+- A control the pointer holds when the track comes back is being touched.
+- What is left of the last value of a plug-in editor or of a knob mapped to a plug-in parameter
+  (`HOSTED_HOLD_S`) is not a touch, wherever it was made; its next value is. It is let go when the
+  track enters Latch (`release_left_latches`, `pass.rs`) and at Stop.
+- A drag whose control went away before the button came up ends with the button (`let_go`,
+  `grab.rs`), so the next press is not its touch.
+
+Stop ends the latches where it happens (`playback_stopped`, `pass.rs`), not when the write pass
+next runs: a sequencer's restart sends Stop, Song Position and Continue together, and playback can
+be under way again before that. `complete_stop` calls it for the simulated transport; with a Player,
+the lifecycle entering Stopped does, which every Stop, natural end and fault goes through. The pass
+ends too, so the stretch after a restart is an undo step of its own.
+
+TouchLatch, which the menu leaves out, counts as Latch.
+
+Tests, in `crates/ui-studio/src/automation/`: `pass_gap_tests.rs` (from
+`a_track_back_in_latch_waits_for_a_new_touch_on_each_lane` on), `pass_stop_tests.rs`, and with a
+real mix `stamps_latch_tests.rs`.
 
 ## A pass replaces only what it writes (#826)
 

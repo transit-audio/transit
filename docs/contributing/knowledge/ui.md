@@ -26,9 +26,10 @@ automation pass cannot cut a drag short:
 | `session.new`, `open`, `close`, `revert` | Is dropped |
 
 A new command that only changes a value belongs in `value_change`. What the app does by itself
-goes around the boundary: `run_follow_up` selects a placed take, and paging after the playhead uses
-`execute`. `commit_height_preview` takes the gesture out of UI state before executing one ordinary `track.height`; no-op and refusal
-never retry. Input boundaries use pointer, modifier and focus events, without timers.
+goes around the boundary: `run_follow_up` selects a placed take, and paging after the playhead and
+scrolling back to a take's count-in pickups use `execute`. `commit_height_preview` takes the gesture
+out of UI state before executing one ordinary `track.height`; no-op and refusal never retry. Input
+boundaries use pointer, modifier and focus events, without timers.
 `automation/lane_height.rs` owns finite base validation and conversion between displayed
 lane height and its transient base; `auto_lanes` and `auto_shown` retain their serde skips.
 
