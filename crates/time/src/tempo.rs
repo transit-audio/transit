@@ -123,8 +123,8 @@ impl TempoMap {
     }
 
     /// Repair a map read from a file: only valid tempos and meters, in tick order, with one of each
-    /// at tick 0.
-    pub fn sanitize(&mut self) {
+    /// at tick 0. Returns a note for each meter change that moved to a bar line or was dropped.
+    pub fn sanitize(&mut self) -> Vec<String> {
         self.tempos.retain(|e| e.tick >= 0 && valid_bpm(e.bpm).is_ok());
         self.tempos.sort_by_key(|e| e.tick);
         self.tempos.dedup_by_key(|e| e.tick);
@@ -139,6 +139,31 @@ impl TempoMap {
             let (numerator, denominator) = self.meters.first().map_or((4, 4), |m| (m.numerator, m.denominator));
             self.meters.insert(0, MeterEvent { tick: 0, numerator, denominator });
         }
+        // A meter change off a bar line moves to the bar line at or before it, as `set_meter` does.
+        // A change that lands on an earlier change's bar is dropped (the earlier one stays). Both are noted.
+        let mut notes = Vec::new();
+        let mut probe = TempoMap { tempos: Vec::new(), meters: Vec::new() };
+        for m in std::mem::take(&mut self.meters) {
+            if probe.meters.is_empty() {
+                probe.meters.push(m);
+                continue;
+            }
+            let tick = probe.bar_start_tick(probe.bar_beat_at_tick(m.tick).bar);
+            let (n, d) = (m.numerator, m.denominator);
+            if let Some(last) = probe.meters.last().filter(|last| last.tick >= tick) {
+                notes.push(format!(
+                    "the {n}/{d} meter change at tick {} collides with the meter change at tick {} and was dropped",
+                    m.tick, last.tick
+                ));
+                continue;
+            }
+            if tick != m.tick {
+                notes.push(format!("the {n}/{d} meter change at tick {} moved to the bar line at tick {tick}", m.tick));
+            }
+            probe.meters.push(MeterEvent { tick, ..m });
+        }
+        self.meters = probe.meters;
+        notes
     }
 
     /// Insert or replace the tempo at `tick`.
@@ -473,14 +498,51 @@ mod tests {
         let meter = |tick, numerator, denominator| MeterEvent { tick, numerator, denominator };
         let mut m = TempoMap {
             tempos: vec![tempo(960, 4e9), tempo(3840, 90.0), tempo(-5, 100.0), tempo(1920, 60.0), tempo(1920, 70.0)],
-            meters: vec![meter(0, 0, 4), meter(3840, 3, 4)],
+            // 2880 is a bar line of the 3/4 meter at tick 0, where `set_meter` would put it.
+            meters: vec![meter(0, 0, 4), meter(2880, 3, 4)],
         };
-        m.sanitize();
+        assert!(m.sanitize().is_empty());
         assert_eq!(m.tempos(), [tempo(0, 60.0), tempo(1920, 60.0), tempo(3840, 90.0)]);
-        assert_eq!(m.meters(), [meter(0, 3, 4), meter(3840, 3, 4)]);
+        assert_eq!(m.meters(), [meter(0, 3, 4), meter(2880, 3, 4)]);
         let mut empty = TempoMap { tempos: Vec::new(), meters: Vec::new() };
-        empty.sanitize();
+        assert!(empty.sanitize().is_empty());
         assert_eq!(empty, TempoMap::default());
+    }
+
+    #[test]
+    fn sanitize_moves_a_meter_change_off_the_bar_line_to_the_bar_at_or_before() {
+        let meter = |tick, numerator, denominator| MeterEvent { tick, numerator, denominator };
+        // 3/4 at beat 3 of bar 2 of a 4/4 session (bar 2 starts at 3840; beat 3 is 1920 ticks in).
+        let mut m = TempoMap { tempos: vec![TempoEvent { tick: 0, bpm: 120.0 }], meters: vec![meter(0, 4, 4), meter(5760, 3, 4)] };
+        let notes = m.sanitize();
+        assert_eq!(m.meters(), [meter(0, 4, 4), meter(3840, 3, 4)]);
+        assert_eq!(notes, ["the 3/4 meter change at tick 5760 moved to the bar line at tick 3840"]);
+    }
+
+    #[test]
+    fn sanitize_drops_a_meter_change_inside_the_first_bar_and_reports_it() {
+        let meter = |tick, numerator, denominator| MeterEvent { tick, numerator, denominator };
+        // 3/4 at tick 1000 is inside bar 1, which starts at 0: it lands on the session's first meter.
+        let mut m = TempoMap { tempos: vec![TempoEvent { tick: 0, bpm: 120.0 }], meters: vec![meter(0, 4, 4), meter(1000, 3, 4)] };
+        let notes = m.sanitize();
+        assert_eq!(m.meters(), [meter(0, 4, 4)]);
+        assert_eq!(notes, ["the 3/4 meter change at tick 1000 collides with the meter change at tick 0 and was dropped"]);
+    }
+
+    #[test]
+    fn sanitize_reports_two_meter_changes_that_collide_after_moving() {
+        let meter = |tick, numerator, denominator| MeterEvent { tick, numerator, denominator };
+        // Both 5760 and 5900 are in bar 2 (from 3840): the first moves there, the second collides with it.
+        let mut m = TempoMap { tempos: vec![TempoEvent { tick: 0, bpm: 120.0 }], meters: vec![meter(0, 4, 4), meter(5760, 3, 4), meter(5900, 2, 4)] };
+        let notes = m.sanitize();
+        assert_eq!(m.meters(), [meter(0, 4, 4), meter(3840, 3, 4)]);
+        assert_eq!(
+            notes,
+            [
+                "the 3/4 meter change at tick 5760 moved to the bar line at tick 3840",
+                "the 2/4 meter change at tick 5900 collides with the meter change at tick 3840 and was dropped",
+            ]
+        );
     }
 
     #[test]
