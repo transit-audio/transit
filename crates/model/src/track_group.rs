@@ -99,6 +99,16 @@ impl Session {
         self.active_vca_of(t).is_some_and(|v| v.mixer.solo)
     }
 
+    /// Whether `t` sits inside an active routing folder that is solo-safe (a group or a rack, at any
+    /// depth up to 64 folders above `t`). A group header's solo-safe protects every track inside it from
+    /// another track's Solo (#818; the maintainer's ruling of 2026-12-22), and from no Mute; it solos
+    /// nothing. `t`'s own solo-safe is not looked at. Allocation-free and lock-free, as
+    /// [`Self::inside_soloed_folder`].
+    #[must_use]
+    pub fn inside_solo_safe_folder(&self, t: &Track) -> bool {
+        self.any_enclosing_folder(t, |folder| !folder.inactive && folder.mixer.solo_safe)
+    }
+
     /// Whether `t` sits inside an active routing folder that is muted, by its own stored mute or by the
     /// mute of the active VCA Master it is directly assigned to (a group or a rack, at any depth up to
     /// 64 folders above `t`; one level of assignment, a VCA's VCA is not followed). A deactivated folder
