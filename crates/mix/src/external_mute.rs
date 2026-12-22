@@ -84,3 +84,7 @@ impl<'s> MuteLanesOf<'s> {
 pub fn external_silent_at(s: &Session, t: &Track, any_solo: bool, at: Samples) -> bool {
     crate::external_silent(s, t, any_solo) || MuteLanesOf::new(s, t).silent(at)
 }
+
+#[cfg(test)]
+#[path = "external_mute_tests.rs"]
+mod tests;
