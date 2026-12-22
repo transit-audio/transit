@@ -15,11 +15,19 @@ impl StudioApp {
 
     /// Run a command; errors go to the status line. Plug-in state is captured before saves.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        if !self.closing() {
+            self.before_height_command(id);
+        }
+        self.run_follow_up(id, params)
+    }
+
+    /// [`Self::run`] for what the app does by itself after something else (it selects the take it
+    /// placed): a height drag in progress goes on.
+    pub(crate) fn run_follow_up(&mut self, id: &str, params: Value) -> Result<Value, String> {
         // Nothing is edited into a session that is going away (#789).
         if self.closing() {
             return Err(crate::closing::REFUSED.into());
         }
-        self.before_height_command(id);
         if matches!(id, "transport.stop" | "transport.pause") {
             if !self.midi_transport.dispatching
                 && let Some(player) = &self.player

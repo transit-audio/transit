@@ -274,7 +274,8 @@ impl StudioApp {
     pub(crate) fn scroll_back_to(&mut self, at: Samples) {
         let s = self.engine.session();
         if crate::at_or_after_start(s, s.edit.zoom.scroll) > at {
-            let _ = self.execute_ui("view.scroll", &json!({"to": at}));
+            // No command of the user's: a track height drag goes on (a take placed during one).
+            let _ = self.execute("view.scroll", &json!({"to": at}));
         }
     }
 
