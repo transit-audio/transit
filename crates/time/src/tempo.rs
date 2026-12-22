@@ -484,9 +484,12 @@ mod tests {
             tempos: vec![tempo(960, 4e9), tempo(3840, 90.0), tempo(-5, 100.0), tempo(1920, 60.0), tempo(1920, 70.0)],
             meters: vec![meter(0, 0, 4), meter(3840, 3, 4)],
         };
-        let _ = m.sanitize();
+        let said = m.sanitize();
         assert_eq!(m.tempos(), [tempo(0, 60.0), tempo(1920, 60.0), tempo(3840, 90.0)]);
-        assert_eq!(m.meters(), [meter(0, 3, 4), meter(3840, 3, 4)]);
+        // The file has no valid meter at tick 0, so the first valid one, 3/4, counts from there. Its
+        // bars are 2880 ticks, so the change at 3840 is inside bar 2 and moves to its start.
+        assert_eq!(m.meters(), [meter(0, 3, 4), meter(2880, 3, 4)]);
+        assert_eq!(said.map(|s| s.repairs.len()), Some(1));
         let mut empty = TempoMap { tempos: Vec::new(), meters: Vec::new() };
         assert_eq!(empty.sanitize(), None);
         assert_eq!(empty, TempoMap::default());
