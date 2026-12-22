@@ -884,3 +884,126 @@ fn batched_drag_uses_press_position_and_modifiers_even_with_release_in_the_frame
         assert_eq!(r.stored(1), TrackHeight::Medium);
     }
 }
+
+impl Rig {
+    /// Maps a controller to the fader of track `i`; its moves come through [`Self::learned`].
+    fn map_fader(&mut self, i: usize) {
+        let source = json!({"port": "KeyStep", "channel": 1, "kind": "cc", "number": 74});
+        let target = format!("track:{}:volume", self.ids[i].0);
+        self.app.run("midi.map", json!({"source": source, "target": target, "mode": "jump"})).unwrap();
+        self.frame(vec![], Modifiers::NONE, true);
+        assert_eq!(self.app.midi_learn.resolved_len(), 1);
+    }
+
+    /// The mapped controller moves to `value` (0..1). The volume it gives the fader of track `i`.
+    fn learned(&mut self, i: usize, value: f32, seq: u32) -> f32 {
+        let msg = transit_playback::MapMsg::Move { epoch: 0, index: 0, value, seq };
+        self.app.midi_learn_apply((0, vec![msg]), self.time);
+        self.volume(i)
+    }
+
+    fn volume(&self, i: usize) -> f32 {
+        self.app.engine.session().track(self.ids[i]).unwrap().mixer.volume_db
+    }
+
+    fn going(&self, what: &str) {
+        assert!(self.app.arrange.height_gesture.is_some(), "{what}: the height gesture goes on");
+        assert_eq!(self.commits(), 0, "{what}: nothing is committed yet");
+    }
+}
+
+/// A controller mapped to a fader moves while a height edge is dragged, on the dragged track and on
+/// another one: the fader follows, the drag goes on to its release, and the height is exact and an
+/// undo step of its own.
+///
+/// Expected failure before the fix: the first move commits the preview and ends the drag.
+#[test]
+fn a_learned_fader_move_leaves_a_height_drag_alone() {
+    for track in [0, 1] {
+        let mut r = Rig::new(&[TrackHeight::Small, TrackHeight::Small]);
+        r.map_fader(track);
+        let p = r.press(0, Modifiers::NONE);
+        r.frame(vec![Event::PointerMoved(p + vec2(0.0, 20.0))], Modifiers::NONE, true);
+        assert_eq!(r.row(0).height, 66.0);
+        let mut last = r.volume(track);
+        for (seq, value, dy) in [(1, 0.3, 30.0), (2, 0.5, 54.0)] {
+            let now = r.learned(track, value, seq);
+            assert_ne!(now, last, "track {track}: the fader follows the controller");
+            last = now;
+            r.going(&format!("track {track}, move {seq}"));
+            r.frame(vec![Event::PointerMoved(p + vec2(0.0, dy))], Modifiers::NONE, true);
+            assert_eq!(r.row(0).height, 46.0 + dy, "track {track}: the row still follows the pointer");
+        }
+        r.release(p + vec2(0.0, 54.0), Modifiers::NONE);
+        assert_eq!((r.commits(), r.stored(0).points()), (1, 100.0), "track {track}");
+        r.app.run("edit.undo", json!({})).unwrap();
+        assert_eq!((r.stored(0), r.volume(track)), (TrackHeight::Small, last), "track {track}: one Undo takes the height only");
+    }
+}
+
+/// The same for a value moved in a plug-in's own editor.
+///
+/// Expected failure before the fix: as above.
+#[test]
+fn a_plugin_editors_move_leaves_a_height_drag_alone() {
+    for track in [0, 1] {
+        let mut r = Rig::new(&[TrackHeight::Small, TrackHeight::Small]);
+        r.app.add_device(r.ids[track], "gain").unwrap();
+        r.app.ui.show_devices = false;
+        r.frame(vec![], Modifiers::NONE, true);
+        r.frame(vec![], Modifiers::NONE, true);
+        let gain = |r: &Rig| {
+            let t = r.app.engine.session().track(r.ids[track]).unwrap();
+            t.mixer.inserts[0].as_ref().and_then(|i| i.params.get("gain").copied())
+        };
+        let p = r.press(0, Modifiers::NONE);
+        for (value, dy) in [(-3.0, 30.0), (-6.0, 54.0)] {
+            r.app.apply_edits(vec![(r.ids[track], 0, "gain".into(), value)]);
+            assert_eq!(gain(&r), Some(value), "track {track}: the edit is stored");
+            r.frame(vec![Event::PointerMoved(p + vec2(0.0, dy))], Modifiers::NONE, true);
+            r.going(&format!("track {track}, {value} dB"));
+            assert_eq!(r.row(0).height, 46.0 + dy);
+        }
+        r.release(p + vec2(0.0, 54.0), Modifiers::NONE);
+        assert_eq!((r.commits(), r.stored(0).points()), (1, 100.0), "track {track}");
+        r.app.run("edit.undo", json!({})).unwrap();
+        assert_eq!((r.stored(0), gain(&r)), (TrackHeight::Small, Some(-6.0)), "track {track}: one Undo takes the height only");
+    }
+}
+
+/// What a command changes decides, not where it comes from: a value sent as a plain command (a
+/// script on the control channel) leaves the height gesture alone too.
+///
+/// Expected failure before the fix: the first command commits the preview.
+#[test]
+fn value_commands_leave_a_height_gesture_alone() {
+    let mut r = Rig::new(&[TrackHeight::Small]);
+    let id = r.ids[0].0;
+    r.wheel(0, MouseWheelUnit::Line, 2.0);
+    for (command, params) in [
+        ("mix.volume", json!({"tracks": [id], "db": -6.0})),
+        ("mix.pan", json!({"tracks": [id], "pan": 0.25})),
+        ("automation.set_point", json!({"track": id, "param": "volume", "at": 4_800, "value": -3.0})),
+    ] {
+        r.app.run(command, params).unwrap();
+        r.going(command);
+    }
+    assert_eq!(r.row(0).height, 62.0);
+    r.frame(vec![], Modifiers::NONE, true);
+    assert_eq!((r.commits(), r.stored(0).points()), (1, 62.0), "Alt let go commits it once");
+}
+
+/// A command that changes the track list still finds the height committed: the drag ends first.
+#[test]
+fn deleting_a_track_commits_a_height_drag_first() {
+    let mut r = Rig::new(&[TrackHeight::Small, TrackHeight::Small]);
+    let p = r.press(0, Modifiers::NONE);
+    r.frame(vec![Event::PointerMoved(p + vec2(0.0, 54.0))], Modifiers::NONE, true);
+    r.app.run("track.delete", json!({"tracks": [r.ids[1].0]})).unwrap();
+    assert!(r.app.arrange.height_gesture.is_none());
+    assert!(r.app.engine.session().track(r.ids[1]).is_none());
+    assert_eq!((r.commits(), r.stored(0).points()), (1, 100.0));
+    let journal = &r.app.engine.journal;
+    let i = journal.iter().position(|(id, _)| id == "track.height").unwrap();
+    assert_eq!(journal[i + 1].0, "track.delete");
+}
