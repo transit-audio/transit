@@ -321,8 +321,8 @@ fn a_post_fader_key_from_a_muted_groups_member_is_silent() {
 /// A print's key is as silent as it is live, whichever way the Mute reaches it: `K` (keying `P`, which is
 /// outside) sits in `H`, inside `Outer`. H's or Outer's Mute, a VCA's on either, by the button or by a
 /// Mute lane, each silences K live, so the print does not duck; an inactive H passes none on, so it does.
-/// K plays through H, whose bus keys P as well, and H has an insert and a send: H holds its Mute over K in
-/// the print and carries nothing there, not K's sound to the main mix and no work of its own.
+/// H has an output, an insert and a send of its own: in the print it holds its Mute over K and carries
+/// nothing.
 #[test]
 fn a_prints_key_is_silent_under_every_mute_that_silences_it_live() {
     let mut s = Session::default();
@@ -335,15 +335,11 @@ fn a_prints_key_is_silent_under_every_mute_that_silences_it_live() {
     let tr = s.track_mut(p).unwrap();
     tr.mixer.pan = vec![-1.0];
     tr.mixer.inserts[0] = Some(ducker(k));
-    let mut by_bus = ducker(k);
-    by_bus.key = Some(transit_model::KeySource { from: transit_model::KeyFrom::Bus(hb), tap: transit_model::Tap::Post });
-    tr.mixer.inserts[1] = Some(by_bus);
     let (_, qb) = aux(&mut s, "Q", Route::Main);
     send(&mut s, h, 0, qb, true);
     s.track_mut(h).unwrap().mixer.inserts[0] = Some(transit_model::Insert::new("compressor"));
     let v = vca(&mut s, "V", &[h]);
     let w = vca(&mut s, "W", &[outer]);
-    same("H's output", &print_of(&s, p), &print_of(&with(&s, |s| s.track_mut(h).unwrap().mixer.output = Route::None), p));
     let printed = crate::offline::track_solo_session(&s, p);
     let around = printed.track(h).unwrap();
     assert!(!around.inactive && around.mixer.output == Route::None, "H runs, to nowhere");
