@@ -413,7 +413,7 @@ fn project_xml(s: &Session, stems: &[Stem]) -> String {
             escaped(&t.name),
             color(t.color),
             by_track.get(&t.id).map_or(t.channels(), |stem| stem.declared),
-            t.mixer.solo || (any_solo && t.mixer.solo_safe)
+            t.mixer.solo || (any_solo && (t.mixer.solo_safe || s.inside_solo_safe_folder(t)))
         );
         line!(
             "      <Mute value=\"{}\" id=\"mute-{index}\"/><Pan unit=\"normalized\" min=\"0\" max=\"1\" value=\"{}\" id=\"pan-{index}\"/><Volume unit=\"decibel\" value=\"{}\" id=\"volume-{index}\"/></Channel></Track>",
