@@ -229,7 +229,7 @@ fn the_worker_cost_per_observation() {
         let reader = ClockReader { inner: Box::new(Reader { observations: lane, fitter: ClockFitter::new(key), origin: HostOrigin::default() }) };
         let (mut pump, _ui, _audio, _placements) = prepare(reader);
         let (mut full, mut empty) = (Vec::new(), Vec::new());
-        for lane in observations.chunks_exact(OBSERVATIONS) {
+        for lane in observations.as_chunks::<OBSERVATIONS>().0 {
             lane.iter().for_each(|o| assert!(observer.record(block as usize, o.stamp)));
             let now = Some(lane[OBSERVATIONS - 1].stamp.host_callback_ns);
             for steps in [&mut full, &mut empty] {
