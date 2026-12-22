@@ -26,6 +26,9 @@
 
 use super::*;
 
+#[path = "clock_lane_overflow_tests.rs"]
+mod clock_lane_overflow_tests;
+
 /// Input blocks the rig pumps between two waits for the clock worker: well under the lane's 128.
 pub(super) const LANE_SLACK: u64 = 32;
 
