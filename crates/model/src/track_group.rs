@@ -101,27 +101,15 @@ impl Session {
 
     /// Whether `t` sits inside a routing folder that is muted, by its own stored mute or by the mute
     /// of the active VCA Master it is directly assigned to (a group or a rack, at any depth up to 64
-    /// folders above `t`, the folder active or not; an inactive VCA controls nothing, amended
-    /// 2026-12-14). The mix needs no such walk: either mute closes the
-    /// folder's own strip, which silences the members routed through it. The external MIDI path has
-    /// no strip to close, so it asks this (#818): a muted group, or a group on a muted VCA, silences
-    /// its hardware members too, so a VCA that is soloed and muted cannot open hardware through the
-    /// folder it silences. Allocation-free and lock-free (the external MIDI path asks it per block).
+    /// folders above `t`, the folder active or not; an inactive VCA controls nothing; one level of
+    /// assignment, a VCA's VCA is not followed). Mute follows membership (#818; ADR 0058 decision 6,
+    /// amended 2026-12-22): such a track is silent whatever its audio routing, its Solo and its
+    /// solo-safe, and its own mute button is left alone. The mix and the external MIDI output both ask
+    /// this. `t`'s own mute and VCA are not looked at. Allocation-free and lock-free (the external MIDI
+    /// path asks it per block).
     #[must_use]
     pub fn inside_muted_folder(&self, t: &Track) -> bool {
         self.any_enclosing_folder(t, |folder| folder.mixer.mute || self.active_vca_of(folder).is_some_and(|v| v.mixer.mute))
-    }
-
-    /// Whether `t` sits inside a routing folder (a group or a rack, at any depth up to 64 folders
-    /// above `t`, active or not) that is directly assigned to an active VCA Master whose Mute is on:
-    /// that VCA then controls `t` through the folder (ADR 0058 decision 6, amended 2026-12-14). Its
-    /// Mute takes precedence over every Solo for `t`, whatever `t`'s audio routing, so the mix closes
-    /// `t`'s gate while solo is in force, solo-safe or not. One level of assignment: a VCA's
-    /// VCA is not followed. `t`'s own assignment is not looked at (its own VCA's Mute closes its gate
-    /// directly). Allocation-free.
-    #[must_use]
-    pub fn in_folder_on_muted_vca(&self, t: &Track) -> bool {
-        self.any_enclosing_folder(t, |folder| self.active_vca_of(folder).is_some_and(|v| v.mixer.mute))
     }
 
     /// The VCA Master `t` is assigned to (`mixer.vca` naming a track of kind VCA), if any. One level:
@@ -395,7 +383,7 @@ mod tests {
         for (t, f) in [(inner, outer), (b, inner)] {
             s.track_mut(t).unwrap().folder = Some(f);
         }
-        let on = |s: &Session, t: TrackId| s.in_folder_on_muted_vca(s.track(t).unwrap());
+        let on = |s: &Session, t: TrackId| s.inside_muted_folder(s.track(t).unwrap());
         s.track_mut(outer).unwrap().mixer.vca = Some(v.0);
         assert!(!on(&s, b), "V unmuted");
         s.track_mut(v).unwrap().mixer.mute = true;

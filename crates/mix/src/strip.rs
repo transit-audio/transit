@@ -502,13 +502,13 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     // active soloed routing folder, or on the downstream path of an active soloed track or such a
     // folder's member, resolved once per plan (`compile::gain_index::implied_solo`). A strip past
     // the plan's table (none in a compiled plan) has no implied solo.
-    // A VCA's Mute beats Solo and solo-safe for every member it controls (amended 2026-12-14 and
-    // 2026-12-22): a track inside a folder on an active muted VCA is not opened by any Solo, its own,
-    // a folder's, a VCA's or implied, nor by solo-safe, which protects from solo exclusion and not
-    // from a Mute; with nothing soloed its routing decides, as for any folder mute.
+    // Mute follows membership (the rulings of 2026-12-22): a track inside a muted folder, by the
+    // folder's own Mute or its active VCA's, is closed whatever its routing, soloed or not. No Solo
+    // opens it, and no solo-safe, which protects from solo exclusion and not from a Mute. The external
+    // MIDI output asks the same (`chase::external_silent`).
     let implied = gains.track(track).is_some_and(|e| e.implied_solo);
-    let vca_muted = gains.track(track).is_some_and(|e| e.folder_vca_muted);
-    let soloed_out = any_solo && (vca_muted || !(t.mixer.solo || t.mixer.solo_safe || implied));
+    let folder_muted = gains.track(track).map_or_else(|| s.inside_muted_folder(t), |e| e.folder_muted);
+    let soloed_out = any_solo && !(t.mixer.solo || t.mixer.solo_safe || implied);
     if strip.key_pre || t.mixer.sends.iter().flatten().any(|x| x.pre_fader) {
         for (d, src) in strip.pre.iter_mut().zip(strip.buf.iter()) {
             d.clear();
@@ -523,10 +523,10 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
         None => s.active_vca_of(t),
     };
     // The gate (ADR 0058, decision 6): the hand gate steps toward closed while the track is muted by
-    // hand, soloed out or behind a muted VCA, and the Mute lane's gate counts its window, each over
-    // the 5 ms switch ramp; the fader multiplies its level by their ratio.
+    // hand, inside a muted folder, soloed out or behind a muted VCA, and the Mute lane's gate counts
+    // its window, each over the 5 ms switch ramp; the fader multiplies its level by their ratio.
     let n = switch_samples(s.sample_rate.hz());
-    let open = !(t.mixer.mute || soloed_out || vca.is_some_and(|v| v.mixer.mute));
+    let open = !(t.mixer.mute || folder_muted || soloed_out || vca.is_some_and(|v| v.mixer.mute));
     let hand = strip.gains.begin(t, open, n, frames, live.monitor_only);
     strip.gains.nc = crate::hand::control_samples(s.sample_rate.hz());
     // While following, every lane at its musical place (`crate::pace`); the routing reads it too.

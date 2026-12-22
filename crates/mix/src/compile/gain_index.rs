@@ -57,10 +57,10 @@ pub(crate) struct TrackGain {
     /// active soloed track or of such a folder's or VCA's member, so solo does not close its gate. The fader's
     /// gate reads it; see [`implied_solo`] for the rule.
     pub(crate) implied_solo: bool,
-    /// The track sits inside a routing folder on an active muted VCA (`Session::in_folder_on_muted_vca`):
-    /// that VCA's Mute beats every Solo and solo-safe for it, whatever its routing (ADR 0058 decision
-    /// 6, amended 2026-12-14 and 2026-12-22), so while solo is in force its gate closes.
-    pub(crate) folder_vca_muted: bool,
+    /// The track sits inside a muted routing folder, by the folder's own Mute or its active VCA's
+    /// (`Session::inside_muted_folder`): its gate is closed whatever its routing, its Solo and its
+    /// solo-safe (ADR 0058 decision 6, amended 2026-12-22).
+    pub(crate) folder_muted: bool,
 }
 
 /// One send's resolved lanes (ADR 0058, decision 11).
@@ -218,7 +218,7 @@ pub(super) fn build(s: &Session) -> GainIndexes {
             pan: [of(AutoParam::Pan(0)), of(AutoParam::Pan(1))],
             sends,
             implied_solo: implied.get(ti).copied().unwrap_or(false),
-            folder_vca_muted: s.in_folder_on_muted_vca(t),
+            folder_muted: s.inside_muted_folder(t),
         });
     }
     GainIndexes { data: data.into_boxed_slice(), entries: entries.into_boxed_slice(), tracks: tracks.into_boxed_slice(), snapshot: 0 }
