@@ -371,9 +371,9 @@ pub struct AutoState {
     /// next point starts a new run (`pass::end_runs`).
     ended: std::collections::HashSet<(TrackId, String)>,
     pub(crate) latched: Vec<(TrackId, String)>,
-    /// The tracks that were in Latch when that was last looked at (`pass::release_left_latches`): one
-    /// that is not among them has just entered it.
-    in_latch: Vec<TrackId>,
+    /// The tracks that were in a writing mode when that was last looked at
+    /// (`pass::release_left_latches`): one in Latch that is not among them came from Read or Off.
+    in_writing: Vec<TrackId>,
     /// Playback stopped since the write pass last ran (`playback_stopped`).
     stopped: bool,
     pub(crate) writing: bool,

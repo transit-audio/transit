@@ -259,21 +259,24 @@ impl AutoState {
 }
 
 /// The lanes latched on a track last until Stop ([`AutoState::playback_stopped`]) or until the track
-/// leaves Latch: back in Latch, each lane waits for a new touch. A touch made before the track entered Latch is not one:
-/// what is left of a plug-in editor's or a mapped knob's last move ([`Hold::Until`]) is let go at the
-/// entry, and a click already released latches nothing; a control the pointer still holds is a touch.
+/// leaves Latch: back in Latch, each lane waits for a new touch. A touch made in Read or Off, before
+/// the track entered Latch, is not one: what is left of a plug-in editor's or a mapped knob's last
+/// move ([`Hold::Until`]) is let go at the entry, and a click already released latches nothing; a
+/// control the pointer still holds is a touch. A ride that Touch or Write is writing already goes on
+/// into Latch without a gap.
 /// Called at every mode change (a track can leave and return between two frames) and every frame, for
 /// the changes that come another way.
 pub(crate) fn release_left_latches(app: &mut StudioApp) {
     use AutomationMode as M;
-    let in_latch = |t: &&transit_model::Track| matches!(t.mixer.automation_mode, M::Latch | M::TouchLatch);
-    let now: Vec<TrackId> = app.engine.session().tracks.iter().filter(in_latch).map(|t| t.id).collect();
+    let latch = |m: M| matches!(m, M::Latch | M::TouchLatch);
+    let modes: Vec<(TrackId, M)> = app.engine.session().tracks.iter().map(|t| (t.id, t.mixer.automation_mode)).collect();
+    let now: Vec<TrackId> = modes.iter().filter(|x| latch(x.1)).map(|x| x.0).collect();
     let auto = &mut app.auto;
     auto.latched.retain(|k| now.contains(&k.0));
-    let entered = |id: TrackId| now.contains(&id) && !auto.in_latch.contains(&id);
+    let entered = |id: TrackId| now.contains(&id) && !auto.in_writing.contains(&id);
     auto.touches.retain(|x| !(entered(x.track) && matches!(x.hold, Hold::Until(_))));
     auto.touches.iter_mut().filter(|x| entered(x.track)).for_each(|x| x.fresh = false);
-    auto.in_latch = now;
+    auto.in_writing = modes.iter().filter(|x| latch(x.1) || matches!(x.1, M::Touch | M::Write)).map(|x| x.0).collect();
 }
 
 /// The pass ends: what it wrote is thinned as part of its undo step, and nothing of it is kept.
@@ -298,7 +301,7 @@ pub(crate) fn discard(app: &mut StudioApp) {
     app.auto.writing = false;
     app.auto.stopped = false;
     app.auto.touches.clear();
-    app.auto.in_latch.clear();
+    app.auto.in_writing.clear();
     app.auto.forget_pass();
     stamps::discard(app);
     app.engine.hold_merge(None);
