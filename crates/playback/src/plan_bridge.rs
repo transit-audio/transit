@@ -481,6 +481,13 @@ impl MapBook {
         }
     }
 
+    /// Whether the newest entry is for `plan` or one before it and holds `table`: what an output that
+    /// played `plan` now would find. Drops nothing.
+    pub(crate) fn names(&self, plan: PlanGeneration, table: &[Destination]) -> bool {
+        let all = self.destinations.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        all.last().is_some_and(|(from, last)| *from <= plan && **last == *table)
+    }
+
     /// The destinations of the plan `plan`, which the callback plays from now on: those of the plans
     /// before it are dropped. `None` only for a plan never issued here.
     pub fn destinations(&self, plan: PlanGeneration) -> Option<Arc<[Destination]>> {
@@ -729,6 +736,7 @@ impl Control {
         self.compiler.set_monitor_armed(self.monitor_armed);
         let tempo = Arc::new(request.session.tempo.clone());
         let destinations = self.map_book.is_some().then(|| Destination::of_session(&request.session));
+        let named = destinations.clone().filter(|_| cfg!(debug_assertions));
         let plan = self.compiler.compile_with_mode(request.session, self.compiler.active(), next, request.mode, make)?;
         self.issued = next;
         // Before the publication: a record of this plan cannot exist before its map is in the book.
@@ -739,6 +747,9 @@ impl Control {
         self.pending_meters = Some(Arc::clone(&buffers.meters));
         let previous = self.counters.published.load(Ordering::Relaxed);
         self.counters.published.store(next.get(), Ordering::Release);
+        if let (Some(book), Some(named)) = (&self.map_book, &named) {
+            debug_assert!(book.names(next, named), "plan {} is published before its destinations are in the book", next.get());
+        }
         if let Err(env) = self.port.try_publish(Envelope { plan, buffers, looped: self.plan_loop }) {
             // Defensive invariant failure: ownership remains on control; no overflow queue.
             self.pending_meters.take();
