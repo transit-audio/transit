@@ -400,6 +400,7 @@ mod observed_intervals;
 mod observed_trace;
 mod output_unchanged;
 mod placement_isolation;
+mod starvation_report;
 
 /// The Measure again flicker (External Instrument card, Focusrite USB ASIO at 64 frames): a steady
 /// device must give every UI frame the same answer. The fitter rejects single fits when bunched
