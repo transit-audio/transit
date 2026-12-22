@@ -73,6 +73,16 @@ fn another_tracks_fader_drag_during_a_pass_is_its_own_step() {
     assert_eq!((t.points(a, &AutoParam::Volume), volume(&t, b)), (written, second), "Redo brings everything back");
 }
 
+/// `n` moves of the written track's fader, two frames each, made the way the pass makes its own
+/// writes: through the path that is no boundary of a height drag (ADR 0044, decision 5).
+fn ride(t: &mut T, a: TrackId, n: usize) {
+    for i in 0..n {
+        t.app.execute_merged("mix.volume", &json!({"tracks": [a.0], "db": -12.0 - i as f32 * 0.1}), "ride").unwrap();
+        crate::automation::note_pass_edit(&mut t.app);
+        t.frames(2);
+    }
+}
+
 /// A drag of another track's height handle across the pass's writes: the preview goes on to the
 /// release, its one command is its own step below the pass's, and the pass stays one.
 ///
@@ -86,7 +96,10 @@ fn a_track_height_drag_during_a_pass_is_its_own_step() {
     let h = t.row(b).height_handle.unwrap();
     let (x, y) = mid(h);
     t.input("ui.drag", json!({"x": x, "y": y, "to_x": x, "to_y": y + 40.0, "steps": 60}));
-    ramp(&mut t, a, 5);
+    let points = t.app.auto.points_written;
+    ride(&mut t, a, 5);
+    assert!(t.app.arrange.height_gesture.is_some(), "the drag is still going");
+    assert!(t.app.auto.points_written > points, "the pass wrote during it");
     t.frames(60);
     assert!((height(&t) - start - 40.0).abs() <= 1.0, "the whole drag counts: {start} to {}", height(&t));
     let dragged = height(&t);
