@@ -231,6 +231,16 @@ fn a_track_sharing_the_channel_keeps_every_note_and_its_time() {
         let (muted, opened) = (beside("Synth", 0, long, false), beside("Synth", 0, long, true));
         assert_eq!(notes(&muted).len(), 32, "sixteen notes, each with its off");
         assert_eq!(notes(&opened), notes(&muted), "long {long}");
+        // Everything that goes out with the first track muted goes out in the same order at the same
+        // times; what comes on top is that track's own state, each value once, and then its note.
+        let mut rest = muted.iter().peekable();
+        let extra: Vec<&Vec<u8>> = opened.iter().filter(|m| rest.next_if_eq(m).is_none()).map(|(_, m)| m).collect();
+        assert!(rest.next().is_none(), "long {long}: nothing of b is missing, changed or moved");
+        let (own_notes, state): (Vec<&Vec<u8>>, Vec<&Vec<u8>>) = extra.iter().partition(|m| m[0] & 0xE0 == 0x80);
+        assert!(own_notes.iter().all(|m| m[1] == 64) && own_notes.len() == 2, "long {long}: {own_notes:?}");
+        assert_eq!(extra[..state.len()], state[..], "long {long}: the state before the note");
+        let kinds: std::collections::BTreeSet<_> = state.iter().map(|m| (m[0], if m[0] == 0xB0 { m[1] } else { 0 })).collect();
+        assert_eq!(kinds.len(), state.len(), "long {long}: each value once: {state:?}");
         let bytes: Vec<Vec<u8>> = opened.into_iter().map(|(_, m)| m).collect();
         let patch = |key: u8| attacks(&bytes, 0).into_iter().find(|a| a.0 == key).unwrap().1.program;
         // Notes 81 and 83 are the last beat of bar 3 and the second of bar 4.
