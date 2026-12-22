@@ -8,9 +8,12 @@ use crate::util::sane_sr;
 use crate::{MIN_DB, gain_to_db};
 
 const SUB_BLOCKS: usize = 30; // 3 s of 100 ms sub-blocks
-/// The integrated loudness histogram's grid, shared by this meter and the live one
-/// ([`crate::loudness::LiveLoudness`]), so both decide the relative gate on the same bin centers:
-/// the floor (the absolute gate) in LUFS, the bin width in LU, and the bin count (−70 .. +20 LUFS).
+/// The integrated loudness histogram's grid: the floor (the absolute gate) in LUFS, the bin width in
+/// LU, and the bin count (−70 .. +20 LUFS). The live meter ([`crate::loudness::LiveLoudness`])
+/// gates through the `transit-audio-loudness` library, whose histogram is this same grid, so both
+/// decide the relative gate on the same bin centers. The library takes its base-10 logarithm from
+/// a portable implementation and this meter from the platform, so the two readings are equal by
+/// test (the live meter's parity tests, on the platforms CI runs), not by construction.
 pub const HIST_MIN: f32 = -70.0;
 pub const HIST_STEP: f32 = 0.05;
 pub const HIST_BINS: usize = 1800;
@@ -253,6 +256,13 @@ impl LoudnessMeter {
             }
         }
         if n2 == 0 { MIN_DB } else { lufs(e2 / n2 as f64) }
+    }
+
+    /// Blocks that passed the absolute gate since the last reset. Test only: the live meter's parity
+    /// tests compare it with [`crate::loudness::LiveLoudness::gated_blocks`].
+    #[cfg(test)]
+    pub(crate) fn gated_blocks(&self) -> u64 {
+        self.hist_count.iter().sum()
     }
 
     /// Maximum true peak (4× oversampled) in dBTP.

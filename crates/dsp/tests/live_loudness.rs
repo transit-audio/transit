@@ -195,9 +195,10 @@ fn blocks_at_the_relative_gate_are_kept_or_dropped_as_the_offline_meter_does() {
     assert!(live > 19.9 && live < 20.0, "{live}");
 }
 
-/// The state is fixed-size arrays, measured at 22,776 bytes since the histogram took the offline
-/// meter's grid (1800 bins of a count and an energy, 21,600 bytes; it was 10,776 bytes with 800
-/// bins): the bound is that plus a small margin, so a growth past it is a decision, not drift.
+/// The state is fixed-size arrays. It measured 22,776 bytes with the meter's own histogram (1800
+/// bins of a `u32` count and an energy); since gating and integration moved onto the library meter
+/// (#869) it is 29,984 bytes, the library's 1800 bins holding a `u64` count and an energy (28,800
+/// bytes). The bound is that plus a small margin, so a growth past it is a decision, not drift.
 #[test]
 fn the_audio_thread_path_allocates_nothing_and_the_state_is_fixed_size() {
     let x = pink(3, 0.5, 4_800);
@@ -212,10 +213,14 @@ fn the_audio_thread_path_allocates_nothing_and_the_state_is_fixed_size() {
     let ((), heap) = measure(|| {
         live.set_channels(6);
         live.reset();
+        live.set_channels(6);
         live.set_channels(2);
     });
     assert!(heap.is_zero(), "reset: {heap:?}");
+    let (read, heap) = measure(|| (live.integrated_lufs(), live.gated_blocks()));
+    assert!(heap.is_zero(), "read: {heap:?}");
+    assert_eq!(read, (None, 0), "a layout change starts over");
     let size = std::mem::size_of::<LiveLoudness>();
     eprintln!("LiveLoudness state: {size} bytes");
-    assert!(size < 24 * 1024, "{size} bytes");
+    assert!(size < 30 * 1024, "{size} bytes");
 }
