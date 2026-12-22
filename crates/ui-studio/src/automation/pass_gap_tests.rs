@@ -23,9 +23,10 @@ fn touching(t: &mut T, a: TrackId, lane: &Lane, n: usize) {
 /// pass with its control still. Both ways to change the mode (the header's menu and the plain
 /// command), Write and Latch. The points in the gap stay bit for bit; what the track ran over
 /// before it left and after it came back is replaced, still control or not; one Undo gives back
-/// every lane as before the pass.
+/// every lane as before the pass. A Latch track's control is moved again when it comes back: whether
+/// Latch goes on without that is not what this holds.
 ///
-/// Negative control: `write_pass` without `end_unwritten`: the gap is cleared at Stop.
+/// Negative control: `write_pass` without `end_runs`: the gap is cleared at Stop.
 #[test]
 fn a_track_that_leaves_its_mode_and_comes_back_keeps_the_automation_between() {
     for (mode, label) in [(AutomationMode::Write, "write"), (AutomationMode::Latch, "latch")] {
@@ -53,6 +54,9 @@ fn a_track_that_leaves_its_mode_and_comes_back_keeps_the_automation_between() {
             t.frames(60);
             let back = t.app.engine.transport.position;
             set(&mut t, mode, label);
+            if mode == AutomationMode::Latch {
+                touching(&mut t, a, &Lane::Volume, 4);
+            }
             t.frames(30);
             let stop = t.app.engine.transport.position;
             t.key("Space");
