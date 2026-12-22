@@ -94,7 +94,10 @@ On a locate, a loop wrap and a start of playback (including a render's start), f
 - **Notes:** those sounding across the position start there, as at a locate. One the track still holds from before it was silenced goes on, neither ended nor struck again, because nothing was released.
 - **While the state is on its way:** a note of the track waits, or is withheld and reported, as after a locate. While the port's values are still being read, another track's notes are not held up, also on a shared channel; once part of a channel's state has gone, every note there waits for the rest.
 - **A chase already pending on the port** is taken over from the new position with what it still owes. A port never has more than one.
-- **Shared channel:** the device holds one patch per channel. If the opened track's program is the later write, the other tracks on that channel play on it from then on, as they would had the track never been silent.
+- **Shared channel:** two tracks on one port and channel share one instrument state; that is the nature of MIDI, not a choice of the chase. The chase restores the state of the track that became heard. Where its program or a controller is the later write, the other tracks on that channel play on it from then on, as they would had the track never been silent. Their own messages and the times of these do not change.
+- **A track moved to another port or channel while playing** is chased at the new place, on the same terms, but starts no note there: a note sounding at the move ended at the old place.
+- **More ports than are chased at once** (64): the tracks on a port that found no room stay silent, their notes withheld and reported, until another port's chase ends and theirs begins. This holds for a locate, a loop wrap and a start too.
+- **More hardware tracks than the output serves** (256): a track past them sends nothing, its notes are reported, and what it wrote is not counted as any channel's state.
 
 ### C3. Nothing else changes
 
