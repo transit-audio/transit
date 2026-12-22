@@ -6,6 +6,7 @@ mod journal;
 mod sentences;
 use journal::held_of;
 use sentences::refused_report;
+pub(crate) use sentences::still_recording_note;
 pub(crate) use sentences::{
     HALF_SPEED_WHILE_RECORDING, PLACEMENT_PENDING, PLACEMENT_PENDING_AFTER, append_note, before_count_in_note, counted, events_lost,
     record_speed_refusal, refused_start_note,

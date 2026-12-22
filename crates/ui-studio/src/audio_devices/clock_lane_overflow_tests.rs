@@ -200,7 +200,10 @@ fn a_start_among_dropped_observations_is_refused_kept_and_the_next_one_is_placed
     rig.run(AFTER_REFUSAL, true);
     let t = &mut rig.t;
     t.app.run("transport.stop", json!({})).unwrap();
-    assert!(t.app.take_plan.is_none(), "Stop ends it");
+    transit_rt::testing::stall::until("Stop ends the pass", || {
+        t.frames(1);
+        t.app.take_plan.is_none()
+    });
     let session = t.app.engine.session();
     let [UnplacedTake::File { path, reason, .. }] = session.unplaced_takes.as_slice() else {
         panic!("one take kept unplaced: {:?}", session.unplaced_takes)

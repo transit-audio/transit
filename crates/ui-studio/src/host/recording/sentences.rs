@@ -23,6 +23,14 @@ pub(crate) fn refused_start_note(u: &transit_playback::record::Unplaced, midi_pl
     note
 }
 
+/// What the status line says, while recording, of a start that cannot be placed (#846): `why` (a
+/// whole sentence), and that the recording goes on. The tracks are named: the MIDI of the same pass
+/// or another take may be a different matter.
+pub(crate) fn still_recording_note(why: &str, tracks: &[String]) -> String {
+    let on = if tracks.is_empty() { String::new() } else { format!(" on {}", tracks.join(", ")) };
+    format!("{why} The audio{on} is still being recorded: Stop keeps it, not placed.")
+}
+
 /// `report` with `note` after it: its final period dropped and `separator` between them, or the
 /// note alone when there is no report yet.
 pub(crate) fn append_note(report: &str, separator: &str, note: &str) -> String {
@@ -91,6 +99,14 @@ mod plural_tests {
         assert_eq!(counted(1, "note"), "1 note");
         assert_eq!(counted(2, "note"), "2 notes");
         assert_eq!(counted(1, "take"), "1 take");
+    }
+
+    #[test]
+    fn a_start_that_cannot_be_placed_names_the_tracks_still_recording() {
+        assert_eq!(
+            still_recording_note("Recording start not placed: why.", &["Vox".into(), "Bass".into()]),
+            "Recording start not placed: why. The audio on Vox, Bass is still being recorded: Stop keeps it, not placed."
+        );
     }
 
     #[test]

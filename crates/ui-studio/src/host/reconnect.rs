@@ -84,6 +84,16 @@ impl StudioApp {
             }
             return;
         };
+        // A recording start that cannot be placed does not end the recording (#846): said at once,
+        // with the tracks still recording; the audio is kept, not placed, until Stop, whose report
+        // says why and where it is. Never "the take is kept up to there" and never the disk.
+        if let Trouble::Clock(why) = &trouble {
+            log::warn!("recording: start not placed: {why}; the capture goes on until Stop");
+            if recording {
+                self.say_still_recording(&format!("Recording start not placed: {why}."));
+            }
+            return;
+        }
         if self.player.is_some() {
             // V2: a pass ends with its take kept (Stop first); otherwise the message only.
             self.device_event(lifecycle::Event::InputTrouble);
@@ -91,13 +101,7 @@ impl StudioApp {
             self.stop_play();
         }
         let (what, then) = match trouble {
-            // A refused recording start (its captured audio kept unplaced): the pass stops, Stop
-            // first, as for any input trouble, and the pass's report says once why and where the
-            // audio is. Never "the take is kept up to there" and never the disk.
-            Trouble::Clock(why) => {
-                log::warn!("recording: start refused: {why}");
-                return;
-            }
+            Trouble::Clock(_) => return, // Said above.
             Trouble::Device(what) => {
                 self.close_input();
                 self.input_failure = Some(what.clone());
@@ -119,6 +123,18 @@ impl StudioApp {
         } else {
             format!("Audio input: {what}. {then}")
         });
+    }
+
+    /// Say `why` (a sentence) of the start of the audio takes under way, which go on until Stop.
+    pub(super) fn say_still_recording(&mut self, why: &str) {
+        let s = self.engine.session_arc();
+        let mut tracks: Vec<String> = Vec::new();
+        for take in self.take_plan.iter().flat_map(|plan| &plan.takes) {
+            if let Some(track) = s.track(take.track).filter(|track| !tracks.contains(&track.name)) {
+                tracks.push(track.name.clone());
+            }
+        }
+        self.status.set(super::recording::still_recording_note(why, &tracks));
     }
 
     /// Reopen audio with editors closed before teardown. Never interrupt a recording.

@@ -483,6 +483,18 @@ impl StudioApp {
             Status::CountingIn => Stage::CountingIn,
             Status::Waiting => Stage::Waiting,
             Status::Started(point) => Stage::Started(point),
+            // The transport did not start; the audio recording goes on (#846). Whether a recording
+            // is under way is the recorder's fact, not the start's: its audio is kept, not placed,
+            // until the musician's Stop. Said once.
+            Status::Failed(failure) if self.recorder.as_ref().is_some_and(transit_playback::record::Recorder::has_pending_take) => {
+                if self.admission.failure_said.replace(ticket) != Some(ticket) {
+                    let runtime = self.lifecycle.requests.runtime();
+                    self.lifecycle.requests.terminal_stage(runtime, ticket);
+                    log::warn!("recording: the start failed ({failure:?}); the audio is recorded until Stop, not placed");
+                    self.say_still_recording(&super::start_failure_text(failure));
+                }
+                return None;
+            }
             Status::Failed(failure) => Stage::Failed(failure),
             Status::Cancelled => Stage::Cancelled,
         };
