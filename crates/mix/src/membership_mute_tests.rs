@@ -250,3 +250,70 @@ fn a_muted_group_deactivated_while_playing_ramps_its_bypassing_member() {
     let step = got.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
     assert!(step <= 0.125 / 240.0 + 1e-6, "it ramps, it does not step: largest step {step}");
 }
+
+/// A muted group's inserts receive silence, since the member's gate comes before them. After the Mute
+/// is released an insert with latency gives that latency of silence before sound returns, and a
+/// compressor that held the group down has recovered, so the first moments are louder than the hold.
+#[test]
+fn a_muted_groups_inserts_receive_silence() {
+    // Played for 2,048 samples, muted for 1,536 (longer than the ramp and the insert's memory), then
+    // released to the end of the clip.
+    let play = |lookahead: f32, attack: f32| {
+        let mut s = Session::default();
+        let (g, gb) = group(&mut s, "G", Route::Main);
+        let a = dc(&mut s, "A", 0.5, Route::Main);
+        join(&mut s, a, g, gb);
+        let mut comp = ducker(a);
+        comp.key = None;
+        comp.params.insert("lookahead".into(), lookahead);
+        comp.params.insert("attack".into(), attack);
+        s.track_mut(g).unwrap().mixer.inserts[0] = Some(comp);
+        let muted = with(&s, |s| mute(s, &[g]));
+        let mut rig = PlanRig::new(256);
+        rig.eng.serial = true;
+        let mut out = Vec::new();
+        for pos in (0..4_608i64).step_by(256) {
+            match pos {
+                0 | 3_584 => rig.publish(&s),
+                2_048 => rig.publish(&muted),
+                _ => {}
+            }
+            out.extend(&rig.render(pos)[0]);
+        }
+        out
+    };
+    let latency = {
+        let mut p = transit_dsp::create("compressor").unwrap();
+        p.set_param("lookahead", 10.0);
+        p.prepare(48_000.0, 256, 2);
+        p.latency()
+    };
+    assert!(latency > 240, "the delay outlasts the gate's ramp: {latency}");
+    let late = play(10.0, 0.5);
+    assert!(late[2_047].abs() > 0.01, "G plays before the Mute: {}", late[2_047]);
+    let gap = 3_584..3_584 + latency;
+    assert!(late[gap.clone()].iter().all(|y| y.abs() < 1e-6), "silent for the insert's latency after the release");
+    assert!(late[gap.end..].iter().any(|y| y.abs() > 0.01), "then G plays");
+    let pumped = play(0.0, 10.0);
+    let held = pumped[2_047].abs();
+    let first = pumped[3_584..].iter().fold(0.0f32, |m, y| m.max(y.abs()));
+    assert!(held > 0.01 && first > 1.2 * held, "the compressor starts recovered: {first} after the release, {held} held");
+}
+
+/// A sidechain key taken after the fader of a track inside a muted group is silent, wherever that
+/// track's output goes: what it ducks plays as with the key's own Mute on.
+#[test]
+fn a_post_fader_key_from_a_muted_groups_member_is_silent() {
+    let mut s = Session::default();
+    let (g, _) = group(&mut s, "G", Route::Main);
+    let k = dc(&mut s, "K", 0.5, Route::None);
+    s.track_mut(k).unwrap().folder = Some(g);
+    let p = dc(&mut s, "P", 0.5, Route::Main);
+    let tr = s.track_mut(p).unwrap();
+    tr.mixer.pan = vec![-1.0];
+    tr.mixer.inserts[0] = Some(ducker(k));
+    let plain = live_left(&with(&s, |s| mute(s, &[k])));
+    let ducked = live_left(&s);
+    assert!(ducked[0][4000] < plain[0][4000] - 0.01, "K ducks P: {} against {}", ducked[0][4000], plain[0][4000]);
+    same("G muted", &live_left(&with(&s, |s| mute(s, &[g]))), &plain);
+}
