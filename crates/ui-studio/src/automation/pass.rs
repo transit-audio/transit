@@ -1,4 +1,5 @@
 use super::*;
+use transit_model::AutomationLane;
 
 /// The write pass, once per frame. While playing: tracks in Write write their volume and the
 /// control being moved; Touch writes the control while it is held; Latch keeps writing it after
@@ -464,7 +465,7 @@ const THIN_TOLERANCE: f32 = 0.1;
 
 /// How many points `automation.thin` would remove from `lane` (within `range`), without touching
 /// the document: a thin that removes nothing must not enter the undo history.
-fn removable(lane: Option<&transit_model::AutomationLane>, range: Option<(Samples, Samples)>) -> usize {
+fn removable(lane: Option<&AutomationLane>, range: Option<(Samples, Samples)>) -> usize {
     let Some(l) = lane else { return 0 };
     let mut part = l.clone();
     if let Some((a, b)) = range {
@@ -643,7 +644,17 @@ pub(crate) fn note_merged(app: &mut StudioApp, id: &str, params: &serde_json::Va
 /// step of its own below the pass's ([`transit_engine::Engine::execute_merged_beside`]), until it
 /// ends ([`transit_engine::Engine::end_beside`]).
 pub(crate) fn run_beside_pass(app: &mut StudioApp, id: &str, params: &serde_json::Value, key: &str) -> transit_engine::Result<serde_json::Value> {
-    let (r, below) = app.engine.execute_merged_beside(id, params, key, pass_revert)?;
+    beside(app, id, params, key, pass_revert)
+}
+
+fn beside(
+    app: &mut StudioApp,
+    id: &str,
+    params: &serde_json::Value,
+    key: &str,
+    revert: fn(&Session, &Session, &Session) -> Session,
+) -> transit_engine::Result<serde_json::Value> {
+    let (r, below) = app.engine.execute_merged_beside(id, params, key, revert)?;
     if below {
         note_pass_edit(app);
     }
@@ -694,12 +705,65 @@ fn device_back(now: &mut transit_model::Insert, prior: &transit_model::Insert, b
 /// leaves the others to the pass; a device or MIDI effect is known by its identity, wherever the
 /// command moved it.
 fn pass_revert(now: &Session, prior: &Session, before: &Session) -> Session {
+    reverted(now, prior, before, false)
+}
+
+/// [`pass_revert`] after an edit of automation points by hand: a lane the pass wrote goes back with
+/// that edit in it ([`with_edit`]).
+fn pass_revert_points(now: &Session, prior: &Session, before: &Session) -> Session {
+    reverted(now, prior, before, true)
+}
+
+/// Each lane the pass changed goes back to `before`, with the command's edit of its points in it if
+/// they were edited by hand (`hand`). The lanes the pass left alone stay as the command left them.
+fn lanes_back(now: &mut Vec<AutomationLane>, prior: &[AutomationLane], before: &[AutomationLane], hand: bool) {
+    let of = |lanes: &[AutomationLane], p: &AutoParam| lanes.iter().find(|l| l.param == *p).cloned();
+    let written: Vec<AutoParam> = before
+        .iter()
+        .chain(prior.iter().filter(|l| !before.iter().any(|b| b.param == l.param)))
+        .map(|l| l.param.clone())
+        .filter(|p| of(prior, p) != of(before, p))
+        .collect();
+    for p in written {
+        let old = of(before, &p);
+        let lane = match (hand, of(prior, &p), of(now, &p)) {
+            (true, prior, Some(edited)) if prior.as_ref() != Some(&edited) => Some(with_edit(old, prior.as_ref(), edited)),
+            _ => old,
+        };
+        let at = now.iter().position(|l| l.param == p);
+        match (at, lane) {
+            (Some(i), Some(l)) => now[i] = l,
+            (Some(i), None) => {
+                now.remove(i);
+            }
+            (None, Some(l)) => now.push(l),
+            (None, None) => {}
+        }
+    }
+}
+
+/// The lane `old` with the edit that made `edited` of `prior` applied to its points: those the edit
+/// took away go, those it placed come in, in place of what stood at their positions. A point the
+/// pass wrote and the edit only took away was never in `old`.
+fn with_edit(old: Option<AutomationLane>, prior: Option<&AutomationLane>, edited: AutomationLane) -> AutomationLane {
+    let had = prior.map_or(&[][..], |l| l.points.as_slice());
+    let mut lane = old.unwrap_or_else(|| AutomationLane { points: Vec::new(), ..edited.clone() });
+    lane.points.retain(|q| edited.points.contains(q) || !had.contains(q));
+    let placed: Vec<_> = edited.points.into_iter().filter(|q| !had.contains(q)).collect();
+    lane.points.retain(|q| !placed.iter().any(|n| n.at == q.at));
+    for q in placed {
+        let i = lane.points.partition_point(|x| x.at <= q.at);
+        lane.points.insert(i, q);
+    }
+    lane
+}
+
+/// What [`pass_revert`] and [`pass_revert_points`] share.
+fn reverted(now: &Session, prior: &Session, before: &Session, hand: bool) -> Session {
     let mut s = now.clone();
     for t in &mut s.tracks {
         let (Some(p), Some(b)) = (prior.track(t.id), before.track(t.id)) else { continue };
-        if p.automation != b.automation {
-            t.automation.clone_from(&b.automation);
-        }
+        lanes_back(&mut t.automation, &p.automation, &b.automation, hand);
         if let (Some(n), Some(p), Some(b)) = (&mut t.instrument, &p.instrument, &b.instrument) {
             device_back(n, p, b);
         }
@@ -777,6 +841,19 @@ pub(crate) fn hosted_touch(app: &StudioApp, now: f64) -> bool {
 }
 
 impl StudioApp {
+    /// One command of an edit of automation points by hand (a drag, a double-click, Delete), merged
+    /// under `key`. During a write pass the edit is a step of its own beside the pass, on a written
+    /// lane too (#847).
+    pub(super) fn execute_point_edit(&mut self, id: &str, params: &serde_json::Value, key: &str) -> transit_engine::Result<serde_json::Value> {
+        if !self.engine.merge_held() {
+            return self.execute_ui_merged(id, params, key);
+        }
+        self.before_height_command(id);
+        let result = beside(self, id, params, key, pass_revert_points);
+        let _ = self.admit(crate::host::Cause::Commands);
+        result
+    }
+
     /// Ends the control gesture in progress (a release, a finished wheel or sweep, an idle frame):
     /// the next one is an undo step of its own. During a write pass only a gesture beside the pass
     /// ends (#847): the pass's step stays open until the pass ends. So it does while a moved

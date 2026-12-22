@@ -531,18 +531,18 @@ impl StudioApp {
             str::to_string,
         );
         if own {
-            self.engine.end_merge();
+            self.end_gesture();
         }
         let mut res = Ok(());
         for (id, p) in cmds {
-            if let Err(e) = self.execute_ui_merged(id, &p, &key) {
+            if let Err(e) = self.execute_point_edit(id, &p, &key) {
                 self.status.set(e.to_string());
                 res = Err(e.to_string());
                 break;
             }
         }
         if own {
-            self.engine.end_merge();
+            self.end_gesture();
         }
         res
     }
@@ -858,7 +858,7 @@ fn lane_input(app: &mut StudioApp, ui: &mut Ui, s: &Session, t: &Track, lane: &L
                 let moving = |a: &Samples| app.auto.selection.iter().any(|q| q.track == t.id.0 && q.lane == lid && q.at == *a);
                 let group: Vec<(Samples, f32)> = pts.iter().filter(|p| moving(&p.0)).copied().collect();
                 let fixed: Vec<Samples> = pts.iter().map(|p| p.0).filter(|a| !moving(a)).collect();
-                app.engine.end_merge();
+                app.end_gesture();
                 app.auto.serial += 1;
                 let key = format!("autodrag:{}", app.auto.serial);
                 app.auto.gesture = Some(AutoGesture::Point(Box::new(PointDrag {
@@ -955,7 +955,7 @@ fn lane_input(app: &mut StudioApp, ui: &mut Ui, s: &Session, t: &Track, lane: &L
                     }
                 }
             }
-            Some(AutoGesture::Point(_)) => app.engine.end_merge(),
+            Some(AutoGesture::Point(_)) => app.end_gesture(),
             other => app.auto.gesture = other,
         }
     }
