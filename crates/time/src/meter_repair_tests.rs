@@ -42,3 +42,12 @@ fn a_later_change_is_judged_against_the_corrected_bars() {
         [MeterRepair::Moved { meter: written[1], from: at(2, 2, 0) }, MeterRepair::Moved { meter: written[2], from: at(3, 2, 0) }]
     );
 }
+
+#[test]
+fn a_change_inside_the_first_bar_conflicts_with_the_first_meter() {
+    let written = [meter(0, 4, 4), meter(1920, 3, 4), meter(7680, 6, 8)];
+    let mut m = read(&written);
+    let said = m.sanitize();
+    assert_eq!(m.meters(), [meter(0, 4, 4), meter(7680, 6, 8)], "the bar line keeps its meter; the change after it still counts in 4/4");
+    assert_eq!(said.unwrap().repairs, [MeterRepair::Conflict { stays: written[0], not_applied: written[1], from: at(1, 3, 0) }]);
+}
