@@ -196,7 +196,13 @@ impl ConsolidatedBounce {
                 && let Some(path) = self.tracks[self.next].stem.clone()
             {
                 let id = self.tracks[self.next].id;
-                let mut solo = Arc::new((*self.session).clone());
+                let mut copy = (*self.session).clone();
+                // A deactivated group passes no Mute on to its members (ADR 0058 decision 6, amended
+                // 2026-12-22): it is activated below to carry their audio, and its Mutes stay released,
+                // its lanes and its VCA's too.
+                let released: Vec<TrackId> = copy.tracks.iter().filter(|t| t.inactive && t.is_folder()).map(|t| t.id).collect();
+                copy.release_group_mutes(&released);
+                let mut solo = Arc::new(copy);
                 // Only the stem's track is soloed: implied solo hears every aux and folder on its
                 // downstream path (ADR 0058 decision 6, #658), and soloing a folder on that path would
                 // play the folder's other members too (#818). A source's stem is its main output
