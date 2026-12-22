@@ -8,7 +8,7 @@ use crate::fine::Target;
 use crate::host::lifecycle::TransportPhase;
 use std::path::{Path, PathBuf};
 use transit_mix::{SourceOrd, StampKind, StampLane, WriteStamp};
-use transit_model::Session;
+use transit_model::{Mapping, MidiSource, Session, SourceKind, TransportControl};
 
 /// A flat curve: a hold written over it removes its points, and thinning over it does too.
 const FLAT: f32 = -6.0;
@@ -246,4 +246,70 @@ fn the_save_question_waits_for_the_last_report_of_the_pass() {
     assert!(!written.iter().any(|p| p.1 == FLAT && p.0 > 4_002 && p.0 < 20_000), "the hold up to its end: {written:?}");
     t.key("Enter");
     assert_eq!(in_file(&path, a), written, "the file has the whole pass");
+}
+
+/// Song Position 16 (four beats at 120 bpm and 48 kHz), then a press of the button mapped to Play.
+fn play_from_a_controller(t: &mut T) {
+    let source = MidiSource { port: "Controller".into(), channel: None, kind: SourceKind::Cc, number: 74 };
+    let play = Mapping::new(source, TransportControl::Play.target());
+    t.app.ui.midi_transport.entry("Controller".into()).or_default().set(play).unwrap();
+    let messages: [&[u8]; 3] = [&[0xf2, 16, 0], &[0xb0, 74, 127], &[0xb0, 74, 0]];
+    let events = messages.iter().zip(1u64..).map(|(m, stamp)| {
+        let mut raw = transit_midi_io::TransportEnvelope { bytes: [0; 13], len: m.len() as u8, host_arrival_ns: stamp, seq: stamp };
+        raw.bytes[..m.len()].copy_from_slice(m);
+        transit_playback::ButtonEvent { device: "Controller".into(), generation: 1, raw }
+    });
+    let events = events.collect();
+    t.app.dispatch_midi_buttons(events);
+}
+
+/// New, Open or Quit during a pass stops it, and a mapped Play starts another before the question has
+/// shown: that one is stopped and written too, so nothing plays under the question and Save saves
+/// all of both.
+///
+/// Expected failure before the fix: the Stop was the first pass's only, so the second plays on until
+/// the question gives up waiting and shows over it, its hold still open.
+#[test]
+fn a_play_while_the_save_question_waits_is_stopped_and_written_too() {
+    const AGAIN: i64 = 96_000;
+    for id in ["session.new", "session.open", "app.quit"] {
+        let dir = Dir::new("swap-again");
+        let mut t = T::new();
+        t.app.ui.thin_after_write = false;
+        let a = t.with_lane();
+        draw_flat(&mut t.app, a);
+        t.app.set_automation_mode(a, AutomationMode::Write).unwrap();
+        t.frames(3);
+        let path = saved(&mut t.app, &dir.0, "a.transit");
+        t.key("Space");
+        assert!(t.app.auto.writing, "{id}: the pass runs");
+        t.app.run_or_ask(id, json!({"path": path.to_string_lossy()}));
+        t.frames(1);
+        assert!(!t.app.is_playing() && !asked(&t), "{id}: stopped, not asked yet");
+        play_from_a_controller(&mut t);
+        assert!(t.app.is_playing(), "{id}: the controller plays: {}", t.app.status);
+        assert_eq!(t.app.engine.transport.position, AGAIN, "{id}");
+        // Longer than the question ever waits, so a question that gave up is seen as well.
+        for _ in 0..80 {
+            if asked(&t) {
+                break;
+            }
+            t.frames(1);
+        }
+        assert!(asked(&t), "{id}: the question shows");
+        assert!(!t.app.is_playing(), "{id}: nothing plays under it");
+        assert!(!t.app.auto.writing && t.app.auto.skipped.is_empty(), "{id}: no pass or hold is open");
+        let written = t.points(a, &AutoParam::Volume);
+        for (from, to) in [(0, AGAIN), (AGAIN, i64::MAX)] {
+            assert!(written.iter().any(|p| p.0 >= from && p.0 < to && p.1 == 0.0), "{id}: what played from {from} is written: {written:?}");
+        }
+        if id == "app.quit" {
+            // The same question; its Save alone, since going on would close the app.
+            assert!(t.app.save(), "{id}: {}", t.app.status);
+        } else {
+            t.key("Enter");
+            assert!(t.app.dialog.is_none(), "{id}: saved and gone on: {}", t.app.status);
+        }
+        assert_eq!(in_file(&path, a), written, "{id}: the file has both passes");
+    }
 }
