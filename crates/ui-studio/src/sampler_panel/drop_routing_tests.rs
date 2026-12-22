@@ -326,6 +326,71 @@ fn a_dropped_session_says_its_corrected_meter_and_the_files_left_out() {
     }
 }
 
+/// `path` as a session file with 3/4 at beat 2 of bar 2, and what opening it says.
+fn off_bar_session(path: &std::path::Path) -> &'static str {
+    transit_engine::Engine::default().execute("session.save", &serde_json::json!({"path": path.to_string_lossy()})).unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    v["tempo"]["meters"] = serde_json::json!([{"tick": 0, "numerator": 4, "denominator": 4}, {"tick": 4800, "numerator": 3, "denominator": 4}]);
+    std::fs::write(path, v.to_string()).unwrap();
+    "Meter change moved to a bar line: 3/4 from bar 2, beat 2 to the start of bar 2. \
+     A meter change starts on a bar line, and each bar line holds one."
+}
+
+/// #877: files named on the command line. A file that fails after a session opened does not hide
+/// what opening the session said, nor does what starting the window said of the graphics.
+#[test]
+fn files_named_on_the_command_line_each_keep_what_they_said_the_session_first() {
+    let mut t = T::new();
+    let song = t.dir.join("Song.transit");
+    let corrected = off_bar_session(&song);
+    let (one, two) = (t.dir.join("one.wav"), t.dir.join("two.wav"));
+    std::fs::write(&one, b"not audio").unwrap();
+    std::fs::write(&two, b"not audio").unwrap();
+    let [song, one, two] = [song, one, two].map(|p| p.to_string_lossy().into_owned());
+    // What each broken file says alone.
+    let [first, second] = [&one, &two].map(|f| {
+        t.app.status.clear();
+        crate::drops::open_named(&mut t.app, std::slice::from_ref(f), None);
+        t.app.status.shown().to_string()
+    });
+    assert!(!first.is_empty() && !second.is_empty() && !first.ends_with('.'), "{first} / {second}");
+    for files in [[song.clone(), one.clone(), two.clone()], [one, song, two]] {
+        t.app.engine.mark_clean();
+        t.app.status.clear();
+        crate::drops::open_named(&mut t.app, &files, None);
+        assert_eq!(t.app.status, format!("{corrected} {first}. {second}"));
+        t.app.engine.mark_clean();
+        t.app.status.clear();
+        crate::drops::open_named(&mut t.app, &files, Some("Graphics: a notice.".into()));
+        assert_eq!(t.app.status, format!("{corrected} Graphics: a notice. {first}. {second}"));
+    }
+    t.app.status.clear();
+    crate::drops::open_named(&mut t.app, &[], Some("Graphics: a notice.".into()));
+    assert_eq!(t.app.status, "Graphics: a notice.");
+}
+
+/// #877: Save at the question a dropped session raised. What the save reported, what opening the
+/// session said and the files left out are all said.
+#[test]
+fn save_at_a_dropped_sessions_question_keeps_the_saves_report() {
+    let mut t = T::new();
+    let b = t.dir.join("B.transit");
+    let corrected = off_bar_session(&b);
+    let track = t.app.run("track.new", serde_json::json!({"kind": "audio", "name": "Unsaved"})).unwrap()["tracks"][0].as_u64().unwrap();
+    t.app.run("mix.insert", serde_json::json!({"track": track, "slot": 0, "plugin": "gain"})).unwrap();
+    t.app.run("session.save_as", serde_json::json!({"path": t.dir.join("A.transit"), "replace": true})).unwrap();
+    let report = "The frozen recording of Gain could not be read: a media problem.";
+    let ins = t.app.engine.session_mut().track_mut(TrackId(track)).unwrap().mixer.inserts[0].as_mut().unwrap();
+    ins.frozen_recording = Some(transit_model::FrozenRecording { report: report.into(), ..Default::default() });
+    t.frames(3);
+    let one = t.sample("One.wav", 2_400);
+    t.drop_files(vec![b, one], MENU_BAR);
+    assert!(matches!(t.app.dialog, Some(crate::Dialog::SaveChanges { .. })), "the save question is up");
+    t.key("enter");
+    assert!(t.app.dialog.is_none(), "the question was answered");
+    assert_eq!(t.app.status, format!("{report} {corrected} 1 file dropped with B.transit was not imported; drop it on the session once it is open"));
+}
+
 /// #771: Cancel at the save question a dropped session raised opens nothing, so the line about
 /// the files dropped with it goes too.
 #[test]
