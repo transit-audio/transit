@@ -854,3 +854,33 @@ mod opening_tests;
 
 #[path = "chase_order_tests.rs"]
 mod chase_order_tests;
+
+/// While a plan plays, a Mute (the button, or a lane at the playhead) reaches live input when control
+/// says so, with no plan in between, and a plan adopted meanwhile does not undo it (#818, #888).
+#[test]
+fn live_input_follows_control_into_and_out_of_a_silence_while_a_plan_plays() {
+    let place = |key: &PortKey| destination(1, key, MidiOutChannel::AsRecorded, 0);
+    let mut s = Scheduler::new(|key| vec![place(key)]);
+    let (heard, silent) = (vec![place(&s.key)], vec![Destination { silent: true, ..place(&s.key) }]);
+    let book = Arc::new(crate::plan_bridge::MapBook::default());
+    let plan = transit_mix::PlanGeneration::from_raw;
+    // A plan is issued with no playhead: its table never says the track is silent.
+    (1..=2).for_each(|n| book.issue_destinations(plan(n), heard.clone()));
+    s.worker.sync.set_book(book);
+    let mut at = 1_000_000_000;
+    let mut key = |s: &mut Scheduler, k: u8| -> Vec<Vec<u8>> {
+        let n = s.fake.sent(&s.key).len();
+        assert!(s.echo.push(message(1, 0, [0x90, k, 100])));
+        at += 100 * MS;
+        s.at(at).split_off(n)
+    };
+    s.worker.request(heard.clone());
+    assert!(s.playback.push(OutEvent { kind: Kind::Plan(plan(1)), at_ns: 1, ..OutEvent::default() }));
+    assert_eq!(key(&mut s, 60), [vec![0x90, 60, 100]], "heard");
+    s.worker.request(silent);
+    assert!(key(&mut s, 61).is_empty(), "silent from control's word on");
+    assert!(s.playback.push(OutEvent { kind: Kind::Plan(plan(2)), at_ns: 1, ..OutEvent::default() }));
+    assert!(key(&mut s, 62).is_empty(), "still, in the next plan");
+    s.worker.request(heard);
+    assert_eq!(key(&mut s, 63), [vec![0x90, 63, 100]], "heard again");
+}
