@@ -115,6 +115,7 @@ impl WriterStart {
     pub(super) fn write(&mut self, shared: &Shared, takes: &mut [TakeWriter], block: &[f32], channels: usize) -> Result<(), String> {
         self.history.set_block(shared.block_frames.load(Ordering::Relaxed));
         if !self.placed && self.refused.is_none() {
+            self.lead.secure(shared, &self.reader, channels);
             match self.reader.status() {
                 stage @ (Status::Pending | Status::CountingIn | Status::Waiting) => self.stage = stage,
                 Status::Started(_) => match self.input_start.frame() {

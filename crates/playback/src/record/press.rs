@@ -16,10 +16,12 @@
 //! opened, a press more than four seconds before its latch), the take starts at the earliest
 //! retained frame and is marked approximate; a press read from another open of the input (a reopen
 //! between the press and the latch) keeps no lead and is marked; a press after its latch starts at
-//! the latch, marked. The writer's pre-start buffer stays bounded (part 6): when the latch is placed
-//! after it has let go of the lead's first frames, the lead starts at the earliest frame it still
-//! holds (a shortened beginning, said), or, when it holds nothing before the latch, the press is
-//! lost (said): the descriptor says which, never silently.
+//! the latch, marked. The writer's pre-start buffer stays bounded (part 6); what it lets go of before
+//! the latch is placed waits on disk, and what the history held before the arm is copied as soon as
+//! the capture begins ([`Lead::secure`]), so a latch placed late still keeps the whole lead (#846).
+//! Only when the disk refused those frames does the lead start at the earliest frame still held (a
+//! shortened beginning, said), or, when nothing before the latch is, is the press lost (said): the
+//! descriptor says which, never silently.
 
 use super::{Shared, TakeWriter, start};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -135,14 +137,47 @@ pub(super) enum Decision {
 #[derive(Default)]
 pub(super) struct Lead {
     decided: bool,
+    /// Whether the history before the arm was read, and what it held ([`Lead::secure`]).
+    looked: bool,
+    secured: Option<Secured>,
+}
+
+/// Input frames from `from` to the arm, interleaved, copied out of the input's history.
+struct Secured {
+    from: u64,
+    data: Vec<f32>,
 }
 
 impl Lead {
+    /// As soon as the capture of a pressed take delivered its first frame, copy everything the
+    /// input's history holds before it (at most the history's own span, once per pass): the press
+    /// lies in it, at a frame known only when the start is placed, and by then the history may have
+    /// let go of it (#846). Writer thread; the callback's copy into the history does not wait.
+    pub(super) fn secure(&mut self, shared: &Shared, reader: &start::Reader, channels: usize) {
+        if self.looked || self.decided || reader.press().is_none() {
+            return;
+        }
+        let arm = shared.first_frame.load(Ordering::Acquire);
+        if arm == u64::MAX {
+            return;
+        }
+        self.looked = true;
+        let mut data = Vec::new();
+        let from = arm.saturating_sub(shared.history.capacity());
+        if let Ok(span) = shared.history.read(shared.history.generation(), from, &mut data)
+            && span.from < arm
+            && span.to >= arm
+        {
+            data.truncate(((arm - span.from) as usize).saturating_mul(channels.max(1)));
+            self.secured = Some(Secured { from: span.from, data });
+        }
+    }
+
     /// The latch is placed at input frame `latch`: decide where the take starts. A punch take's
     /// descriptor is finalized and written here, before any of its audio (ADR 0073 amendment
     /// 2026-12-13, part 2.6), and a kept lead's history part is written after it at once; the FIFO
-    /// part follows from the returned start. `oldest`: the earliest frame the writer's pre-start
-    /// buffer still holds (None before it holds any).
+    /// part follows from the returned start. `oldest`: the earliest frame the writer still holds, on
+    /// disk or in its pre-start buffer (None before it holds any).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn begin(
         &mut self,
@@ -215,22 +250,24 @@ impl Lead {
         let (mut from, mut fifo_start, mut history) = if press >= arm {
             (press, press, Vec::new())
         } else {
-            let mut out = Vec::new();
-            match shared.history.read(generation, press, &mut out) {
-                Ok(span) if span.from < arm && span.to >= arm => {
-                    if span.from > press {
+            self.secure(shared, reader, channels);
+            match self.secured.take() {
+                Some(Secured { from, mut data }) => {
+                    if from > press {
                         log::warn!(
                             "recording: the input history no longer holds the press ({} frames before what it keeps); the take starts at the earliest frame kept and is approximate",
-                            span.from - press
+                            from - press
                         );
                         reader.mark_approximate();
                     }
-                    out.truncate(((arm - span.from) as usize).saturating_mul(channels.max(1)));
-                    (span.from, arm, out)
+                    let begin = from.max(press);
+                    let skip = usize::try_from(begin - from).unwrap_or(usize::MAX).saturating_mul(channels.max(1)).min(data.len());
+                    data.drain(..skip);
+                    (begin, arm, data)
                 }
                 // Nothing retained before the arm (a cut, a fresh open), or a gap up to it: the take
                 // starts at the arm's first frame, marked.
-                _ => {
+                None => {
                     log::warn!(
                         "recording: the input history holds nothing of the press; the take starts at the first frame after arm and is approximate"
                     );
@@ -239,28 +276,16 @@ impl Lead {
                 }
             }
         };
-        // The pre-start buffer is bounded (part 6): what it let go of before the latch was placed
-        // is gone, so the lead starts at the earliest frame it still holds, the history before it
-        // dropped with it (one source per frame, no gap).
+        // What the pre-start buffer let go of waits on disk (#846). Only when the disk refused it are
+        // the frames from the arm to `oldest` gone: the lead then starts at the earliest frame still
+        // held, and the history before the arm goes with them (one source per frame, no gap).
         if let Some(oldest) = oldest.filter(|&o| o > fifo_start) {
             log::warn!(
-                "recording: the writer's buffer no longer holds the press lead's first {} frames (the latch was placed late); the take starts at the earliest frame it holds and is approximate",
+                "recording: the press lead's first {} frames are gone (the latch was placed late and the disk did not keep them); the take starts at the earliest frame held and is approximate",
                 oldest - from
             );
             reader.mark_approximate();
             (from, fifo_start) = (oldest, oldest);
-            // Nothing is discarded here: the input history spans what this buffer spans
-            // (`start::History::for_input`) and the capture callback commits every block to it
-            // before the FIFO, so once the buffer has let go of frames after the arm the history
-            // holds nothing before the arm (its read gave none above). A history part still held
-            // means that invariant broke: said, and in a debug build a failure.
-            if !history.is_empty() {
-                log::error!(
-                    "recording: the input history still held {} frames before the arm when the writer's buffer had let go of frames after it; they are not written (no gap in a take)",
-                    history.len() / channels.max(1)
-                );
-            }
-            debug_assert!(history.is_empty(), "the input history is never behind the writer's buffer");
             history.clear();
         }
         if from >= latch {
