@@ -472,6 +472,15 @@ impl External {
                     self.hearing.hold_track(track);
                 }
             }
+            // Nor is a track told whose state the ring took only a part of, also when there was room
+            // again for what came after it. Held back, it opens again with the next part.
+            for &(key, all) in self.chase.refusals() {
+                for (_, track) in hardware(session).filter(|(_, t)| transit_mix::port_key(&t.midi_output) == Some(key)) {
+                    if all || self.chase.opened().contains(&track.id.0) {
+                        self.hearing.hold_track(track.id.0);
+                    }
+                }
+            }
         }
         for (k, (index, track)) in hardware(session).enumerate() {
             let host = block.host_for(track.external_instrument().is_some());

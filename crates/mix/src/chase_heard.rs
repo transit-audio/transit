@@ -162,6 +162,14 @@ impl ExternalChase {
         &self.opened
     }
 
+    /// The ports of whose state the output refused something in the last [`Self::part`] (its queue was
+    /// full): no note that depends on it may go before the port is chased again. `true`: every track of
+    /// the port is owed a jump's state; else those [`Self::opened`] there.
+    #[must_use]
+    pub fn refusals(&self) -> &[(u64, bool)] {
+        &self.refusals
+    }
+
     /// Whether a note of `track` on the port `key` and zero-based `channel` has to wait: the channel
     /// is [`Self::continuing`], and it is owed a jump's state there or the track became heard.
     #[must_use]
