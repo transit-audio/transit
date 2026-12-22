@@ -112,7 +112,7 @@ impl Worker {
 
     /// Track `i` has another place, or none, from the instant of `event` on: its entry keeps what was
     /// pushed for it under a key of its own, and ends behind that ([`Self::finish_leaving`]).
-    fn leave(&mut self, i: usize, event: &OutEvent) {
+    pub(super) fn leave(&mut self, i: usize, event: &OutEvent) {
         self.left += 1;
         let key = u64::MAX - self.left;
         let now = self.now();
@@ -133,11 +133,8 @@ impl Worker {
     /// (another track may play the channel), and its entry goes. A note there still waiting for its
     /// state is withheld and reported.
     pub(super) fn finish_leaving(&mut self, i: usize, arrival: u64) {
-        let Some((key, port)) = self.tracks.get(i).map(|t| (t.key, t.port)) else { return };
-        // State that travels with it but that another track's notes wait for.
-        if self.tracks.iter().any(|t| t.key != key && t.port == port && t.opened != 0) {
-            self.send_owed_of(key);
-        }
+        let Some(key) = self.tracks.get(i).map(|t| t.key) else { return };
+        self.hand_over(key);
         self.end_opening(key, arrival);
         if let Some(mut track) = self.take_track(i) {
             self.release_track(&mut track, None, false);

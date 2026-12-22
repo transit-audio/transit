@@ -248,10 +248,14 @@ impl Worker {
         }
     }
 
-    /// Sends all that is owed with `track`.
-    pub(super) fn send_owed_of(&mut self, track: u64) {
-        while let Some(k) = self.owed.iter().position(|o| o.item.event.track == track) {
-            self.send_owed(k);
+    /// `track` leaves its port: what it owes there that another opened track's notes wait for is that
+    /// track's to send.
+    pub(super) fn hand_over(&mut self, track: u64) {
+        for o in self.owed.iter_mut().filter(|o| o.item.event.track == track) {
+            let other = self.tracks.iter().find(|t| t.key != track && t.port == o.port && o.item.arrival <= t.opened);
+            if let Some(t) = other {
+                o.item.event.track = t.key;
+            }
         }
     }
 

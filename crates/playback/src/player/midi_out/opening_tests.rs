@@ -182,6 +182,33 @@ fn a_neighbors_program_never_splits_an_openings_bank_and_program() {
     assert!(longest > GROUP_WAIT_NS - MS / 5, "the longest wait is met: {longest}");
 }
 
+/// Two tracks heard at once on one channel, their state sent once, with the first; the first leaves the
+/// port at each half millisecond of it. The second's note still plays behind that whole state, and a
+/// track on another channel has at most one message ahead of its notes.
+#[test]
+fn a_track_that_leaves_hands_the_state_another_waits_for_to_it() {
+    for half in 0..8u64 {
+        let mut s = Scheduler::new(|key| [OPENED, BESIDE, APART].map(|t| destination(t, key, MidiOutChannel::AsRecorded, 0)).to_vec());
+        push(&mut s, opening(B, 1, Content::Small));
+        push(&mut s, [OutEvent { kind: Kind::Opened, track: BESIDE, ..OutEvent::default() }, note_on(BESIDE, B, 0, 60)]);
+        let at = B + half * MS / 2;
+        let apart = [note_on(APART, at, 9, 80), note_on(APART, at + 2 * MS, 9, 81)];
+        push(&mut s, apart);
+        run(&mut s, B, at);
+        let i = s.worker.tracks.iter().position(|t| t.key == OPENED).unwrap();
+        s.worker.leave(i, &OutEvent { at_ns: at, ..OutEvent::default() });
+        run(&mut s, at, B + 50 * MS);
+        let wire = on_wire(&s);
+        on_time(&wire, &apart);
+        let own = wire.iter().position(|(_, m)| m[..] == [0x90, 60, 100]).expect("the second track's note plays");
+        assert!(!s.worker.tracks.iter().any(Track::left), "the first one left");
+        // After the note only the pedal the first one had put down, which it lifts as it leaves.
+        assert!(wire[own + 1..].iter().all(|(_, m)| m[0] & 0x0F != 0 || m[..] == [0xB0, 64, 0]), "{half}: {wire:x?}");
+        assert!(wire[..own].iter().any(|(_, m)| m[..] == [0xB0, 74, 90]), "behind the state, {half}: {wire:x?}");
+        assert_eq!(withheld(&s), 0);
+    }
+}
+
 /// A route that ends while its live program waits for an opening's group: the program is not lost, and
 /// nothing of the route sounds after its release.
 #[test]
