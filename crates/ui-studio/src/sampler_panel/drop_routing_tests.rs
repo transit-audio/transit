@@ -290,6 +290,42 @@ fn a_dropped_session_asks_to_save_unsaved_changes_first() {
     assert!(s.tracks.iter().any(|tr| tr.name == "Unsaved") && s.tracks.iter().all(|tr| tr.clips().is_empty()), "nothing opened or imported yet");
 }
 
+/// #877: a dropped session that opens with a corrected meter change says that and that the other
+/// files were left out, whether it opens at once or after the save question.
+#[test]
+fn a_dropped_session_says_its_corrected_meter_and_the_files_left_out() {
+    for asked in [false, true] {
+        let mut t = T::new();
+        let b = t.dir.join("B.transit");
+        transit_engine::Engine::default().execute("session.save", &serde_json::json!({"path": b.to_string_lossy()})).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&b).unwrap()).unwrap();
+        v["tempo"]["meters"] = serde_json::json!([{"tick": 0, "numerator": 4, "denominator": 4}, {"tick": 4800, "numerator": 3, "denominator": 4}]);
+        std::fs::write(&b, v.to_string()).unwrap();
+        if asked {
+            t.app.run("track.new", serde_json::json!({"kind": "audio", "name": "Unsaved"})).unwrap();
+            t.frames(3);
+        } else {
+            t.app.engine.mark_clean();
+        }
+        let one = t.sample("One.wav", 2_400);
+        t.drop_files(vec![b.clone(), one.clone()], MENU_BAR);
+        if asked {
+            let Some(crate::Dialog::SaveChanges { then }) = t.app.dialog.take() else { panic!("the save question is up") };
+            // Don't Save: the held command runs, and the question is answered.
+            t.app.run(&then.0, then.1).unwrap();
+            crate::drops::question_answered(&mut t.app, true);
+        }
+        let corrected = "Meter change moved to a bar line: 3/4 from bar 2, beat 2 to the start of bar 2. \
+                         A meter change starts on a bar line, and each bar line holds one.";
+        let left = "1 file dropped with B.transit was not imported; drop it on the session once it is open";
+        assert_eq!(t.app.status, format!("{corrected} {left}"), "asked {asked}");
+        // The next open, without a drop, does not say the files again.
+        t.app.engine.mark_clean();
+        t.app.run("session.open", serde_json::json!({"path": b.to_string_lossy()})).unwrap();
+        assert_eq!(t.app.status, corrected);
+    }
+}
+
 /// #771: Cancel at the save question a dropped session raised opens nothing, so the line about
 /// the files dropped with it goes too.
 #[test]
