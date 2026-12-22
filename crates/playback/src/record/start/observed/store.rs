@@ -156,6 +156,11 @@ impl Store {
     pub(crate) fn unpin(&mut self) {
         self.pin_floor = None;
     }
+    /// Test builds: the floor pinned before the last drain (None: unpinned).
+    #[cfg(test)]
+    pub(crate) fn pin_floor(&self) -> Option<u64> {
+        self.pin_floor
+    }
 
     /// Remove every record SETTLED FOR EVERY LATER START (its end final, and the live continuous
     /// supported span after it, from the later of its end and the end of the newest evidence

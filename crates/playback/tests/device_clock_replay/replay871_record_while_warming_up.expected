@@ -1,0 +1,333 @@
+format transit-device-clock-replay/1
+case replay871_record_while_warming_up
+expected-from e55aa592
+1 open i key=52/52/input rate=48000 lane=128
+2 step i now=1010000000 drained=0 pin=none
+3 step i now=1020000000 drained=0 pin=none
+4 obs i published
+5 step i now=1030000000 drained=1 pin=none
+5 fit i obs=4 outcome=error=WarmingUp map=none
+6 step i now=1040000000 drained=0 pin=none
+7 obs i published
+8 step i now=1050000000 drained=1 pin=none
+8 fit i obs=7 outcome=error=WarmingUp map=none
+9 daw.arm i press=none
+9 daw.status Pending fallback=(none) origin=none strip=none
+10 step i now=1060000000 drained=0 pin=none
+11 obs i published
+12 step i now=1070000000 drained=1 pin=none
+12 fit i obs=11 outcome=error=WarmingUp map=none
+13 step i now=1080000000 drained=0 pin=none
+14 obs i published
+15 step i now=1090000000 drained=1 pin=none
+15 fit i obs=14 outcome=error=WarmingUp map=none
+16 step i now=1100000000 drained=0 pin=none
+17 obs i published
+18 step i now=1110000000 drained=1 pin=none
+18 fit i obs=17 outcome=error=WarmingUp map=none
+19 step i now=1120000000 drained=0 pin=none
+20 obs i published
+21 step i now=1130000000 drained=1 pin=none
+21 fit i obs=20 outcome=ok rev=1 map=rev=1
+21 map i key=52/52/input rev=1 quality=BackendEstimate unc=none residual=3fd7c57c58000000 npf=40d45855541d41d4 offset=c174d26752492492 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=10945 observed_at=1128500000 valid_until=1228500000 fs_per_frame=20833333259
+22 step i now=1140000000 drained=0 pin=none
+23 obs i published
+24 step i now=1150000000 drained=1 pin=none
+24 fit i obs=23 outcome=ok rev=2 map=rev=2
+24 map i key=52/52/input rev=2 quality=BackendEstimate unc=none residual=3fd9249248000000 npf=40d4585555249249 offset=c174d26754000000 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=11969 observed_at=1149833333 valid_until=1249833333 fs_per_frame=20833333322
+25 step i now=1160000000 drained=0 pin=none
+26 step i now=1170000000 drained=0 pin=none
+27 obs i published
+28 step i now=1180000000 drained=1 pin=none
+28 fit i obs=27 outcome=ok rev=3 map=rev=3
+28 map i key=52/52/input rev=3 quality=BackendEstimate unc=none residual=3fd9249248000000 npf=40d4585555249249 offset=c174d26754000000 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=12993 observed_at=1171166666 valid_until=1271166666 fs_per_frame=20833333322
+29 step i now=1190000000 drained=0 pin=none
+30 obs i published
+31 step i now=1200000000 drained=1 pin=none
+31 fit i obs=30 outcome=ok rev=4 map=rev=4
+31 map i key=52/52/input rev=4 quality=BackendEstimate unc=none residual=3fd9999998000000 npf=40d4585554cccccd offset=c174d26753333334 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=14017 observed_at=1192500000 valid_until=1292500000 fs_per_frame=20833333301
+32 step i now=1210000000 drained=0 pin=none
+33 obs i published
+34 step i now=1220000000 drained=1 pin=none
+34 fit i obs=33 outcome=ok rev=5 map=rev=5
+34 map i key=52/52/input rev=5 quality=BackendEstimate unc=none residual=3fd86fb590000000 npf=40d45855553c8254 offset=c174d267545d1744 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=15041 observed_at=1213833333 valid_until=1313833333 fs_per_frame=20833333327
+35 step i now=1230000000 drained=0 pin=none
+36 obs i published
+37 step i now=1240000000 drained=1 pin=none
+37 fit i obs=36 outcome=ok rev=6 map=rev=6
+37 map i key=52/52/input rev=6 quality=BackendEstimate unc=none residual=3fd86fb580000000 npf=40d45855553c8254 offset=c174d267545d1748 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=16065 observed_at=1235166666 valid_until=1335166666 fs_per_frame=20833333327
+38 step i now=1250000000 drained=0 pin=none
+39 obs i published
+40 step i now=1260000000 drained=1 pin=none
+40 fit i obs=39 outcome=ok rev=7 map=rev=7
+40 map i key=52/52/input rev=7 quality=BackendEstimate unc=none residual=3fd982af80000000 npf=40d458555508f378 offset=c174d26753b13b14 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=17089 observed_at=1256500000 valid_until=1356500000 fs_per_frame=20833333315
+41 step i now=1270000000 drained=0 pin=none
+42 obs i published
+43 step i now=1280000000 drained=1 pin=none
+43 fit i obs=42 outcome=ok rev=8 map=rev=8
+43 map i key=52/52/input rev=8 quality=BackendEstimate unc=none residual=3fd7e97e98000000 npf=40d4585555465465 offset=c174d26754924924 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=18113 observed_at=1277833333 valid_until=1377833333 fs_per_frame=20833333330
+44 step i now=1290000000 drained=0 pin=none
+45 obs i published
+46 step i now=1300000000 drained=1 pin=none
+46 fit i obs=45 outcome=ok rev=9 map=rev=9
+46 map i key=52/52/input rev=9 quality=BackendEstimate unc=none residual=3fd7e97ea8000000 npf=40d4585555465465 offset=c174d26754924920 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=19137 observed_at=1299166666 valid_until=1399166666 fs_per_frame=20833333330
+47 step i now=1310000000 drained=0 pin=none
+48 step i now=1320000000 drained=0 pin=none
+49 obs i published
+50 step i now=1330000000 drained=1 pin=none
+50 fit i obs=49 outcome=ok rev=10 map=rev=10
+50 map i key=52/52/input rev=10 quality=BackendEstimate unc=none residual=3fd9249248000000 npf=40d4585555249249 offset=c174d26754000000 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=20161 observed_at=1320500000 valid_until=1420500000 fs_per_frame=20833333322
+51 step i now=1340000000 drained=0 pin=none
+52 obs i published
+53 step i now=1350000000 drained=1 pin=none
+53 fit i obs=52 outcome=ok rev=11 map=rev=11
+53 map i key=52/52/input rev=11 quality=BackendEstimate unc=none residual=3fd7878798000000 npf=40d45855554b4b4b offset=c174d26754b4b4b0 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=21185 observed_at=1341833333 valid_until=1441833333 fs_per_frame=20833333331
+54 step i now=1360000000 drained=0 pin=none
+55 obs i published
+56 step i now=1370000000 drained=1 pin=none
+56 fit i obs=55 outcome=ok rev=12 map=rev=12
+56 map i key=52/52/input rev=12 quality=BackendEstimate unc=none residual=3fd7878798000000 npf=40d45855554b4b4b offset=c174d26754b4b4b0 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=22209 observed_at=1363166666 valid_until=1463166666 fs_per_frame=20833333331
+57 step i now=1380000000 drained=0 pin=none
+58 obs i published
+59 step i now=1390000000 drained=1 pin=none
+59 fit i obs=58 outcome=ok rev=13 map=rev=13
+59 map i key=52/52/input rev=13 quality=BackendEstimate unc=none residual=3fd8c48ec0000000 npf=40d458555533845c offset=c174d2675435e510 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=23233 observed_at=1384500000 valid_until=1484500000 fs_per_frame=20833333325
+60 open o key=51/1/output rate=48000 lane=128
+61 step i now=1400000000 drained=0 pin=none
+62 obs o published
+63 read o now=1400500000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+64 obs i published
+65 step i now=1410000000 drained=1 pin=none
+65 fit i obs=64 outcome=ok rev=14 map=rev=14
+65 map i key=52/52/input rev=14 quality=BackendEstimate unc=none residual=3fd73dfac8000000 npf=40d45855554e25b9 offset=c174d26754ccccc0 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=24257 observed_at=1405833333 valid_until=1505833333 fs_per_frame=20833333332
+66 step o now=1420000000 drained=1 pin=none
+66 fit o obs=62 outcome=error=WarmingUp map=none
+67 step i now=1420000000 drained=0 pin=none
+68 obs o published
+69 read o now=1421833333 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+70 obs i published
+71 step i now=1430000000 drained=1 pin=none
+71 fit i obs=70 outcome=ok rev=15 map=rev=15
+71 map i key=52/52/input rev=15 quality=BackendEstimate unc=none residual=3fd73dfa90000000 npf=40d45855554e25ba offset=c174d26754ccccd0 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=25281 observed_at=1427166666 valid_until=1527166666 fs_per_frame=20833333332
+72 step o now=1440000000 drained=1 pin=none
+72 fit o obs=68 outcome=error=WarmingUp map=none
+73 step i now=1440000000 drained=0 pin=none
+74 daw.record sent
+75 obs o published
+76 read o now=1443166666 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+76 daw.status Waiting fallback=(none) origin=none strip=none
+77 obs i published
+78 step i now=1450000000 drained=1 pin=none
+78 fit i obs=77 outcome=ok rev=16 map=rev=16
+78 map i key=52/52/input rev=16 quality=BackendEstimate unc=none residual=3fd86fb580000000 npf=40d45855553c8254 offset=c174d267545d1748 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=26305 observed_at=1448500000 valid_until=1548500000 fs_per_frame=20833333327
+79 step o now=1460000000 drained=1 pin=none
+79 fit o obs=75 outcome=error=WarmingUp map=none
+80 step i now=1460000000 drained=0 pin=none
+81 obs o published
+82 read o now=1464500000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+83 obs i published
+84 step i now=1470000000 drained=1 pin=none
+84 fit i obs=83 outcome=ok rev=17 map=rev=17
+84 map i key=52/52/input rev=17 quality=BackendEstimate unc=none residual=3fd7050f38000000 npf=40d45855554fefcf offset=c174d26754de9bd0 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=27329 observed_at=1469833333 valid_until=1569833333 fs_per_frame=20833333332
+85 step o now=1480000000 drained=1 pin=none
+85 fit o obs=81 outcome=error=WarmingUp map=none
+86 step i now=1480000000 drained=0 pin=none
+87 obs o published
+88 read o now=1485833333 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+89 step i now=1490000000 drained=0 pin=none
+90 obs i published
+91 step o now=1500000000 drained=1 pin=none
+91 fit o obs=87 outcome=error=WarmingUp map=none
+92 step i now=1500000000 drained=1 pin=none
+92 fit i obs=90 outcome=ok rev=18 map=rev=18
+92 map i key=52/52/input rev=18 quality=BackendEstimate unc=none residual=3fd7050f38000000 npf=40d45855554fefcf offset=c174d26754de9bd0 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=28353 observed_at=1491166666 valid_until=1591166666 fs_per_frame=20833333332
+93 obs o published
+94 read o now=1507166666 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+95 step i now=1510000000 drained=0 pin=none
+96 obs i published
+97 step o now=1520000000 drained=1 pin=none
+97 fit o obs=93 outcome=ok rev=1 map=rev=1
+97 map o key=51/1/output rev=1 quality=BackendEstimate unc=none residual=3fd7c57c58000000 npf=40d45855541d41d4 offset=413e847fdb6db6e0 frame_origin=0 host_origin=1400500000 first_frame=0 last_frame=10945 observed_at=1507166666 valid_until=1607166666 fs_per_frame=20833333259
+98 step i now=1520000000 drained=1 pin=none
+98 fit i obs=96 outcome=ok rev=19 map=rev=19
+98 map i key=52/52/input rev=19 quality=BackendEstimate unc=none residual=3fd8272e00000000 npf=40d458555542565f offset=c174d267547ae148 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=29377 observed_at=1512500000 valid_until=1612500000 fs_per_frame=20833333329
+99 obs o published
+100 read o now=1528500000 map=51#1 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+100 daw.status Started host_ns=1530499999 output_frame=6144 sample=48000 fraction=0/1 fallback=(input_frame=none approximate=false) origin=none strip=none
+100 daw.heard-delay latency=0 approximate=false bound=0 unknown=false
+101 step i now=1530000000 drained=0 pin=130499999
+101 daw.placing t_ns=1530499999 ordinal=none deadline=2530000000
+102 obs i published
+103 step o now=1540000000 drained=1 pin=none
+103 fit o obs=99 outcome=ok rev=2 map=rev=2
+103 map o key=51/1/output rev=2 quality=BackendEstimate unc=none residual=3fd9249248000000 npf=40d4585555249249 offset=413e847fc0000000 frame_origin=0 host_origin=1400500000 first_frame=0 last_frame=11969 observed_at=1528500000 valid_until=1628500000 fs_per_frame=20833333322
+104 step i now=1540000000 drained=1 pin=130499999
+104 fit i obs=102 outcome=ok rev=20 map=rev=20
+104 map i key=52/52/input rev=20 quality=BackendEstimate unc=none residual=3fd6d7d3c0000000 npf=40d45855555121e0 offset=c174d26754ec4ed0 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=30401 observed_at=1533833333 valid_until=1633833333 fs_per_frame=20833333332
+105 obs o published
+106 read o now=1549833333 map=51#2 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+107 step i now=1550000000 drained=0 pin=130499999
+108 obs i published
+109 step o now=1560000000 drained=1 pin=none
+109 fit o obs=105 outcome=ok rev=3 map=rev=3
+109 map o key=51/1/output rev=3 quality=BackendEstimate unc=none residual=3fd9249248000000 npf=40d4585555249249 offset=413e847fc0000000 frame_origin=0 host_origin=1400500000 first_frame=0 last_frame=12993 observed_at=1549833333 valid_until=1649833333 fs_per_frame=20833333322
+110 step i now=1560000000 drained=1 pin=130499999
+110 fit i obs=108 outcome=ok rev=21 map=rev=21
+110 map i key=52/52/input rev=21 quality=BackendEstimate unc=none residual=3fd6d7d3c0000000 npf=40d45855555121e0 offset=c174d26754ec4ed0 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=31425 observed_at=1555166666 valid_until=1655166666 fs_per_frame=20833333332
+111 step i now=1570000000 drained=0 pin=130499999
+112 obs o published
+113 read o now=1571166666 map=51#3 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+114 obs i published
+115 step o now=1580000000 drained=1 pin=none
+115 fit o obs=112 outcome=ok rev=4 map=rev=4
+115 map o key=51/1/output rev=4 quality=BackendEstimate unc=none residual=3fd9999998000000 npf=40d4585554cccccd offset=413e847fccccccc0 frame_origin=0 host_origin=1400500000 first_frame=0 last_frame=14017 observed_at=1571166666 valid_until=1671166666 fs_per_frame=20833333301
+116 step i now=1580000000 drained=1 pin=130499999
+116 fit i obs=114 outcome=ok rev=22 map=rev=22
+116 map i key=52/52/input rev=22 quality=BackendEstimate unc=none residual=3fd7e97ea8000000 npf=40d4585555465465 offset=c174d26754924920 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=32449 observed_at=1576500000 valid_until=1676500000 fs_per_frame=20833333330
+117 step i now=1590000000 drained=0 pin=130499999
+118 obs o published
+119 read o now=1592500000 map=51#4 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+120 obs i published
+121 step o now=1600000000 drained=1 pin=none
+121 fit o obs=118 outcome=ok rev=5 map=rev=5
+121 map o key=51/1/output rev=5 quality=BackendEstimate unc=none residual=3fd86fb590000000 npf=40d45855553c8254 offset=413e847fba2e8bc0 frame_origin=0 host_origin=1400500000 first_frame=0 last_frame=15041 observed_at=1592500000 valid_until=1692500000 fs_per_frame=20833333327
+122 step i now=1600000000 drained=1 pin=130499999
+122 fit i obs=120 outcome=ok rev=23 map=rev=23
+122 map i key=52/52/input rev=23 quality=BackendEstimate unc=none residual=3fd6b312b8000000 npf=40d458555551f86f offset=c174d26754f72c30 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=33473 observed_at=1597833333 valid_until=1697833333 fs_per_frame=20833333333
+123 step i now=1610000000 drained=0 pin=130499999
+124 obs o published
+125 read o now=1613833333 map=51#5 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+126 obs i published
+127 step o now=1620000000 drained=1 pin=none
+127 fit o obs=124 outcome=ok rev=6 map=rev=6
+127 map o key=51/1/output rev=6 quality=BackendEstimate unc=none residual=3fd86fb580000000 npf=40d45855553c8254 offset=413e847fba2e8b80 frame_origin=0 host_origin=1400500000 first_frame=0 last_frame=16065 observed_at=1613833333 valid_until=1713833333 fs_per_frame=20833333327
+128 step i now=1620000000 drained=1 pin=130499999
+128 fit i obs=126 outcome=ok rev=24 map=rev=24
+128 map i key=52/52/input rev=24 quality=BackendEstimate unc=none residual=3fd6b312c0000000 npf=40d458555551f870 offset=c174d26754f72c30 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=34497 observed_at=1619166666 valid_until=1719166666 fs_per_frame=20833333333
+129 step i now=1630000000 drained=0 pin=130499999
+130 obs o published
+131 read o now=1635166666 map=51#6 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+132 step o now=1640000000 drained=1 pin=none
+132 fit o obs=130 outcome=ok rev=7 map=rev=7
+132 map o key=51/1/output rev=7 quality=BackendEstimate unc=none residual=3fd982af80000000 npf=40d458555508f378 offset=413e847fc4ec4ec0 frame_origin=0 host_origin=1400500000 first_frame=0 last_frame=17089 observed_at=1635166666 valid_until=1735166666 fs_per_frame=20833333315
+133 step i now=1640000000 drained=0 pin=130499999
+134 obs i published
+135 step i now=1650000000 drained=1 pin=130499999
+135 fit i obs=134 outcome=ok rev=25 map=rev=25
+135 map i key=52/52/input rev=25 quality=BackendEstimate unc=none residual=3fd7b4d2e0000000 npf=40d4585555492efc offset=c174d26754a52940 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=35521 observed_at=1640500000 valid_until=1740500000 fs_per_frame=20833333330
+136 obs o published
+137 read o now=1656500000 map=51#7 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+138 step o now=1660000000 drained=1 pin=none
+138 fit o obs=136 outcome=ok rev=8 map=rev=8
+138 map o key=51/1/output rev=8 quality=BackendEstimate unc=none residual=3fd7e97e98000000 npf=40d4585555465465 offset=413e847fb6db6dc0 frame_origin=0 host_origin=1400500000 first_frame=0 last_frame=18113 observed_at=1656500000 valid_until=1756500000 fs_per_frame=20833333330
+139 step i now=1660000000 drained=0 pin=130499999
+140 obs i published
+141 step i now=1670000000 drained=1 pin=130499999
+141 fit i obs=140 outcome=ok rev=26 map=rev=26
+141 map i key=52/52/input rev=26 quality=BackendEstimate unc=none residual=3fd694a528000000 npf=40d45855555294a5 offset=c174d26755000000 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=36545 observed_at=1661833333 valid_until=1761833333 fs_per_frame=20833333333
+142 obs o published
+143 read o now=1677833333 map=51#8 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+144 step o now=1680000000 drained=1 pin=none
+144 fit o obs=142 outcome=ok rev=9 map=rev=9
+144 map o key=51/1/output rev=9 quality=BackendEstimate unc=none residual=3fd7e97ea8000000 npf=40d4585555465465 offset=413e847fb6db6e00 frame_origin=0 host_origin=1400500000 first_frame=0 last_frame=19137 observed_at=1677833333 valid_until=1777833333 fs_per_frame=20833333330
+145 step i now=1680000000 drained=0 pin=130499999
+146 obs i published
+147 step i now=1690000000 drained=1 pin=130499999
+147 fit i obs=146 outcome=ok rev=27 map=rev=27
+147 map i key=52/52/input rev=27 quality=BackendEstimate unc=none residual=3fd694a528000000 npf=40d45855555294a5 offset=c174d26755000000 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=37569 observed_at=1683166666 valid_until=1783166666 fs_per_frame=20833333333
+148 obs o published
+149 read o now=1699166666 map=51#9 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+150 step o now=1700000000 drained=1 pin=none
+150 fit o obs=148 outcome=ok rev=10 map=rev=10
+150 map o key=51/1/output rev=10 quality=BackendEstimate unc=none residual=3fd9249248000000 npf=40d4585555249249 offset=413e847fc0000000 frame_origin=0 host_origin=1400500000 first_frame=0 last_frame=20161 observed_at=1699166666 valid_until=1799166666 fs_per_frame=20833333322
+151 step i now=1700000000 drained=0 pin=130499999
+152 obs i published
+153 step i now=1710000000 drained=1 pin=130499999
+153 fit i obs=152 outcome=ok rev=28 map=rev=28
+153 map i key=52/52/input rev=28 quality=BackendEstimate unc=none residual=3fd7878800000000 npf=40d45855554b4b4b offset=c174d26754b4b4b0 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=38593 observed_at=1704500000 valid_until=1804500000 fs_per_frame=20833333331
+154 step o now=1720000000 drained=0 pin=none
+155 step i now=1720000000 drained=0 pin=130499999
+156 obs o published
+157 read o now=1720500000 map=51#10 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+158 obs i published
+159 step i now=1730000000 drained=1 pin=130499999
+159 fit i obs=158 outcome=ok rev=29 map=rev=29
+159 map i key=52/52/input rev=29 quality=BackendEstimate unc=none residual=3fd67b0d68000000 npf=40d45855555309e5 offset=c174d26755075070 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=39617 observed_at=1725833333 valid_until=1825833333 fs_per_frame=20833333333
+159 daw.placed Exact frame=25464 evidence=(Exact frame=25464 quality=BackendEstimate n=18 settled=none level2=5999999998)
+160 step o now=1740000000 drained=1 pin=none
+160 fit o obs=156 outcome=ok rev=11 map=rev=11
+160 map o key=51/1/output rev=11 quality=BackendEstimate unc=none residual=3fd7878798000000 npf=40d45855554b4b4b offset=413e847fb4b4b500 frame_origin=0 host_origin=1400500000 first_frame=0 last_frame=21185 observed_at=1720500000 valid_until=1820500000 fs_per_frame=20833333331
+161 step i now=1740000000 drained=0 pin=none
+162 obs o published
+163 read o now=1741833333 map=51#11 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+164 obs i published
+165 step i now=1750000000 drained=1 pin=none
+165 fit i obs=164 outcome=ok rev=30 map=rev=30
+165 map i key=52/52/input rev=30 quality=BackendEstimate unc=none residual=3fd67b0dd8000000 npf=40d45855555309e3 offset=c174d26755075050 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=40641 observed_at=1747166666 valid_until=1847166666 fs_per_frame=20833333333
+166 step o now=1760000000 drained=1 pin=none
+166 fit o obs=162 outcome=ok rev=12 map=rev=12
+166 map o key=51/1/output rev=12 quality=BackendEstimate unc=none residual=3fd7878798000000 npf=40d45855554b4b4b offset=413e847fb4b4b500 frame_origin=0 host_origin=1400500000 first_frame=0 last_frame=22209 observed_at=1741833333 valid_until=1841833333 fs_per_frame=20833333331
+167 step i now=1760000000 drained=0 pin=none
+168 obs o published
+169 read o now=1763166666 map=51#12 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+170 obs i published
+171 step i now=1770000000 drained=1 pin=none
+171 fit i obs=170 outcome=ok rev=31 map=rev=31
+171 map i key=52/52/input rev=31 quality=BackendEstimate unc=none residual=3fd76045d0000000 npf=40d45855554ce61a offset=c174d26754c1bac0 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=41665 observed_at=1768500000 valid_until=1868500000 fs_per_frame=20833333331
+172 step o now=1780000000 drained=1 pin=none
+172 fit o obs=168 outcome=ok rev=13 map=rev=13
+172 map o key=51/1/output rev=13 quality=BackendEstimate unc=none residual=3fd8c48ec0000000 npf=40d458555533845c offset=413e847fbca1af00 frame_origin=0 host_origin=1400500000 first_frame=0 last_frame=23233 observed_at=1763166666 valid_until=1863166666 fs_per_frame=20833333325
+173 step i now=1780000000 drained=0 pin=none
+174 obs o published
+175 read o now=1784500000 map=51#13 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+176 obs i published
+177 step i now=1790000000 drained=1 pin=none
+177 fit i obs=176 outcome=ok rev=32 map=rev=32
+177 map i key=52/52/input rev=32 quality=BackendEstimate unc=none residual=3fd6653c60000000 npf=40d4585555536424 offset=c174d267550d7930 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=42689 observed_at=1789833333 valid_until=1889833333 fs_per_frame=20833333333
+178 step o now=1800000000 drained=1 pin=none
+178 fit o obs=174 outcome=ok rev=14 map=rev=14
+178 map o key=51/1/output rev=14 quality=BackendEstimate unc=none residual=3fd73dfac8000000 npf=40d45855554e25b9 offset=413e847fb3333400 frame_origin=0 host_origin=1400500000 first_frame=0 last_frame=24257 observed_at=1784500000 valid_until=1884500000 fs_per_frame=20833333332
+179 step i now=1800000000 drained=0 pin=none
+180 obs o published
+181 read o now=1805833333 map=51#14 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+182 step i now=1810000000 drained=0 pin=none
+183 obs i published
+184 step o now=1820000000 drained=1 pin=none
+184 fit o obs=180 outcome=ok rev=15 map=rev=15
+184 map o key=51/1/output rev=15 quality=BackendEstimate unc=none residual=3fd73dfa90000000 npf=40d45855554e25ba offset=413e847fb3333300 frame_origin=0 host_origin=1400500000 first_frame=0 last_frame=25281 observed_at=1805833333 valid_until=1905833333 fs_per_frame=20833333332
+185 step i now=1820000000 drained=1 pin=none
+185 fit i obs=183 outcome=ok rev=33 map=rev=33
+185 map i key=52/52/input rev=33 quality=BackendEstimate unc=none residual=3fd6653c20000000 npf=40d4585555536424 offset=c174d267550d7940 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=43713 observed_at=1811166666 valid_until=1911166666 fs_per_frame=20833333333
+186 obs o published
+187 read o now=1827166666 map=51#15 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+188 step i now=1830000000 drained=0 pin=none
+189 obs i published
+190 step o now=1840000000 drained=1 pin=none
+190 fit o obs=186 outcome=ok rev=16 map=rev=16
+190 map o key=51/1/output rev=16 quality=BackendEstimate unc=none residual=3fd86fb580000000 npf=40d45855553c8254 offset=413e847fba2e8b80 frame_origin=0 host_origin=1400500000 first_frame=0 last_frame=26305 observed_at=1827166666 valid_until=1927166666 fs_per_frame=20833333327
+191 step i now=1840000000 drained=1 pin=none
+191 fit i obs=189 outcome=ok rev=34 map=rev=34
+191 map i key=52/52/input rev=34 quality=BackendEstimate unc=none residual=3fd73dfb00000000 npf=40d45855554e25ba offset=c174d26754ccccd0 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=44737 observed_at=1832500000 valid_until=1932500000 fs_per_frame=20833333332
+192 obs o published
+193 read o now=1848500000 map=51#16 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+194 step i now=1850000000 drained=0 pin=none
+195 obs i published
+196 step o now=1860000000 drained=1 pin=none
+196 fit o obs=192 outcome=ok rev=17 map=rev=17
+196 map o key=51/1/output rev=17 quality=BackendEstimate unc=none residual=3fd7050f38000000 npf=40d45855554fefcf offset=413e847fb2164300 frame_origin=0 host_origin=1400500000 first_frame=0 last_frame=27329 observed_at=1848500000 valid_until=1948500000 fs_per_frame=20833333332
+197 step i now=1860000000 drained=1 pin=none
+197 fit i obs=195 outcome=ok rev=35 map=rev=35
+197 map i key=52/52/input rev=35 quality=BackendEstimate unc=none residual=3fd6526b68000000 npf=40d458555553ab15 offset=c174d2675512bb50 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=45761 observed_at=1853833333 valid_until=1953833333 fs_per_frame=20833333333
+198 obs o published
+199 read o now=1869833333 map=51#17 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+200 step i now=1870000000 drained=0 pin=none
+201 obs i published
+202 step o now=1880000000 drained=1 pin=none
+202 fit o obs=198 outcome=ok rev=18 map=rev=18
+202 map o key=51/1/output rev=18 quality=BackendEstimate unc=none residual=3fd7050f38000000 npf=40d45855554fefcf offset=413e847fb2164300 frame_origin=0 host_origin=1400500000 first_frame=0 last_frame=28353 observed_at=1869833333 valid_until=1969833333 fs_per_frame=20833333332
+203 step i now=1880000000 drained=1 pin=none
+203 fit i obs=201 outcome=ok rev=36 map=rev=36
+203 map i key=52/52/input rev=36 quality=BackendEstimate unc=none residual=3fd6526b68000000 npf=40d458555553ab15 offset=c174d2675512bb50 frame_origin=0 host_origin=1021833333 first_frame=0 last_frame=46785 observed_at=1875166666 valid_until=1975166666 fs_per_frame=20833333333
+204 step i now=1890000000 drained=0 pin=none
+205 daw.take status=(Started host_ns=1530499999 output_frame=6144 sample=48000 fraction=0/1 fallback=(input_frame=none approximate=false) origin=none strip=none) input=frame=25464 press=none heard_delay=0/false/0/false placed=Exact frame=25464
+end
