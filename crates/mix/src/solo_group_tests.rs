@@ -122,9 +122,9 @@ fn a_member_soloed_with_its_group_and_the_group_released() {
     same("A soloed after G released", &bounce(&with(&s, |s| solo(s, &[a]))), &bounce(&with(&s, |s| mute(s, &[x, b]))));
 }
 
-/// Solo-safe solos nothing and opens no member (ADR 0058 decision 6): a
-/// solo-safe track outside a soloed group plays; a solo-safe group header while another track is
-/// soloed opens its own strip only, so its members stay soloed out.
+/// Solo-safe solos nothing: a solo-safe track outside a soloed group plays beside it. On a group's
+/// header it protects every member from another track's Solo (the maintainer's ruling of 2026-12-22,
+/// ADR 0058 decision 6).
 #[test]
 fn solo_safe_with_groups() {
     let (s, [g, a, b, x]) = band();
@@ -144,8 +144,18 @@ fn solo_safe_with_groups() {
             solo(s, &[y]);
             safe(s, &[g]);
         })),
-        &bounce(&with(&s, |s| mute(s, &[a, b, x]))),
+        &bounce(&with(&s, |s| mute(s, &[x]))),
     );
+    same(
+        "Y soloed, G solo-safe, A muted",
+        &bounce(&with(&s, |s| {
+            solo(s, &[y]);
+            safe(s, &[g]);
+            mute(s, &[a]);
+        })),
+        &bounce(&with(&s, |s| mute(s, &[a, x]))),
+    );
+    same("Y soloed, G not solo-safe", &bounce(&with(&s, |s| solo(s, &[y]))), &bounce(&with(&s, |s| mute(s, &[a, b, x]))));
 }
 
 /// A mute beats solo: a muted member of a soloed group stays silent, and a muted group header

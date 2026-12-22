@@ -82,6 +82,29 @@ fn a_track_inside_a_soloed_group_sends_and_one_outside_does_not() {
     assert_eq!(sent(&gone), [inside.0, outside.0], "an inactive soloed track solos nothing");
 }
 
+/// Solo-safe on a group's header protects its hardware members from another track's Solo, at any depth
+/// while the group is active, and no Mute gives way (the maintainer's ruling of 2026-12-22).
+#[test]
+fn a_solo_safe_group_protects_its_hardware_member_from_solo_and_not_from_a_mute() {
+    let (mut s, g, inside, outside) = session();
+    let outer = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Outer"));
+    s.track_mut(g).unwrap().folder = Some(outer);
+    s.track_mut(outside).unwrap().mixer.solo = true;
+    assert_eq!(sent(&s), [outside.0], "soloed out");
+    for header in [g, outer] {
+        let mut x = s.clone();
+        x.track_mut(header).unwrap().mixer.solo_safe = true;
+        assert_eq!(sent(&x), [inside.0, outside.0], "the group solo-safe");
+        for muted in [inside, g, outer] {
+            let mut y = x.clone();
+            y.track_mut(muted).unwrap().mixer.mute = true;
+            assert_eq!(sent(&y), [outside.0], "a Mute keeps precedence");
+        }
+        x.track_mut(header).unwrap().inactive = true;
+        assert_eq!(sent(&x), [outside.0], "an inactive group protects nothing");
+    }
+}
+
 /// A mute beats solo on the external MIDI path as in the mix: the member's own mute, a muted group
 /// around it at any depth, and its VCA's mute each silence its hardware notes, whether or not the
 /// group is soloed. A muted group does not reach a track outside it.

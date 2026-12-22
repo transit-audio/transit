@@ -30,7 +30,7 @@ fn nested() -> (Session, [TrackId; 6]) {
 }
 
 /// A solo-safe member of a group in a group plays beside the soloed track, at the level the two
-/// groups give it; its siblings do not. The groups' own solo-safe opens no member.
+/// groups give it; its siblings do not.
 #[test]
 fn a_solo_safe_member_plays_through_its_soloed_out_groups() {
     let (mut s, [outer, inner, a, b, c, x]) = nested();
@@ -46,11 +46,64 @@ fn a_solo_safe_member_plays_through_its_soloed_out_groups() {
         }))
     };
     same("X soloed, A solo-safe", &soloed(&[a], &[]), &want);
-    same("X soloed, both groups solo-safe", &soloed(&[outer, inner], &[]), &alone);
     // A Mute anywhere around A still silences it.
     for (what, m) in [("A", a), ("Inner", inner), ("Outer", outer)] {
         same(&format!("X soloed, A solo-safe, {what} muted"), &soloed(&[a], &[m]), &alone);
     }
+}
+
+/// Solo-safe on a group's header protects every track inside it, nested groups included, and only
+/// those (the maintainer's ruling of 2026-12-22): "Group solo-safe protects its members from solo
+/// exclusion. Explicit mute, including effective group and VCA mute, retains precedence." An inactive
+/// group protects nothing. A member routed around the group is protected too: membership decides.
+#[test]
+fn a_solo_safe_group_protects_its_members_at_any_depth_and_no_mute_gives_way() {
+    let (mut s, [outer, inner, a, b, c, x]) = nested();
+    s.track_mut(b).unwrap().mixer.output = Route::Main;
+    let v = vca(&mut s, "V", &[inner]);
+    let soloed = |safes: &[TrackId], muted: &[TrackId]| {
+        bounce(&with(&s, |s| {
+            solo(s, &[x]);
+            safe(s, safes);
+            mute(s, muted);
+        }))
+    };
+    let hand = |out: &[TrackId]| bounce(&with(&s, |s| mute(s, out)));
+    same("Outer solo-safe: everything inside it", &soloed(&[outer], &[]), &hand(&[]));
+    same("Inner solo-safe: A and B, not C", &soloed(&[inner], &[]), &hand(&[c]));
+    same("neither: X alone", &soloed(&[], &[]), &hand(&[a, b, c]));
+    for (what, m) in [("Inner", inner), ("V on Inner", v)] {
+        same(&format!("Outer solo-safe, {what} muted"), &soloed(&[outer], &[m]), &hand(&[a, b]));
+    }
+    same("Outer solo-safe and muted", &soloed(&[outer], &[outer]), &hand(&[a, b, c]));
+    same("Outer solo-safe, A muted", &soloed(&[outer], &[a]), &hand(&[a]));
+    // Inactive, Inner protects nothing; Outer around it still does (A's audio stops at Inner).
+    let off = |safes: &[TrackId]| {
+        bounce(&with(&s, |s| {
+            solo(s, &[x]);
+            safe(s, safes);
+            s.track_mut(inner).unwrap().inactive = true;
+        }))
+    };
+    same("Inner solo-safe and inactive", &off(&[inner]), &hand(&[a, b, c]));
+    same("Outer solo-safe, Inner inactive", &off(&[outer]), &hand(&[a]));
+}
+
+/// The sends of a solo-safe group's members do not inherit its solo-safe (the ruling's third part): a
+/// return only they reach stays soloed out until it is solo-safe itself.
+#[test]
+fn a_solo_safe_groups_sends_do_not_open_a_return() {
+    let (mut s, [_, inner, a, _, c, x]) = nested();
+    let (r, rb) = aux(&mut s, "Reverb", Route::Main);
+    send(&mut s, a, 0, rb, false);
+    let soloed = |safes: &[TrackId]| {
+        bounce(&with(&s, |s| {
+            solo(s, &[x]);
+            safe(s, safes);
+        }))
+    };
+    same("Inner solo-safe", &soloed(&[inner]), &bounce(&with(&s, |s| mute(s, &[c, r]))));
+    same("Inner and the return solo-safe", &soloed(&[inner, r]), &bounce(&with(&s, |s| mute(s, &[c]))));
 }
 
 /// The same under a VCA: the VCA's Mute on the group wins, its Mute released A plays; an inactive

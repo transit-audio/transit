@@ -305,6 +305,11 @@ fn inactive_tracks_are_omitted_and_solo_safe_is_translated() {
     s.track_mut(controller).unwrap().mixer.solo = true;
     let safe = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Safe"));
     s.track_mut(safe).unwrap().mixer.solo_safe = true;
+    // Protected by its group's solo-safe; the group itself is not in the file.
+    let folder = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Safe group"));
+    s.track_mut(folder).unwrap().mixer.solo_safe = true;
+    let member = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Safe member"));
+    s.track_mut(member).unwrap().folder = Some(folder);
     let master = s.add_track(TrackKind::Master, ChannelFormat::Stereo, Some("Inactive master"));
     s.track_mut(master).unwrap().inactive = true;
     s.track_mut(master).unwrap().mixer.mute = true;
@@ -317,7 +322,7 @@ fn inactive_tracks_are_omitted_and_solo_safe_is_translated() {
     let xml = project_xml(&s, &stems);
     let doc = roxmltree::Document::parse(&xml).unwrap();
     assert!(!xml.contains("Inactive master") && !xml.contains("Inactive MIDI"), "{xml}");
-    for (name, expected) in [("Solo", "false"), ("Safe", "true")] {
+    for (name, expected) in [("Solo", "false"), ("Safe", "true"), ("Safe member", "true")] {
         let track = doc.descendants().find(|n| n.has_tag_name("Track") && n.attribute("name") == Some(name)).unwrap();
         let channel = track.children().find(|n| n.has_tag_name("Channel")).unwrap();
         assert_eq!(channel.attribute("solo"), Some(expected), "{name} under a VCA-only solo");
