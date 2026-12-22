@@ -6,7 +6,8 @@ use super::*;
 use crate::record::late_latch::{RATE, clean_history, frames, host_of, input_key, late_clocked_start, point};
 use transit_audio_io::take_origin::flags;
 
-/// The first frame captured after arm.
+/// The first frame captured after arm. The starts below lie on whole microseconds of host time, so
+/// each maps to its exact input frame.
 const ARM: u64 = 10_240;
 const BLOCK: u64 = 256;
 /// The pre-start buffer of these gates, in frames: four blocks.
@@ -87,34 +88,34 @@ impl Pass {
 #[test]
 fn a_start_placed_late_moves_its_beginning_from_disk_while_the_input_runs_on() {
     let mut pass = Pass::new("undecided-late");
-    pass.start(ARM + 100);
+    pass.start(ARM + 104);
     pass.deliver(300_000);
     assert_eq!(pass.takes[0].frames, 0, "nothing is written before the start is decided");
     assert!(pass.kept().is_file(), "what the buffer let go of is on disk");
-    pass.place(ARM + 100);
+    pass.place(ARM + 104);
     pass.deliver(BLOCK);
-    assert!(pass.takes[0].frames < 300_000 - 100, "a bounded part moves in one pass");
+    assert!(pass.takes[0].frames < 300_000 - 104, "a bounded part moves in one pass");
     pass.deliver(10 * BLOCK);
     let end = pass.next;
-    assert_eq!(pass.takes[0].frames, end - ARM - 100, "the take has caught up with the input");
+    assert_eq!(pass.takes[0].frames, end - ARM - 104, "the take has caught up with the input");
     assert!(!pass.kept().exists(), "the kept file is no longer needed");
     let (((_, problem), unplaced), take, kept) = pass.close();
     assert_eq!((problem, unplaced, kept), (None, None, None));
-    assert!(take.unwrap() == frames(ARM + 100..end), "every frame from the start, once, in order");
+    assert!(take.unwrap() == frames(ARM + 104..end), "every frame from the start, once, in order");
 }
 
 /// The same, stopped before the beginning has moved: closing the pass moves the rest.
 #[test]
 fn a_late_start_stopped_while_its_beginning_moves_is_whole() {
     let mut pass = Pass::new("undecided-late-stop");
-    pass.start(ARM + 100);
+    pass.start(ARM + 104);
     pass.deliver(300_000);
-    pass.place(ARM + 100);
+    pass.place(ARM + 104);
     pass.deliver(BLOCK);
     let end = pass.next;
     let (((_, problem), unplaced), take, kept) = pass.close();
     assert_eq!((problem, unplaced, kept), (None, None, None));
-    assert!(take.unwrap() == frames(ARM + 100..end));
+    assert!(take.unwrap() == frames(ARM + 104..end));
 }
 
 /// A start decided in time leaves nothing of what lies before it: the take begins at its start.
@@ -122,7 +123,7 @@ fn a_late_start_stopped_while_its_beginning_moves_is_whole() {
 fn a_start_inside_the_buffer_drops_the_kept_file_before_it() {
     let mut pass = Pass::new("undecided-in-time");
     pass.deliver(4 * HELD as u64);
-    let at = pass.next - 300;
+    let at = pass.next - 302;
     pass.start(at);
     pass.place(at);
     pass.deliver(BLOCK);
@@ -137,7 +138,7 @@ fn a_start_inside_the_buffer_drops_the_kept_file_before_it() {
 #[test]
 fn a_late_refusal_keeps_every_frame_from_the_first_captured() {
     let mut pass = Pass::new("undecided-refused");
-    pass.start(ARM + 100);
+    pass.start(ARM + 104);
     pass.deliver(8 * HELD as u64);
     pass.mapping.refuse_for_test(3);
     pass.deliver(BLOCK);
@@ -206,7 +207,7 @@ fn stop_during_a_count_in_keeps_nothing() {
 #[test]
 fn stop_gives_up_on_a_start_nobody_decides_and_keeps_the_audio() {
     let mut pass = Pass::new("undecided-stop");
-    pass.start(ARM + 100);
+    pass.start(ARM + 104);
     pass.deliver(8 * HELD as u64);
     let end = pass.next;
     pass.shared.stop_capture();
@@ -224,7 +225,7 @@ fn stop_gives_up_on_a_start_nobody_decides_and_keeps_the_audio() {
 #[test]
 fn the_kept_file_covers_its_audio_at_every_header_rewrite() {
     let mut pass = Pass::new("undecided-header");
-    pass.start(ARM + 100);
+    pass.start(ARM + 104);
     pass.deliver(4 * HELD as u64);
     pass.gate.as_mut().unwrap().write_headers();
     let let_go = pass.next - HELD as u64;
@@ -244,7 +245,7 @@ fn a_disk_that_refuses_the_kept_file_is_said_at_once_and_costs_only_what_it_refu
     let mut pass = Pass::new("undecided-disk");
     let blocked = pass.kept();
     std::fs::create_dir_all(&blocked).unwrap();
-    pass.start(ARM + 100);
+    pass.start(ARM + 104);
     pass.deliver(HELD as u64);
     assert_eq!(pass.gate.as_ref().unwrap().error(), None);
     pass.deliver(BLOCK);
@@ -252,7 +253,7 @@ fn a_disk_that_refuses_the_kept_file_is_said_at_once_and_costs_only_what_it_refu
     assert!(error.contains(&*blocked.to_string_lossy()), "{error}");
     pass.deliver(BLOCK);
     let from = pass.next - HELD as u64;
-    pass.place(ARM + 100);
+    pass.place(ARM + 104);
     pass.deliver(BLOCK);
     let end = pass.next;
     let reason = pass.shared.unplaced.lock().unwrap().clone();
@@ -260,8 +261,7 @@ fn a_disk_that_refuses_the_kept_file_is_said_at_once_and_costs_only_what_it_refu
     assert_eq!(problem, None, "the take itself was written");
     assert!(take.unwrap() == frames(from..end), "everything still held, not placed");
     assert_eq!(reason.unwrap(), format!("{}; its first {} frames (11 ms) are missing", start::OUTSIDE_HISTORY, from - ARM));
-    let unplaced = unplaced.expect("what could not be kept is listed");
-    assert!(unplaced.kept.is_empty() && unplaced.lost.len() == 1, "{unplaced:?}");
+    assert!(unplaced.is_none(), "no file beside the take holds any of it: {unplaced:?}");
     std::fs::remove_dir(&blocked).unwrap();
 }
 
@@ -270,10 +270,10 @@ fn a_disk_that_refuses_the_kept_file_is_said_at_once_and_costs_only_what_it_refu
 #[test]
 fn a_take_that_fails_while_its_beginning_moves_leaves_the_kept_file_whole() {
     let mut pass = Pass::new("undecided-take-fails");
-    pass.start(ARM + 100);
+    pass.start(ARM + 104);
     pass.deliver(4 * HELD as u64);
     pass.takes[0].fail("the disk is full (test)");
-    pass.place(ARM + 100);
+    pass.place(ARM + 104);
     pass.deliver(4 * BLOCK);
     let end = pass.next;
     let (((_, problem), unplaced), _, kept) = pass.close();

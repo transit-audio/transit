@@ -300,9 +300,12 @@ impl WriterStart {
         log::info!("recording: the start was placed late; the beginning moves from the kept files into the takes");
         spill.begin_at(from);
         self.moving = true;
-        self.spill = Some(spill);
         let held = self.history.retained().to_vec();
-        self.append_and_move(shared, takes, &held, channels);
+        if spill.write(takes, &held, channels) {
+            self.spill = Some(spill);
+        } else {
+            self.move_all(shared, takes, spill, &held, channels);
+        }
     }
 
     /// The start is placed and the takes' beginning is moving out of the kept files: `block` joins
@@ -320,31 +323,43 @@ impl WriterStart {
         Ok(())
     }
 
-    /// Append `data` to the run being moved, and move the next frames. When the disk does not take
-    /// `data`, everything before it moves now and it follows into the takes directly. When a take
-    /// cannot be written or a file not read back, the files, which hold everything, stay the takes'
-    /// kept files.
+    /// Append `data` to the run being moved, and move the next frames. When a take cannot be written
+    /// or a file not read back, the files, which hold everything, stay the takes' kept files.
     fn append_and_move(&mut self, shared: &Shared, takes: &mut [TakeWriter], data: &[f32], channels: usize) {
         let Some(mut spill) = self.spill.take() else {
             takes.iter_mut().for_each(|take| take.write(data, channels));
             return;
         };
-        let taken = spill.write(takes, data, channels);
-        let moved = spill.move_into(takes, !taken);
+        if !spill.write(takes, data, channels) {
+            return self.move_all(shared, takes, spill, data, channels);
+        }
+        let moved = spill.move_into(takes, false);
         note_origin(shared, takes, spill.moved_to());
         match moved {
             Ok(false) => self.spill = Some(spill),
-            Ok(true) => {
-                if !taken {
-                    takes.iter_mut().for_each(|take| take.write(data, channels));
-                }
+            Ok(true) => spill.remove(),
+            Err(error) => self.keep_apart(&error, spill),
+        }
+    }
+
+    /// The disk did not take `data` into the run being moved: everything before it moves now, and
+    /// it follows into the takes directly.
+    fn move_all(&mut self, shared: &Shared, takes: &mut [TakeWriter], mut spill: Spill, data: &[f32], channels: usize) {
+        let moved = spill.move_into(takes, true);
+        note_origin(shared, takes, spill.moved_to());
+        match moved {
+            Ok(_) => {
+                takes.iter_mut().for_each(|take| take.write(data, channels));
                 spill.remove();
             }
-            Err(error) => {
-                log::warn!("recording: {error}; the take's audio stays in its kept file");
-                self.refused = Some(Refused::of_spill(start::BEGINNING_APART, false, spill));
-            }
+            Err(error) => self.keep_apart(&error, spill),
         }
+    }
+
+    /// The takes could not get all of `spill`: its files stay, and what follows joins them.
+    fn keep_apart(&mut self, error: &str, spill: Spill) {
+        log::warn!("recording: {error}; the take's audio stays in its kept file");
+        self.refused = Some(Refused::of_spill(start::BEGINNING_APART, false, spill));
     }
 
     /// The writer is done: finish moving a late take's beginning, and close the kept files. A start
