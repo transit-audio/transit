@@ -19,8 +19,10 @@ fn after(hand: &[(i64, f32)], to: i64) -> Vec<(i64, f32)> {
 /// lanes latched before the Stop are not written after it, the next touch latches again, and the
 /// stretch after the Stop is an undo step of its own.
 ///
-/// Expected failure before the fix: the latched lanes go on being written from the new position (the
-/// old points after it are gone), in the undo step of the pass before the Stop.
+/// Expected failure before the fix: the hold that went on from the new position is written when the
+/// new touch or the last Stop closes it, so the old points under it are gone, all in the undo step of
+/// the pass before the Stop. (While it is open it writes nothing, so the points are compared at the
+/// end.)
 #[test]
 fn a_restart_in_one_batch_ends_the_latches_and_the_pass() {
     let mut t = T::new();
@@ -47,15 +49,15 @@ fn a_restart_in_one_batch_ends_the_latches_and_the_pass() {
     assert_eq!(t.app.engine.transport.position, AGAIN);
     t.frames(20);
     let touched = t.app.engine.transport.position;
-    let pts = t.points(a, &AutoParam::Volume);
-    let kept = after(&hand, touched);
-    assert!(kept.len() >= 4, "old points after the restart: {kept:?}");
-    assert!(kept.iter().all(|p| pts.contains(p)), "nothing is written without a new touch: {pts:?}");
     t.app.auto.stamps.seam_touch.push((a, Lane::Volume));
     t.frames(2);
     assert!(t.app.auto.latched.iter().any(|k| k.0 == a), "a new touch latches");
     t.key("Space");
     t.frames(3);
+    let pts = t.points(a, &AutoParam::Volume);
+    let kept = after(&hand, touched);
+    assert!(kept.len() >= 4, "old points after the restart: {kept:?}");
+    assert!(kept.iter().all(|p| pts.contains(p)), "nothing is written before the new touch at {touched}: {pts:?}");
     assert_eq!(t.undo_len(), before + 2, "the pass before the Stop and the one after it: {:?}", t.app.engine.undo_history());
 }
 
@@ -83,35 +85,66 @@ fn until(app: &mut StudioApp, phase: TransportPhase, each: impl Fn(&mut StudioAp
     assert_eq!(app.lifecycle.phase, phase, "{}", app.status);
 }
 
-/// The same with a Player: the Stop completes and the next start is under way before the write pass
-/// runs again (no host step falls between them).
-///
-/// Expected failure before the fix: Pan is still latched and written from the new position.
-#[test]
-fn a_player_restarted_between_two_write_passes_ends_the_latches() {
+/// A Latch track on the device-free Player, playing from the start, with a square wave drawn on Pan
+/// and on Volume. The app, the track and the two lanes' points as drawn.
+fn latch_player() -> (StudioApp, TrackId, Vec<(i64, f32)>, Vec<(i64, f32)>) {
     let engine = transit_engine::Engine::default();
     let player = transit_playback::Player::prepare_device_free(engine.session_arc()).unwrap();
     let mut app = StudioApp::new(engine, Some(player), Services::default());
     app.ui.thin_after_write = false;
     let a = TrackId(app.run("track.new", json!({"kind": "audio"})).unwrap()["tracks"][0].as_u64().unwrap());
-    let hand: Vec<(i64, f32)> = (1..=100).map(|k| (k * 2_000, if k % 2 == 0 { 0.5 } else { -0.5 })).collect();
-    for (at, v) in &hand {
-        app.run("automation.set_point", json!({"track": a.0, "param": "pan", "at": at, "value": v})).unwrap();
+    let square = |low: f32, high: f32| -> Vec<(i64, f32)> { (1..=100).map(|k| (k * 2_000, if k % 2 == 0 { high } else { low })).collect() };
+    let (pan, volume) = (square(-0.5, 0.5), square(-9.0, -3.0));
+    for (param, points) in [("pan", &pan), ("volume", &volume)] {
+        for (at, v) in points {
+            app.run("automation.set_point", json!({"track": a.0, "param": param, "at": at, "value": v})).unwrap();
+        }
     }
     app.set_automation_mode(a, AutomationMode::Latch).unwrap();
     for _ in 0..3 {
         step(&mut app, false);
     }
+    (app, a, pan, volume)
+}
+
+/// Six moves of `target` with the button down, then let go: its lane is latched at the last value.
+fn ride(app: &mut StudioApp, target: Target, value: impl Fn(usize) -> f32) {
+    assert!(crate::mixer::begin_drag(app, target, 100.0), "{}", app.status);
+    for k in 0..6 {
+        app.set_value_merged(target, value(k), None).unwrap();
+        step(app, true);
+    }
+    crate::automation::grab::let_go(app);
+    step(app, false);
+}
+
+fn drawn(app: &StudioApp, a: TrackId, param: &AutoParam) -> Vec<(i64, f32)> {
+    app.engine.session().track(a).unwrap().lane(param).map_or(Vec::new(), |l| l.points.iter().map(|p| (p.at, p.value)).collect())
+}
+
+/// Stops and lets the last reports in.
+fn stop_and_settle(app: &mut StudioApp) {
+    app.run("transport.stop", json!({})).unwrap();
+    until(app, TransportPhase::Stopped, |a| step(a, false));
+    for _ in 0..20 {
+        step(app, false);
+    }
+}
+
+/// The same with a Player: the Stop completes and the next start is under way before the write pass
+/// runs again (no host step falls between them). Pan is a lane the interface gives positions, Volume
+/// one the mix reports.
+///
+/// Expected failure before the fix: Pan's hold goes on from the new position and is written at the
+/// last Stop, over the old points there.
+#[test]
+fn a_player_restarted_between_two_write_passes_ends_the_latches() {
+    let (mut app, a, pan, volume) = latch_player();
     app.run("transport.play", json!({})).unwrap();
     until(&mut app, TransportPhase::Playing, |a| step(a, false));
-    assert!(crate::mixer::begin_drag(&mut app, Target::Pan(a), 100.0), "{}", app.status);
-    for k in 0..6 {
-        app.set_value_merged(Target::Pan(a), 0.1 + 0.02 * k as f32, None).unwrap();
-        step(&mut app, true);
-    }
-    app.mixer.gesture = None;
-    step(&mut app, false);
-    assert!(app.auto.latched.iter().any(|k| k.0 == a), "latched before the Stop");
+    ride(&mut app, Target::Pan(a), |k| 0.1 + 0.02 * k as f32);
+    ride(&mut app, Target::Fader(a), |k| -20.0 - k as f32);
+    assert_eq!(app.auto.latched.iter().filter(|k| k.0 == a).count(), 2, "both latched before the Stop: {:?}", app.auto.latched);
     app.run("transport.stop", json!({})).unwrap();
     until(&mut app, TransportPhase::Stopped, messages_only);
     app.run("transport.play", json!({"from": AGAIN})).unwrap();
@@ -120,11 +153,51 @@ fn a_player_restarted_between_two_write_passes_ends_the_latches() {
     for _ in 0..40 {
         step(&mut app, false);
     }
-    let to = app.engine.transport.position;
-    let pan: Vec<(i64, f32)> =
-        app.engine.session().track(a).unwrap().lane(&AutoParam::Pan(0)).map_or(Vec::new(), |l| l.points.iter().map(|p| (p.at, p.value)).collect());
-    let kept = after(&hand, to);
-    assert!(kept.len() >= 4, "old points after the restart: {kept:?}");
-    assert!(kept.iter().all(|p| pan.contains(p)), "nothing is written without a new touch: {pan:?}");
     assert!(app.auto.latched.is_empty());
+    let to = app.engine.transport.position;
+    stop_and_settle(&mut app);
+    for (param, hand) in [(AutoParam::Pan(0), &pan), (AutoParam::Volume, &volume)] {
+        let now = drawn(&app, a, &param);
+        let kept = after(hand, to);
+        assert!(kept.len() >= 4, "{param:?}: old points after the restart: {kept:?}");
+        assert!(kept.iter().all(|p| now.contains(p)), "{param:?}: nothing is written without a new touch: {now:?}");
+    }
+}
+
+/// Volume held still up to a Stop that a new start follows before the write pass runs: the hold is
+/// written up to where the mix reports it ended, and nothing at all from the new position on.
+///
+/// Expected failure before the fix: the report of the new playback's first read writes the held value
+/// at the new position.
+#[test]
+fn a_still_fader_is_written_up_to_a_stop_that_playback_follows_at_once() {
+    let (mut app, a, _, volume) = latch_player();
+    app.run("transport.play", json!({})).unwrap();
+    until(&mut app, TransportPhase::Playing, |a| step(a, false));
+    ride(&mut app, Target::Fader(a), |k| -20.0 - k as f32);
+    for _ in 0..5 {
+        step(&mut app, false);
+    }
+    let still = app.engine.transport.position;
+    for _ in 0..30 {
+        step(&mut app, false);
+    }
+    let stopped = app.engine.transport.position;
+    let held = app.engine.session().track(a).unwrap().mixer.volume_db;
+    app.run("transport.stop", json!({})).unwrap();
+    until(&mut app, TransportPhase::Stopped, messages_only);
+    app.run("transport.play", json!({"from": AGAIN})).unwrap();
+    until(&mut app, TransportPhase::Playing, messages_only);
+    for _ in 0..40 {
+        step(&mut app, false);
+    }
+    stop_and_settle(&mut app);
+    let now = drawn(&app, a, &AutoParam::Volume);
+    let under: Vec<_> = volume.iter().filter(|p| p.0 > still && p.0 < stopped - 2_000).collect();
+    assert!(under.len() >= 4 && !under.iter().any(|p| now.contains(p)), "replaced up to the Stop ({still}..{stopped}): {now:?}");
+    let last = now.iter().filter(|p| (p.1 - held).abs() < 0.01).map(|p| p.0).max();
+    assert!(last.is_some_and(|at| at >= stopped - 2_000 && at < AGAIN - 2_000), "held up to the Stop near {stopped}: {last:?} {now:?}");
+    let old: Vec<_> = volume.iter().copied().filter(|p| p.0 > AGAIN - 2_000).collect();
+    let new: Vec<_> = now.iter().copied().filter(|p| p.0 > AGAIN - 2_000).collect();
+    assert_eq!(new, old, "nothing from the new position on");
 }
