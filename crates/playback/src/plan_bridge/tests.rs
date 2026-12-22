@@ -871,6 +871,34 @@ fn an_issued_plans_tempo_map_is_in_the_book_before_the_callback_can_adopt_it() {
     control.retire(audio);
 }
 
+/// A plan's hardware MIDI destinations are in the book before the plan is published (#888), so the
+/// output finds them however soon the callback plays it: `Control::prepare` checks it at the
+/// publication itself, for a first plan and for one that changes them.
+#[test]
+fn an_issued_plans_destinations_are_in_the_book_before_it_is_published() {
+    let (mut control, mut audio) = plan_bridge::pair(target(), PlanLimits::default());
+    let book = Arc::new(plan_bridge::MapBook::default());
+    control.set_map_book(Arc::clone(&book));
+    let mut s = session(ChannelFormat::Stereo);
+    let t = s.add_track(TrackKind::Midi, ChannelFormat::Stereo, None);
+    for channel in [0, 4] {
+        s.track_mut(t).unwrap().midi_output = transit_model::MidiOutput::External {
+            port: transit_model::MidiOutPort::default(),
+            channel: transit_model::MidiOutChannel::Channel(channel),
+            offset_ms: 0.0,
+        };
+        control.request(Arc::new(s.clone()), None);
+        assert!(control.prepare(&mut make).unwrap());
+        assert_ne!(audio.engine().active().generation, control.issued, "not adopted yet");
+        let table = crate::player::midi_out::Destination::of_session(&s, 0);
+        assert_eq!(table.len(), 1);
+        assert!(book.names(control.issued, &table), "channel {channel}");
+        adopt(&mut audio);
+        control.poll();
+    }
+    control.retire(audio);
+}
+
 /// The map book's retention (round 2 review, item 0b): the active plan's map however many newer
 /// plans are issued, plus the newest `MAP_BOOK` other plans, whether or not the active plan is
 /// itself the newest (negative control: the earlier rule kept eight in all, so the eighth newest

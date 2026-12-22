@@ -911,6 +911,8 @@ pub struct ExternalChase {
     heard: Vec<(u64, u64)>,
     /// Those of them whose port had its turn in the last part ([`Self::opened`]).
     opened: Vec<u64>,
+    /// What the output refused in the last [`Self::part`] ([`Self::refusals`]).
+    refusals: Vec<(u64, bool)>,
     /// What is left of this block's messages and reading ([`Self::next_block`]).
     left: (usize, usize),
     /// The finding of the values in `table`: one port at a time.
@@ -947,6 +949,7 @@ impl ExternalChase {
             table: vec![Write::NONE; 16 * IDS].into_boxed_slice(),
             heard: Vec::with_capacity(heard::CHASE_TRACKS),
             opened: Vec::with_capacity(heard::CHASE_TRACKS),
+            refusals: Vec::with_capacity(CHASE_PORTS),
             left: (CHASE_PER_BLOCK, CHASE_SCAN_PER_BLOCK),
             fill: None,
             not_chased: 0,
@@ -1132,6 +1135,7 @@ impl ExternalChase {
         emit: impl FnMut(&Track, Jump, Restore) -> bool,
     ) {
         self.opened.clear();
+        self.refusals.clear();
         let (mut budget, mut reading) = self.left;
         // A jump at this position looked for its ports' history from the same budget.
         let spent = if self.spent.0 == pos { self.spent.1 } else { 0 };
@@ -1210,11 +1214,15 @@ impl ExternalChase {
             }
             port.pass_unchased();
             let jump = port.jump;
+            let mut taken = true;
             let blocked = send_port(&self.table, &mut port, budget, &mut |track, restore| {
                 if let Some(t) = s.tracks.get(track as usize) {
-                    emit(t, jump, restore);
+                    taken &= emit(t, jump, restore);
                 }
             });
+            if !taken && self.refusals.len() < self.refusals.capacity() {
+                self.refusals.push((port.key, port.scope != 0));
+            }
             port.left = left_channels(&self.table, &port);
             port.turned = true;
             if jump == Jump::Heard {

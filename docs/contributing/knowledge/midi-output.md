@@ -91,22 +91,30 @@ sends it at `H + destination offset`.
 
 - **Stop** (the audio thread's transition, plus a direct panic from `Player::stop`): scheduled
   playback is dropped; every held note gets a note-off, held pedals go up, then Sustain off
-  (CC 64 = 0) and All Notes Off (CC 123) on every channel the port was used on.
+  (CC 64 = 0) and All Notes Off (CC 123) on every channel the port was used on. Notes that waited for an opening's
+  state (up to 6 ms of them) are dropped with the rest and not reported: Stop ends every note, so none is missed. A
+  loop wrap reports them, because playing goes on.
 - **Loop wrap and locate** (#47's rule): at the jump instant (plus A on a bare MIDI-out
   destination, as its notes carry it, plus each destination's offset) the notes playback holds end; events scheduled at or after it are dropped (a locate discards its
   rendered-ahead block); the new lap or position starts again every note that sounds across it
   (`chase`). The same chase runs at play start.
 - **A silent track becomes heard while playing** (#888: its Mute, a group's or a VCA's released, a Solo elsewhere
   released, the track activated): its state is chased before its next note, on the channels its clips wrote, quietly (what
-  the port was last sent is not repeated); notes that started in the silent span start then, a note still held from before
-  goes on. One place decides it, for every cause: `player/audio/external_hearing.rs`. It compares each hardware track's
-  silence with the last part's; A Mute lane silences by position (`external_silent_at`, `mix/src/external_mute.rs`), and the block is
+  the port was last sent is not repeated). A note whose onset was silent stays silent when the track is heard midway through it,
+  and gets no note-off; only a locate, a start or a loop wrap starts the notes that sound across it. A note that began while
+  the track was heard goes on through the silence to its own end. When a sent and an unsent note share a pitch, an end goes to
+  the note that began where the ending one began (`Sent`, `ends` in `player/audio/external.rs`). One place decides it, for every cause: `player/audio/external_hearing.rs`. It compares each hardware track's
+  silence with the last part's; a Mute lane silences by position (`external_silent_at`, `mix/src/external_mute.rs`), and the block is
   played in parts cut where the lanes change (`next_edge`). The chase is `ExternalChase::start_heard` (`mix/src/chase_heard.rs`).
 - **That track pays for its state, not its neighbors** (`midi_out/opening.rs`): its restorations carry `YIELDS`, go behind
   everything else due on the port and one at a time, each only when nothing is on the wire. `Kind::Opened` names the track
   whose notes wait for them. A value a neighbor wrote later replaces the owed one; a neighbor's bank select or program
-  waits for the owed bank and program group, whole, and what follows it on that channel waits with it (on DIN at most 3.52 ms:
-  a message on the wire and the group). Other channels never wait for more than the message on the wire. A jump's restorations go as before, in one pass.
+  waits for the owed bank and program group, whole, and everything of later arrival on that port and channel waits behind it,
+  whichever track it is of. On DIN that is at most 5.44 ms (a message on the wire, 3 bytes, and a group of five messages, 14
+  bytes, at 320 us a byte; 3.52 ms with the usual group of 8), and more only where several groups are owed on the channel
+  with notes between them. Past the opened track's 6 ms nothing is hurried: its own notes are withheld, a neighbor's stay late.
+  Each value is owed once, at most 4,096 on a port. A track that leaves the port hands on what another opened track waits
+  for, never a held pedal (CC 64, 66, 67, 69 at 64 or more), which nobody would lift. Other channels never wait for more than the message on the wire. A jump's restorations go as before, in one pass.
 - **Rig check, open:** does the synth cut, change or leave a sounding note when a program change or sustain-off reaches its
   channel (an unmute on a channel another track is playing, and on a track that held a note through its silence)?
 - **Same-time order** (ADR 0071 C1): at one sample a track's clips send note-offs and clip-end releases, then controllers

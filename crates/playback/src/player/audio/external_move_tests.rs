@@ -123,9 +123,9 @@ fn begins(silent: &Session, edit: impl Fn(&mut Session)) {
         }
         let first = got.first().unwrap().0;
         assert_eq!(keys(&got), (first..110).chain([64]).collect::<Vec<_>>(), "{order:?}: every note from there on");
-        // A note sounding across the change starts with it (as at a locate).
+        // The first one whose onset is not before the change: a note under way there stays silent.
         let at = 3 * BAR + order.1 * 512;
-        let due = (0..40).find(|k| 3 * BAR + (k * 41 + 20) * TICK > at).unwrap();
+        let due = (0..40).find(|k| 3 * BAR + k * 41 * TICK >= at).unwrap();
         assert_eq!(i64::from(first), 70 + due, "{order:?}: from the plan's change on");
         assert_eq!(rig.wire.withheld(), 0, "{order:?}");
     }

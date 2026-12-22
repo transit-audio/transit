@@ -103,6 +103,31 @@ fn while_the_state_goes_out_over_several_blocks_only_the_opened_tracks_notes_wai
     assert!(!chase.waits(key, 15, b.0), "B does not after the takeover either");
 }
 
+/// The output refuses one message and takes the rest: the port is named, for the opened track alone or,
+/// at a jump, for all its tracks; a part in which all was taken names none.
+#[test]
+fn a_refused_restoration_names_its_port_until_the_next_part() {
+    let (s, a, _, key) = two(3);
+    let refusing = |chase: &mut ExternalChase, refuse: usize| {
+        let mut offered = 0;
+        chase.block(&s, &mut ExternalOwnership::for_chase_tests(&mut []), 6 * BEAT, 512, |_, _, _| {
+            offered += 1;
+            offered > refuse
+        });
+        offered
+    };
+    let mut chase = ExternalChase::new();
+    open(&mut chase, &s, a, 6 * BEAT);
+    assert_eq!(refusing(&mut chase, 1), 2, "the program and the filter");
+    assert_eq!((chase.refusals(), chase.opened()), (&[(key, false)][..], &[a.0][..]));
+    open(&mut chase, &s, a, 6 * BEAT);
+    assert_eq!(refusing(&mut chase, 0), 2);
+    assert!(chase.refusals().is_empty());
+    chase.start(&s, Jump::Locate, 6 * BEAT);
+    assert!(refusing(&mut chase, 1) > 1);
+    assert_eq!(chase.refusals(), [(key, true)]);
+}
+
 /// Silenced again before its state was read: nothing of it goes, and nothing stays pending.
 #[test]
 fn a_track_silenced_again_while_its_port_is_read_sends_nothing() {

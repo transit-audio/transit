@@ -63,6 +63,7 @@ impl Worker {
             && !echo
             && let Some(mut track) = self.take_track(i)
         {
+            self.end_echo(track.key);
             self.release_track(&mut track, Some(Origin::Echo), false);
             self.put_track(i, track);
         }
@@ -129,7 +130,12 @@ impl Worker {
         let at = if event.at_ns == 0 { now } else { event.at_ns.saturating_add(delay) };
         let at = at.saturating_add_signed(track.destination.offset_ns).max(track.last).max(track.hold);
         track.destination.echo = false;
-        let scheduled = self.pending.iter_mut().chain(&mut self.waiting).chain(self.owed.iter_mut().map(opening::Owed::item_mut));
+        self.end_echo(id);
+        let scheduled = self
+            .pending
+            .iter_mut()
+            .chain(self.waiting.iter_mut().map(opening::Waiting::item_mut))
+            .chain(self.owed.iter_mut().map(opening::Owed::item_mut));
         for p in scheduled.filter(|p| p.event.track == id) {
             p.event.track = key;
         }
@@ -138,7 +144,7 @@ impl Worker {
 
     /// The place `i` a track left ends: the note-offs and pedals up it is owed go out, nothing more
     /// (another track may play the channel), and its entry goes. A note there still waiting for its
-    /// state is withheld and reported.
+    /// state is withheld and reported; the state itself is dropped, but for what [`Self::hand_over`] keeps.
     pub(super) fn finish_leaving(&mut self, i: usize, arrival: u64) {
         let Some(key) = self.tracks.get(i).map(|t| t.key) else { return };
         self.hand_over(key);

@@ -69,6 +69,8 @@ pub(in crate::player) struct External {
     /// or shortened, its clip moved or muted, the tempo changed) leaves only this to say which
     /// note needs one. At most [`MAX_DESTINATIONS`] entries, allocated up front; never grows.
     held: Vec<Held>,
+    /// The onsets of those notes, at most [`SENT`], allocated up front; never grows.
+    sent: Vec<Sent>,
     /// The plan the previous block played: another one means an edit was adopted.
     plan: Option<PlanGeneration>,
     /// Each plan played is announced to the output, whose destinations change with it (#888), and the
@@ -133,6 +135,85 @@ struct Held {
     /// was released by the output thread, so its notes are forgotten here.
     destination: u64,
     open: [[u8; 128]; 16],
+    /// Notes under way in the clips that were not sent (their onset was silenced, withheld, or before
+    /// the track had this output): their ends are nobody's (#888).
+    unsent: [[u8; 128]; 16],
+}
+
+impl Held {
+    /// A note of `key` on `channel` begins and is not sent.
+    fn miss(&mut self, channel: usize, key: usize) {
+        if let Some(n) = self.unsent.get_mut(channel).and_then(|c| c.get_mut(key)) {
+            *n = n.saturating_add(1);
+        }
+    }
+
+    fn count(&self, channel: usize, key: usize) -> (u8, u8) {
+        let of = |table: &[[u8; 128]; 16]| table.get(channel).and_then(|c| c.get(key)).copied().unwrap_or(0);
+        (of(&self.open), of(&self.unsent))
+    }
+}
+
+/// A note this path sent and has not ended: which one of its pitch it is, by the sample it began at.
+#[derive(Clone, Copy)]
+struct Sent {
+    track: u64,
+    channel: usize,
+    key: usize,
+    began: Samples,
+}
+
+impl Sent {
+    fn is(&self, track: u64, channel: usize, key: usize) -> bool {
+        (self.track, self.channel, self.key) == (track, channel, key)
+    }
+}
+
+/// Notes sounding at once whose onset is kept; of more, an end goes to the oldest of its pitch.
+const SENT: usize = 4_096;
+
+/// `track`, which holds `h`, is heard from `position` on: every note under way there that it does not
+/// hold began unheard and stays silent, so its end is nobody's.
+fn note_unsent(held: &mut Vec<Held>, session: &Session, track: &Track, owned: &transit_mix::MidiOwnership, position: Samples) {
+    let mut slot = held.iter().position(|h| h.track == track.id.0);
+    if let Some(h) = slot.and_then(|i| held.get_mut(i)) {
+        h.unsent = [[0; 128]; 16];
+    }
+    transit_mix::external_notes_across_owned(session, track, owned, position, |channel, key| {
+        slot = slot.or_else(|| held_slot(held, track));
+        if let Some(h) = slot.and_then(|i| held.get_mut(i)) {
+            h.miss(usize::from(channel & 0x0F), usize::from(key & 0x7F));
+        }
+    });
+    if let Some(h) = slot.and_then(|i| held.get_mut(i)) {
+        for (unsent, open) in h.unsent.iter_mut().flatten().zip(h.open.iter().flatten()) {
+            *unsent = unsent.saturating_sub(*open);
+        }
+    }
+}
+
+/// Whether the note-off at the sample `at` on `channel` and `key` ends a note `track` sent, of which it
+/// holds `open`, and that note's place in `sent`. With one of the pitch that was not sent under way too,
+/// the off is a sent note's when one that began where the clip's ending note began is held; else it is
+/// the other's, unless the clips sound too few after it for those held (an edit moved them): a note
+/// never stays on.
+fn ends(sent: &[Sent], session: &Session, track: &Track, (channel, key): (usize, usize), at: Samples, open: u8, unsent: u8) -> (bool, Option<usize>) {
+    let first = sent.iter().position(|n| n.is(track.id.0, channel, key));
+    if unsent == 0 && open <= 1 {
+        return (true, first);
+    }
+    let (mut found, mut after) = (None, 0u8);
+    transit_mix::external_notes_at(session, track, at, |on, off, c, k| {
+        if (usize::from(c & 0x0F), usize::from(k)) != (channel, key) {
+            return;
+        }
+        if off == at {
+            found = found.or_else(|| sent.iter().position(|n| n.is(track.id.0, channel, key) && n.began == on));
+        } else if on < at {
+            after = after.saturating_add(1);
+        }
+    });
+    (found.is_some() || unsent == 0 || after < open, found.or(first))
 }
 
 /// A fingerprint of a track's external port and channel; `None` for an internal destination.
@@ -156,7 +237,7 @@ fn held_slot(held: &mut Vec<Held>, track: &Track) -> Option<usize> {
     }
     let destination = destination_key(&track.midi_output)?;
     (held.len() < held.capacity()).then(|| {
-        held.push(Held { track: track.id.0, destination, open: [[0; 128]; 16] });
+        held.push(Held { track: track.id.0, destination, open: [[0; 128]; 16], unsent: [[0; 128]; 16] });
         held.len() - 1
     })
 }
@@ -203,6 +284,7 @@ impl External {
             next: None,
             anchor: None,
             held: Vec::with_capacity(MAX_DESTINATIONS),
+            sent: Vec::with_capacity(SENT),
             plan: None,
             announces: false,
             announced: None,
@@ -312,6 +394,7 @@ impl External {
             // The start after it chases every port from what it finds, so nothing of the hearing is
             // carried over: a move made while stopped is no move when it plays (#888).
             self.held.clear();
+            self.sent.clear();
             self.hearing.clear();
             self.announced = None;
             own.clear();
@@ -328,6 +411,7 @@ impl External {
             self.out.push(OutEvent { kind: Kind::Release, at_ns: at(0), delay_ns: block.delay_ns, ..OutEvent::default() });
             // The release ends what playback holds; the chase below starts what sounds on.
             self.held.clear();
+            self.sent.clear();
             own.clear();
         } else if edited && self.was_playing {
             self.release_edited(session, own, &block);
@@ -424,6 +508,7 @@ impl External {
             self.chase.start_track(track, position);
             let host = block.host_for(track.external_instrument().is_some());
             if let Some(h) = self.held.iter_mut().find(|h| h.track == track.id.0) {
+                h.unsent = [[0; 128]; 16];
                 for (channel, keys) in (0u8..).zip(h.open.iter_mut()) {
                     for (key, open) in (0u8..).zip(keys.iter_mut()) {
                         while *open > 0 {
@@ -474,6 +559,15 @@ impl External {
                     self.hearing.hold_track(track);
                 }
             }
+            // Nor is a track told whose state the ring took only a part of, also when there was room
+            // again for what came after it. Held back, it opens again with the next part.
+            for &(key, all) in self.chase.refusals() {
+                for (_, track) in hardware(session).filter(|(_, t)| transit_mix::port_key(&t.midi_output) == Some(key)) {
+                    if all || self.chase.opened().contains(&track.id.0) {
+                        self.hearing.hold_track(track.id.0);
+                    }
+                }
+            }
         }
         for (k, (index, track)) in hardware(session).enumerate() {
             let host = block.host_for(track.external_instrument().is_some());
@@ -486,20 +580,20 @@ impl External {
             // inside a part.
             let mut held_back = false;
             let opened = self.hearing.opened(k);
-            let (out, held, pending) = (&mut self.out, &mut self.held, &mut self.chase);
+            let (out, held, sent, pending) = (&mut self.out, &mut self.held, &mut self.sent, &mut self.chase);
             // A kind playback sends is not chased after it (ADR 0071 C2).
             let port = transit_mix::port_key(&track.midi_output);
-            let mut slot = held.iter().position(|h| h.track == track.id.0);
             let mut none = transit_mix::MidiOwnership::default();
             let owned = own.of(track.id).unwrap_or(&mut none);
             let jumped = part.first && self.jumped.contains(&track.id.0);
-            // A track that became heard starts the notes sounding across that instant, as at a jump,
-            // but for those it still holds from before it was silenced: nothing released them. The
-            // offs due at that instant come before its note-ons. One moved to another port or channel
-            // starts none: its sounding notes ended at the old place.
-            let mut holds = if opened && !jumped { slot.and_then(|i| held.get(i)).map(|h| h.open) } else { None };
-            let mut struck = false;
-            let restart = part.chase || jumped || (opened && !self.hearing.moved(k));
+            // Only a jump starts the notes sounding across its instant. A track that became heard starts
+            // none: a note whose onset was silenced stays silent, one it still holds from before goes
+            // on, and one that sounded at the port or channel it moved from ended there.
+            let restart = part.chase || jumped;
+            if opened && !jumped && k < MAX_DESTINATIONS {
+                note_unsent(held, session, track, owned, position);
+            }
+            let mut slot = held.iter().position(|h| h.track == track.id.0);
             // A track the output does not serve, or one whose port has no room to be chased yet: no
             // note goes, and each that starts is reported.
             let untold = self.hearing.held(k);
@@ -521,7 +615,20 @@ impl External {
                 held_back |= silent_now;
                 let release = transit_midi_io::is_release(event.message());
                 let missed = (silent || held_back) && !release;
+                let (status, channel, key) = (event.bytes[0], usize::from(event.bytes[0] & 0x0F), usize::from(event.bytes[1] & 0x7F));
+                let starts = status & 0xF0 == 0x90;
+                // A note not sent, beside one of its pitch that is or will be: which end is whose.
+                let mut miss = |slot: &mut Option<usize>| {
+                    if starts && k < MAX_DESTINATIONS {
+                        // Silent from the part's start, it is counted when the track is heard again.
+                        *slot = slot.or_else(|| if silent { None } else { held_slot(held, track) });
+                        if let Some(h) = slot.and_then(|i| held.get_mut(i)) {
+                            h.miss(channel, key);
+                        }
+                    }
+                };
                 if missed && silent_now {
+                    miss(&mut slot);
                     return;
                 }
                 let message = OutEvent {
@@ -532,8 +639,8 @@ impl External {
                     len: event.len,
                     delay_ns: 0,
                 };
-                let (status, key) = (event.bytes[0], usize::from(event.bytes[1] & 0x7F));
                 if missed {
+                    miss(&mut slot);
                     // Heard again past the last cut: late openings wait for the next block, and each of
                     // their notes is reported. One of a track silent by the session's own rules is not.
                     if status & 0xF0 == 0x90 && !event.restarted && !transit_mix::external_silent(session, track, any_solo) {
@@ -541,30 +648,19 @@ impl External {
                     }
                     return;
                 }
-                if refused && !transit_midi_io::is_release(event.message()) {
+                if refused && !release {
+                    miss(&mut slot);
                     if status & 0xF0 == 0x90 && (part.chase || !event.restarted) {
                         out.push(OutEvent { kind: Kind::Withheld { why: if untold { WithheldWhy::Busy } else { WithheldWhy::NoRoom } }, ..message });
                     }
                     return;
                 }
-                let channel = usize::from(status & 0x0F);
-                let sounding = holds.as_mut().and_then(|h| h.get_mut(channel)?.get_mut(key)).filter(|n| **n > 0);
                 let waits = matches!(status & 0xF0, 0x90 | 0xC0) && port.is_some_and(|key| pending.waits(key, status & 0x0F, track.id.0));
-                match status & 0xF0 {
-                    0x90 if event.restarted
-                        && let Some(n) = sounding =>
-                    {
-                        *n -= 1;
-                        return;
-                    }
-                    0x80 if !struck && let Some(n) = sounding => *n -= 1,
-                    0x90 => struck = true,
-                    _ => {}
-                }
                 match status & 0xF0 {
                     // A note whose channel's chase continues in a later block cannot have its state
                     // in time (ADR 0071 C2): withheld and reported, so its note-off is not sent.
                     0x90 if event.bytes[2] > 0 && waits => {
+                        miss(&mut slot);
                         let reading = port.is_some_and(|key| pending.reading(key));
                         let why = if reading { WithheldWhy::Reading } else { WithheldWhy::Restoring };
                         out.push(OutEvent { kind: Kind::Withheld { why }, ..message });
@@ -576,17 +672,36 @@ impl External {
                         if out.push(message) {
                             slot = slot.or_else(|| held_slot(held, track));
                             if let Some(open) = slot.and_then(|i| held.get_mut(i)).and_then(|h| h.open.get_mut(channel)?.get_mut(key)) {
+                                if *open == 0 {
+                                    // An edit's or a latch's release ended what was kept of the pitch.
+                                    sent.retain(|n| !n.is(track.id.0, channel, key));
+                                }
                                 *open = open.saturating_add(1);
+                                if sent.len() < sent.capacity() {
+                                    sent.push(Sent { track: track.id.0, channel, key, began: event.at });
+                                }
                             }
+                        } else {
+                            miss(&mut slot);
                         }
                     }
-                    0x80 => match slot.and_then(|i| held.get_mut(i)).and_then(|h| h.open.get_mut(channel)?.get_mut(key)) {
+                    0x80 => match slot.and_then(|i| held.get_mut(i)) {
                         // An off ends a note this path started; one it never started is not sent.
-                        Some(open) if *open > 0 => {
-                            *open -= 1;
-                            out.push(message);
+                        Some(h) => {
+                            let (open, unsent) = h.count(channel, key);
+                            let (its, place) =
+                                if open == 0 { (false, None) } else { ends(sent, session, track, (channel, key), event.at, open, unsent) };
+                            let table = if its { &mut h.open } else { &mut h.unsent };
+                            if let Some(n) = table.get_mut(channel).and_then(|c| c.get_mut(key)) {
+                                *n = n.saturating_sub(1);
+                            }
+                            if its {
+                                if let Some(place) = place {
+                                    sent.remove(place);
+                                }
+                                out.push(message);
+                            }
                         }
-                        Some(_) => {}
                         // No entry: nothing started since the last release, unless the table was
                         // full and the track's notes went untracked.
                         None => {
@@ -695,6 +810,10 @@ mod unmute_lane_tests;
 #[cfg(test)]
 #[path = "external_unmute_silence_tests.rs"]
 mod unmute_silence_tests;
+
+#[cfg(test)]
+#[path = "external_unmute_onset_tests.rs"]
+mod unmute_onset_tests;
 
 #[cfg(test)]
 #[path = "external_move_tests.rs"]

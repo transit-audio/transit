@@ -274,7 +274,9 @@ pub use events::{
     PluginEvent, QUEUE_CAP, RenderFrame, Shed, ShedCounts, Source, TapRecord, TransportEpoch,
 };
 pub use external::{ExternalReport, ExternalState, external_report};
-pub use external_midi::{ExternalMidi, external_midi_events, external_midi_events_owned, external_notes_across, external_notes_across_owned};
+pub use external_midi::{
+    ExternalMidi, external_midi_events, external_midi_events_owned, external_notes_across, external_notes_across_owned, external_notes_at,
+};
 pub use external_mute::{MuteLanesOf, external_silent_at};
 #[cfg(feature = "testing")]
 pub use fingerprint::{AudioFact, MidiFact, Nudge, Poison, PrintHasher, StripFacts, StripPrint};
@@ -290,7 +292,7 @@ pub use instance::{
 use key::{KeyBank, KeyEnd, KeyIn, KeySpec};
 use matrix::{PanSpec, apply_matrix, build_matrix, identity_matrix};
 pub use matrix::{fold_down_stereo, itu_stereo_fold};
-use midi::{ClipEvent, chase_controllers, notes_across, release_edited_clip_notes, schedule_notes};
+use midi::{ClipEvent, chase_controllers, notes_across, notes_at, release_edited_clip_notes, schedule_notes};
 #[cfg(test)]
 use midi::{GRID_ENDS, PEDAL_SCANS, midi_loop_frame, sorted_clip_events, visit_clip_events};
 pub use midi::{LoopFrame, clip_as_played, clip_note_ons, loop_frame, loop_frame_in, playback_content_end, sequence_as_played, unroll_midi_loop};
