@@ -383,6 +383,7 @@ pub(crate) fn track_print_is_mono(s: &Session, track: TrackId) -> bool {
 /// still running at the levels they have live, their VCAs' included.
 pub(crate) fn track_solo_session(s: &Session, track: TrackId) -> Session {
     let mut solo = s.clone();
+    release_folder_mutes(&mut solo, s, track);
     // Multichannel tracks render into a main mix of their own format (straight through).
     let fmt = s.track(track).map_or(ChannelFormat::Stereo, |t| if t.channels() > 2 { t.format } else { ChannelFormat::Stereo });
     solo.outputs = vec![transit_model::OutputPath { name: "Out".into(), first_channel: 0, format: fmt }];
@@ -427,6 +428,24 @@ pub(crate) fn track_solo_session(s: &Session, track: TrackId) -> Session {
         }
     }
     solo
+}
+
+/// Releases, in the print copy `solo` of `s`, the Mutes that reach `track` through the folders
+/// around it: they apply live to the printed audio, as its own Mute does, so printed they would hold
+/// silence (Mute follows membership, ADR 0058 decision 6). Each such folder's own Mute is off, and so
+/// is that of the active VCA on it. What else that VCA is on (a track or another folder that feeds the
+/// print a key) keeps its silence as a Mute of its own.
+fn release_folder_mutes(solo: &mut Session, s: &Session, track: TrackId) {
+    let Some(t) = s.track(track) else { return };
+    let around = s.enclosing_folders(t);
+    let vcas: Vec<TrackId> = around.iter().filter_map(|f| s.active_vca_of(s.track(*f)?)).filter(|v| v.mixer.mute).map(|v| v.id).collect();
+    for (t, orig) in solo.tracks.iter_mut().zip(&s.tracks) {
+        if around.contains(&t.id) || vcas.contains(&t.id) {
+            t.mixer.mute = false;
+        } else if s.active_vca_of(orig).is_some_and(|v| vcas.contains(&v.id)) {
+            t.mixer.mute = true;
+        }
+    }
 }
 
 /// The tracks (by table index) and busses (by index in [`Session::busses`]) that must run for

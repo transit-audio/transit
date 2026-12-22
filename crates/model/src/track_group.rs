@@ -112,6 +112,18 @@ impl Session {
         self.any_enclosing_folder(t, |folder| folder.mixer.mute || self.active_vca_of(folder).is_some_and(|v| v.mixer.mute))
     }
 
+    /// The routing folders around `t`, innermost first, by the walk of [`Self::inside_muted_folder`].
+    /// Allocates: for the control thread.
+    #[must_use]
+    pub fn enclosing_folders(&self, t: &Track) -> Vec<TrackId> {
+        let mut found = Vec::new();
+        self.any_enclosing_folder(t, |folder| {
+            found.push(folder.id);
+            false
+        });
+        found
+    }
+
     /// The VCA Master `t` is assigned to (`mixer.vca` naming a track of kind VCA), if any. One level:
     /// the mix applies a member's own VCA's level and mute, never a VCA's VCA.
     #[must_use]
@@ -131,7 +143,7 @@ impl Session {
 
     /// Whether a routing folder above `t` (up to 64 folders, looking only at folders) satisfies
     /// `hit`. A chain that loops back on itself ends at the bound. Allocation-free.
-    fn any_enclosing_folder(&self, t: &Track, hit: impl Fn(&Track) -> bool) -> bool {
+    fn any_enclosing_folder(&self, t: &Track, mut hit: impl FnMut(&Track) -> bool) -> bool {
         let mut cur = t.folder.filter(|f| *f != t.id);
         for _ in 0..MAX_DEPTH {
             let Some(f) = cur else { return false };
@@ -316,6 +328,7 @@ mod tests {
         s.track_mut(outer).unwrap().mixer.mute = true;
         s.track_mut(outer).unwrap().inactive = true;
         assert!(muted(&s, b) && muted(&s, inner), "a muted folder two levels up, inactive or not");
+        assert_eq!(s.enclosing_folders(s.track(b).unwrap()), [inner, outer], "innermost first");
         assert!(!muted(&s, outer) && !muted(&s, other), "not the folder itself, not a track outside");
         s.track_mut(outer).unwrap().mixer.mute = false;
         s.track_mut(other).unwrap().mixer.mute = true;
