@@ -148,6 +148,24 @@ fn a_late_refusal_keeps_every_frame_from_the_first_captured() {
     assert!(kept.unwrap() == frames(ARM..end));
 }
 
+/// Stop behind a clock worker that never decides the start: the writer gives up after a bounded
+/// number of its own passes, and the audio is kept, not placed.
+#[test]
+fn stop_gives_up_on_a_start_nobody_decides_and_keeps_the_audio() {
+    let mut pass = Pass::new("undecided-stop");
+    pass.start(ARM + 100);
+    pass.deliver(8 * HELD as u64);
+    let end = pass.next;
+    pass.shared.stop_capture();
+    let kept = pass.kept();
+    let ((takes, problem), unplaced) = write_pass(&pass.shared, std::mem::take(&mut pass.takes), 1, pass.gate.take());
+    assert!(takes.is_empty() && problem.is_none(), "{problem:?}");
+    let unplaced = unplaced.unwrap();
+    assert_eq!((unplaced.reason.as_str(), unplaced.at_stop), (start::UNANSWERED, true));
+    assert!(decode(&kept).remove(0) == frames(ARM..end));
+    std::fs::remove_file(&kept).unwrap();
+}
+
 /// The kept file is readable at every header rewrite, while the start is undecided and after its
 /// refusal: a crash later finds the audio written until then.
 #[test]

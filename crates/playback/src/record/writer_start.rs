@@ -12,6 +12,11 @@ use super::{Shared, TakeWriter, press, start};
 use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 
+/// Passes of the writer's loop (10 ms each) Stop waits for the input clock's worker to decide an
+/// applied start: twice the second the worker itself may take ([`start::mapping::WAIT_NS`]). A
+/// worker that does not run counts nothing, so the writer counts.
+const STOP_PASSES: u32 = 200;
+
 pub(super) struct WriterStart {
     pub(super) reader: start::Reader,
     history: History,
@@ -28,6 +33,8 @@ pub(super) struct WriterStart {
     apart: Option<Refused>,
     /// The last stage seen of a start that is not decided.
     stage: Status,
+    /// Passes Stop has waited for the start's placement.
+    stop_passes: u32,
     /// The press lead of a punch in on the fly (ADR 0073 rule 3.13).
     lead: press::Lead,
     /// Tests: the disk takes nothing of what the buffer lets go of.
@@ -48,6 +55,7 @@ impl WriterStart {
             moving: false,
             apart: None,
             stage: Status::Pending,
+            stop_passes: 0,
             lead: press::Lead::default(),
             #[cfg(any(test, feature = "test-hooks"))]
             refuse_spill: false,
@@ -69,6 +77,14 @@ impl WriterStart {
         // finalizing; a terminal mapping state is not evidence of a saved take.
         self.input_start.frame()?;
         Ok(false)
+    }
+
+    /// Stop waits one more pass for the placement; true once it has waited long enough, and the
+    /// caller keeps the take not placed. Stop joins this thread, so it must end whatever the clock
+    /// worker does (#846).
+    pub(super) fn waited_out(&mut self) -> bool {
+        self.stop_passes += 1;
+        self.stop_passes > STOP_PASSES
     }
 
     /// The first failure of a file that keeps undecided or unplaced audio.

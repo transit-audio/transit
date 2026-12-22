@@ -1075,10 +1075,16 @@ fn write_pass(shared: &Shared, mut takes: Vec<TakeWriter>, channels: usize, mut 
             // An applied start may still be in the independent clock worker.
             // Preserve the final input history until that worker acknowledges;
             // no further audio callback is required. Worker teardown fails the
-            // pending mapping explicitly instead of leaving this join stranded.
+            // pending mapping explicitly instead of leaving this join stranded,
+            // and a worker that does not run is given up after a bounded wait
+            // counted here: the take is then kept, not placed.
             #[cfg(test)]
             tests::on_finalize_gate();
             let finished = match gate.as_ref().map_or(Ok(true), WriterStart::finished) {
+                Ok(false) if gate.as_mut().is_some_and(WriterStart::waited_out) => Err(start::UNANSWERED),
+                finished => finished,
+            };
+            let finished = match finished {
                 Ok(finished) => finished,
                 // Refused at Stop: everything captured is in the history by now.
                 Err(reason) => {
