@@ -9,6 +9,16 @@ const NAMED: usize = 3;
 
 const WHY: &str = "A meter change starts on a bar line, and each bar line holds one.";
 
+/// What the shown note starts with when it names only some of the changes: where all of them are
+/// comes before the names, so a line cut to fit still says it.
+const SHORTENED: &str = "Meter changes corrected; the log lists every one.";
+
+/// Whether `note` repeats, shortened for the status line, the full list in the note before it: a
+/// surface that shows every load note leaves it out.
+pub fn is_shortened_meter_note(note: &str) -> bool {
+    note.starts_with(SHORTENED)
+}
+
 /// Whether `note`, a session load note, is the one to show for corrected meter changes (never the
 /// full list that goes before it).
 pub fn is_meter_note(note: &str) -> bool {
@@ -47,7 +57,7 @@ pub(crate) fn load_notes(repairs: &[MeterRepair]) -> Vec<String> {
     };
     let shown = said(NAMED);
     if lost.len().max(moved.len()) > NAMED {
-        vec![format!("Every corrected meter change. {}", said(usize::MAX).trim_end()), format!("{shown}The log lists every one. {WHY}")]
+        vec![format!("Every corrected meter change. {}", said(usize::MAX).trim_end()), format!("{SHORTENED} {shown}{WHY}")]
     } else {
         vec![format!("{shown}{WHY}")]
     }
