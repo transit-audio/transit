@@ -58,7 +58,7 @@ fn a_change_moved_onto_another_change_is_a_reported_conflict() {
     let written = [meter(0, 4, 4), meter(3840, 3, 4), meter(4800, 5, 4)];
     let mut m = read(&written);
     let said = m.sanitize();
-    assert_eq!(m.meters(), written[..2]);
+    assert_eq!(m.meters(), &written[..2]);
     assert_eq!(said.unwrap().repairs, [MeterRepair::Conflict { stays: written[1], not_applied: written[2], from: at(2, 2, 0) }]);
     // Onto one that was itself moved there: both are said, and the one that stays is named where it is.
     let written = [meter(0, 4, 4), meter(4800, 3, 4), meter(5760, 5, 4)];
@@ -76,7 +76,7 @@ fn a_change_moved_onto_another_change_is_a_reported_conflict() {
     let written = [meter(0, 4, 4), meter(960, 4, 4)];
     let mut m = read(&written);
     let said = m.sanitize();
-    assert_eq!(m.meters(), written[..1]);
+    assert_eq!(m.meters(), &written[..1]);
     assert_eq!(said.unwrap().repairs, [MeterRepair::Conflict { stays: written[0], not_applied: written[1], from: at(1, 2, 0) }]);
 }
 
@@ -89,7 +89,7 @@ fn two_changes_at_one_tick_are_a_reported_conflict() {
         let said = m.sanitize();
         assert_eq!(m.meters(), [meter(0, 4, 4), meter(3840, 3, 4)]);
         let conflict = MeterRepair::Conflict { stays: meter(3840, 3, 4), not_applied: written[2], from: at(2, 1 + (tick - 3840) / 960, 0) };
-        assert_eq!(said.unwrap().repairs.last(), Some(&conflict), "tick {tick}");
+        assert_eq!(said.and_then(|r| r.repairs.last().copied()), Some(conflict), "tick {tick}");
     }
     // One change written twice says nothing: nothing of it is lost.
     let mut m = read(&[meter(0, 4, 4), meter(3840, 3, 4), meter(3840, 3, 4)]);
