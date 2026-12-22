@@ -93,8 +93,10 @@ sends it at `H + destination offset`.
   (`chase`). The same chase runs at play start.
 - **A silent track becomes heard while playing** (#888: its Mute, a group's or a VCA's released, a Solo elsewhere
   released, the track activated): its state is chased before its next note, on the channels its clips wrote, quietly (what
-  the port was last sent is not repeated); notes that started in the silent span start then, a note still held from before
-  goes on. One place decides it, for every cause: `player/audio/external_hearing.rs`. It compares each hardware track's
+  the port was last sent is not repeated). A note whose onset was silent stays silent when the track is heard midway through it,
+  and gets no note-off; only a locate, a start or a loop wrap starts the notes that sound across it. A note that began while
+  the track was heard goes on through the silence to its own end. When a sent and an unsent note share a pitch, an end goes to
+  the note that began where the ending one began (`Sent`, `ends` in `player/audio/external.rs`). One place decides it, for every cause: `player/audio/external_hearing.rs`. It compares each hardware track's
   silence with the last part's; `lane_silent` and `next_edge` there are where silence by position joins, and the block is
   played in parts cut at those edges. The chase is `ExternalChase::start_heard` (`mix/src/chase_heard.rs`).
 - **That track pays for its state, not its neighbors** (`midi_out/opening.rs`): its restorations carry `YIELDS`, go behind
