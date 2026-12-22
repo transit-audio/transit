@@ -9,7 +9,7 @@
 use super::*;
 use crate::solo_tests::{aux, bounce, dc, mute, peak, safe, same, send, solo, with};
 use crate::tests::PlanRig;
-use crate::vca_control_tests::{group, join, scene, silent, vca};
+use crate::vca_control_tests::{ducker, group, join, live_left, print_of, scene, silent, vca};
 
 /// The group's own Mute, no VCA involved: the member routed around the group is silent, its pre-fader
 /// send too, with nothing soloed, under any Solo and with solo-safe on.
@@ -130,4 +130,66 @@ fn a_groups_mute_pressed_while_playing_ramps_a_bypassing_member() {
     same("G's Mute against B's own", &[group.clone()], &[own]);
     let step = group.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
     assert!(step <= 0.125 / 240.0 + 1e-6, "it ramps, it does not step: largest step {step}");
+}
+
+/// A print (freeze, Commit, Bounce in Place) of a track inside a muted group, or a group on a muted
+/// VCA, holds the track and not silence: the group's Mute applies live to the printed audio, so a
+/// print taken under it plays as the track did once it is released.
+#[test]
+fn a_print_inside_a_muted_group_holds_the_track() {
+    let mut s = Session::default();
+    let (outer, ob) = group(&mut s, "Outer", Route::Main);
+    let (inner, ib) = group(&mut s, "Inner", Route::Bus(ob));
+    s.track_mut(inner).unwrap().folder = Some(outer);
+    let through = dc(&mut s, "Through", 0.5, Route::Main);
+    join(&mut s, through, inner, ib);
+    let around = dc(&mut s, "Around", 0.25, Route::Main);
+    s.track_mut(around).unwrap().folder = Some(inner);
+    let v = vca(&mut s, "V", &[outer]);
+    for t in [through, around] {
+        let want = print_of(&s, t);
+        assert!(peak(&want) > 0.2, "the print at unity: {}", peak(&want));
+        for m in [outer, inner, v] {
+            same("printed under a muted folder", &print_of(&with(&s, |s| mute(s, &[m])), t), &want);
+        }
+    }
+}
+
+/// A print keeps the live state of what keys it. `P` (0.5, ducked by `K`) is inside `G`. A Mute on G,
+/// G's own or its VCA `V`'s, silences P live, so P is only ever heard with it released: the print
+/// ducks by a K inside G. A Mute that reaches K without P (another group's, or V's when K is on V
+/// itself) is a silent key, and the print does not duck.
+#[test]
+fn a_print_inside_a_muted_group_hears_its_key_as_the_track_does_when_the_group_plays() {
+    let mut s = Session::default();
+    let (g, _) = group(&mut s, "G", Route::Main);
+    let (h, _) = group(&mut s, "H", Route::Main);
+    let k = dc(&mut s, "K", 0.5, Route::None);
+    let p = dc(&mut s, "P", 0.5, Route::Main);
+    let tr = s.track_mut(p).unwrap();
+    tr.folder = Some(g);
+    tr.mixer.pan = vec![-1.0];
+    tr.mixer.inserts[0] = Some(ducker(k));
+    let v = vca(&mut s, "V", &[g]);
+    let ducked = live_left(&s);
+    let plain = live_left(&with(&s, |s| mute(s, &[k])));
+    assert!(ducked[0][4000] < plain[0][4000] - 0.01, "K ducks P: {} against {}", ducked[0][4000], plain[0][4000]);
+    let k_in = |f: TrackId, muted: TrackId| {
+        print_of(
+            &with(&s, |s| {
+                s.track_mut(k).unwrap().folder = Some(f);
+                mute(s, &[muted]);
+            }),
+            p,
+        )
+    };
+    same("K in G, G muted", &k_in(g, g), &ducked);
+    same("K in G, V muted", &k_in(g, v), &ducked);
+    same("K in H, G muted", &k_in(h, g), &ducked);
+    same("K in H, H muted", &k_in(h, h), &plain);
+    let k_on_v = with(&s, |s| {
+        s.track_mut(k).unwrap().mixer.vca = Some(v.0);
+        mute(s, &[v]);
+    });
+    same("K on V, V muted", &print_of(&k_on_v, p), &plain);
 }
