@@ -190,7 +190,8 @@ The render workers' strip pool pre-locks every cell (`Cells::lock_each_once`, ca
 it sends that strip to a worker; without the pre-lock each cell index allocated once on the audio
 thread, in the first blocks after the workers start and again when a later plan used a new index
 (#874). A pool makes its cells once, for its whole capacity, and never rebuilds or moves them, so a
-plan with more strips finds its new cells already locked once.
+plan with more strips finds its new cells already locked once, up to the pool's capacity (at most
+256 strips). Strips past the capacity render on the callback without a cell and take no lock.
 
 Under the test features, a lock the callback can take is made on first use on every platform as
 macOS makes it (a 64-byte box at the first lock): the strip pool cells (`testing`), the CLAP

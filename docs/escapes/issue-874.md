@@ -36,10 +36,15 @@
    (`crates/clap-host/src/ffi/process_first_use_tests.rs`) failed with `allocs: 1, bytes: 64`. The
    fixes take each lock once on the control thread: `StripPool::new` (through
    `Cells::lock_each_once`) and `HostState::default`.
-5. **Gate class.** A first-use allocation hidden by an unmeasured warm-up. Every allocation gate over
-   a path that takes a lazily made lock has a variant that measures from the first block (or first
-   call), and under the test features a lock the callback can take is made on first use on every
-   platform, so a missing pre-lock fails on every CI runner, not only on macOS.
+5. **Gate class.** A first-use allocation hidden by an unmeasured warm-up. The rule from now on: an
+   allocation gate over a path that takes a lazily made lock has a variant that measures from the
+   first block (or first call), and under the test features such a lock is made on first use on
+   every platform, so a missing pre-lock fails on every CI runner, not only on macOS. Today three
+   locks are emulated: the strip pool cells, the CLAP `edits` queue and playback's press-loss hook
+   (#801), with first-block gates for the task graph, the plain pool path, the tail graph and the
+   CLAP process call. The other locks the callback takes (the live input ring, the VST3 event list
+   and `edits`, the plug-in hosts' `core`) are pre-locked at construction with neither an emulation
+   nor a first-block gate of their own.
 6. **Protocol change, owner, blind spot.** The audio-thread knowledge card lists the strip pool
    cells and the CLAP `edits` queue, and states the rule that an allocation gate measures from the
    first block too. The mix and plug-in host gates own the tests. Blind spots: the emulation covers
