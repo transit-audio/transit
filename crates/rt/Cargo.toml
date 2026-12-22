@@ -12,7 +12,10 @@ repository.workspace = true
 # scheduling). `promote_audio_thread` then always returns `Promotion::Unsupported`.
 force-fallback = []
 # Test support: `transit_rt::testing::promotion_calls()`. Off in release builds.
-testing = []
+# It also turns on what a workspace test run turns on in shared dependencies (the interface's
+# libraries `log/std`, `tempfile` the file system bindings), so that every test build shares one build
+# of them and of the crates above.
+testing = ["log/std", "windows-sys/Win32_Storage_FileSystem"]
 
 [dependencies]
 log.workspace = true

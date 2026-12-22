@@ -35,6 +35,11 @@ testing = [
     "transit-sampler-core/default",
     "transit-parametric-eq/default",
     "transit-multiband-dynamics/default",
+    # The features the workspace's other crates turn on in shared dependencies (the interface's
+    # libraries `log/std`, `toml` serde's `alloc`): one build of each, and of the crates above them,
+    # for every test build.
+    "log/std",
+    "serde/alloc",
 ]
 
 [dependencies]
