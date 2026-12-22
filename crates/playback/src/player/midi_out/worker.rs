@@ -49,7 +49,12 @@ impl Worker {
             ports: Vec::new(),
             tracks: Vec::new(),
             pending: Vec::with_capacity(PENDING),
+            owed: Vec::new(),
+            waiting: Vec::new(),
             seq: 0,
+            requested: None,
+            plan: None,
+            left: 0,
             error: None,
             dirty: true,
             releases: Vec::with_capacity(MAX_DESTINATIONS),
@@ -101,8 +106,7 @@ impl Worker {
             }
             #[cfg(any(test, feature = "test-hooks"))]
             if let (Some(clock), Some(asked)) = (&self.clock, asked) {
-                let next = [self.pending.first().map(|p| p.deadline), self.sync_next()].into_iter().flatten().min();
-                clock.end(asked, next);
+                clock.end(asked, self.next_due());
             }
             self.wait();
         }
@@ -113,8 +117,14 @@ impl Worker {
         self.drain();
         self.sync_release();
         self.pending.clear();
+        self.forget_openings();
         self.release_all(true);
         self.publish();
+    }
+
+    /// The next instant something is to be sent, or decided.
+    pub(super) fn next_due(&self) -> Option<u64> {
+        [self.pending.first().map(|p| p.deadline), self.sync_next(), self.opening_due()].into_iter().flatten().min()
     }
 
     fn wait(&self) {
@@ -123,7 +133,7 @@ impl Worker {
             clock.wait();
             return;
         }
-        let Some(next) = [self.pending.first().map(|p| p.deadline), self.sync_next()].into_iter().flatten().min() else {
+        let Some(next) = self.next_due() else {
             if self.tracks.is_empty() && !self.sync_live() {
                 // No external destination: nothing on the rings needs sending. Wake for the port
                 // poll (the picker's list), or when Main configures, panics or stops.
@@ -148,7 +158,7 @@ impl Worker {
     fn control(&mut self) {
         loop {
             match self.receive.try_recv() {
-                Ok(Control::Destinations(destinations)) => self.set_destinations(destinations),
+                Ok(Control::Destinations(destinations)) => self.request(destinations),
                 Ok(Control::Panic) => self.panic_now(),
                 Ok(Control::ReleaseEcho { track, generation }) => self.release_echo(track.0, generation),
                 Ok(Control::ReleaseTrack(track)) => self.release_track_now(track.0),
@@ -206,7 +216,9 @@ impl Worker {
     fn release_track_now(&mut self, track: u64) {
         self.drain();
         self.pending.retain(|p| !(p.origin == Origin::Playback && p.event.track == track && p.event.kind.for_track()));
-        if let Some(i) = self.tracks.iter().position(|t| t.destination.track.0 == track)
+        self.end_opening(track, u64::MAX);
+        self.waiting.retain(|w| w.event.track != track);
+        if let Some(i) = self.tracks.iter().position(|t| t.key == track)
             && let Some(mut t) = self.take_track(i)
         {
             self.release_track(&mut t, None, true);
@@ -218,7 +230,9 @@ impl Worker {
 
     pub(super) fn panic_now(&mut self) {
         self.pending.retain(|p| p.origin == Origin::Echo);
+        self.forget_openings();
         self.release_all(true);
+        self.forget_left();
         self.tracks.iter_mut().for_each(|t| (t.last, t.hold) = (0, 0));
     }
 
@@ -226,10 +240,11 @@ impl Worker {
     /// note-on cannot follow the release; then its notes and pedals end, and echo events stamped
     /// with an older generation (checked against the route before the revocation, pushed after
     /// it) are dropped from now on.
-    fn release_echo(&mut self, track: u64, generation: u64) {
+    pub(super) fn release_echo(&mut self, track: u64, generation: u64) {
         self.drain();
         self.send_due();
-        if let Some(i) = self.tracks.iter().position(|t| t.destination.track.0 == track)
+        self.send_waiting_echo(track);
+        if let Some(i) = self.tracks.iter().position(|t| t.key == track)
             && let Some(mut t) = self.take_track(i)
         {
             t.echo_floor = t.echo_floor.max(generation);
@@ -254,6 +269,8 @@ impl Worker {
                     kept.push(track);
                 }
                 _ => {
+                    let waited = self.drop_opening(track.destination.track.0, u64::MAX);
+                    (0..waited).for_each(|_| self.withhold_on(track.destination.track.0, track.port, WithheldWhy::Restoring));
                     self.release_track(&mut track, None, true);
                     self.pending.retain(|p| p.event.track != track.destination.track.0 || !p.event.kind.for_track());
                     track.last = 0;
@@ -265,10 +282,14 @@ impl Worker {
             if kept.iter().any(|t| t.destination.track == d.track) {
                 continue;
             }
-            let port = self.port_index(&d.port);
-            kept.push(Track { destination: d, port, held: Held::default(), used: 0, last: 0, hold: 0, echo_floor: 0, withheld: [[0; 128]; 16] });
+            kept.push(self.track_at(d));
         }
         self.tracks = kept;
+        self.settle_ports();
+    }
+
+    /// The table changed: ports nothing uses are closed, used ones opened.
+    pub(super) fn settle_ports(&mut self) {
         // Close ports no destination and no sync output uses any more.
         let used: Vec<bool> = (0..self.ports.len()).map(|i| self.port_used(i)).collect();
         for (i, port) in self.ports.iter_mut().enumerate() {
@@ -403,6 +424,7 @@ impl Worker {
             p.sent.clear();
             p.ready = [0; 16];
         }
+        self.owed.retain(|o| !o.goes_to(port));
         for track in self.tracks.iter_mut().filter(|t| t.port == port) {
             track.held = Held::default();
         }
@@ -416,7 +438,9 @@ impl Worker {
                 Kind::Stop => {
                     // Scheduled playback is audio that will not be heard: drop it, then release.
                     self.pending.retain(|p| p.origin == Origin::Echo);
+                    self.forget_openings();
                     self.release_playback_and_reset();
+                    self.forget_left();
                     self.tracks.iter_mut().for_each(|t| (t.last, t.hold) = (0, 0));
                     // What was sent is known only since Stop (ADR 0071 C2): a wrap compares with what
                     // went out after the next start.
@@ -428,6 +452,10 @@ impl Worker {
                     // just before Stop is still there for the host to read.
                     self.stopped = true;
                     self.dirty = true;
+                    // Nothing plays, so nothing depends on the plan: what control asked for holds.
+                    if let Some(requested) = self.requested.clone().filter(|_| self.plan.is_some()) {
+                        self.set_destinations(requested);
+                    }
                 }
                 Kind::Release => {
                     self.next_run();
@@ -439,7 +467,7 @@ impl Worker {
                     // Instrument's do not, so each releases on its own clock.
                     for i in 0..self.tracks.len() {
                         let Some(track) = self.tracks.get_mut(i) else { continue };
-                        let id = track.destination.track.0;
+                        let id = track.key;
                         let delay = if track.destination.device { 0 } else { event.delay_ns };
                         let at = if event.at_ns == 0 { now } else { event.at_ns.saturating_add(delay) };
                         let deadline = at.saturating_add_signed(track.destination.offset_ns);
@@ -451,9 +479,21 @@ impl Worker {
                         self.schedule(deadline, Origin::Playback, release);
                     }
                 }
+                Kind::Plan(plan) => self.adopt(plan, &event),
+                Kind::Opened => {
+                    let seq = self.seq;
+                    if let Some(t) = self.tracks.iter_mut().find(|t| t.key == event.track) {
+                        t.opened = seq;
+                    }
+                }
                 Kind::Message | Kind::Restore { .. } | Kind::RestorePatch { .. } | Kind::Withheld { .. } => {
                     self.next_run();
-                    let Some(track) = self.tracks.iter_mut().find(|t| t.destination.track.0 == event.track) else { continue };
+                    let Some(track) = self.tracks.iter_mut().find(|t| t.key == event.track) else {
+                        if matches!(event.kind, Kind::Withheld { .. }) && self.tracks.len() >= MAX_DESTINATIONS {
+                            self.unserved(event.track);
+                        }
+                        continue;
+                    };
                     let at = if event.at_ns == 0 { now } else { event.at_ns };
                     // Per track, deadlines never go backwards (see `Track::last`); with equal
                     // deadlines the arrival order holds, so a note-off never overtakes its note-on.
@@ -468,7 +508,7 @@ impl Worker {
         }
         while let Ok(event) = self.echo.pop() {
             if event.kind == Kind::Message {
-                if event.delay_ns != 0 && self.tracks.iter().any(|t| t.destination.track.0 == event.track && event.delay_ns < t.echo_floor) {
+                if event.delay_ns != 0 && self.tracks.iter().any(|t| t.key == event.track && event.delay_ns < t.echo_floor) {
                     self.counters.stale_echo.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
@@ -478,7 +518,7 @@ impl Worker {
         }
     }
 
-    fn schedule(&mut self, deadline: u64, origin: Origin, event: OutEvent) {
+    pub(super) fn schedule(&mut self, deadline: u64, origin: Origin, event: OutEvent) {
         self.schedule_at(Pending { deadline, due: deadline, waited: false, seq: 0, arrival: 0, origin, event });
     }
 
@@ -508,6 +548,7 @@ impl Worker {
                 break;
             }
         }
+        self.send_openings(self.now());
     }
 
     /// One pass over what is due at `now`; true when something was scheduled again at or before it.
@@ -517,6 +558,12 @@ impl Worker {
             return false;
         }
         let mut batch: std::collections::VecDeque<Pending> = self.pending.drain(..due).collect();
+        // An opening's restorations wait behind everything else due ([`opening`]).
+        if batch.iter().any(|p| p.event.yields()) {
+            let (owed, rest) = batch.into_iter().partition::<Vec<_>, _>(|p| p.event.yields());
+            owed.into_iter().for_each(|p| self.owe(p));
+            batch = rest.into();
+        }
         self.order_restoration(batch.make_contiguous());
         let mut again = false;
         while let Some(p) = batch.pop_front() {
@@ -525,37 +572,47 @@ impl Worker {
                 self.counters.late.fetch_add(1, Ordering::Relaxed);
             }
             self.counters.max_late_ns.fetch_max(late, Ordering::Relaxed);
-            let Some(i) = self.tracks.iter().position(|t| t.destination.track.0 == p.event.track) else { continue };
+            let Some(i) = self.tracks.iter().position(|t| t.key == p.event.track) else { continue };
             match p.event.kind {
+                Kind::Release if self.tracks.get(i).is_some_and(Track::left) => self.finish_leaving(i, p.arrival),
                 Kind::Release => {
+                    self.end_opening(p.event.track, p.arrival);
                     if let Some(mut track) = self.take_track(i) {
                         self.release_track(&mut track, Some(Origin::Playback), false);
                         self.put_track(i, track);
                     }
                 }
                 Kind::Message => {
-                    if p.origin == Origin::Echo {
-                        self.deliver(i, p.origin, p.event);
+                    if self.queues(i, &p) {
+                        self.waiting.push(p);
+                    } else if p.origin == Origin::Echo {
+                        self.play(i, &p);
                     } else if let Some(until) = self.restoration_ahead(i, &p, &batch) {
                         again |= self.wait_for(i, p, until, &mut batch) <= now;
-                    } else if !self.held_back(i, p.due, p.event.message()) {
-                        self.deliver(i, p.origin, p.event);
+                    } else {
+                        self.play(i, &p);
                     }
                 }
-                Kind::Restore { quiet } => self.restore(i, p.event, quiet),
-                Kind::RestorePatch { quiet, group } => self.restore_patch(i, p.event, quiet, group),
-                Kind::Withheld { reading } => self.withhold(i, reading),
-                Kind::Stop => {}
+                Kind::Restore { quiet } => {
+                    self.supersede(i, &p);
+                    self.restore(i, p.event, quiet);
+                }
+                Kind::RestorePatch { quiet, group } => {
+                    self.supersede(i, &p);
+                    self.restore_patch(i, p.event, quiet, group);
+                }
+                Kind::Withheld { why } => self.withhold(i, why),
+                Kind::Stop | Kind::Opened | Kind::Plan(_) => {}
             }
         }
         again
     }
 
-    fn take_track(&mut self, i: usize) -> Option<Track> {
+    pub(super) fn take_track(&mut self, i: usize) -> Option<Track> {
         if i < self.tracks.len() { Some(self.tracks.swap_remove(i)) } else { None }
     }
 
-    fn put_track(&mut self, i: usize, track: Track) {
+    pub(super) fn put_track(&mut self, i: usize, track: Track) {
         self.tracks.push(track);
         let last = self.tracks.len() - 1;
         self.tracks.swap(i, last);
@@ -563,7 +620,7 @@ impl Worker {
 
     /// One message for track `i`: channel resolved (echo keeps or rewrites the input channel as
     /// the destination says; playback arrives resolved), held state tracked, then sent.
-    fn deliver(&mut self, i: usize, origin: Origin, event: OutEvent) {
+    pub(super) fn deliver(&mut self, i: usize, origin: Origin, event: OutEvent) {
         let Some(track) = self.tracks.get_mut(i) else { return };
         let mut bytes = event.bytes;
         let status = bytes[0];
@@ -701,7 +758,7 @@ impl Worker {
 
     /// Note-offs for what `track` holds (from `origin`, or both), sustain off where it was down;
     /// with `all_off` also Sustain off and All Notes Off on every channel its port was used on.
-    fn release_track(&mut self, track: &mut Track, origin: Option<Origin>, all_off: bool) {
+    pub(super) fn release_track(&mut self, track: &mut Track, origin: Option<Origin>, all_off: bool) {
         let port = track.port;
         let origins: &[Origin] = match origin {
             Some(Origin::Playback) => &[Origin::Playback],
@@ -766,7 +823,7 @@ impl Worker {
         }
     }
 
-    fn publish(&mut self) {
+    pub(super) fn publish(&mut self) {
         self.dirty = false;
         let sync = self.sync_status();
         *self.shared.sync.lock().unwrap_or_else(PoisonError::into_inner) = sync;
@@ -774,6 +831,7 @@ impl Worker {
         let tracks = self
             .tracks
             .iter()
+            .filter(|t| !t.left())
             .map(|t| {
                 let port = self.ports.get(t.port);
                 TrackOutput {
@@ -788,12 +846,12 @@ impl Worker {
         let withheld_on = self
             .withheld_on
             .iter()
-            .map(|&(run, track, port, reading)| WithheldOn {
+            .map(|&(run, track, port, why)| WithheldOn {
                 run,
                 track: TrackId(track),
                 port,
                 label: self.ports.get(port).map(|p| p.label.clone()).unwrap_or_default(),
-                reading,
+                why,
             })
             .collect();
         *status = (ports, tracks, self.error.clone(), labels, withheld_on);

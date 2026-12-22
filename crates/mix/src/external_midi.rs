@@ -18,6 +18,8 @@ pub struct ExternalMidi {
     pub bytes: [u8; 3],
     /// 2 or 3.
     pub len: u8,
+    /// A note that already sounds across the block's start, started again (a chase's note-on).
+    pub restarted: bool,
 }
 
 impl ExternalMidi {
@@ -30,17 +32,22 @@ impl ExternalMidi {
     fn of(offset: usize, event: ClipEvent, channel: MidiOutChannel) -> Self {
         match event {
             ClipEvent::On(pitch, velocity, _, recorded) => {
-                Self { offset, bytes: [0x90 | channel.resolve(recorded), pitch & 0x7F, velocity.clamp(1, 127)], len: 3 }
+                Self { offset, bytes: [0x90 | channel.resolve(recorded), pitch & 0x7F, velocity.clamp(1, 127)], len: 3, restarted: false }
             }
             ClipEvent::Off(pitch, release_velocity, recorded) => {
-                Self { offset, bytes: [0x80 | channel.resolve(recorded), pitch & 0x7F, release_velocity], len: 3 }
+                Self { offset, bytes: [0x80 | channel.resolve(recorded), pitch & 0x7F, release_velocity], len: 3, restarted: false }
             }
             ClipEvent::Control(msg, recorded) => {
                 let kind = msg[0] & 0xF0;
                 let len = if matches!(kind, 0xC0 | 0xD0) { 2 } else { 3 };
-                Self { offset, bytes: [kind | channel.resolve(recorded), msg[1] & 0x7F, if len == 3 { msg[2] & 0x7F } else { 0 }], len }
+                let bytes = [kind | channel.resolve(recorded), msg[1] & 0x7F, if len == 3 { msg[2] & 0x7F } else { 0 }];
+                Self { offset, bytes, len, restarted: false }
             }
         }
+    }
+
+    fn restart(pitch: u8, velocity: u8, release: u8, recorded: u8, channel: MidiOutChannel) -> Self {
+        Self { restarted: true, ..Self::of(0, ClipEvent::On(pitch, velocity, release, recorded), channel) }
     }
 }
 
@@ -77,14 +84,14 @@ pub fn external_midi_events_owned(
         if !chased && at > 0 {
             chased = true;
             sounding_notes(s, t, pos, |pitch, velocity, release, recorded| {
-                visit(ExternalMidi::of(0, ClipEvent::On(pitch, velocity, release, recorded), channel));
+                visit(ExternalMidi::restart(pitch, velocity, release, recorded, channel));
             });
         }
         visit(ExternalMidi::of(at, event, channel));
     });
     if !chased {
         sounding_notes(s, t, pos, |pitch, velocity, release, recorded| {
-            visit(ExternalMidi::of(0, ClipEvent::On(pitch, velocity, release, recorded), channel));
+            visit(ExternalMidi::restart(pitch, velocity, release, recorded, channel));
         });
     }
 }

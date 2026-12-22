@@ -10,12 +10,14 @@
 use super::stepped::MidiClock;
 use super::*;
 use transit_midi_io::fake::Fake;
+use transit_mix::PlanGeneration;
 
 pub(in crate::player) struct Wire {
     fake: Fake,
     key: PortKey,
     worker: Worker,
     clock: MidiClock,
+    book: Arc<crate::plan_bridge::MapBook>,
 }
 
 impl Wire {
@@ -48,12 +50,17 @@ impl Wire {
         // This harness checks order and state, not time on the wire (`chase_wire_tests` does): its port
         // takes the fast rate, so the stage 2 bound never withholds an attack the oracle requires.
         worker.ports.iter_mut().for_each(|p| p.rate = WireRate::Fast);
-        (Self { fake, key, worker, clock }, playback)
+        (Self { fake, key, worker, clock, book: Arc::default() }, playback)
     }
 
     /// The worker's drain and send of due messages at host time `now` (never earlier than the
     /// last): not a whole pass of its loop (no control, port polling or reopening, sync or publish).
+    /// What an opening owes goes out in between, at the instants the worker asks to be woken for it.
     pub(in crate::player) fn pass(&mut self, now: u64) {
+        while let Some(due) = self.worker.opening_due().map(|due| due.max(self.clock.now_ns())).filter(|&due| due < now) {
+            self.clock.set(due);
+            self.worker.send_openings(due);
+        }
         self.clock.set(now.max(self.clock.now_ns()));
         self.worker.drain();
         self.worker.send_due();
@@ -97,6 +104,40 @@ impl Wire {
     /// What the fake port `port` (anonymous) received, in order.
     pub(in crate::player) fn received_on(&self, port: &MidiOutPort) -> Vec<Vec<u8>> {
         self.fake.sent(&Fake::key(&port.name, port.ordinal))
+    }
+
+    /// Control sends the destinations of the requested session.
+    pub(in crate::player) fn request(&mut self, destinations: Vec<Destination>) {
+        self.fast(&destinations);
+        self.worker.request(destinations);
+    }
+
+    /// Control issues the plan `plan` with its session's destinations, before the audio side can
+    /// adopt it.
+    pub(in crate::player) fn issue(&mut self, plan: PlanGeneration, destinations: Vec<Destination>) {
+        self.fast(&destinations);
+        self.book.issue_destinations(plan, destinations);
+        self.worker.sync.set_book(Arc::clone(&self.book));
+    }
+
+    /// The ports of `destinations` take the fast rate, as every port of this harness.
+    fn fast(&mut self, destinations: &[Destination]) {
+        for d in destinations {
+            if !self.worker.rates.iter().any(|(p, _)| *p == d.port) {
+                self.worker.rates.push((d.port.clone(), WireRate::Fast));
+            }
+        }
+    }
+
+    /// The note-ons withheld so far.
+    pub(in crate::player) fn withheld(&self) -> u64 {
+        self.worker.counters.withheld.load(Ordering::Relaxed)
+    }
+
+    /// The tracks and ports the worker reports a withheld note on, as control reads them.
+    pub(in crate::player) fn withheld_on(&mut self) -> Vec<WithheldOn> {
+        self.worker.publish();
+        self.worker.shared.status.lock().unwrap().4.clone()
     }
 
     /// The first port's device is unplugged.

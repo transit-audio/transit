@@ -12,7 +12,7 @@
 use transit_midi::Note;
 use transit_midi::{CtrlEvent, CtrlKind, Sequence};
 use transit_mix::{
-    CHASE_PORTS, CHASE_SCAN_PER_BLOCK, ExternalChase, ExternalOwnership, HISTORY_LOOKS, Jump, PASSES_PER_UNIT, Restore, SCAN_COST,
+    CHASE_PER_BLOCK, CHASE_PORTS, CHASE_SCAN_PER_BLOCK, ExternalChase, ExternalOwnership, HISTORY_LOOKS, Jump, PASSES_PER_UNIT, Restore, SCAN_COST,
     chase_history_clips, chase_passed_events, chase_scanned_events,
 };
 use transit_model::{ChannelFormat, Clip, ClipLoop, MidiOutChannel, MidiOutPort, MidiOutput, Session, TrackId, TrackKind};
@@ -122,6 +122,44 @@ fn the_chase_of_64_dense_ports_reads_at_most_its_budget_a_block_and_allocates_no
             assert_eq!(usize::from(b[2]), (99 + k) % 128, "track {:?}: the value in force", t.id);
         }
     }
+}
+
+/// Tracks that become heard while playing (#888), eight in each of the eight parts a block is played in,
+/// every one on a port of its own: the parts read and send within the one block's allowance, nothing
+/// allocates, and each port restores its values once.
+#[test]
+fn openings_in_every_part_of_a_block_share_its_budget_and_allocate_nothing() {
+    const PARTS: usize = 8;
+    let s = session(CHASE_PORTS, 1, 100);
+    let mut chase = ExternalChase::new();
+    let mut own = ExternalOwnership::none();
+    let mut blocks: Vec<(u64, usize)> = Vec::with_capacity(256);
+    let mut pushed = 0;
+    let ((), allocs) = measure(|| {
+        let mut pos = AT;
+        while blocks.is_empty() || chase.pending() {
+            let (before, sent) = (chase_scanned_events(), pushed);
+            chase.next_block();
+            for part in 0..PARTS {
+                let at = pos + (part * BLOCK / PARTS) as i64;
+                if blocks.is_empty() {
+                    for (index, t) in (0u32..).zip(&s.tracks).skip(part * CHASE_PORTS / PARTS).take(CHASE_PORTS / PARTS) {
+                        chase.start_heard(index, t, at);
+                    }
+                }
+                chase.part(&s, &mut own, at, BLOCK / PARTS, |_, _, r| {
+                    pushed += usize::from(matches!(r, Restore::Message(_)));
+                    true
+                });
+            }
+            blocks.push((chase_scanned_events() - before, pushed - sent));
+            pos += BLOCK as i64;
+            assert!(blocks.len() < 256, "the chase ends");
+        }
+    });
+    assert_eq!(allocs, AllocStats::default(), "nothing allocates: {allocs:?}");
+    assert!(blocks.iter().all(|b| b.0 <= CHASE_SCAN_PER_BLOCK as u64 && b.1 <= CHASE_PER_BLOCK), "{blocks:?}");
+    assert_eq!(pushed, CHASE_PORTS * NUMBERS.len(), "each port restores its ten values once");
 }
 
 /// A small session (4 ports, 50 writes of ten numbers on each: 2,000 writes) restores in one block,

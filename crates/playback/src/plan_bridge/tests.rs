@@ -824,6 +824,32 @@ fn low_latency_status_from_another_device_is_discarded() {
     control.retire(audio);
 }
 
+/// Each plan's hardware MIDI destinations are kept until the output has played a later plan, however
+/// many plans were issued or skipped between; plans that change none share an entry (#888).
+#[test]
+fn a_plans_destinations_are_found_until_a_later_plan_plays() {
+    let table = |channel: u8| {
+        vec![crate::player::midi_out::Destination {
+            track: transit_model::TrackId(1),
+            port: transit_model::MidiOutPort::default(),
+            channel: transit_model::MidiOutChannel::Channel(channel),
+            offset_ns: 0,
+            echo: false,
+            silent: false,
+            device: false,
+        }]
+    };
+    let plan = PlanGeneration::from_raw;
+    let book = plan_bridge::MapBook::default();
+    assert!(book.destinations(plan(1)).is_none());
+    for (generation, channel) in [(1, 0), (2, 0), (3, 1), (4, 2), (5, 2), (6, 3)] {
+        book.issue_destinations(plan(generation), table(channel));
+    }
+    for (generation, channel) in [(1, 0), (2, 0), (3, 1), (5, 2), (5, 2), (6, 3), (9, 3)] {
+        assert_eq!(book.destinations(plan(generation)).as_deref(), Some(&table(channel)[..]), "plan {generation}");
+    }
+}
+
 /// ADR 0043 section 5 (installment 1d part 2, the part 1 review's finding 7): an issued plan's tempo
 /// map is in the map book before the plan is published, so the callback can never adopt a plan (and
 /// publish a record naming it) whose map the transport sender cannot find.

@@ -96,6 +96,19 @@ sends it at `H + destination offset`.
   destination, as its notes carry it, plus each destination's offset) the notes playback holds end; events scheduled at or after it are dropped (a locate discards its
   rendered-ahead block); the new lap or position starts again every note that sounds across it
   (`chase`). The same chase runs at play start.
+- **A silent track becomes heard while playing** (#888: its Mute, a group's or a VCA's released, a Solo elsewhere
+  released, the track activated): its state is chased before its next note, on the channels its clips wrote, quietly (what
+  the port was last sent is not repeated); notes that started in the silent span start then, a note still held from before
+  goes on. One place decides it, for every cause: `player/audio/external_hearing.rs`. It compares each hardware track's
+  silence with the last part's; `lane_silent` and `next_edge` there are where silence by position joins, and the block is
+  played in parts cut at those edges. The chase is `ExternalChase::start_heard` (`mix/src/chase_heard.rs`).
+- **That track pays for its state, not its neighbors** (`midi_out/opening.rs`): its restorations carry `YIELDS`, go behind
+  everything else due on the port and one at a time, each only when nothing is on the wire. `Kind::Opened` names the track
+  whose notes wait for them. A value a neighbor wrote later replaces the owed one; a neighbor's bank select or program
+  waits for the owed bank and program group, whole, and what follows it on that channel waits with it (on DIN at most 3.52 ms:
+  a message on the wire and the group). Other channels never wait for more than the message on the wire. A jump's restorations go as before, in one pass.
+- **Rig check, open:** does the synth cut, change or leave a sounding note when a program change or sustain-off reaches its
+  channel (an unmute on a channel another track is playing, and on a track that held a note through its silence)?
 - **Same-time order** (ADR 0071 C1): at one sample a track's clips send note-offs and clip-end releases, then controllers
   (bank select CC 0, then CC 32, then program, then the rest in stored order), then note-ons, then polyphonic key pressure
   (it belongs to a sounding note), to the instrument, the MIDI
@@ -109,7 +122,13 @@ sends it at `H + destination offset`.
   an external port. Live input is a separate source and the instrument's OR keeps its pedal. Limit: two clips writing at the
   same sample are not told apart.
 - **Destination change** (port or channel, or back to internal): the track's held notes end on the
-  old port, then Sustain off and All Notes Off on the channels that track used.
+  old port, then Sustain off and All Notes Off on the channels that track used. That is while stopped.
+- **Destination change while playing** (#888, `midi_out/table.rs`): the table follows the plan the audio side plays, not
+  control. `plan_bridge` writes each plan's destinations in the `MapBook` before it publishes the plan; `External` pushes
+  `Kind::Plan` at the first block of each plan; the output changes there. The place left keeps its own entry until the
+  instant of the change, then gets the note-offs and pedals it is owed and no All Notes Off. The echo flag alone follows
+  control at once. Limit: with the transport playing and the device's callback stalled, a new port for live input waits
+  for the callback.
 - **Echo route revoked** (disarm, monitor off, a MIDI input or channel filter change, the input
   controller unplugged): the key-up can no longer be echoed, so the output thread ends every note
   and pedal the echo holds for that track (note-offs, Sustain off), as revoking the source does for

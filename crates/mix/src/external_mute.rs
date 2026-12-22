@@ -15,6 +15,17 @@ fn muted_at(points: &[AutomationPoint], at: Samples) -> bool {
     GainCursor::seek(points, at).value(points, at, true).is_some_and(|v| v >= 0.5)
 }
 
+/// The first sample after `at` where a step lane can change: the next point's, or the one after `at`
+/// where several points share `at` (a group gives its first value there and its last from the next
+/// sample on).
+fn next_step(points: &[AutomationPoint], at: Samples) -> Option<Samples> {
+    let mut rest = points.get(points.partition_point(|p| p.at < at)..).unwrap_or_default().iter().map(|p| p.at);
+    match rest.next()? {
+        first if first > at => Some(first),
+        _ => rest.next().map(|next| next.max(at.saturating_add(1))),
+    }
+}
+
 /// The most lanes that can reach a track: its own and one of each track whose Mute does.
 const MOST: usize = Session::MOST_MUTE_CONTROLLERS + 1;
 
@@ -48,6 +59,23 @@ impl<'s> MuteLanesOf<'s> {
     #[must_use]
     pub fn silent(&self, at: Samples) -> bool {
         self.lanes.iter().take(self.len).any(|points| muted_at(points, at))
+    }
+
+    /// How far after `from`, within `len` samples, [`Self::silent`] first answers otherwise than at
+    /// `from`; `None`: nowhere. A point the lanes cross without a change, and one lane that opens while
+    /// another is muted, are no change. Asks once for each time a lane has points at in the span, twice
+    /// where several share it.
+    #[must_use]
+    pub fn next_change(&self, from: Samples, len: usize) -> Option<usize> {
+        let end = from.saturating_add(Samples::try_from(len).unwrap_or(Samples::MAX));
+        let now = self.silent(from);
+        let mut at = from;
+        loop {
+            at = self.lanes.iter().take(self.len).filter_map(|points| next_step(points, at)).min().filter(|&n| n < end)?;
+            if self.silent(at) != now {
+                return usize::try_from(at.saturating_sub(from)).ok();
+            }
+        }
     }
 }
 

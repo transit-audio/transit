@@ -20,6 +20,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use transit_midi_io::{Direction, MidiIo, OutputHandle, PortInfo, PortKey, PortWatcher};
+use transit_mix::WithheldWhy;
 use transit_model::{MidiOutChannel, MidiOutPort, Session, TrackId};
 
 /// Events each ring holds. At 3125 messages a second (a saturated DIN link) this is over a
@@ -97,10 +98,19 @@ pub enum Kind {
     RestorePatch { quiet: bool, group: transit_mix::BankProgram },
     /// A note-on for `track` (in `bytes`) the audio side did not push: its channel's chase was still
     /// continuing in later blocks, beyond the bound ([`RESTORE_BOUND_NS`]). Reported, never sent; its
-    /// note-off is not pushed either. With `reading`, the port's state was still being read from
-    /// the session (transit's own work, not the restoration's length).
-    Withheld { reading: bool },
+    /// note-off is not pushed either.
+    Withheld { why: WithheldWhy },
+    /// The state pushed so far for `track`, which became heard while playing (#888), is what its notes
+    /// wait for; other tracks' do not.
+    Opened,
+    /// From `at_ns` on (as a `Release`'s) the audio side plays this plan: every event before this one
+    /// in the ring is for the destinations of the plan before, every one after it for this plan's
+    /// ([`crate::plan_bridge::MapBook::destinations`], #888).
+    Plan(transit_mix::PlanGeneration),
 }
+
+/// [`OutEvent::delay_ns`] of a restoration for a track that became heard while playing.
+pub const YIELDS: u64 = 1;
 
 impl Kind {
     /// A message for a track (playback's own, or the chase's restoration of it), as opposed to a
@@ -117,12 +127,12 @@ pub struct WithheldOn {
     /// The playing run, counted by the output thread from its first event after a Stop.
     pub run: u64,
     pub track: TrackId,
-    /// The port's index at the output thread (part of the report's identity) and its name.
+    /// The port's index at the output thread (part of the report's identity) and its name; the name
+    /// is empty for a track past the [`MAX_DESTINATIONS`] served, which has no port there.
     pub port: usize,
     pub label: String,
-    /// The first withheld note's reason here: the session was still being read (else restoring the
-    /// synth's state would have taken longer than the bound).
-    pub reading: bool,
+    /// The first withheld note's reason here.
+    pub why: WithheldWhy,
 }
 
 /// One entry of either ring. Copy and fixed size, so pushing never allocates.
@@ -142,6 +152,7 @@ pub struct OutEvent {
     /// (ADR 0020 decision 2). On an echo `Message` the same word is its route generation
     /// ([`Producer::echo_generation`], read before the route check): nonzero, and the output
     /// thread drops it when that track's echo was released since. 0 means untagged, always sent.
+    /// On a restoration, [`YIELDS`]: it goes out behind everything else due on its port.
     pub delay_ns: u64,
 }
 
@@ -150,8 +161,12 @@ impl OutEvent {
     pub fn message(&self) -> &[u8] {
         self.bytes.get(..usize::from(self.len).min(3)).unwrap_or(&[])
     }
+    /// A restoration for a track that became heard while playing.
+    fn yields(&self) -> bool {
+        matches!(self.kind, Kind::Restore { .. } | Kind::RestorePatch { .. }) && self.delay_ns == YIELDS
+    }
     fn protected(&self) -> bool {
-        matches!(self.kind, Kind::Release | Kind::Stop) || (self.kind == Kind::Message && transit_midi_io::is_release(self.message()))
+        matches!(self.kind, Kind::Release | Kind::Stop | Kind::Plan(_)) || (self.kind == Kind::Message && transit_midi_io::is_release(self.message()))
     }
 }
 
@@ -720,6 +735,9 @@ impl Default for Held {
 }
 
 struct Track {
+    /// What events name it by: the track's id, or for the place it left while playing a key of its own
+    /// ([`Worker::leave`]).
+    key: u64,
     destination: Destination,
     port: usize,
     held: Held,
@@ -743,6 +761,10 @@ struct Track {
     /// Playback note-ons withheld (beyond [`RESTORE_BOUND_NS`]) per channel and key whose note-off
     /// has not come yet: that note-off is dropped. Cleared with what playback holds.
     withheld: [[u8; 128]; 16],
+    /// The arrival of the latest restoration its notes wait for ([`Kind::Opened`]).
+    opened: u64,
+    /// As [`Port::ready`], for what this track's openings restored.
+    ready: [u64; 16],
 }
 
 struct Worker {
@@ -758,7 +780,17 @@ struct Worker {
     ports: Vec<Port>,
     tracks: Vec<Track>,
     pending: Vec<Pending>,
+    /// Restorations that yield, due and not sent yet, and the playback that waits for them, each in
+    /// order ([`opening`]).
+    owed: Vec<opening::Owed>,
+    waiting: Vec<Pending>,
     seq: u64,
+    /// The destinations control asked for last, and the plan whose destinations `tracks` holds
+    /// (`None`: no plan was announced, `tracks` follows control; [`table`]).
+    requested: Option<Vec<Destination>>,
+    plan: Option<transit_mix::PlanGeneration>,
+    /// Places left while playing, so far: each gets its own key.
+    left: u64,
     error: Option<String>,
     dirty: bool,
     /// Preallocated stand-in for `Shared::releases`, swapped with it so honoring a pending
@@ -777,18 +809,20 @@ struct Worker {
     sync: sync_host::SyncHost,
     /// The wire rate of each port named by control ([`Control::WireRates`]).
     rates: Vec<(MidiOutPort, WireRate)>,
-    /// (run, track, port index, reading) with a withheld note, one entry each per run: the current
+    /// (run, track, port index, reason) with a withheld note, one entry each per run: the current
     /// run's and the one before it ([`OutputStatus::withheld_on`]).
-    withheld_on: Vec<(u64, u64, usize, bool)>,
+    withheld_on: Vec<(u64, u64, usize, WithheldWhy)>,
     /// The playing run (see [`WithheldOn::run`]), and whether a Stop ended it.
     run: u64,
     stopped: bool,
 }
 
+mod opening;
 mod restore;
 pub mod sync;
 pub mod sync_host;
 mod sync_link;
+mod table;
 mod worker;
 
 /// A playback ring with no thread behind it, for tests of what the audio thread pushes. Note-ons
