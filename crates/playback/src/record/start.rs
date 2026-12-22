@@ -49,6 +49,9 @@ const STARTED: u64 = 2;
 const COUNTING_IN: u64 = 3;
 const WAITING: u64 = 4;
 const FAILED: u64 = 5;
+/// Cancelled during its count-in, or before a start that has one was taken up. [`Status::Cancelled`]
+/// too; told apart because only a count-in's audio is dropped with it (#846).
+const CANCELLED_COUNT_IN: u64 = 6;
 /// Main's cancel loses to at most two advances (Pending to CountingIn to Waiting); the third
 /// attempt meets a non-terminal state it can cancel or a terminal one it leaves.
 const CANCEL_ATTEMPTS: usize = 3;
@@ -164,6 +167,8 @@ struct Shared {
     denominator: AtomicU64,
     /// Audio input takes are part of this pass (set by Main when it prepares them).
     audio: AtomicBool,
+    /// The start has a count-in (set by Main before it submits the start).
+    count_in: AtomicBool,
     /// The input stream's next device frame and last block length, published by its callback.
     /// `u64::MAX` until the stream has delivered a block, and always for a separate input device.
     input_next: AtomicU64,
@@ -336,6 +341,7 @@ pub fn pair(engine: EngineEpoch) -> (Control, Publisher) {
         fraction: AtomicU64::new(0),
         denominator: AtomicU64::new(0),
         audio: AtomicBool::new(false),
+        count_in: AtomicBool::new(false),
         input_next: AtomicU64::new(NO_FRAME),
         input_block: AtomicU64::new(0),
         read_next: AtomicU64::new(NO_FRAME),
@@ -397,11 +403,21 @@ impl Control {
         self.shared.lead_len.store(0, Ordering::Relaxed);
         self.shared.lead_overflowed.store(false, Ordering::Relaxed);
         self.shared.audio.store(false, Ordering::Relaxed);
+        self.shared.count_in.store(false, Ordering::Relaxed);
         self.shared.fallback_frame.store(NO_FRAME, Ordering::Relaxed);
         self.shared.origin_frame.store(NO_FRAME, Ordering::Relaxed);
         self.shared.approximate.store(false, Ordering::Relaxed);
         self.shared.state.store(next | PENDING, Ordering::Release);
         Some(Reader { shared: Arc::clone(&self.shared), ticket: Ticket { engine: self.shared.engine, sequence: next } })
+    }
+
+    /// `ticket`, the current one, starts with a count-in: cancelled before that has ended, it leaves
+    /// nothing of a recording ([`Reader::cancelled_in_count_in`]). Main only, before the start is
+    /// submitted.
+    pub fn plan_count_in(&self, ticket: Ticket) {
+        if ticket.engine == self.shared.engine && ticket.sequence == self.next {
+            self.shared.count_in.store(true, Ordering::Release);
+        }
     }
 
     /// The sequence of the last ticket issued (0 before any): a ticket prepared later has a greater one.
@@ -432,6 +448,14 @@ impl Control {
         }
         self.shared.failure.store(failure as u8, Ordering::Release);
         self.shared.state.compare_exchange(current, (current & !FLAGS) | FAILED, Ordering::Release, Ordering::Relaxed).is_ok()
+    }
+}
+
+impl Shared {
+    /// The terminal stage a ticket at the non-terminal `stage` is cancelled to. One load at most; a
+    /// `count_in` of a later ticket is never published: the compare-and-swap that follows fails.
+    fn cancelled(&self, stage: u64) -> u64 {
+        if stage == COUNTING_IN || (stage == PENDING && self.count_in.load(Ordering::Acquire)) { CANCELLED_COUNT_IN } else { CANCELLED }
     }
 }
 
@@ -481,7 +505,7 @@ impl Publisher {
                 self.shared.failure.store(failure as u8, Ordering::Release);
                 self.publish(current, ticket, FAILED)
             }
-            None => self.publish(current, ticket, CANCELLED),
+            None => self.publish(current, ticket, self.shared.cancelled(current & FLAGS)),
         }
     }
 
@@ -691,7 +715,7 @@ impl Publisher {
     /// it): one compare-and-swap, never retried.
     pub fn cancel(&self, ticket: Ticket) {
         if let Some(current) = self.live(ticket) {
-            self.publish(current, ticket, CANCELLED);
+            self.publish(current, ticket, self.shared.cancelled(current & FLAGS));
         }
     }
 }
@@ -715,7 +739,8 @@ fn cancel_with(shared: &Shared, ticket: Ticket, mut between: impl FnMut(usize)) 
             return false;
         }
         between(attempt);
-        match shared.state.compare_exchange(current, ticket.sequence | CANCELLED, Ordering::AcqRel, Ordering::Acquire) {
+        let cancelled = ticket.sequence | shared.cancelled(current & FLAGS);
+        match shared.state.compare_exchange(current, cancelled, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => return true,
             // Lost to a stage advance (or a terminal stage, or a rearm): look again.
             Err(seen) => current = seen,
@@ -828,6 +853,13 @@ impl Reader {
     pub fn cancel(&self) {
         cancel(&self.shared, self.ticket);
     }
+    /// Was this ticket cancelled during its count-in, or before a start that has one was taken up?
+    /// The ticket's own evidence, whoever cancelled it. False for a superseded ticket: which it was
+    /// is no longer known, and audio is then kept rather than dropped.
+    pub fn cancelled_in_count_in(&self) -> bool {
+        self.shared.state.load(Ordering::Acquire) == self.ticket.sequence | CANCELLED_COUNT_IN
+    }
+
     /// Mark the pass as carrying audio input takes. Main only, before the start is applied.
     pub(crate) fn mark_audio(&self) {
         self.shared.audio.store(true, Ordering::Relaxed);
@@ -928,9 +960,9 @@ impl Reader {
     }
 }
 
-/// Why the audio of a recording stopped while its start still waited for the device clock is kept
-/// not placed.
-pub const STOPPED_WAITING: &str = "recording stopped before the audio device clock was ready";
+/// Why the audio of a recording stopped before its start was applied is kept not placed: the start
+/// waited for the device clock, or the output took it up in none of its callbacks.
+pub const STOPPED_WAITING: &str = "recording stopped before the audio output had started it";
 
 /// Why a take is kept not placed when Stop gave up waiting for the input clock's worker.
 pub const UNANSWERED: &str = "the audio input's clock did not answer before Stop";

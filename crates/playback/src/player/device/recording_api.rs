@@ -81,6 +81,11 @@ impl Player {
         let result = {
             let mut owner = self.owner()?;
             owner.note_loop(looped);
+            if count_in.is_some()
+                && let Some(control) = self.record_start.try_borrow().map_err(|_| PlayerError::Busy)?.as_ref()
+            {
+                control.plan_count_in(ticket);
+            }
             owner.send_action(Command::Record { ticket, from, end, looped, count_in }, true)
         };
         if result.is_err() {

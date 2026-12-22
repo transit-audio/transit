@@ -162,13 +162,14 @@ impl WriterStart {
                     self.refuse(shared, takes, block, channels, failure.reason(), Told::Stage);
                     return Ok(());
                 }
-                // Stop, while the start waited for the device clock (or for an output that has
-                // called back for none of the seconds the buffer spans).
-                Status::Cancelled if self.stage == Status::Waiting || (self.stage == Status::Pending && self.spill.is_some()) => {
+                // Stop, or a device gone, before the start was applied: Record was accepted, so what
+                // was captured is kept. The ticket says whether it was in its count-in, never what
+                // this thread last saw of it: a starved writer may have seen nothing.
+                Status::Cancelled if !self.reader.cancelled_in_count_in() => {
                     self.refuse(shared, takes, block, channels, start::STOPPED_WAITING, Told::AtStop);
                     return Ok(());
                 }
-                // Cancelled as it was asked for, or during its count-in: there is no take.
+                // Cancelled during its count-in: there is no take.
                 Status::Cancelled => {
                     shared.stop_capture();
                     if let Some(spill) = self.spill.take() {

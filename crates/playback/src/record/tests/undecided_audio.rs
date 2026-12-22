@@ -22,7 +22,7 @@ struct Pass {
     mapping: start::mapping::Mapping,
     publisher: start::Publisher,
     reader: start::Reader,
-    _control: start::Control,
+    control: start::Control,
     key: crate::device_clock::ClockKey,
     next: u64,
 }
@@ -41,7 +41,7 @@ impl Pass {
         let reader = control.prepare().unwrap();
         let (mapping, input_start) = start::mapping::pair(reader.clone(), key);
         let gate = Some(WriterStart::new(reader.clone(), start::History::new(1, HELD), input_start));
-        Pass { shared, takes, path, gate, mapping, publisher, reader, _control: control, key, next: ARM }
+        Pass { shared, takes, path, gate, mapping, publisher, reader, control, key, next: ARM }
     }
 
     fn kept(&self) -> PathBuf {
@@ -225,7 +225,7 @@ fn a_wait_the_writer_never_saw_keeps_the_audio() {
 #[test]
 fn a_cancelled_count_in_is_known_from_the_ticket_not_from_what_the_writer_saw() {
     type Stage = fn(&mut Pass);
-    let planned: Stage = |pass| pass._control.plan_count_in(pass.reader.ticket());
+    let planned: Stage = |pass| pass.control.plan_count_in(pass.reader.ticket());
     let running: Stage = |pass| assert!(pass.publisher.counting_in(pass.reader.ticket()));
     let ended: Stage = |pass| {
         let ticket = pass.reader.ticket();
