@@ -503,6 +503,10 @@ mod oracle_tests;
 mod chase_tests;
 
 #[cfg(test)]
+#[path = "external_unmute_tests.rs"]
+mod unmute_tests;
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
