@@ -35,7 +35,9 @@ getrandom.workspace = true
 [features]
 # Test seam: offline renders make their hosted instances on a test's host with a test's factory
 # (`io::offline_render::hooks`).
-test-hooks = []
+# `getrandom/std` is what a workspace test run turns on (through `proptest`'s generators): named here,
+# every test build with the hooks shares one build of this crate.
+test-hooks = ["getrandom/std"]
 
 [dev-dependencies]
 transit-engine = { path = ".", features = ["test-hooks"] }
