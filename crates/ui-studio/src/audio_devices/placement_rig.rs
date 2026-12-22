@@ -16,12 +16,17 @@
 //! place) ends the pass with its take kept unplaced; a test reading a shift or a clip would then
 //! fail on a missing value that names nothing. [`assert_starts_placed`] fails instead, naming what
 //! the product said. It reads the engine's messages and the status line's last text, and finds in
-//! them, anywhere in the text, each sentence the product builds for a pass not placed (every form
-//! of the refused-start note, and the kept-but-not-placed note the engine and the autosave report
-//! use), taking the reason that follows. Failing those (a status line overwritten since, with no
-//! engine message), it names the kept-unplaced recording notices, which give the kept file, not the
-//! reason. A refused start that kept no file and whose report is no longer on the status line is
-//! not seen.
+//! them, anywhere in the text, each sentence the product has a builder for and says of a pass not
+//! placed (every form of the refused-start note, and the kept-but-not-placed note the engine and
+//! the autosave report use), taking the reason that follows. Failing those (a status line
+//! overwritten since, with no engine message), it names the kept-unplaced recording notices, which
+//! give the kept file, not the reason. A refused start that kept no file and whose report is no
+//! longer on the status line is not seen.
+//!
+//! Two engine warnings about ONE take left out of a pass, for a reason of its own and not its
+//! start's, have no builder and are not matched: a take whose track was deleted or is frozen
+//! ("Take kept at ... but not placed: ...") and one too long to hold in memory ("The take ... was
+//! not placed: ..."). No rig here deletes or freezes the recording track, or records for hours.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
