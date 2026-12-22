@@ -220,8 +220,15 @@ impl ClockService {
         let key = reader.key();
         let (mut pump, ui, audio, placements) = prepare(reader);
         let state = Arc::clone(&pump.state);
+        #[cfg(any(test, feature = "test-hooks"))]
+        let gate = super::held::installed();
         let worker = std::thread::Builder::new().name("transit-device-clock".into()).spawn(move || {
-            while pump.step(&mut now) {
+            let mut step = || {
+                #[cfg(any(test, feature = "test-hooks"))]
+                let _passed = gate.as_ref().map(super::held::WorkerGate::hold);
+                pump.step(&mut now)
+            };
+            while step() {
                 std::thread::park_timeout(period);
             }
         })?;

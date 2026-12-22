@@ -5,6 +5,12 @@ use serde_json::{Value, json};
 use transit_engine::Engine;
 use transit_model::{Session, SourceId};
 
+/// What the load says of each change, in the log and in the reply.
+const EVERY: [&str; 2] = [
+    "the 3/4 meter change at tick 4800 moved to the bar line at tick 3840",
+    "the 5/4 meter change at tick 5760 collides with the meter change at tick 3840 and was dropped",
+];
+
 const SAID: &str = "Meter change not applied: 5/4 at bar 2, beat 3 (3/4 stays at the start of bar 2). \
                     Meter change moved to a bar line: 3/4 from bar 2, beat 2 to the start of bar 2. \
                     A meter change starts on a bar line, and each bar line holds one.";
@@ -42,7 +48,7 @@ fn opening_says_what_changed_and_the_session_is_modified_until_saved() {
     let mut e = Engine::default();
     e.execute("session.open", &json!({"path": path})).unwrap();
     assert_eq!(meters(&e), [(0, 4, 4), (3840, 3, 4)]);
-    assert_eq!(e.messages, [SAID.to_string(), shown()]);
+    assert_eq!(e.messages, [EVERY[0].to_string(), EVERY[1].to_string(), shown()]);
     assert_eq!(notices(&e), [shown()]);
     assert!(e.is_dirty(), "the open session differs from its file");
     // An edit undone leaves it as it was: still not what the file holds.
@@ -66,20 +72,19 @@ fn the_reply_has_the_load_notes() {
     let path = dir.join("Song.transit").to_string_lossy().into_owned();
     std::fs::write(&path, off_bar(&Session::default())).unwrap();
     let mut e = Engine::default();
-    assert_eq!(e.execute("session.open", &json!({"path": path})).unwrap()["notes"], json!([SAID]));
-    assert_eq!(e.execute("session.revert", &json!({})).unwrap()["notes"], json!([SAID]));
+    assert_eq!(e.execute("session.open", &json!({"path": path})).unwrap()["notes"], json!(EVERY));
+    assert_eq!(e.execute("session.revert", &json!({})).unwrap()["notes"], json!(EVERY));
     e.execute("session.save", &json!({})).unwrap();
     assert_eq!(e.execute("session.open", &json!({"path": path})).unwrap()["notes"], json!([]), "nothing to say of a corrected file");
 
-    // More changes than the status line names: the reply has the one note that names all of them,
-    // whatever else was said after it.
+    // More changes than the status line names, and than the message list holds: the reply has all.
     let mut v: Value = serde_json::from_str(&Session::default().to_json().unwrap()).unwrap();
     v["tempo"]["meters"] = (0..=150).map(|i| json!({"tick": i * 3840 + 960 * i.min(1), "numerator": 4, "denominator": 4})).collect();
     std::fs::write(&path, v.to_string()).unwrap();
     let reply = e.execute("session.open", &json!({"path": path})).unwrap();
     let notes = reply["notes"].as_array().unwrap();
-    assert_eq!(notes.len(), 1, "{reply}");
-    assert_eq!(notes[0].as_str().unwrap().matches("beat ").count(), 150, "{reply}");
+    assert_eq!(notes.len(), 150, "{reply}");
+    assert!(notes.iter().all(|n| n.as_str().unwrap().contains(" moved to the bar line at tick ")), "{reply}");
 }
 
 /// The engine keeps its last 100 messages: a session with more missing files than that still says

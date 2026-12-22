@@ -43,6 +43,12 @@ mod smoother_tests;
 mod pages_tests;
 
 #[cfg(test)]
+mod loudness_parity_legacy;
+
+#[cfg(test)]
+mod loudness_parity_tests;
+
+#[cfg(test)]
 #[path = "transport_tests.rs"]
 mod transport_tests;
 

@@ -60,6 +60,8 @@ transit-sampler-core = { workspace = true, features = ["std"] }
 transit-parametric-eq = { workspace = true, features = ["std"] }
 # The Multiband Dynamics core (ADR 0053): a same-layer (L1) dependency, `std` named explicitly (ADR 0037).
 transit-multiband-dynamics = { workspace = true, features = ["std"] }
+# Gating and integration of the live loudness meter (#869); its K weighting stays in this crate.
+transit-audio-loudness.workspace = true
 # The lossless state record of the testing seams (ADR 0029, #742): enabled only through `testing`.
 transit-state-record = { workspace = true, optional = true }
 

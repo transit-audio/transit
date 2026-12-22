@@ -16,15 +16,24 @@
 //! place) ends the pass with its take kept unplaced; a test reading a shift or a clip would then
 //! fail on a missing value that names nothing. [`assert_starts_placed`] fails instead, naming what
 //! the product said. It reads the engine's messages and the status line's last text, and finds in
-//! them, anywhere in the text, each sentence the product builds for a pass not placed (every form
-//! of the refused-start note, and the kept-but-not-placed note the engine and the autosave report
-//! use), taking the reason that follows. Failing those (a status line overwritten since, with no
-//! engine message), it names the kept-unplaced recording notices, which give the kept file, not the
-//! reason. A refused start that kept no file and whose report is no longer on the status line is
-//! not seen.
+//! them, anywhere in the text, two sentences: the refused-start note (`refused_start_note`, every
+//! form) and the refused-pass note (`refused_note`, "Recording kept but not placed: ..."), taking
+//! the reason that follows. Only when neither is found (a status line overwritten since, with no
+//! engine message) does it name the kept-unplaced recording notices, whose sentence ("A recording
+//! could not be placed automatically. Its file was kept at ...") gives the file and no reason. A
+//! refused start that kept no file and whose report is no longer the last text is not seen.
+//!
+//! What the engine says of ONE take is not matched. "Take kept at ... but not placed: ..." (its
+//! track deleted or frozen, or its playlist not copyable) is said only within a refused pass,
+//! whose refused-pass note comes first, so the pass is still seen, by the pass's reason. "The take
+//! ... was not placed: ..." (too long to hold in memory, and not playable from disk) refuses no
+//! pass by itself and is not seen; no rig here records for hours.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
+
+#[path = "clock_lane_overflow_tests.rs"]
+mod clock_lane_overflow_tests;
 
 /// Input blocks the rig pumps between two waits for the clock worker: well under the lane's 128.
 pub(super) const LANE_SLACK: u64 = 32;

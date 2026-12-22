@@ -15,29 +15,41 @@ fn meters(s: &Session) -> Vec<(i64, u32, u32)> {
     s.tempo.meters().iter().map(|m| (m.tick, m.numerator, m.denominator)).collect()
 }
 
-fn notes(written: &[(i64, u32, u32)]) -> Vec<String> {
-    Session::from_json(&file(written)).unwrap().load_notes
+/// What a load of `written` says: every change by its tick, one note each, and the note shown.
+fn notes(written: &[(i64, u32, u32)]) -> (Vec<String>, String) {
+    let mut said = Session::from_json(&file(written)).unwrap().load_notes;
+    let shown = said.pop().unwrap();
+    (said, shown)
 }
 
-/// The two notes of a load that corrected `n` changes, when all of them fit in the one shown: the
-/// one with every change, then the one shown, which first says how many and where they all are.
-fn led(n: usize, all: &str) -> [String; 2] {
-    [all.to_string(), format!("{n} meter changes corrected; the log lists every one. {all}")]
+/// The note shown of a load that corrected `n` changes: it first says how many and where they all are.
+fn led(n: usize, all: &str) -> String {
+    format!("{n} meter changes corrected; the log lists every one. {all}")
 }
 
 const WHY: &str = "A meter change starts on a bar line, and each bar line holds one.";
 
 #[test]
 fn a_moved_change_is_named_with_where_it_was_and_where_it_went() {
-    assert_eq!(notes(&[(0, 4, 4), (4800, 3, 4)]), [format!("Meter change moved to a bar line: 3/4 from bar 2, beat 2 to the start of bar 2. {WHY}")]);
+    let (every, shown) = notes(&[(0, 4, 4), (4800, 3, 4)]);
+    assert_eq!(every, ["the 3/4 meter change at tick 4800 moved to the bar line at tick 3840"]);
+    assert_eq!(shown, format!("Meter change moved to a bar line: 3/4 from bar 2, beat 2 to the start of bar 2. {WHY}"));
     // Between two beats, the tick is said too. A 6/8 bar has six beats.
     assert_eq!(
-        notes(&[(0, 6, 8), (2880 + 4 * 480 + 30, 7, 8)]),
-        [format!("Meter change moved to a bar line: 7/8 from bar 2, beat 5, tick 30 to the start of bar 2. {WHY}")]
+        notes(&[(0, 6, 8), (2880 + 4 * 480 + 30, 7, 8)]).1,
+        format!("Meter change moved to a bar line: 7/8 from bar 2, beat 5, tick 30 to the start of bar 2. {WHY}")
     );
     // The bars are the loaded session's: 5/4 is judged by the 3/4 that now starts bar 2.
+    let (every, shown) = notes(&[(0, 4, 4), (4800, 3, 4), (7680, 5, 4)]);
     assert_eq!(
-        notes(&[(0, 4, 4), (4800, 3, 4), (7680, 5, 4)]),
+        every,
+        [
+            "the 3/4 meter change at tick 4800 moved to the bar line at tick 3840",
+            "the 5/4 meter change at tick 7680 moved to the bar line at tick 6720"
+        ]
+    );
+    assert_eq!(
+        shown,
         led(
             2,
             &format!(
@@ -49,13 +61,20 @@ fn a_moved_change_is_named_with_where_it_was_and_where_it_went() {
 
 #[test]
 fn a_change_not_applied_is_named_with_the_one_that_stays() {
+    let (every, shown) = notes(&[(0, 4, 4), (1920, 3, 4)]);
+    assert_eq!(every, ["the 3/4 meter change at tick 1920 collides with the meter change at tick 0 and was dropped"]);
+    assert_eq!(shown, format!("Meter change not applied: 3/4 at bar 1, beat 3 (4/4 stays at the start of bar 1). {WHY}"));
+    // What was lost is shown before what was moved.
+    let (every, shown) = notes(&[(0, 4, 4), (4800, 3, 4), (5760, 5, 4)]);
     assert_eq!(
-        notes(&[(0, 4, 4), (1920, 3, 4)]),
-        [format!("Meter change not applied: 3/4 at bar 1, beat 3 (4/4 stays at the start of bar 1). {WHY}")]
+        every,
+        [
+            "the 3/4 meter change at tick 4800 moved to the bar line at tick 3840",
+            "the 5/4 meter change at tick 5760 collides with the meter change at tick 3840 and was dropped"
+        ]
     );
-    // What was lost is said before what was moved.
     assert_eq!(
-        notes(&[(0, 4, 4), (4800, 3, 4), (5760, 5, 4)]),
+        shown,
         led(
             2,
             &format!(
@@ -75,7 +94,7 @@ fn three_of_each_outcome_say_first_that_there_are_six() {
         written.extend([(i * 7680 + 960, 4, 4), (i * 7680 + 1920, 3, 4)]);
     }
     assert_eq!(
-        notes(&written),
+        notes(&written).1,
         led(
             6,
             &format!(
@@ -89,7 +108,7 @@ fn three_of_each_outcome_say_first_that_there_are_six() {
 }
 
 #[test]
-fn many_changes_are_one_note_with_their_count_after_the_full_list() {
+fn many_changes_are_shown_as_their_count_and_two_of_each_after_the_full_list() {
     // Ten moved, one at beat 2 of each second bar; five not applied.
     let mut written = vec![(0, 4, 4)];
     for i in 1..=10 {
@@ -98,10 +117,10 @@ fn many_changes_are_one_note_with_their_count_after_the_full_list() {
             written.push((i * 7680 + 1920, 3, 4));
         }
     }
-    let said = notes(&written);
-    assert_eq!(said.len(), 2, "{said:?}");
+    let (every, shown) = notes(&written);
+    assert_eq!(every.len(), 15, "{every:?}");
     assert_eq!(
-        said[1],
+        shown,
         format!(
             "15 meter changes corrected; the log lists every one. \
              Meter changes not applied (5): 3/4 at bar 5, beat 3 (4/4 stays at the start of bar 5); \
@@ -111,9 +130,10 @@ fn many_changes_are_one_note_with_their_count_after_the_full_list() {
         )
     );
     for i in 1..=10 {
-        let bar = i * 2 + 1;
-        assert!(said[0].contains(&format!("4/4 from bar {bar}, beat 2 to the start of bar {bar}")), "bar {bar}: {}", said[0]);
-        assert_eq!(said[0].contains(&format!("3/4 at bar {bar}, beat 3 (4/4 stays at the start of bar {bar})")), i % 2 == 0, "{}", said[0]);
+        let line = i * 7680;
+        assert!(every.contains(&format!("the 4/4 meter change at tick {} moved to the bar line at tick {line}", line + 960)), "{every:?}");
+        let dropped = format!("the 3/4 meter change at tick {} collides with the meter change at tick {line} and was dropped", line + 1920);
+        assert_eq!(every.contains(&dropped), i % 2 == 0, "{every:?}");
     }
 }
 

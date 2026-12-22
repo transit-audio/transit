@@ -904,7 +904,8 @@ impl Session {
                 SessionError::Format(detail)
             }
         })?;
-        let tempo_as_read = s.sanitize_as_saved();
+        let meters = s.sanitize_as_saved();
+        s.load_notes.extend(meters.as_ref().map(|m| crate::meter_notes::status_note(&m.repairs)));
         if had_transport {
             s.load_notes.push(crate::midi_transport::MACHINE_ONLY.into());
         }
@@ -930,11 +931,11 @@ impl Session {
             || crate::legacy_effects::uses_retired_effects(&s)
             || crate::legacy_sampler::uses_one_sample_sampler(&s)
             || crate::legacy_mapping::migration_changes(&s)
-            || tempo_as_read.is_some();
+            || meters.is_some();
         let as_stored = changes.then(|| {
             let mut stored = s.clone();
-            if let Some(tempo) = tempo_as_read {
-                stored.tempo = tempo;
+            if let Some(m) = meters {
+                stored.tempo = m.as_read;
             }
             stored
         });
@@ -953,9 +954,9 @@ impl Session {
         self.sanitize_as_saved();
     }
 
-    /// [`Session::sanitize`], returning the tempo map as the file had it when meter changes had to
-    /// go to their bar lines (#877): the session then reads as modified.
-    fn sanitize_as_saved(&mut self) -> Option<transit_time::TempoMap> {
+    /// [`Session::sanitize`], returning what it corrected among the meter changes with the tempo map
+    /// as the file had it (#877): the session then reads as modified.
+    fn sanitize_as_saved(&mut self) -> Option<transit_time::MeterRepairs> {
         self.touch_return_ms = self.touch_return_ms.min(Self::MAX_TOUCH_RETURN_MS);
         let max_id = self
             .tracks
@@ -1039,9 +1040,9 @@ impl Session {
         if SampleRate::new(self.sample_rate.hz()).is_err() {
             self.sample_rate = SampleRate::default();
         }
-        let repairs = self.tempo.sanitize()?;
-        self.load_notes.extend(crate::meter_notes::load_notes(&repairs.repairs));
-        Some(repairs.as_read)
+        let repairs = self.tempo.sanitize_as_read()?;
+        self.load_notes.extend(repairs.repairs.iter().map(ToString::to_string));
+        Some(repairs)
     }
 }
 

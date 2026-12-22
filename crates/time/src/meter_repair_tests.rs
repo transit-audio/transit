@@ -21,12 +21,12 @@ fn a_change_inside_a_bar_moves_to_the_bar_line_before_it() {
     // 3/4 written at beat 3 of bar 2, 30 ticks late.
     let written = [meter(0, 4, 4), meter(3840 + 1920 + 30, 3, 4)];
     let mut m = read(&written);
-    let said = m.sanitize();
+    let said = m.sanitize_as_read();
     assert_eq!(m.meters(), [meter(0, 4, 4), meter(3840, 3, 4)]);
     let said = said.unwrap();
-    assert_eq!(said.repairs, [MeterRepair::Moved { meter: written[1], from: at(2, 3, 30) }]);
+    assert_eq!(said.repairs, [MeterRepair::Moved { meter: written[1], from: at(2, 3, 30), to: 3840 }]);
     assert_eq!(said.as_read, read(&written), "what the file held, to compare with");
-    assert_eq!(m.sanitize(), None, "a corrected map has nothing left to correct");
+    assert_eq!(m.sanitize_as_read(), None, "a corrected map has nothing left to correct");
 }
 
 /// Each change is judged by the bars as already corrected, never by the bars the file had: 5/4 at
@@ -35,11 +35,14 @@ fn a_change_inside_a_bar_moves_to_the_bar_line_before_it() {
 fn a_later_change_is_judged_against_the_corrected_bars() {
     let written = [meter(0, 4, 4), meter(4800, 3, 4), meter(7680, 5, 4)];
     let mut m = read(&written);
-    let said = m.sanitize();
+    let said = m.sanitize_as_read();
     assert_eq!(m.meters(), [meter(0, 4, 4), meter(3840, 3, 4), meter(6720, 5, 4)]);
     assert_eq!(
         said.unwrap().repairs,
-        [MeterRepair::Moved { meter: written[1], from: at(2, 2, 0) }, MeterRepair::Moved { meter: written[2], from: at(3, 2, 0) }]
+        [
+            MeterRepair::Moved { meter: written[1], from: at(2, 2, 0), to: 3840 },
+            MeterRepair::Moved { meter: written[2], from: at(3, 2, 0), to: 6720 }
+        ]
     );
 }
 
@@ -47,7 +50,7 @@ fn a_later_change_is_judged_against_the_corrected_bars() {
 fn a_change_inside_the_first_bar_conflicts_with_the_first_meter() {
     let written = [meter(0, 4, 4), meter(1920, 3, 4), meter(7680, 6, 8)];
     let mut m = read(&written);
-    let said = m.sanitize();
+    let said = m.sanitize_as_read();
     assert_eq!(m.meters(), [meter(0, 4, 4), meter(7680, 6, 8)], "the bar line keeps its meter; the change after it still counts in 4/4");
     assert_eq!(said.unwrap().repairs, [MeterRepair::Conflict { stays: written[0], not_applied: written[1], from: at(1, 3, 0) }]);
 }
@@ -57,25 +60,25 @@ fn a_change_moved_onto_another_change_is_a_reported_conflict() {
     // Onto a change that was on its bar line all along.
     let written = [meter(0, 4, 4), meter(3840, 3, 4), meter(4800, 5, 4)];
     let mut m = read(&written);
-    let said = m.sanitize();
+    let said = m.sanitize_as_read();
     assert_eq!(m.meters(), &written[..2]);
     assert_eq!(said.unwrap().repairs, [MeterRepair::Conflict { stays: written[1], not_applied: written[2], from: at(2, 2, 0) }]);
     // Onto one that was itself moved there: both are said, and the one that stays is named where it is.
     let written = [meter(0, 4, 4), meter(4800, 3, 4), meter(5760, 5, 4)];
     let mut m = read(&written);
-    let said = m.sanitize();
+    let said = m.sanitize_as_read();
     assert_eq!(m.meters(), [meter(0, 4, 4), meter(3840, 3, 4)]);
     assert_eq!(
         said.unwrap().repairs,
         [
-            MeterRepair::Moved { meter: written[1], from: at(2, 2, 0) },
+            MeterRepair::Moved { meter: written[1], from: at(2, 2, 0), to: 3840 },
             MeterRepair::Conflict { stays: meter(3840, 3, 4), not_applied: written[2], from: at(2, 3, 0) }
         ]
     );
     // The same signature conflicts too: it restarted the bar where it stood.
     let written = [meter(0, 4, 4), meter(960, 4, 4)];
     let mut m = read(&written);
-    let said = m.sanitize();
+    let said = m.sanitize_as_read();
     assert_eq!(m.meters(), &written[..1]);
     assert_eq!(said.unwrap().repairs, [MeterRepair::Conflict { stays: written[0], not_applied: written[1], from: at(1, 2, 0) }]);
 }
@@ -86,14 +89,14 @@ fn two_changes_at_one_tick_are_a_reported_conflict() {
     for tick in [3840, 4800] {
         let written = [meter(0, 4, 4), meter(tick, 3, 4), meter(tick, 5, 4)];
         let mut m = read(&written);
-        let said = m.sanitize();
+        let said = m.sanitize_as_read();
         assert_eq!(m.meters(), [meter(0, 4, 4), meter(3840, 3, 4)]);
         let conflict = MeterRepair::Conflict { stays: meter(3840, 3, 4), not_applied: written[2], from: at(2, 1 + (tick - 3840) / 960, 0) };
         assert_eq!(said.and_then(|r| r.repairs.last().copied()), Some(conflict), "tick {tick}");
     }
     // One change written twice says nothing: nothing of it is lost.
     let mut m = read(&[meter(0, 4, 4), meter(3840, 3, 4), meter(3840, 3, 4)]);
-    assert_eq!(m.sanitize(), None);
+    assert_eq!(m.sanitize_as_read(), None);
     assert_eq!(m.meters(), [meter(0, 4, 4), meter(3840, 3, 4)]);
 }
 
@@ -107,7 +110,7 @@ fn a_map_the_setters_made_is_left_alone() {
     m.set_meter(m.bar_start_tick(12), 4, 4).unwrap();
     assert_eq!(m.meters().len(), 6);
     let before = m.clone();
-    assert_eq!(m.sanitize(), None);
+    assert_eq!(m.sanitize_as_read(), None);
     assert_eq!(m, before);
 }
 
@@ -131,7 +134,7 @@ fn any_file_loads_with_every_change_on_a_bar_line_and_every_row_accounted_for() 
             })
             .collect();
         let mut m = read(&written);
-        let said = m.sanitize().map(|r| r.repairs).unwrap_or_default();
+        let said = m.sanitize_as_read().map(|r| r.repairs).unwrap_or_default();
         let kept = m.meters();
         assert_eq!(kept.first().map(|e| e.tick), Some(0), "round {round}: {written:?}");
         assert!(kept.iter().all(|e| valid_meter(e.numerator, e.denominator)));
@@ -147,21 +150,19 @@ fn any_file_loads_with_every_change_on_a_bar_line_and_every_row_accounted_for() 
         assert_eq!(kept.len() + lost, written.len() + invented, "round {round}: {written:?} loaded as {kept:?}, said {said:?}");
         moved += said.len() - lost;
         conflicts += lost;
-        assert_eq!(m.sanitize(), None, "round {round}");
+        assert_eq!(m.sanitize_as_read(), None, "round {round}");
     }
     assert!(moved > 100 && conflicts > 100, "the maps exercise both outcomes: {moved} moved, {conflicts} conflicts");
 }
 
-/// 10,000 changes, two of three inside a bar: the pass reads each row once, in order, and never
-/// goes back for one (a retry against the first grid would read rows again).
+/// 10,000 changes, two of three inside a bar: each is judged by the bars before it as corrected.
 #[test]
-fn a_large_map_is_corrected_in_one_forward_pass() {
-    const ROWS: i64 = 10_000;
-    let read = std::cell::Cell::new(0);
-    let rows = (0..ROWS).map(|i| meter(i * 4 * 960 + (i % 3) * 480, 4, 4));
-    let (kept, said) = crate::meter_repair::on_bar_lines(rows.inspect(|_| read.set(read.get() + 1)));
-    assert_eq!(read.get(), ROWS, "rows read");
-    assert_eq!(kept.len(), 10_000);
-    assert!(kept.iter().zip(0..).all(|(e, i)| e.tick == i * 3840));
+fn a_large_map_is_corrected_throughout() {
+    let rows: Vec<MeterEvent> = (0..10_000).map(|i| meter(i * 4 * 960 + (i % 3) * 480, 4, 4)).collect();
+    let mut m = read(&rows);
+    let said = m.sanitize_as_read().unwrap().repairs;
+    assert_eq!(m.meters().len(), 10_000);
+    assert!(m.meters().iter().zip(0..).all(|(e, i)| e.tick == i * 3840));
     assert_eq!(said.len(), 6_666);
+    assert!(said.iter().all(|r| matches!(r, MeterRepair::Moved { meter, from, to } if *to == (from.bar - 1) * 3840 && *to < meter.tick)));
 }

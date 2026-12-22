@@ -147,9 +147,10 @@ fn session_with_meters(path: &std::path::Path, meters: &[(i64, u32, u32)]) {
     std::fs::write(path, v.to_string()).unwrap();
 }
 
-const CORRECTED: &str = "Meter change not applied: 5/4 at bar 2, beat 3 (3/4 stays at the start of bar 2). \
-                         Meter change moved to a bar line: 3/4 from bar 2, beat 2 to the start of bar 2. \
-                         A meter change starts on a bar line, and each bar line holds one.";
+const CORRECTED: [&str; 2] = [
+    "the 3/4 meter change at tick 4800 moved to the bar line at tick 3840",
+    "the 5/4 meter change at tick 5760 collides with the meter change at tick 3840 and was dropped",
+];
 
 /// #877: a run that opens and saves a session says what the open changed in it, on stderr.
 #[test]
@@ -158,7 +159,7 @@ fn opening_a_session_with_a_meter_change_inside_a_bar_says_so_on_stderr() {
     let path = dir.join("off.transit");
     let p = path.to_str().unwrap();
     session_with_meters(&path, &[(0, 4, 4), (4800, 3, 4), (5760, 5, 4)]);
-    let warned = format!("warning: {CORRECTED}\n");
+    let warned = CORRECTED.map(|c| format!("warning: {c}\n")).concat();
     let info = run(&["info", p]);
     assert!(info.status.success());
     assert_eq!(String::from_utf8_lossy(&info.stderr).replace('\r', ""), warned);
@@ -179,9 +180,8 @@ fn every_corrected_meter_change_is_named_on_stderr() {
     session_with_meters(&path, &meters);
     let info = run(&["info", path.to_str().unwrap()]);
     let said = String::from_utf8_lossy(&info.stderr).replace('\r', "");
-    assert_eq!(said.lines().count(), 1, "{said}");
-    assert_eq!(said.matches("beat ").count(), 150, "{said}");
-    assert!(!said.contains(" more."), "{said}");
+    assert_eq!(said.lines().count(), 150, "{said}");
+    assert!(said.lines().all(|l| l.starts_with("warning: the 4/4 meter change at tick ") && l.contains(" moved to the bar line at tick ")), "{said}");
 }
 
 #[test]
@@ -193,5 +193,5 @@ fn the_mcp_open_tool_returns_what_the_open_changed() {
     let (success, stderr, replies) = mcp_session(&[&read], &[("open_session", serde_json::json!({"path": path.to_str().unwrap()}))]);
     assert!(success, "{stderr}");
     let reply: Value = serde_json::from_str(text(&replies[0])).unwrap();
-    assert_eq!(reply["notes"], serde_json::json!([CORRECTED]), "{reply}");
+    assert_eq!(reply["notes"], serde_json::json!(CORRECTED), "{reply}");
 }
