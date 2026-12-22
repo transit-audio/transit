@@ -143,7 +143,10 @@ fn a_mute_lane_that_does_not_rule_reaches_no_member() {
             m.automation_mode = AutomationMode::Touch;
             m.touched.push(AutoParam::Mute);
         });
-        same("Mute held in Touch", &bounce(&held), &free);
+        // Heard live: a bounce holds no control (decision 15), so the lane rules there.
+        let play = |s: &Session| render_parts(s, 1024, &[(0, LEN)], &[512]);
+        same("Mute held in Touch", &play(&held), &play(&s));
+        same("Mute held in Touch, bounced", &bounce(&held), &bounce(&lane_on));
         same(
             "V inactive",
             &bounce(&with(&lane_on, |s| s.track_mut(v).unwrap().inactive = true)),
@@ -190,7 +193,7 @@ fn a_return_inside_a_group_follows_the_groups_mute_lane() {
 
 /// A print (freeze, Commit, Bounce in Place) leaves out the Mute lanes that reach the track from the
 /// groups around it, as it leaves out their buttons: they apply live to the printed audio. `P` is inside
-/// `F`, goes around it, and is ducked by F's own sum (`K`, through F), so F runs in the print.
+/// `F`, goes around it, and is ducked by `K`, inside F too, so F runs in the print.
 #[test]
 fn a_print_inside_a_group_holds_the_track_under_the_groups_mute_lane() {
     let mut s = Session::default();
@@ -201,11 +204,11 @@ fn a_print_inside_a_group_holds_the_track_under_the_groups_mute_lane() {
     let tr = s.track_mut(p).unwrap();
     tr.folder = Some(f);
     tr.mixer.pan = vec![-1.0];
-    tr.mixer.inserts[0] = Some(ducker(f));
+    tr.mixer.inserts[0] = Some(ducker(k));
     let v = vca(&mut s, "V", &[f]);
     let want = live_left(&s);
     let plain = live_left(&with(&s, |s| mute(s, &[k])));
-    assert!(want[0][2500] < plain[0][2500] - 0.01, "F's sum ducks P: {} against {}", want[0][2500], plain[0][2500]);
+    assert!(want[0][2500] < plain[0][2500] - 0.01, "K ducks P: {} against {}", want[0][2500], plain[0][2500]);
     same("no Mute", &print_of(&s, p), &want);
     for on in [f, v] {
         same("under a lane", &print_of(&with(&s, |s| ride(s, &[on], &RIDE)), p), &want);
@@ -216,7 +219,6 @@ fn a_print_inside_a_group_holds_the_track_under_the_groups_mute_lane() {
         let key = s.track_mut(k).unwrap();
         key.folder = None;
         key.mixer.vca = Some(v.0);
-        s.track_mut(p).unwrap().mixer.inserts[0] = Some(ducker(k));
     });
     let keyed = print_of(&with(&apart, |s| ride(s, &[k], &RIDE)), p);
     assert!(keyed[0][2500] > keyed[0][500] + 0.01, "the key's gap is heard: {} against {}", keyed[0][2500], keyed[0][500]);
