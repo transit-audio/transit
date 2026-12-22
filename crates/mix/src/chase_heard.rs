@@ -44,6 +44,30 @@ impl ExternalChase {
         self.left = (CHASE_PER_BLOCK, CHASE_SCAN_PER_BLOCK);
     }
 
+    /// The output serves the first `served` tracks of the session; one past them reaches no port, so
+    /// nothing it wrote is in force anywhere.
+    pub fn serve(&mut self, served: usize) {
+        self.served = served;
+    }
+
+    /// The port `key` found no room among the [`CHASE_PORTS`] chased at once: counted, and kept until
+    /// a track of it is opened when there is room.
+    pub(super) fn refuse(&mut self, key: u64) {
+        if !self.refused.contains(&key) {
+            self.not_chased = self.not_chased.saturating_add(1);
+            if self.refused.len() < self.refused.capacity() {
+                self.refused.push(key);
+            }
+        }
+    }
+
+    /// Whether the port `key` still waits for room to be chased: no note may go there. Its tracks are
+    /// opened again ([`Self::start_heard`]) until one finds room.
+    #[must_use]
+    pub fn refused(&self, key: u64) -> bool {
+        self.refused.contains(&key)
+    }
+
     /// The silenced track `t` (at `index` in the session) is heard from `at` on, with no jump: the
     /// channels it wrote before `at` are restored on its port. Several tracks opened at one position
     /// share their port's chase. A track with no controller history has nothing to restore.
@@ -59,10 +83,12 @@ impl ExternalChase {
         }
         let place = self.ports.iter().position(|p| p.key == key);
         if place.is_none() && self.ports.len() >= CHASE_PORTS {
-            self.not_chased = self.not_chased.saturating_add(1);
+            self.refuse(key);
             return;
         }
-        let new = PortChase { reference: index, scope: 0, ..PortChase::new(key, Jump::Heard, at, history) };
+        // A port that waited for room is owed what its jump would have sent: every track there waits.
+        let waited = self.refused.iter().position(|&r| r == key).map(|i| self.refused.swap_remove(i)).is_some();
+        let new = PortChase { reference: index, scope: if waited { history } else { 0 }, ..PortChase::new(key, Jump::Heard, at, history) };
         let mut new = match place.and_then(|i| self.ports.get(i)) {
             None => new,
             // What the pending chase still owes goes from the new position with it, as its own jump

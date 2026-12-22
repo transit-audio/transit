@@ -956,6 +956,9 @@ pub struct ExternalChase {
     fill: Option<Fill>,
     /// Ports a jump found beyond [`CHASE_PORTS`] and did not chase, since this chase was made.
     not_chased: u64,
+    /// The ports still waiting for room, and the session tracks the output serves ([`Self::serve`]).
+    refused: Vec<u64>,
+    served: usize,
     /// What the jump at a position spent finding its ports' history ([`HISTORY_LOOKS`]), taken from
     /// the reading budget of the block at that position.
     spent: (Samples, usize),
@@ -985,6 +988,8 @@ impl ExternalChase {
             left: (CHASE_PER_BLOCK, CHASE_SCAN_PER_BLOCK),
             fill: None,
             not_chased: 0,
+            refused: Vec::with_capacity(heard::CHASE_TRACKS),
+            served: usize::MAX,
             spent: (Samples::MIN, 0),
         }
     }
@@ -996,10 +1001,11 @@ impl ExternalChase {
     pub fn start(&mut self, s: &Session, jump: Jump, at: Samples) {
         self.ports.clear();
         self.heard.clear();
+        self.refused.clear();
         self.fill = None;
         self.spent = (at, 0);
         let mut looks = self.looks(at);
-        for (index, t) in (0u32..).zip(&s.tracks) {
+        for (index, t) in (0u32..).zip(&s.tracks).take(self.served) {
             if let Some(key) = reaches(t) {
                 let history = history(t, &mut looks);
                 if history != 0 {
@@ -1043,7 +1049,7 @@ impl ExternalChase {
         } else if self.ports.len() < CHASE_PORTS {
             self.ports.push(PortChase { reference, ..PortChase::new(key, jump, at, history) });
         } else {
-            self.not_chased = self.not_chased.saturating_add(1);
+            self.refuse(key);
         }
     }
 
@@ -1067,6 +1073,7 @@ impl ExternalChase {
     pub fn retire(&mut self) {
         self.ports.clear();
         self.heard.clear();
+        self.refused.clear();
         self.fill = None;
         self.spent = (Samples::MIN, 0);
     }
@@ -1319,7 +1326,7 @@ impl ExternalChase {
         let reference =
             usize::try_from(port.reference).ok().and_then(|r| s.tracks.get(r)).filter(|r| reaches(r) == Some(port.key)).map(|r| &r.midi_output);
         while let Pass::Values(part) = f.pass {
-            let Some(t) = s.tracks.get(f.track) else {
+            let Some(t) = s.tracks.get(f.track).filter(|_| f.track < self.served) else {
                 // No program in force: no bank selected one.
                 if !f.values || bank_cutoffs(&self.table, 0, 0).1 == Samples::MIN {
                     return true;
@@ -1390,7 +1397,7 @@ impl ExternalChase {
         }
         // The banks that selected the programs in force, once every track's program is known.
         while f.pass == Pass::Banks {
-            let Some(t) = s.tracks.get(f.track) else { return true };
+            let Some(t) = s.tracks.get(f.track).filter(|_| f.track < self.served) else { return true };
             let index = u32::try_from(f.track).unwrap_or(u32::MAX);
             if !f.reaching {
                 if !take(budget, TRACK_COST) {
