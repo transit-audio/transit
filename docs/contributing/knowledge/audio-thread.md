@@ -180,7 +180,30 @@ thread-locals of types without `Drop`, and keep destructor thread-locals off the
 
 The VST3 host pre-locks both of its process-path mutexes this way: `EventList::new` (in
 `crates/vst3-host/src/ffi/events.rs`) and `HostContext.edits` (in `crates/vst3-host/src/ffi/host_context.rs`;
-plug-ins call `performEdit` from the audio thread despite the spec).
+plug-ins call `performEdit` from the audio thread despite the spec). The CLAP host pre-locks
+`HostState.edits` in `HostState::default` (`crates/clap-host/src/ffi/host.rs`): `Instance::process`
+takes it when a plug-in reports parameter changes, which it may do in its first call (#874).
+
+The render workers' strip pool pre-locks every cell (`Cells::lock_each_once`, called by
+`StripPool::new` in `crates/mix/src/strip_pool.rs`, on the control thread where
+`MixEngine::start_render_workers` builds the pool). The callback takes a cell's lock the first time
+it sends that strip to a worker; without the pre-lock each cell index allocated once on the audio
+thread, in the first blocks after the workers start and again when a later plan used a new index
+(#874). A pool makes its cells once, for its whole capacity, and never rebuilds or moves them, so a
+plan with more strips finds its new cells already locked once, up to the pool's capacity (at most
+256 strips). Strips past the capacity render on the callback without a cell and take no lock.
+
+Under the test features, a lock the callback can take is made on first use on every platform as
+macOS makes it (a 64-byte box at the first lock): the strip pool cells (`testing`), the CLAP
+`edits` queue (the crate's own tests) and playback's press-loss hook (#801). Windows and Linux CI
+then see a missing pre-lock too.
+
+An allocation gate that renders unmeasured warm-up blocks before its measured window cannot see a
+first use: the warm-up makes it. Every allocation gate over a path that takes such a lock needs a
+variant that measures from the first block. For the render workers these are
+`crates/mix/tests/render_graph_first_block.rs` (the task graph, which also measures the adoption of
+a plan that adds a strip) and the `from_the_first_block` tests in `render_workers.rs` (the plain
+pool path) and `render_tail.rs` (the tail graph).
 
 ## Worker threads
 

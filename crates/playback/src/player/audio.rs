@@ -1071,4 +1071,6 @@ mod follow_stop_tests;
 #[cfg(test)]
 mod follow_tests;
 #[cfg(test)]
+mod replay871;
+#[cfg(test)]
 mod tests;

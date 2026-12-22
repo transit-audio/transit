@@ -255,12 +255,55 @@ fn reads_input(t: &Track, st: &Strip) -> bool {
     !st.hw.is_empty() || st.ext.is_some() || (t.kind == TrackKind::Audio && (t.mixer.input_monitor || t.mixer.record_arm))
 }
 
-struct Cells(Box<[Mutex<Job>]>);
+/// One cell per strip index below the pool's capacity (see the module docs).
+struct Cells {
+    jobs: Box<[Mutex<Job>]>,
+    /// Tests: what each cell's first lock makes, on every platform, as std makes a `Mutex` on
+    /// macOS (a boxed 64-byte `pthread_mutex_t`, made at the first `lock` or `try_lock`; a lost
+    /// race frees its box). A first lock on the callback then shows in every allocation gate, not
+    /// only on macOS (#874).
+    #[cfg(feature = "testing")]
+    made: Box<[std::sync::OnceLock<Box<[u64; 8]>>]>,
+}
 
 impl Cells {
+    /// `strips` cells (control thread; allocates).
+    fn new(strips: usize) -> Self {
+        Cells {
+            jobs: (0..strips).map(|_| Mutex::new(Job::new())).collect(),
+            #[cfg(feature = "testing")]
+            made: (0..strips).map(|_| std::sync::OnceLock::new()).collect(),
+        }
+    }
+
+    /// Tests: makes cell `i`'s lock if this is its first use, as macOS does (see `made`).
+    #[cfg(feature = "testing")]
+    fn first_use(&self, i: usize) {
+        if let Some(made) = self.made.get(i)
+            && made.get().is_none()
+        {
+            // A lost race drops (frees) this box, as std's `OnceBox` does.
+            let _ = made.set(Box::new([0; 8]));
+        }
+    }
+
+    /// Control thread: takes every cell's lock once, so the callback is never a cell's first
+    /// locker. On macOS std's `Mutex` makes its pthread mutex at the first lock (a 64-byte
+    /// allocation), and the callback takes a cell's lock the first time it sends that strip to a
+    /// worker (#874; docs/contributing/knowledge/audio-thread.md, "First use allocates on macOS").
+    /// The cells are made once, for the pool's whole capacity, and never rebuilt, so a later plan
+    /// with more strips finds its new cells already locked once.
+    fn lock_each_once(&self) {
+        for i in 0..self.jobs.len() {
+            self.with(i, |_| {});
+        }
+    }
+
     /// Runs `f` on cell `i`'s job when its lock is free (never waits); false when it was not.
     fn with(&self, i: usize, f: impl FnOnce(&mut Job)) -> bool {
-        let Some(cell) = self.0.get(i) else { return false };
+        let Some(cell) = self.jobs.get(i) else { return false };
+        #[cfg(feature = "testing")]
+        self.first_use(i);
         match cell.try_lock() {
             Ok(mut job) => f(&mut job),
             // A panic unwound through a lock holder; the job's data is still whole (every render
@@ -384,7 +427,9 @@ impl StripPool {
     /// `deadline_override` and a callback of `frames` at `rate` until
     /// [`StripPool::set_device_block`] says otherwise (control thread; allocates).
     pub(crate) fn new(workers: usize, strips: usize, promote: bool, deadline_override: Option<u32>, frames: u32, rate: u32) -> std::io::Result<Self> {
-        let cells = Arc::new(Cells((0..strips).map(|_| Mutex::new(Job::new())).collect()));
+        let cells = Arc::new(Cells::new(strips));
+        // Before any worker or the callback can reach a cell.
+        cells.lock_each_once();
         let counters = Arc::new(Counters::default());
         let runner = Arc::new(Runner { cells: Arc::clone(&cells), counters: Arc::clone(&counters) });
         let set = WorkerSet::new(Config { workers, strips, promote }, runner)?;

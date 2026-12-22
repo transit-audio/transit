@@ -250,6 +250,48 @@ fn the_callback_allocates_nothing_with_render_workers() {
     assert!(stats.is_zero(), "the callback allocated or freed: {stats:?}");
 }
 
+/// The allocation gate above from the first block (#874): no unmeasured warm-up, so a first use on
+/// the callback (a strip pool cell's first lock, which macOS makes then and the `testing` feature
+/// makes on every platform) cannot hide in one. The plain pool path (no keys, so not the task graph
+/// of `render_graph_first_block.rs`).
+// timing: far-deadline every strip is waited for; the allocation count does not depend on scheduling
+#[test]
+fn the_callback_allocates_nothing_with_render_workers_from_the_first_block() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    MixEngine::force_serial(false);
+    let Some(rig) = rig(Duration::from_secs(60)) else {
+        MixEngine::force_serial(true);
+        return;
+    };
+    let (stats, rendered, on_worker, pooled) = std::thread::spawn(move || {
+        let mut rig = rig;
+        become_callback();
+        let mut player = Player::new(INSTRUMENTS, 7);
+        let ((), stats) = measure(|| {
+            for b in 0..200 {
+                player.play(&mut rig, b);
+                rig.block();
+            }
+        });
+        player.release_all(&mut rig);
+        rig.block();
+        transit_mix::unmark_audio_thread();
+        let rendered: Vec<u64> = rig.shared.iter().map(|s| s.on_worker.load(Ordering::Relaxed) + s.on_callback.load(Ordering::Relaxed)).collect();
+        let on_worker: u64 = rig.shared.iter().map(|s| s.on_worker.load(Ordering::Relaxed)).sum();
+        let pooled = rig.mix.strip_faults().unwrap().snapshot().blocks;
+        drop(rig.mix.into_retired());
+        (stats, rendered, on_worker, pooled)
+    })
+    .join()
+    .unwrap();
+    MixEngine::force_serial(true);
+    assert!(rendered.iter().all(|&n| n > 0), "every strip rendered in the measured blocks: {rendered:?}");
+    // Not a serial fallback on the callback, which would also render every strip: the blocks went
+    // through the pool and the workers rendered.
+    assert!(pooled > 0 && on_worker > 0, "the pool path ran: {pooled} pool blocks, {on_worker} worker renders");
+    assert!(stats.is_zero(), "the callback allocated or freed from the first block: {stats:?}");
+}
+
 /// A plan waits while a worker holds a strip (the strip cannot move): `adopt_plan` refuses it
 /// with `StripsInFlight`, `render_workers_settled` says why, and once the worker is back the same
 /// plan is adopted. Events for the away strip are checked (a stale binding is refused) and

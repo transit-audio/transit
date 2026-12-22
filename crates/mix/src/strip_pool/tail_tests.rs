@@ -1130,7 +1130,7 @@ fn take_counts_a_refused_stamp_read_as_a_conflict_not_as_stale() {
     host(&mut rig, |h, slot, task| {
         let cells = Arc::clone(&h.pool.cells);
         let (stale, conflicts) = (h.pool.counters.stale.load(Ordering::Relaxed), h.pool.counters.conflicts.load(Ordering::Relaxed));
-        let guard = cells.0[slot].lock().unwrap();
+        let guard = cells.jobs[slot].lock().unwrap();
         assert!(!h.take(task, Outcome::Inline), "no usable result without its stamp");
         drop(guard);
         assert_eq!(h.pool.counters.stale.load(Ordering::Relaxed) - stale, 0, "not a stale result");

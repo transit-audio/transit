@@ -111,6 +111,11 @@ impl Start {
     pub(crate) fn deadline_ns(&self) -> u64 {
         self.deadline_ns
     }
+    /// Test builds: the start's output host time `T` and the ordinal its latch carried.
+    #[cfg(test)]
+    pub(crate) fn latch_for_test(&self) -> (u64, Option<Ordinal>) {
+        (self.t_ns, self.ordinal)
+    }
     /// The observed decision, once it committed.
     pub(crate) fn observed(&self) -> Option<Decision> {
         self.observed

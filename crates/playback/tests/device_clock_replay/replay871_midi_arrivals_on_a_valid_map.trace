@@ -1,0 +1,236 @@
+format transit-device-clock-replay/1
+case replay871_midi_arrivals_on_a_valid_map
+source e55aa592
+host-origin synthetic
+profile horizon_ns=100000000 fit_points=64 fit_spacing_ns=4000000 min_fit_span_ns=100000000 step_recovery_points=4 rate_gate=0.995..1.005 host_slope_gate=0.995..1.005 max_residual_ns=2000000 max_estimate_backstep_ns=2000000 lane=128 drain=128
+preroll none
+note notes 200 ms after Record: at a whole frame, at the next half frame and 1 ns either side of it
+note o: 32 kHz, 512-frame blocks every 16 ms, presented 2 ms after its callback; i: 32 kHz, 1024-frame blocks; session at 32 kHz with an instrument track
+stream o generation=51 domain=1 direction=output rate=32000 lane=128
+stream i generation=52 domain=52 direction=input rate=32000 lane=128
+daw output=o input=i session.rate=32000 session.instrument=1
+events
+1 open o
+2 open i
+3 obs o first_frame=0 frames=512 rate=32000 host=1000500000 bcb=1000500000 bfr=1002500000 quality=BackendEstimate unc=none disc=0
+4 daw.render o now=1000500000 frames=512
+5 step i now=1010000000
+6 obs o first_frame=512 frames=512 rate=32000 host=1016500000 bcb=1016500000 bfr=1018500000 quality=BackendEstimate unc=none disc=0
+7 daw.render o now=1016500000 frames=512
+8 step o now=1020000000
+9 step i now=1020000000
+10 step i now=1030000000
+11 obs o first_frame=1024 frames=512 rate=32000 host=1032500000 bcb=1032500000 bfr=1034500000 quality=BackendEstimate unc=none disc=0
+12 daw.render o now=1032500000 frames=512
+13 obs i first_frame=0 frames=1024 rate=32000 host=1032500000 bcb=1032500000 bfr=1000000000 quality=BackendEstimate unc=none disc=0
+14 step o now=1040000000
+15 step i now=1040000000
+16 obs o first_frame=1536 frames=512 rate=32000 host=1048500000 bcb=1048500000 bfr=1050500000 quality=BackendEstimate unc=none disc=0
+17 daw.render o now=1048500000 frames=512
+18 step i now=1050000000
+19 daw.arm i
+20 step o now=1060000000
+21 step i now=1060000000
+22 obs o first_frame=2048 frames=512 rate=32000 host=1064500000 bcb=1064500000 bfr=1066500000 quality=BackendEstimate unc=none disc=0
+23 daw.render o now=1064500000 frames=512
+24 obs i first_frame=1024 frames=1024 rate=32000 host=1064500000 bcb=1064500000 bfr=1032000000 quality=BackendEstimate unc=none disc=0
+25 step i now=1070000000
+26 step o now=1080000000
+27 step i now=1080000000
+28 obs o first_frame=2560 frames=512 rate=32000 host=1080500000 bcb=1080500000 bfr=1082500000 quality=BackendEstimate unc=none disc=0
+29 daw.render o now=1080500000 frames=512
+30 step i now=1090000000
+31 obs o first_frame=3072 frames=512 rate=32000 host=1096500000 bcb=1096500000 bfr=1098500000 quality=BackendEstimate unc=none disc=0
+32 daw.render o now=1096500000 frames=512
+33 obs i first_frame=2048 frames=1024 rate=32000 host=1096500000 bcb=1096500000 bfr=1064000000 quality=BackendEstimate unc=none disc=0
+34 step o now=1100000000
+35 step i now=1100000000
+36 step i now=1110000000
+37 obs o first_frame=3584 frames=512 rate=32000 host=1112500000 bcb=1112500000 bfr=1114500000 quality=BackendEstimate unc=none disc=0
+38 daw.render o now=1112500000 frames=512
+39 step o now=1120000000
+40 step i now=1120000000
+41 obs o first_frame=4096 frames=512 rate=32000 host=1128500000 bcb=1128500000 bfr=1130500000 quality=BackendEstimate unc=none disc=0
+42 daw.render o now=1128500000 frames=512
+43 obs i first_frame=3072 frames=1024 rate=32000 host=1128500000 bcb=1128500000 bfr=1096000000 quality=BackendEstimate unc=none disc=0
+44 step i now=1130000000
+45 step o now=1140000000
+46 step i now=1140000000
+47 obs o first_frame=4608 frames=512 rate=32000 host=1144500000 bcb=1144500000 bfr=1146500000 quality=BackendEstimate unc=none disc=0
+48 daw.render o now=1144500000 frames=512
+49 step i now=1150000000
+50 step o now=1160000000
+51 step i now=1160000000
+52 obs o first_frame=5120 frames=512 rate=32000 host=1160500000 bcb=1160500000 bfr=1162500000 quality=BackendEstimate unc=none disc=0
+53 daw.render o now=1160500000 frames=512
+54 obs i first_frame=4096 frames=1024 rate=32000 host=1160500000 bcb=1160500000 bfr=1128000000 quality=BackendEstimate unc=none disc=0
+55 step i now=1170000000
+56 obs o first_frame=5632 frames=512 rate=32000 host=1176500000 bcb=1176500000 bfr=1178500000 quality=BackendEstimate unc=none disc=0
+57 daw.render o now=1176500000 frames=512
+58 step o now=1180000000
+59 step i now=1180000000
+60 step i now=1190000000
+61 obs o first_frame=6144 frames=512 rate=32000 host=1192500000 bcb=1192500000 bfr=1194500000 quality=BackendEstimate unc=none disc=0
+62 daw.render o now=1192500000 frames=512
+63 obs i first_frame=5120 frames=1024 rate=32000 host=1192500000 bcb=1192500000 bfr=1160000000 quality=BackendEstimate unc=none disc=0
+64 step o now=1200000000
+65 step i now=1200000000
+66 obs o first_frame=6656 frames=512 rate=32000 host=1208500000 bcb=1208500000 bfr=1210500000 quality=BackendEstimate unc=none disc=0
+67 daw.render o now=1208500000 frames=512
+68 step i now=1210000000
+69 step o now=1220000000
+70 step i now=1220000000
+71 obs o first_frame=7168 frames=512 rate=32000 host=1224500000 bcb=1224500000 bfr=1226500000 quality=BackendEstimate unc=none disc=0
+72 daw.render o now=1224500000 frames=512
+73 obs i first_frame=6144 frames=1024 rate=32000 host=1224500000 bcb=1224500000 bfr=1192000000 quality=BackendEstimate unc=none disc=0
+74 step i now=1230000000
+75 step o now=1240000000
+76 step i now=1240000000
+77 obs o first_frame=7680 frames=512 rate=32000 host=1240500000 bcb=1240500000 bfr=1242500000 quality=BackendEstimate unc=none disc=0
+78 daw.render o now=1240500000 frames=512
+79 step i now=1250000000
+80 obs o first_frame=8192 frames=512 rate=32000 host=1256500000 bcb=1256500000 bfr=1258500000 quality=BackendEstimate unc=none disc=0
+81 daw.render o now=1256500000 frames=512
+82 obs i first_frame=7168 frames=1024 rate=32000 host=1256500000 bcb=1256500000 bfr=1224000000 quality=BackendEstimate unc=none disc=0
+83 step o now=1260000000
+84 step i now=1260000000
+85 step i now=1270000000
+86 obs o first_frame=8704 frames=512 rate=32000 host=1272500000 bcb=1272500000 bfr=1274500000 quality=BackendEstimate unc=none disc=0
+87 daw.render o now=1272500000 frames=512
+88 step o now=1280000000
+89 step i now=1280000000
+90 obs o first_frame=9216 frames=512 rate=32000 host=1288500000 bcb=1288500000 bfr=1290500000 quality=BackendEstimate unc=none disc=0
+91 daw.render o now=1288500000 frames=512
+92 obs i first_frame=8192 frames=1024 rate=32000 host=1288500000 bcb=1288500000 bfr=1256000000 quality=BackendEstimate unc=none disc=0
+93 step i now=1290000000
+94 step o now=1300000000
+95 step i now=1300000000
+96 obs o first_frame=9728 frames=512 rate=32000 host=1304500000 bcb=1304500000 bfr=1306500000 quality=BackendEstimate unc=none disc=0
+97 daw.render o now=1304500000 frames=512
+98 step i now=1310000000
+99 step o now=1320000000
+100 step i now=1320000000
+101 obs o first_frame=10240 frames=512 rate=32000 host=1320500000 bcb=1320500000 bfr=1322500000 quality=BackendEstimate unc=none disc=0
+102 daw.render o now=1320500000 frames=512
+103 obs i first_frame=9216 frames=1024 rate=32000 host=1320500000 bcb=1320500000 bfr=1288000000 quality=BackendEstimate unc=none disc=0
+104 step i now=1330000000
+105 obs o first_frame=10752 frames=512 rate=32000 host=1336500000 bcb=1336500000 bfr=1338500000 quality=BackendEstimate unc=none disc=0
+106 daw.render o now=1336500000 frames=512
+107 step o now=1340000000
+108 step i now=1340000000
+109 step i now=1350000000
+110 obs o first_frame=11264 frames=512 rate=32000 host=1352500000 bcb=1352500000 bfr=1354500000 quality=BackendEstimate unc=none disc=0
+111 daw.render o now=1352500000 frames=512
+112 obs i first_frame=10240 frames=1024 rate=32000 host=1352500000 bcb=1352500000 bfr=1320000000 quality=BackendEstimate unc=none disc=0
+113 step o now=1360000000
+114 step i now=1360000000
+115 obs o first_frame=11776 frames=512 rate=32000 host=1368500000 bcb=1368500000 bfr=1370500000 quality=BackendEstimate unc=none disc=0
+116 daw.render o now=1368500000 frames=512
+117 step i now=1370000000
+118 step o now=1380000000
+119 step i now=1380000000
+120 obs o first_frame=12288 frames=512 rate=32000 host=1384500000 bcb=1384500000 bfr=1386500000 quality=BackendEstimate unc=none disc=0
+121 daw.render o now=1384500000 frames=512
+122 obs i first_frame=11264 frames=1024 rate=32000 host=1384500000 bcb=1384500000 bfr=1352000000 quality=BackendEstimate unc=none disc=0
+123 step i now=1390000000
+124 step o now=1400000000
+125 step i now=1400000000
+126 daw.record from=32000
+127 obs o first_frame=12800 frames=512 rate=32000 host=1400500000 bcb=1400500000 bfr=1402500000 quality=BackendEstimate unc=none disc=0
+128 daw.render o now=1400500000 frames=512
+129 step i now=1410000000
+130 obs o first_frame=13312 frames=512 rate=32000 host=1416500000 bcb=1416500000 bfr=1418500000 quality=BackendEstimate unc=none disc=0
+131 daw.render o now=1416500000 frames=512
+132 obs i first_frame=12288 frames=1024 rate=32000 host=1416500000 bcb=1416500000 bfr=1384000000 quality=BackendEstimate unc=none disc=0
+133 step o now=1420000000
+134 step i now=1420000000
+135 step i now=1430000000
+136 obs o first_frame=13824 frames=512 rate=32000 host=1432500000 bcb=1432500000 bfr=1434500000 quality=BackendEstimate unc=none disc=0
+137 daw.render o now=1432500000 frames=512
+138 step o now=1440000000
+139 step i now=1440000000
+140 obs o first_frame=14336 frames=512 rate=32000 host=1448500000 bcb=1448500000 bfr=1450500000 quality=BackendEstimate unc=none disc=0
+141 daw.render o now=1448500000 frames=512
+142 obs i first_frame=13312 frames=1024 rate=32000 host=1448500000 bcb=1448500000 bfr=1416000000 quality=BackendEstimate unc=none disc=0
+143 step i now=1450000000
+144 step o now=1460000000
+145 step i now=1460000000
+146 obs o first_frame=14848 frames=512 rate=32000 host=1464500000 bcb=1464500000 bfr=1466500000 quality=BackendEstimate unc=none disc=0
+147 daw.render o now=1464500000 frames=512
+148 step i now=1470000000
+149 step o now=1480000000
+150 step i now=1480000000
+151 obs o first_frame=15360 frames=512 rate=32000 host=1480500000 bcb=1480500000 bfr=1482500000 quality=BackendEstimate unc=none disc=0
+152 daw.render o now=1480500000 frames=512
+153 obs i first_frame=14336 frames=1024 rate=32000 host=1480500000 bcb=1480500000 bfr=1448000000 quality=BackendEstimate unc=none disc=0
+154 step i now=1490000000
+155 obs o first_frame=15872 frames=512 rate=32000 host=1496500000 bcb=1496500000 bfr=1498500000 quality=BackendEstimate unc=none disc=0
+156 daw.render o now=1496500000 frames=512
+157 step o now=1500000000
+158 step i now=1500000000
+159 step i now=1510000000
+160 obs o first_frame=16384 frames=512 rate=32000 host=1512500000 bcb=1512500000 bfr=1514500000 quality=BackendEstimate unc=none disc=0
+161 daw.render o now=1512500000 frames=512
+162 obs i first_frame=15360 frames=1024 rate=32000 host=1512500000 bcb=1512500000 bfr=1480000000 quality=BackendEstimate unc=none disc=0
+163 step o now=1520000000
+164 step i now=1520000000
+165 obs o first_frame=16896 frames=512 rate=32000 host=1528500000 bcb=1528500000 bfr=1530500000 quality=BackendEstimate unc=none disc=0
+166 daw.render o now=1528500000 frames=512
+167 step i now=1530000000
+168 step o now=1540000000
+169 step i now=1540000000
+170 obs o first_frame=17408 frames=512 rate=32000 host=1544500000 bcb=1544500000 bfr=1546500000 quality=BackendEstimate unc=none disc=0
+171 daw.render o now=1544500000 frames=512
+172 obs i first_frame=16384 frames=1024 rate=32000 host=1544500000 bcb=1544500000 bfr=1512000000 quality=BackendEstimate unc=none disc=0
+173 step i now=1550000000
+174 step o now=1560000000
+175 step i now=1560000000
+176 obs o first_frame=17920 frames=512 rate=32000 host=1560500000 bcb=1560500000 bfr=1562500000 quality=BackendEstimate unc=none disc=0
+177 daw.render o now=1560500000 frames=512
+178 step i now=1570000000
+179 obs o first_frame=18432 frames=512 rate=32000 host=1576500000 bcb=1576500000 bfr=1578500000 quality=BackendEstimate unc=none disc=0
+180 daw.render o now=1576500000 frames=512
+181 obs i first_frame=17408 frames=1024 rate=32000 host=1576500000 bcb=1576500000 bfr=1544000000 quality=BackendEstimate unc=none disc=0
+182 step o now=1580000000
+183 step i now=1580000000
+184 step i now=1590000000
+185 obs o first_frame=18944 frames=512 rate=32000 host=1592500000 bcb=1592500000 bfr=1594500000 quality=BackendEstimate unc=none disc=0
+186 daw.render o now=1592500000 frames=512
+187 step o now=1600000000
+188 step i now=1600000000
+189 daw.midi host=1600000000 key=65 on=1 seq=0 lookahead=0
+190 daw.midi host=1600015624 key=60 on=1 seq=1 lookahead=0
+191 daw.midi host=1600015625 key=62 on=1 seq=2 lookahead=0
+192 daw.midi host=1600015626 key=64 on=1 seq=3 lookahead=0
+193 obs o first_frame=19456 frames=512 rate=32000 host=1608500000 bcb=1608500000 bfr=1610500000 quality=BackendEstimate unc=none disc=0
+194 daw.render o now=1608500000 frames=512
+195 obs i first_frame=18432 frames=1024 rate=32000 host=1608500000 bcb=1608500000 bfr=1576000000 quality=BackendEstimate unc=none disc=0
+196 step i now=1610000000
+197 step o now=1620000000
+198 step i now=1620000000
+199 obs o first_frame=19968 frames=512 rate=32000 host=1624500000 bcb=1624500000 bfr=1626500000 quality=BackendEstimate unc=none disc=0
+200 daw.render o now=1624500000 frames=512
+201 step i now=1630000000
+202 step o now=1640000000
+203 step i now=1640000000
+204 obs o first_frame=20480 frames=512 rate=32000 host=1640500000 bcb=1640500000 bfr=1642500000 quality=BackendEstimate unc=none disc=0
+205 daw.render o now=1640500000 frames=512
+206 obs i first_frame=19456 frames=1024 rate=32000 host=1640500000 bcb=1640500000 bfr=1608000000 quality=BackendEstimate unc=none disc=0
+207 step i now=1650000000
+208 obs o first_frame=20992 frames=512 rate=32000 host=1656500000 bcb=1656500000 bfr=1658500000 quality=BackendEstimate unc=none disc=0
+209 daw.render o now=1656500000 frames=512
+210 step o now=1660000000
+211 step i now=1660000000
+212 step i now=1670000000
+213 obs o first_frame=21504 frames=512 rate=32000 host=1672500000 bcb=1672500000 bfr=1674500000 quality=BackendEstimate unc=none disc=0
+214 daw.render o now=1672500000 frames=512
+215 obs i first_frame=20480 frames=1024 rate=32000 host=1672500000 bcb=1672500000 bfr=1640000000 quality=BackendEstimate unc=none disc=0
+216 step o now=1680000000
+217 step i now=1680000000
+218 obs o first_frame=22016 frames=512 rate=32000 host=1688500000 bcb=1688500000 bfr=1690500000 quality=BackendEstimate unc=none disc=0
+219 daw.render o now=1688500000 frames=512
+220 step i now=1690000000
+221 step o now=1700000000
+222 step i now=1700000000
+223 daw.check
+end

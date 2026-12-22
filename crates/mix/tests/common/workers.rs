@@ -1,4 +1,4 @@
-//! Shared by `render_workers.rs` and `render_graph.rs` (gates), `sched_equivalence.rs` and
+//! Shared by `render_workers.rs`, `render_graph.rs` and `render_graph_first_block.rs` (gates), `sched_equivalence.rs` and
 //! `render_headroom.rs` (the #124 measurement), as
 //! `common::workers` (the test binaries get `common`'s counting allocator with it): an
 //! instrument that feeds `transit_rt`'s continuity instrument from inside a real strip render,
@@ -65,7 +65,7 @@ pub struct Shared {
 
 impl Shared {
     pub fn new() -> Arc<Shared> {
-        Arc::new(Shared {
+        let shared = Arc::new(Shared {
             inst: Mutex::new(ContinuityInstrument::new(1 << 16, 1 << 14)),
             inside: AtomicBool::new(false),
             reentries: AtomicU64::new(0),
@@ -77,7 +77,12 @@ impl Shared {
             on_worker: AtomicU64::new(0),
             on_callback: AtomicU64::new(0),
             cost: AtomicU64::new(0),
-        })
+        });
+        // Locked once here, off the callback: on macOS a `Mutex`'s first lock allocates, and an
+        // inline render can be the first to take it (the knowledge card "First use allocates on
+        // macOS", #874).
+        drop(shared.inst.lock().unwrap());
+        shared
     }
 
     pub fn report(&self) -> ContinuityReport {

@@ -406,13 +406,15 @@ impl Instance {
         for &(id, v) in &self.out_params {
             trace::record(self.state.trace_id, trace::Call::OutParamValue, id, v, 0);
         }
-        if !self.out_params.is_empty()
-            && let Ok(mut edits) = self.state.edits.try_lock()
-        {
-            // Never blocks or grows: a busy UI or a full queue drops the edits.
-            for &e in &self.out_params {
-                if edits.len() < edits.capacity() {
-                    edits.push(e);
+        if !self.out_params.is_empty() {
+            #[cfg(test)]
+            self.state.edits_first_use();
+            if let Ok(mut edits) = self.state.edits.try_lock() {
+                // Never blocks or grows: a busy UI or a full queue drops the edits.
+                for &e in &self.out_params {
+                    if edits.len() < edits.capacity() {
+                        edits.push(e);
+                    }
                 }
             }
         }

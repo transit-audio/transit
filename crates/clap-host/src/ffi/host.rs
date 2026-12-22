@@ -31,6 +31,11 @@ pub(crate) struct HostState {
     /// Parameter changes the plugin reported (output events: typically edits in its GUI),
     /// waiting for the UI. Bounded by `EDIT_CAP`; the audio thread only `try_lock`s it.
     pub edits: Mutex<Vec<(u32, f64)>>,
+    /// Tests: what the first lock of `edits` on the audio thread makes, on every platform, as std
+    /// makes a `Mutex` on macOS (a boxed 64-byte `pthread_mutex_t` at the first `lock` or
+    /// `try_lock`; a lost race frees its box), so an allocation gate sees it everywhere (#874).
+    #[cfg(test)]
+    pub edits_made: OnceLock<Box<[u64; 8]>>,
     /// The instance's number in the host call trace (#651).
     pub trace_id: u32,
     /// Linux: this state itself, for the run-loop registrations, which hold it weakly.
@@ -54,6 +59,15 @@ impl HostState {
         Arc::new(HostState::default())
     }
 
+    /// Tests: makes `edits`' lock if this is its first use, as macOS does (see `edits_made`).
+    #[cfg(test)]
+    pub(crate) fn edits_first_use(&self) {
+        if self.edits_made.get().is_none() {
+            // A lost race drops (frees) this box, as std's `OnceBox` does.
+            let _ = self.edits_made.set(Box::new([0; 8]));
+        }
+    }
+
     /// Records the instance's editor link (Linux: its timers and descriptors call through it).
     pub(crate) fn set_link(&self, _link: &Arc<GuiLink>) {
         #[cfg(target_os = "linux")]
@@ -63,7 +77,7 @@ impl HostState {
 
 impl Default for HostState {
     fn default() -> Self {
-        HostState {
+        let state = HostState {
             name: OnceLock::new(),
             restart: AtomicBool::new(false),
             process: AtomicBool::new(false),
@@ -78,6 +92,8 @@ impl Default for HostState {
             gui_hide: AtomicBool::new(false),
             gui_resize: AtomicU64::new(0),
             edits: Mutex::new(Vec::with_capacity(EDIT_CAP)),
+            #[cfg(test)]
+            edits_made: OnceLock::new(),
             trace_id: trace::next_instance(),
             #[cfg(target_os = "linux")]
             me: std::sync::Weak::new(),
@@ -85,7 +101,15 @@ impl Default for HostState {
             link: OnceLock::new(),
             #[cfg(target_os = "linux")]
             run_loop: Mutex::new(super::run_loop::Registrations::default()),
-        }
+        };
+        // Locked once here, off the audio thread: `Instance::process` takes this lock when a
+        // plug-in reports parameter changes, and on macOS std's `Mutex` allocates at its first
+        // lock (docs/contributing/knowledge/audio-thread.md, "First use allocates on macOS";
+        // #874). A moved `Mutex` keeps what its first lock made.
+        #[cfg(test)]
+        state.edits_first_use();
+        drop(state.edits.lock());
+        state
     }
 }
 
