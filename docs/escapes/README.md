@@ -48,4 +48,5 @@ The list is generated from each record's `#` heading by `cargo xtask indexes`: a
 - [A fix for saved I/O tables could not reach the tables the bug had already saved (#690, #759)](issue-690.md)
 - [Bounce in Place silently muted unselected pickups (#713)](issue-713.md)
 - [Live input ran late at a converted device rate and drifted later after a loop wrap (#724)](issue-724.md)
+- [A strip pool cell's first lock allocated on the audio thread on macOS, hidden by the allocation gate's warm-up (#874)](issue-874.md)
 <!-- indexes:end -->
