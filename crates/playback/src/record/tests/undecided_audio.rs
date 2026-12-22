@@ -4,6 +4,7 @@
 //! block by block: nothing waits on time.
 use super::*;
 use crate::record::late_latch::{RATE, clean_history, frames, host_of, input_key, late_clocked_start, point};
+use crate::record::unplaced::{Apart, Part};
 use transit_audio_io::take_origin::flags;
 
 /// The first frame captured after arm. The starts below lie on whole microseconds of host time, so
@@ -328,8 +329,90 @@ fn a_disk_that_refuses_the_kept_file_is_said_at_once_and_costs_only_what_it_refu
     std::fs::remove_dir(&blocked).unwrap();
 }
 
+/// The disk takes a part of what the buffer lets go of, then fails: the take, which cannot be placed
+/// on what is left, does not say that its beginning is gone. It is not in its file, a part of it is
+/// in the kept one, and each is counted.
+#[test]
+fn a_beginning_the_disk_took_only_in_part_is_said_as_apart_and_counted() {
+    let mut pass = Pass::new("undecided-part");
+    pass.start(ARM + 104);
+    pass.deliver(HELD as u64 + 2 * BLOCK);
+    pass.gate.as_mut().unwrap().fail_kept_file_for_test(0);
+    pass.deliver(2 * BLOCK);
+    pass.place(ARM + 104);
+    pass.deliver(BLOCK);
+    let (end, path) = (pass.next, pass.kept());
+    let reason = pass.shared.unplaced.lock().unwrap().clone().unwrap();
+    let (((_, problem), unplaced), take, kept) = pass.close();
+    assert_eq!(problem, None);
+    assert!(take.unwrap() == frames(ARM + 4 * BLOCK..end));
+    assert!(kept.unwrap() == frames(ARM..ARM + 2 * BLOCK));
+    assert_eq!(reason, format!("{}; its first 1024 frames (21 ms) are not in its file", start::OUTSIDE_HISTORY));
+    let apart = Apart { track: TrackId(1), part: Part::Beginning, frames: 1_024, held: 512, file: Some(path), rate: RATE as u32 };
+    let unplaced = unplaced.unwrap();
+    assert_eq!((unplaced.apart, unplaced.kept, unplaced.lost), (vec![apart], Vec::new(), Vec::new()));
+}
+
+/// The same for a punch that is placed: its take begins where the buffer does, and what of its
+/// press lead is in the kept file, and what is lost, is counted from the press.
+#[test]
+fn a_placed_punch_counts_what_of_its_beginning_is_apart() {
+    let mut punch = Punch::new("undecided-punch-part", ARM);
+    let held = 4 * RATE;
+    punch.deliver(held + 2 * BLOCK);
+    punch.gate.as_mut().unwrap().fail_kept_file_for_test(0);
+    punch.deliver(2 * BLOCK);
+    assert!(punch.mapping.service(Some(&punch.observed), Some(punch.now)));
+    punch.deliver(BLOCK);
+    let (end, path) = (punch.next, transit_model::refused_start_file(&punch.path));
+    assert_eq!(punch.recorder.unplaced(), None, "the punch is placed");
+    let ((takes, problem), unplaced) = close_pass(punch.takes, punch.gate);
+    assert_eq!((takes.len(), problem), (1, None));
+    assert!(decode(&punch.path).remove(0) == frames(ARM + 1_024..end));
+    assert!(decode(&path).remove(0) == frames(0..ARM + 512), "the frames before the arm, then what the disk took");
+    let _ = (std::fs::remove_file(&punch.path), std::fs::remove_file(&path));
+    // Pressed 500 frames before the arm; the take begins 1,024 after it.
+    let apart = Apart { track: TrackId(1), part: Part::Beginning, frames: 1_524, held: 1_012, file: Some(path), rate: RATE as u32 };
+    let unplaced = unplaced.unwrap();
+    assert_eq!((unplaced.apart, unplaced.kept), (vec![apart], Vec::new()));
+}
+
+/// Two takes, and the disk fails one of them while their beginnings move: the other goes on and is
+/// whole. The one that failed holds what it got, its kept file everything, and only its rest is
+/// said to be apart, by its track.
+#[test]
+fn one_take_that_fails_while_the_beginnings_move_costs_the_other_nothing() {
+    let mut pass = Pass::new("undecided-one-fails");
+    let other = pass.path.with_file_name("undecided-one-fails-other.wav");
+    let other_kept = transit_model::refused_start_file(&other);
+    let _ = (std::fs::remove_file(&other), std::fs::remove_file(&other_kept));
+    pass.takes.push(TakeWriter::create(TrackId(2), vec![0], other.clone(), RATE as u32).unwrap());
+    pass.start(ARM + 104);
+    pass.deliver(300_000);
+    pass.place(ARM + 104);
+    pass.deliver(BLOCK);
+    let got = pass.takes[1].frames;
+    assert!(got > 0 && got < 300_000 - 104, "a part has moved");
+    pass.takes[1].fail("the disk is full (test)");
+    pass.deliver(10 * BLOCK);
+    let end = pass.next;
+    let (((takes, problem), unplaced), take, kept) = pass.close();
+    assert_eq!(takes.len(), 2);
+    assert!(problem.unwrap().contains("the disk is full"));
+    assert!(take.unwrap() == frames(ARM + 104..end), "the healthy take is whole");
+    assert_eq!(kept, None, "and needs no kept file");
+    assert!(decode(&other).remove(0) == frames(ARM + 104..ARM + 104 + got));
+    assert!(decode(&other_kept).remove(0) == frames(ARM..end), "every frame captured");
+    let _ = (std::fs::remove_file(&other), std::fs::remove_file(&other_kept));
+    let rest = end - ARM - 104 - got;
+    let apart = Apart { track: TrackId(2), part: Part::Rest, frames: rest, held: rest, file: Some(other_kept), rate: RATE as u32 };
+    let unplaced = unplaced.unwrap();
+    assert_eq!((unplaced.apart, unplaced.kept, unplaced.lost), (vec![apart], Vec::new(), Vec::new()));
+}
+
 /// The take cannot be written while its beginning moves into it: the kept file, which holds
-/// everything, stays, and what follows joins it.
+/// everything, stays, and what follows joins it. The take got no frame, so it is not a placed one
+/// with a part apart: its audio is kept, not placed.
 #[test]
 fn a_take_that_fails_while_its_beginning_moves_leaves_the_kept_file_whole() {
     let mut pass = Pass::new("undecided-take-fails");
@@ -341,7 +424,9 @@ fn a_take_that_fails_while_its_beginning_moves_leaves_the_kept_file_whole() {
     let end = pass.next;
     let (((_, problem), unplaced), _, kept) = pass.close();
     assert!(problem.unwrap().contains("the disk is full"));
-    assert_eq!(unplaced.unwrap().reason, start::BEGINNING_APART);
+    let unplaced = unplaced.unwrap();
+    assert_eq!((unplaced.reason.as_str(), unplaced.kept.len(), unplaced.apart.len()), (start::TAKE_FAILED, 1, 0));
+    assert!(unplaced.captures[0].1.is_complete());
     assert!(kept.unwrap() == frames(ARM..end), "every frame captured");
 }
 
@@ -410,34 +495,42 @@ struct Punch {
     gate: Option<WriterStart>,
     takes: Vec<TakeWriter>,
     mapping: start::mapping::Mapping,
+    observed: start::observed::History,
+    now: u64,
     path: PathBuf,
-    held: u64,
+    next: u64,
 }
 
 impl Punch {
     fn new(tag: &str, held: u64) -> Punch {
         use crate::record::late_latch::{BLOCK, gate, pumped};
         let (_fake, recorder) = pumped(held / BLOCK, 4);
-        let (reader, input_start, mapping, _, _) = late_clocked_start(held + 2_000, held - 500, 0);
+        let (reader, input_start, mapping, observed, now) = late_clocked_start(held + 2_000, held - 500, 0);
         let path = transit_test_support::TestDir::file(tag, "wav").to_path_buf();
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(transit_model::refused_start_file(&path));
         let takes = vec![TakeWriter::create(TrackId(1), vec![0], path.clone(), RATE as u32).unwrap()];
-        Punch { gate: Some(gate(&reader, input_start)), recorder, _fake, takes, mapping, path, held }
+        Punch { gate: Some(gate(&reader, input_start)), recorder, _fake, takes, mapping, observed, now, path, next: held }
     }
 
-    /// The writer receives `n` frames from the arm on, a block at a time, then the refusal, then
-    /// one more block; the end of the input and what the pass left.
-    fn refused_after(mut self, n: u64) -> (u64, Option<Unplaced>, Option<Vec<f32>>) {
-        let end = self.held + n + BLOCK;
-        for first in (self.held..end).step_by(BLOCK as usize) {
-            if first == self.held + n {
-                self.mapping.refuse_for_test(3);
-            }
-            let block = frames(first..first + BLOCK);
-            self.recorder.shared.history.write(first, &block);
+    /// The writer receives the next `n` frames (from the arm on), a block at a time.
+    fn deliver(&mut self, n: u64) {
+        let end = self.next + n;
+        while self.next < end {
+            let block = frames(self.next..self.next + BLOCK);
+            self.recorder.shared.history.write(self.next, &block);
             write_block(&self.recorder.shared, &mut self.gate, &mut self.takes, &block, 1);
+            self.next += BLOCK;
         }
+    }
+
+    /// `n` frames, then the refusal, then one more block; the end of the input and what the pass
+    /// left.
+    fn refused_after(mut self, n: u64) -> (u64, Option<Unplaced>, Option<Vec<f32>>) {
+        self.deliver(n);
+        self.mapping.refuse_for_test(3);
+        self.deliver(BLOCK);
+        let end = self.next;
         let kept = transit_model::refused_start_file(&self.path);
         let (_, unplaced) = close_pass(self.takes, self.gate);
         let audio = kept.is_file().then(|| decode(&kept).remove(0));
