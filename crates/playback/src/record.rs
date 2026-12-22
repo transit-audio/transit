@@ -992,10 +992,12 @@ impl Recorder {
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
     pub fn kill_writer_for_test(&mut self) {
+        // Before the cancellation, which only ends the writer's wait: a writer that sees it knows
+        // that it is no Stop, and keeps nothing that a crash would not leave.
+        self.shared.killed.store(true, Ordering::Release);
         if let Some(start) = &self.record_start {
             start.cancel();
         }
-        self.shared.killed.store(true, Ordering::Release);
         self.shared.stop_capture();
         self.shared.wait_for_capture();
         if let Some((w, _)) = self.writer.take() {

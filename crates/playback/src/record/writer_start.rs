@@ -162,6 +162,9 @@ impl WriterStart {
                     self.refuse(shared, takes, block, channels, failure.reason(), Told::Stage);
                     return Ok(());
                 }
+                // Tests: the process died, so nothing decided anything about this start.
+                #[cfg(feature = "test-hooks")]
+                Status::Cancelled if shared.killed.load(Ordering::Acquire) => return Ok(()),
                 // Stop, or a device gone, before the start was applied: Record was accepted, so what
                 // was captured is kept. The ticket says whether it was in its count-in, never what
                 // this thread last saw of it: a starved writer may have seen nothing.
