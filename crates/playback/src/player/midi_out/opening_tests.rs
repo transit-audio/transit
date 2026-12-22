@@ -433,6 +433,83 @@ fn a_channel_restored_twice_in_one_late_pass_keeps_each_note_on_its_own_state() 
     assert_eq!(s.at(B + 2 * MS), [[0xB0, 74, 10], [0x90, 60, 100], [0xB0, 74, 20], [0x90, 61, 100]]);
 }
 
+/// A track silenced and heard again every block (5 ms), with another filter value each time and a note
+/// that needs it, on a wire that takes 100 ms for its state of 16 channels: what is owed stays one state
+/// and what the notes still waiting need, and the last values stand at the end.
+#[test]
+fn a_track_toggled_every_block_owes_its_state_once() {
+    let mut s = port();
+    let block = 5 * MS;
+    let filter = |k: u64| (k % 100) as u8;
+    let mut most = 0;
+    for k in 0..200u64 {
+        let at = B + k * block;
+        let state = opening(at, 16, Content::Full).into_iter().map(|mut e| {
+            if e.kind != Kind::Opened && e.bytes[0] & 0xF0 == 0xB0 && e.bytes[1] == 74 {
+                e.bytes[2] = filter(k);
+            }
+            e
+        });
+        push(&mut s, state);
+        push(&mut s, [note_on(OPENED, at, 0, 60)]);
+        run(&mut s, at, at + block - 1);
+        most = most.max(s.worker.owed.len());
+    }
+    // 16 channels of 5 kinds; two notes can wait at once, each for one older state of its channel; and a
+    // group begun.
+    assert!(most <= 16 * 5 + 2 * 5 + 4, "{most} owed");
+    run(&mut s, B + 200 * block, B + 2_000 * MS);
+    let wire = on_wire(&s);
+    for c in 0..16u8 {
+        let last = wire.iter().rfind(|(_, m)| m[..2] == [0xB0 | c, 74]).unwrap_or_else(|| panic!("no filter on channel {c}"));
+        assert_eq!(last.1[2], filter(199), "channel {c}");
+    }
+    assert_eq!(s.worker.counters.dropped.load(Ordering::Relaxed), 0);
+}
+
+/// The same all at one instant, with a note on every channel between, so that every older value is
+/// needed: past [`opening::MAX_OWED`] those notes are withheld and reported, and one state is owed.
+#[test]
+fn more_owed_than_a_port_may_owe_withholds_the_notes_that_keep_it() {
+    let mut s = port();
+    let mut most = 0;
+    for _ in 0..60 {
+        push(&mut s, opening(B, 16, Content::Full));
+        push(&mut s, (0..16).map(|c| note_on(OPENED, B, c, 60)));
+        s.at(B);
+        assert!(s.worker.owed.len() <= opening::MAX_OWED, "{} owed", s.worker.owed.len());
+        most = most.max(s.worker.owed.len());
+    }
+    assert!(most > opening::MAX_OWED - 16 * 5, "the bound is met: {most}");
+    assert!(withheld(&s) >= 16 * 50, "{} withheld", withheld(&s));
+    assert_eq!(s.worker.counters.dropped.load(Ordering::Relaxed), 0, "no value was lost");
+}
+
+/// Two tracks heard at once share one state; the first is silenced and heard again, with a newer value,
+/// before it has gone: the second's note waits for the newer value too.
+#[test]
+fn a_newer_state_is_waited_for_by_every_track_that_waited_for_the_older() {
+    let mut s = port();
+    push(&mut s, opening(B, 1, Content::Small));
+    push(&mut s, [OutEvent { kind: Kind::Opened, track: BESIDE, ..OutEvent::default() }]);
+    s.at(B);
+    push(
+        &mut s,
+        opening(B, 1, Content::Small).into_iter().map(|mut e| {
+            if e.bytes[..2] == [0xB0, 74] {
+                e.bytes[2] = 20;
+            }
+            e
+        }),
+    );
+    push(&mut s, [note_on(BESIDE, B, 0, 60)]);
+    run(&mut s, B + 1, B + 50 * MS);
+    let wire = on_wire(&s);
+    let place = |m: &[u8]| wire.iter().position(|(_, w)| w == m).unwrap_or_else(|| panic!("{m:x?} is missing: {wire:x?}"));
+    assert!(place(&[0xB0, 74, 20]) < place(&[0x90, 60, 100]), "{wire:x?}");
+    assert!(!wire.iter().any(|(_, m)| m[..] == [0xB0, 74, 90]), "the older one is not sent: {wire:x?}");
+}
+
 /// A jump while an opening's state is still leaving: nothing older follows the jump's own state, and
 /// the opened track's note that waited is reported.
 #[test]
