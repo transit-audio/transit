@@ -14,8 +14,9 @@
 //! - **reported**: a take may lose its beginning, but its reason then says how much, in frames and
 //!   milliseconds. Never a silent truncation.
 //!
-//! The first implies the second. Neither holds today. The last test is the same loss on a punch's
-//! press lead, on a take that is placed.
+//! The first implies the second, and holds: what the bounded history lets go of waits on disk until
+//! the start is decided. The last test is the same loss on a punch's press lead, on a take that is
+//! placed.
 use super::*;
 use crate::device_clock::{Quality, Stamp, held, stepped};
 use transit_audio_backend as ab;
@@ -274,7 +275,6 @@ fn small(tag: &str) -> Pass {
 /// Pins the contract "every frame" (the issue's "Captured audio is always kept"). Whether it or
 /// "reported" binds awaits a ruling.
 #[test]
-#[ignore = "#846: reproduces a defect (a held clock worker costs the take its first frames); unignore with the fix"]
 fn a_worker_held_past_the_history_at_a_large_buffer_keeps_every_frame_from_the_start() {
     large("starved-large-every").assert_every_frame("5,760-frame blocks");
 }
@@ -282,7 +282,6 @@ fn a_worker_held_past_the_history_at_a_large_buffer_keeps_every_frame_from_the_s
 /// Pins the contract "every frame", at the small buffer. Whether it or "reported" binds awaits a
 /// ruling.
 #[test]
-#[ignore = "#846: reproduces a defect (a held clock worker costs the take its first frames); unignore with the fix"]
 fn a_worker_held_past_the_history_at_a_small_buffer_keeps_every_frame_from_the_start() {
     small("starved-small-every").assert_every_frame("64-frame blocks");
 }
@@ -291,7 +290,6 @@ fn a_worker_held_past_the_history_at_a_small_buffer_keeps_every_frame_from_the_s
 /// beginning may be missing if the take's reason says how much. Whether this is enough, or "every
 /// frame" binds, awaits a ruling.
 #[test]
-#[ignore = "#846: reproduces a defect (a take that lost its first frames does not say so); unignore with the fix"]
 fn a_worker_held_past_the_history_at_a_large_buffer_reports_a_missing_beginning() {
     large("starved-large-said").assert_loss_is_reported("5,760-frame blocks");
 }
@@ -299,7 +297,6 @@ fn a_worker_held_past_the_history_at_a_large_buffer_reports_a_missing_beginning(
 /// Pins only the contract "reported", at the small buffer. Whether this is enough, or "every
 /// frame" binds, awaits a ruling.
 #[test]
-#[ignore = "#846: reproduces a defect (a take that lost its first frames does not say so); unignore with the fix"]
 fn a_worker_held_past_the_history_at_a_small_buffer_reports_a_missing_beginning() {
     small("starved-small-said").assert_loss_is_reported("64-frame blocks");
 }
