@@ -39,6 +39,9 @@ impl Worker {
             owed: Vec::new(),
             waiting: Vec::new(),
             seq: 0,
+            requested: None,
+            plan: None,
+            left: 0,
             error: None,
             dirty: true,
             releases: Vec::with_capacity(MAX_DESTINATIONS),
@@ -142,7 +145,7 @@ impl Worker {
     fn control(&mut self) {
         loop {
             match self.receive.try_recv() {
-                Ok(Control::Destinations(destinations)) => self.set_destinations(destinations),
+                Ok(Control::Destinations(destinations)) => self.request(destinations),
                 Ok(Control::Panic) => self.panic_now(),
                 Ok(Control::ReleaseEcho { track, generation }) => self.release_echo(track.0, generation),
                 Ok(Control::ReleaseTrack(track)) => self.release_track_now(track.0),
@@ -201,7 +204,7 @@ impl Worker {
         self.drain();
         self.pending.retain(|p| !(p.origin == Origin::Playback && p.event.track == track && p.event.kind.for_track()));
         self.end_opening(track, u64::MAX);
-        if let Some(i) = self.tracks.iter().position(|t| t.destination.track.0 == track)
+        if let Some(i) = self.tracks.iter().position(|t| t.key == track)
             && let Some(mut t) = self.take_track(i)
         {
             self.release_track(&mut t, None, true);
@@ -215,6 +218,7 @@ impl Worker {
         self.pending.retain(|p| p.origin == Origin::Echo);
         self.forget_openings();
         self.release_all(true);
+        self.forget_left();
         self.tracks.iter_mut().for_each(|t| (t.last, t.hold) = (0, 0));
     }
 
@@ -225,7 +229,7 @@ impl Worker {
     fn release_echo(&mut self, track: u64, generation: u64) {
         self.drain();
         self.send_due();
-        if let Some(i) = self.tracks.iter().position(|t| t.destination.track.0 == track)
+        if let Some(i) = self.tracks.iter().position(|t| t.key == track)
             && let Some(mut t) = self.take_track(i)
         {
             t.echo_floor = t.echo_floor.max(generation);
@@ -263,21 +267,14 @@ impl Worker {
             if kept.iter().any(|t| t.destination.track == d.track) {
                 continue;
             }
-            let port = self.port_index(&d.port);
-            kept.push(Track {
-                destination: d,
-                port,
-                held: Held::default(),
-                used: 0,
-                last: 0,
-                hold: 0,
-                echo_floor: 0,
-                withheld: [[0; 128]; 16],
-                opened: 0,
-                ready: [0; 16],
-            });
+            kept.push(self.track_at(d));
         }
         self.tracks = kept;
+        self.settle_ports();
+    }
+
+    /// The table changed: ports nothing uses are closed, used ones opened.
+    pub(super) fn settle_ports(&mut self) {
         // Close ports no destination and no sync output uses any more.
         let used: Vec<bool> = (0..self.ports.len()).map(|i| self.port_used(i)).collect();
         for (i, port) in self.ports.iter_mut().enumerate() {
@@ -428,6 +425,7 @@ impl Worker {
                     self.pending.retain(|p| p.origin == Origin::Echo);
                     self.forget_openings();
                     self.release_playback_and_reset();
+                    self.forget_left();
                     self.tracks.iter_mut().for_each(|t| (t.last, t.hold) = (0, 0));
                     // What was sent is known only since Stop (ADR 0071 C2): a wrap compares with what
                     // went out after the next start.
@@ -439,6 +437,10 @@ impl Worker {
                     // just before Stop is still there for the host to read.
                     self.stopped = true;
                     self.dirty = true;
+                    // Nothing plays, so nothing depends on the plan: what control asked for holds.
+                    if let Some(requested) = self.requested.clone().filter(|_| self.plan.is_some()) {
+                        self.set_destinations(requested);
+                    }
                 }
                 Kind::Release => {
                     self.next_run();
@@ -450,7 +452,7 @@ impl Worker {
                     // Instrument's do not, so each releases on its own clock.
                     for i in 0..self.tracks.len() {
                         let Some(track) = self.tracks.get_mut(i) else { continue };
-                        let id = track.destination.track.0;
+                        let id = track.key;
                         let delay = if track.destination.device { 0 } else { event.delay_ns };
                         let at = if event.at_ns == 0 { now } else { event.at_ns.saturating_add(delay) };
                         let deadline = at.saturating_add_signed(track.destination.offset_ns);
@@ -462,15 +464,16 @@ impl Worker {
                         self.schedule(deadline, Origin::Playback, release);
                     }
                 }
+                Kind::Plan(plan) => self.adopt(plan, &event),
                 Kind::Opened => {
                     let seq = self.seq;
-                    if let Some(t) = self.tracks.iter_mut().find(|t| t.destination.track.0 == event.track) {
+                    if let Some(t) = self.tracks.iter_mut().find(|t| t.key == event.track) {
                         t.opened = seq;
                     }
                 }
                 Kind::Message | Kind::Restore { .. } | Kind::RestorePatch { .. } | Kind::Withheld { .. } => {
                     self.next_run();
-                    let Some(track) = self.tracks.iter_mut().find(|t| t.destination.track.0 == event.track) else {
+                    let Some(track) = self.tracks.iter_mut().find(|t| t.key == event.track) else {
                         if matches!(event.kind, Kind::Withheld { .. }) && self.tracks.len() >= MAX_DESTINATIONS {
                             self.unserved(event.track);
                         }
@@ -490,7 +493,7 @@ impl Worker {
         }
         while let Ok(event) = self.echo.pop() {
             if event.kind == Kind::Message {
-                if event.delay_ns != 0 && self.tracks.iter().any(|t| t.destination.track.0 == event.track && event.delay_ns < t.echo_floor) {
+                if event.delay_ns != 0 && self.tracks.iter().any(|t| t.key == event.track && event.delay_ns < t.echo_floor) {
                     self.counters.stale_echo.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
@@ -500,7 +503,7 @@ impl Worker {
         }
     }
 
-    fn schedule(&mut self, deadline: u64, origin: Origin, event: OutEvent) {
+    pub(super) fn schedule(&mut self, deadline: u64, origin: Origin, event: OutEvent) {
         self.schedule_at(Pending { deadline, due: deadline, waited: false, seq: 0, arrival: 0, origin, event });
     }
 
@@ -554,8 +557,9 @@ impl Worker {
                 self.counters.late.fetch_add(1, Ordering::Relaxed);
             }
             self.counters.max_late_ns.fetch_max(late, Ordering::Relaxed);
-            let Some(i) = self.tracks.iter().position(|t| t.destination.track.0 == p.event.track) else { continue };
+            let Some(i) = self.tracks.iter().position(|t| t.key == p.event.track) else { continue };
             match p.event.kind {
+                Kind::Release if self.tracks.get(i).is_some_and(Track::left) => self.finish_leaving(i, p.arrival),
                 Kind::Release => {
                     self.end_opening(p.event.track, p.arrival);
                     if let Some(mut track) = self.take_track(i) {
@@ -584,17 +588,17 @@ impl Worker {
                     self.restore_patch(i, p.event, quiet, group);
                 }
                 Kind::Withheld { why } => self.withhold(i, why),
-                Kind::Stop | Kind::Opened => {}
+                Kind::Stop | Kind::Opened | Kind::Plan(_) => {}
             }
         }
         again
     }
 
-    fn take_track(&mut self, i: usize) -> Option<Track> {
+    pub(super) fn take_track(&mut self, i: usize) -> Option<Track> {
         if i < self.tracks.len() { Some(self.tracks.swap_remove(i)) } else { None }
     }
 
-    fn put_track(&mut self, i: usize, track: Track) {
+    pub(super) fn put_track(&mut self, i: usize, track: Track) {
         self.tracks.push(track);
         let last = self.tracks.len() - 1;
         self.tracks.swap(i, last);
@@ -738,7 +742,7 @@ impl Worker {
 
     /// Note-offs for what `track` holds (from `origin`, or both), sustain off where it was down;
     /// with `all_off` also Sustain off and All Notes Off on every channel its port was used on.
-    fn release_track(&mut self, track: &mut Track, origin: Option<Origin>, all_off: bool) {
+    pub(super) fn release_track(&mut self, track: &mut Track, origin: Option<Origin>, all_off: bool) {
         let port = track.port;
         let origins: &[Origin] = match origin {
             Some(Origin::Playback) => &[Origin::Playback],
@@ -811,6 +815,7 @@ impl Worker {
         let tracks = self
             .tracks
             .iter()
+            .filter(|t| !t.left())
             .map(|t| {
                 let port = self.ports.get(t.port);
                 TrackOutput {

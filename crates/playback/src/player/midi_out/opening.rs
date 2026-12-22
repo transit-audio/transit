@@ -24,6 +24,10 @@ pub(super) struct Owed {
 }
 
 impl Owed {
+    pub(super) fn item_mut(&mut self) -> &mut Pending {
+        &mut self.item
+    }
+
     fn channel(&self) -> u8 {
         self.item.event.bytes[0] & 0x0F
     }
@@ -53,7 +57,7 @@ const fn is_patch(set: (u8, u8)) -> bool {
 
 impl Worker {
     fn place_of(&self, track: u64) -> Option<usize> {
-        self.tracks.iter().position(|t| t.destination.track.0 == track)
+        self.tracks.iter().position(|t| t.key == track)
     }
 
     /// The due restoration `item` waits for its turn on its port.
@@ -198,6 +202,13 @@ impl Worker {
             if let Some(ready) = t.ready.get_mut(usize::from(o.item.event.bytes[0] & 0x0F)) {
                 *ready = gone;
             }
+        }
+    }
+
+    /// Sends all that is owed with `track`.
+    pub(super) fn send_owed_of(&mut self, track: u64) {
+        while let Some(k) = self.owed.iter().position(|o| o.item.event.track == track) {
+            self.send_owed(k);
         }
     }
 

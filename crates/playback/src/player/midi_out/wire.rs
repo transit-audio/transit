@@ -17,6 +17,7 @@ pub(in crate::player) struct Wire {
     key: PortKey,
     worker: Worker,
     clock: MidiClock,
+    book: Arc<crate::plan_bridge::MapBook>,
 }
 
 impl Wire {
@@ -48,7 +49,7 @@ impl Wire {
         // This harness checks order and state, not time on the wire (`chase_wire_tests` does): its port
         // takes the fast rate, so the stage 2 bound never withholds an attack the oracle requires.
         worker.ports.iter_mut().for_each(|p| p.rate = WireRate::Fast);
-        (Self { fake, key, worker, clock }, playback)
+        (Self { fake, key, worker, clock, book: Arc::default() }, playback)
     }
 
     /// The worker's drain and send of due messages at host time `now` (never earlier than the
@@ -106,13 +107,15 @@ impl Wire {
     /// Control sends the destinations of the requested session.
     pub(in crate::player) fn request(&mut self, destinations: Vec<Destination>) {
         self.fast(&destinations);
-        self.worker.set_destinations(destinations);
+        self.worker.request(destinations);
     }
 
     /// Control issues the plan `plan` with its session's destinations, before the audio side can
     /// adopt it.
-    pub(in crate::player) fn issue(&mut self, _plan: PlanGeneration, destinations: Vec<Destination>) {
+    pub(in crate::player) fn issue(&mut self, plan: PlanGeneration, destinations: Vec<Destination>) {
         self.fast(&destinations);
+        self.book.issue_destinations(plan, destinations);
+        self.worker.sync.set_book(Arc::clone(&self.book));
     }
 
     /// The ports of `destinations` take the fast rate, as every port of this harness.

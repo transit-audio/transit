@@ -103,6 +103,10 @@ pub enum Kind {
     /// The state pushed so far for `track`, which became heard while playing (#888), is what its notes
     /// wait for; other tracks' do not.
     Opened,
+    /// From `at_ns` on (as a `Release`'s) the audio side plays this plan: every event before this one
+    /// in the ring is for the destinations of the plan before, every one after it for this plan's
+    /// ([`crate::plan_bridge::MapBook::destinations`], #888).
+    Plan(transit_mix::PlanGeneration),
 }
 
 /// [`OutEvent::delay_ns`] of a restoration for a track that became heard while playing.
@@ -162,7 +166,7 @@ impl OutEvent {
         matches!(self.kind, Kind::Restore { .. } | Kind::RestorePatch { .. }) && self.delay_ns == YIELDS
     }
     fn protected(&self) -> bool {
-        matches!(self.kind, Kind::Release | Kind::Stop) || (self.kind == Kind::Message && transit_midi_io::is_release(self.message()))
+        matches!(self.kind, Kind::Release | Kind::Stop | Kind::Plan(_)) || (self.kind == Kind::Message && transit_midi_io::is_release(self.message()))
     }
 }
 
@@ -723,6 +727,9 @@ impl Default for Held {
 }
 
 struct Track {
+    /// What events name it by: the track's id, or for the place it left while playing a key of its own
+    /// ([`Worker::leave`]).
+    key: u64,
     destination: Destination,
     port: usize,
     held: Held,
@@ -770,6 +777,12 @@ struct Worker {
     owed: Vec<opening::Owed>,
     waiting: Vec<Pending>,
     seq: u64,
+    /// The destinations control asked for last, and the plan whose destinations `tracks` holds
+    /// (`None`: no plan was announced, `tracks` follows control; [`table`]).
+    requested: Option<Vec<Destination>>,
+    plan: Option<transit_mix::PlanGeneration>,
+    /// Places left while playing, so far: each gets its own key.
+    left: u64,
     error: Option<String>,
     dirty: bool,
     /// Preallocated stand-in for `Shared::releases`, swapped with it so honoring a pending
@@ -801,6 +814,7 @@ mod restore;
 pub mod sync;
 pub mod sync_host;
 mod sync_link;
+mod table;
 mod worker;
 
 /// A playback ring with no thread behind it, for tests of what the audio thread pushes. Note-ons

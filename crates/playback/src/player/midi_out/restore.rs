@@ -31,7 +31,7 @@ impl Worker {
         if !batch.iter().any(restoring) {
             return;
         }
-        let port_of = |track: u64| self.tracks.iter().find(|t| t.destination.track.0 == track).map(|t| t.port);
+        let port_of = |track: u64| self.tracks.iter().find(|t| t.key == track).map(|t| t.port);
         let channel = |p: &Pending| usize::from(p.event.bytes[0] & 0x0F);
         // The earliest note-on per port and channel, and the channels restored in this batch.
         let mut first: Vec<[u64; 16]> = vec![[u64::MAX; 16]; self.ports.len()];
@@ -166,7 +166,7 @@ impl Worker {
         }
         let port = self.tracks.get(i)?.port;
         let channel = p.event.bytes[0] & 0x0F;
-        let port_of = |track: u64| self.tracks.iter().find(|t| t.destination.track.0 == track).map(|t| t.port);
+        let port_of = |track: u64| self.tracks.iter().find(|t| t.key == track).map(|t| t.port);
         rest.iter()
             .chain(&self.pending)
             .filter(|q| restoring(q) && !q.event.yields() && q.event.bytes[0] & 0x0F == channel && q.arrival < p.arrival)
