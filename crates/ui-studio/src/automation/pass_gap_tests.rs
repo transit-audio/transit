@@ -248,7 +248,8 @@ fn latch_goes_on_until_stop_and_the_next_play_waits_for_a_touch() {
 /// one.
 ///
 /// Expected failure before the fix: the lane is still latched after the return (a still value adds
-/// no points until its hold ends, so the latch is what shows it).
+/// no points until its hold ends, so the latch is what shows it). The knob turned in Read, just before
+/// the return, latches it too.
 #[test]
 fn the_rest_of_an_editors_move_is_no_new_touch() {
     let mut t = T::new();
@@ -274,5 +275,49 @@ fn the_rest_of_an_editors_move_is_no_new_touch() {
     t.app.apply_edits(vec![(a, 0, "gain".into(), -6.0)]);
     t.frames(4);
     assert!(t.points(a, &param).len() > settled.len(), "the editor's next value is a new touch");
+    // A knob turned while the track is in Read is no touch of Latch either.
+    set_mode(&mut t, a, AutomationMode::Read, true);
+    t.frames(20);
+    let settled = t.points(a, &param);
+    t.app.apply_edits(vec![(a, 0, "gain".into(), -9.0)]);
+    t.frames(2);
+    set_mode(&mut t, a, AutomationMode::Latch, true);
+    t.frames(3);
+    assert!(!t.app.auto.latched.iter().any(|k| k.0 == a), "what is left of a move made in Read latches nothing");
+    t.frames(30);
+    assert_eq!(t.points(a, &param), settled, "nothing is written after the return without a new touch");
+    t.app.apply_edits(vec![(a, 0, "gain".into(), -12.0)]);
+    t.frames(4);
+    assert!(t.app.auto.latched.iter().any(|k| k.0 == a), "the editor's next value latches");
     t.key("Space");
+}
+
+/// A fader drag whose fader went away before the button came up (the mixer was hidden) ends with the
+/// button: the next press, anywhere, is not its touch.
+///
+/// Expected failure before the fix: the gesture is still there, and the press on the track's own
+/// header latches Volume.
+#[test]
+fn a_drag_whose_control_went_away_is_no_touch_for_the_next_press() {
+    for header in [false, true] {
+        let mut t = T::new();
+        let a = t.with_lane();
+        t.app.set_automation_mode(a, AutomationMode::Latch).unwrap();
+        t.frames(3);
+        t.key("Space");
+        // As the drag's first frame leaves it; no control on the screen sees the button come up.
+        if header {
+            assert!(crate::arrange::begin_header_volume(&mut t.app, a, 0.0));
+        } else {
+            assert!(crate::mixer::begin_drag(&mut t.app, Target::Fader(a), 100.0));
+        }
+        t.frames(2);
+        let name = mid(t.row(a).name_rect);
+        t.click(name);
+        assert!(!t.app.auto.latched.iter().any(|k| k.0 == a), "header {header}: a press elsewhere latches nothing");
+        assert!(t.app.mixer.gesture.is_none() && t.app.arrange.gesture.is_none(), "header {header}");
+        t.key("Space");
+        t.frames(3);
+        assert_eq!(t.app.engine.session().track(a).unwrap().mixer.grab, None, "header {header}: the grab ended with the drag and its pass");
+    }
 }
