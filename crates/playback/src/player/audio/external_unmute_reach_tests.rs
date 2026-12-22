@@ -1,5 +1,5 @@
 //! A hardware track that becomes heard at the edges of what the output serves (#888): more tracks and
-//! ports than it has room for, and a track moved to another port or channel while it plays.
+//! ports than it has room for.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use super::unmute_tests::*;
@@ -101,75 +101,4 @@ fn a_track_beyond_those_served_sends_nothing_and_says_so_until_there_is_room() {
     let after = attacks(&rig.wire.received_on(&tracks[0].1), 0);
     let own = after.iter().find(|a| a.0 == 91).unwrap();
     assert_eq!(own.1.program, Some(77), "its own patch, before its first note");
-}
-
-/// The hardware track moved, while it plays, to `to`: the output's destinations change `table` blocks
-/// and the plan `plan` blocks after bar 4. Its notes from there on at the new place, each with the
-/// state there.
-fn moved(to: (&str, u8), table: i64, plan: i64) -> Vec<(u8, Device)> {
-    let notes = (0..12).map(|k| note(70 + k, 0, 3 * BAR_T + i64::from(k) * 41, 20)).collect();
-    let (s, on) = sequences(notes);
-    let mut rig = Rig::new(s, 512);
-    let (port, channel) = (port(to.0), MidiOutChannel::Channel(to.1));
-    if to.0 != "Synth" {
-        rig.wire.add_port(to.0);
-    }
-    rig.play(3 * BAR);
-    let mut changes = [(table, true), (plan, false)];
-    changes.sort_unstable();
-    for (at, is_table) in changes {
-        rig.play(3 * BAR + at * 512);
-        if is_table {
-            rig.wire.route(&[(on.hardware.0, port.clone(), channel)]);
-        } else {
-            rig.edit(|s| s.track_mut(on.hardware).unwrap().midi_output = MidiOutput::External { port: port.clone(), channel, offset_ms: 0.0 });
-        }
-    }
-    rig.play(4 * BAR + BAR / 4);
-    rig.received();
-    attacks(&rig.wire.received_on(&port), to.1)
-}
-
-/// Whatever is played at the new place is on the state written before it.
-fn on_its_state(to: (&str, u8), table: i64, plan: i64) {
-    let got = moved(to, table, plan);
-    assert!(got.iter().any(|a| a.0 == 64), "the bar-5 note plays: {:?}", got.iter().map(|a| a.0).collect::<Vec<_>>());
-    for (key, d) in &got {
-        assert_eq!((d.program, d.bank), (Some(9), [Some(1), Some(2)]), "{to:?}, table {table}, plan {plan}: note {key}");
-        from_bar_3(d);
-    }
-}
-
-#[test]
-fn a_track_moved_to_another_port_while_playing_gets_its_state_there() {
-    on_its_state(("Drums", 0), 0, 0);
-}
-
-#[test]
-fn a_track_moved_to_another_channel_while_playing_gets_its_state_there() {
-    on_its_state(("Synth", 4), 0, 0);
-}
-
-/// The output's destinations change before the plan does: the old plan's notes go to the new port.
-/// Known defect: the output thread takes its destinations from control apart from the plan the audio
-/// thread adopts, and an event names no port, so nothing tells whose port it was meant for.
-#[test]
-#[ignore = "known defect (#888): destinations and plan change at different instants"]
-fn a_moved_track_plays_nothing_on_the_new_port_before_its_state() {
-    on_its_state(("Drums", 0), 0, 8);
-}
-
-/// The plan changes before the output's destinations do: the chase goes while the old port is served.
-/// Known defect, as the one above.
-#[test]
-#[ignore = "known defect (#888): destinations and plan change at different instants"]
-fn a_track_moved_by_the_plan_first_still_gets_its_state_on_the_new_port() {
-    on_its_state(("Drums", 0), 8, 0);
-}
-
-/// As the two above, for a channel of the same port.
-#[test]
-fn a_track_moved_to_another_channel_in_either_order_gets_its_state_there() {
-    on_its_state(("Synth", 4), 0, 8);
-    on_its_state(("Synth", 4), 8, 0);
 }

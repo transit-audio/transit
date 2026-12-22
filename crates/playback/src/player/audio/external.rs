@@ -625,6 +625,10 @@ mod unmute_rule_tests;
 mod unmute_reach_tests;
 
 #[cfg(test)]
+#[path = "external_move_tests.rs"]
+mod move_tests;
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;

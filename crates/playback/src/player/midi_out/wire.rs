@@ -10,6 +10,7 @@
 use super::stepped::MidiClock;
 use super::*;
 use transit_midi_io::fake::Fake;
+use transit_mix::PlanGeneration;
 
 pub(in crate::player) struct Wire {
     fake: Fake,
@@ -95,6 +96,32 @@ impl Wire {
     /// What the fake port `port` (anonymous) received, in order.
     pub(in crate::player) fn received_on(&self, port: &MidiOutPort) -> Vec<Vec<u8>> {
         self.fake.sent(&Fake::key(&port.name, port.ordinal))
+    }
+
+    /// Control sends the destinations of the requested session.
+    pub(in crate::player) fn request(&mut self, destinations: Vec<Destination>) {
+        self.fast(&destinations);
+        self.worker.set_destinations(destinations);
+    }
+
+    /// Control issues the plan `plan` with its session's destinations, before the audio side can
+    /// adopt it.
+    pub(in crate::player) fn issue(&mut self, _plan: PlanGeneration, destinations: Vec<Destination>) {
+        self.fast(&destinations);
+    }
+
+    /// The ports of `destinations` take the fast rate, as every port of this harness.
+    fn fast(&mut self, destinations: &[Destination]) {
+        for d in destinations {
+            if !self.worker.rates.iter().any(|(p, _)| *p == d.port) {
+                self.worker.rates.push((d.port.clone(), WireRate::Fast));
+            }
+        }
+    }
+
+    /// The note-ons withheld so far.
+    pub(in crate::player) fn withheld(&self) -> u64 {
+        self.worker.counters.withheld.load(Ordering::Relaxed)
     }
 
     /// The tracks and ports the worker reports a withheld note on, as control reads them.

@@ -15,7 +15,7 @@ fn program(tick: i64, value: i32) -> CtrlEvent {
 }
 
 /// More controller writes than two blocks' reading, over the first bar, on `channel`.
-fn long_history(channel: u8) -> Vec<CtrlEvent> {
+pub(super) fn long_history(channel: u8) -> Vec<CtrlEvent> {
     (0..20_000).map(|k| ctrl(k % 3_000, channel, CtrlKind::Cc(74), (k % 128) as i32)).collect()
 }
 

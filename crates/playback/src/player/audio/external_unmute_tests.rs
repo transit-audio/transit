@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use super::*;
-use crate::player::midi_out::wire::Wire;
+use crate::player::midi_out::{Destination, wire::Wire};
 use transit_midi::{CtrlEvent, CtrlKind, Note, Sequence};
 use transit_model::{ChannelFormat, Clip, MidiOutChannel, MidiOutPort, TrackId, TrackKind};
 
@@ -85,6 +85,10 @@ pub(super) struct Rig {
     pub(super) plan: u64,
     pub(super) rendered: u64,
     pub(super) pos: i64,
+    /// Samples each block is rendered ahead of its presentation.
+    pub(super) ahead: u64,
+    /// Control issues each plan with its session's destinations ([`Rig::planned`]).
+    planned: bool,
 }
 
 impl Rig {
@@ -99,13 +103,26 @@ impl Rig {
             })
             .collect();
         let (wire, out) = Wire::new("Synth", &destinations);
-        Self { s, external: External::new(out), wire, block, plan: 1, rendered: 0, pos: 0 }
+        Self { s, external: External::new(out), wire, block, plan: 1, rendered: 0, pos: 0, ahead: 0, planned: false }
+    }
+
+    /// [`Self::new`], the output's destinations as control hands them over: requested with the
+    /// session ([`Wire::request`]) and issued with each plan ([`Wire::issue`]), which is adopted later.
+    pub(super) fn planned(s: Session, block: usize) -> Self {
+        let mut rig = Self { planned: true, ..Self::new(s, block) };
+        let destinations = Destination::of_session(&rig.s);
+        rig.wire.issue(PlanGeneration::from_raw(rig.plan), destinations.clone());
+        rig.wire.request(destinations);
+        rig
     }
 
     /// An edit adopted at the next block: another plan.
     pub(super) fn edit(&mut self, edit: impl FnOnce(&mut Session)) {
         edit(&mut self.s);
         self.plan += 1;
+        if self.planned {
+            self.wire.issue(PlanGeneration::from_raw(self.plan), Destination::of_session(&self.s));
+        }
     }
 
     /// Plays on from where playback stands to `until` (the last block shortened to end there).
@@ -116,7 +133,7 @@ impl Rig {
                 playing: true,
                 position: self.pos,
                 frames,
-                host_ns: Some(H0 + self.rendered * NS),
+                host_ns: Some(H0 + (self.rendered + self.ahead) * NS),
                 delay_ns: 0,
                 ns_per_frame: NS as f64,
                 plan: PlanGeneration::from_raw(self.plan),
@@ -137,7 +154,7 @@ impl Rig {
 
     /// Everything the port received by now, the blocks played so far all due.
     pub(super) fn received(&mut self) -> Vec<Vec<u8>> {
-        self.wire.pass(H0 + self.rendered * NS);
+        self.wire.pass(H0 + (self.rendered + self.ahead) * NS);
         self.wire.received()
     }
 }
