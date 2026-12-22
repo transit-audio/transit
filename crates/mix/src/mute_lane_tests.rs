@@ -296,7 +296,7 @@ fn a_mute_handed_between_the_lane_and_the_button_lets_nothing_through() {
         let button = with(&s, |s| mute(s, &[on]));
         for (what, first, second) in [("lane to button", &lane, &button), ("button to lane", &button, &lane)] {
             let got = swapped(first, second);
-            assert!(got.iter().all(|x| x.to_bits() == 0), "{on:?}, {what}: silence, got {}", peak(&[got.clone()]));
+            assert!(got.iter().all(|x| x.to_bits() == 0), "{on:?}, {what}: silence, got {}", peak(std::slice::from_ref(&got)));
         }
     }
 }
@@ -523,7 +523,7 @@ fn a_locate_or_a_loop_wrap_while_the_gate_moves_goes_on_with_the_move() {
             for to in [8_000, 300] {
                 let acts = [(0, Act::Publish(&lane)), (1_000, Act::Publish(open)), (1_100, Act::Locate(to))];
                 let got = at_every_size(&format!("{path}, to {to}"), b, 2_100, &acts);
-                same(&format!("{path}, to {to}"), &[got], &[straight.clone()]);
+                same(&format!("{path}, to {to}"), &[got], std::slice::from_ref(&straight));
             }
         }
         // Into the closed part: the move turns around from where it stands and closes.

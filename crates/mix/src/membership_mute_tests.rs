@@ -127,7 +127,7 @@ fn a_groups_mute_pressed_while_playing_ramps_a_bypassing_member() {
     };
     let (group, own) = (play(g), play(b));
     assert!(own[500] > own[1000] + 0.05 && own[1500] > own[1000] + 0.05, "B's own Mute is heard: {} {} {}", own[500], own[1000], own[1500]);
-    same("G's Mute against B's own", &[group.clone()], &[own]);
+    same("G's Mute against B's own", std::slice::from_ref(&group), &[own]);
     let step = group.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
     assert!(step <= 0.125 / 240.0 + 1e-6, "it ramps, it does not step: largest step {step}");
 }
@@ -246,7 +246,7 @@ fn a_muted_group_deactivated_while_playing_ramps_its_bypassing_member() {
     let got = play(&muted, &with(&muted, |s| s.track_mut(g).unwrap().inactive = true));
     let own = play(&with(&s, |s| mute(s, &[b])), &s);
     assert!(own[1000] > own[500] + 0.05 && own[1000] > own[1500] + 0.05, "B is heard between: {} {} {}", own[500], own[1000], own[1500]);
-    same("G deactivated against B unmuted", &[got.clone()], &[own]);
+    same("G deactivated against B unmuted", std::slice::from_ref(&got), &[own]);
     let step = got.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
     assert!(step <= 0.125 / 240.0 + 1e-6, "it ramps, it does not step: largest step {step}");
 }
