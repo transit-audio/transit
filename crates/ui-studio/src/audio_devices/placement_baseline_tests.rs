@@ -670,6 +670,8 @@ mod press_host_tests;
 #[cfg(test)]
 #[path = "press_return_host_tests.rs"]
 mod press_return_host_tests;
+#[path = "unplaced_host_tests.rs"]
+mod unplaced_host_tests;
 
 /// N7 through the host, on this rig.
 #[path = "press_midi_host_tests.rs"]
