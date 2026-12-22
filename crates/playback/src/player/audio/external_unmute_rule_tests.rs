@@ -19,19 +19,15 @@ pub(super) fn long_history(channel: u8) -> Vec<CtrlEvent> {
     (0..20_000).map(|k| ctrl(k % 3_000, channel, CtrlKind::Cc(74), (k % 128) as i32)).collect()
 }
 
-fn is_on(m: &[u8], channel: u8, key: u8) -> bool {
-    m[0] == 0x90 | channel && m[1] == key && m[2] > 0
-}
-
 fn count(received: &[Vec<u8>], message: &[u8]) -> usize {
     received.iter().filter(|m| m[..] == *message).count()
 }
 
 /// Unmuted at bar 4. Note 48 started before the mute and was never released: it goes on, neither
-/// ended nor struck again. Note 50 started while the track was silent: it starts at the unmute, on
-/// the restored patch, as at a locate. Each ends once, at its own end.
+/// ended nor struck again, and ends once. Note 50's onset came while the track was silent: it stays
+/// silent, and the unmute sends the state alone.
 #[test]
-fn a_note_started_in_the_silent_span_starts_at_the_unmute_and_a_held_one_goes_on() {
+fn a_note_started_in_the_silent_span_stays_silent_at_the_unmute_and_a_held_one_goes_on() {
     let (s, on) = sequences(vec![note(48, 0, 10, 5 * BAR_T), note(50, 0, 2 * BAR_T + 960, 3 * BAR_T)]);
     let mut rig = Rig::new(s, 512);
     rig.play(BAR);
@@ -41,14 +37,14 @@ fn a_note_started_in_the_silent_span_starts_at_the_unmute_and_a_held_one_goes_on
     rig.edit(|s| mute(s, on.hardware, false));
     rig.play(3 * BAR + 512);
     let at_unmute = rig.received()[before..].to_vec();
-    assert!(is_on(at_unmute.last().unwrap(), 0, 50), "the state, then note 50: {at_unmute:?}");
-    assert!(!at_unmute.iter().any(|m| m[1] == 48 && m[0] & 0xE0 == 0x80), "note 48 is left alone: {at_unmute:?}");
+    assert!(!at_unmute.is_empty() && at_unmute.iter().all(|m| m[0] & 0xE0 != 0x80), "the state, and no note: {at_unmute:?}");
     rig.play(6 * BAR);
     let all = rig.received();
     let got = attacks(&all, 0);
-    assert_eq!(got.iter().map(|a| a.0).collect::<Vec<_>>(), [60, 48, 50, 64]);
+    assert_eq!(got.iter().map(|a| a.0).collect::<Vec<_>>(), [60, 48, 64]);
     from_bar_3(&got[2].1);
-    for key in [48, 50, 60, 64] {
+    assert!(all.iter().all(|m| m[0] & 0xE0 != 0x80 || m[1] != 50), "nothing is sent for note 50");
+    for key in [48, 60, 64] {
         assert_eq!(all.iter().filter(|m| m[0] == 0x80 && m[1] == key).count(), 1, "note {key} ends once");
     }
 }
