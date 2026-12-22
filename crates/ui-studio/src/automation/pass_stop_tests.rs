@@ -201,3 +201,67 @@ fn a_still_fader_is_written_up_to_a_stop_that_playback_follows_at_once() {
     let new: Vec<_> = now.iter().copied().filter(|p| p.0 > AGAIN - 2_000).collect();
     assert_eq!(new, old, "nothing from the new position on");
 }
+
+/// One audio block, then what a host step does before its write pass.
+fn before_the_write_pass(app: &mut StudioApp) {
+    app.player.as_ref().unwrap().step_device_free();
+    app.admission_frame_boundary();
+    app.step_host_receipts();
+    app.step_host_clock();
+    app.handle_transport(0.0);
+}
+
+/// `each` until the transport records.
+fn until_recording(app: &mut StudioApp, each: impl Fn(&mut StudioApp)) {
+    // timing: a stall bound on device-free blocks; the phase is required below.
+    for _ in 0..400 {
+        if matches!(app.lifecycle.phase, TransportPhase::Recording { .. }) {
+            break;
+        }
+        each(app);
+    }
+    assert!(matches!(app.lifecycle.phase, TransportPhase::Recording { .. }), "{:?} {}", app.lifecycle.phase, app.status);
+}
+
+/// A locate while recording stops playback and records again from the new position, without the
+/// transport ever being Stopped. Here the new pass records before a write pass has seen playback
+/// stand still: the latch ended all the same.
+///
+/// Expected failure before the fix: Pan is still latched, and its hold is written from the new
+/// position.
+#[test]
+fn a_locate_while_recording_ends_the_latches() {
+    let dir = Dir::new("locate-record");
+    let (mut app, a, pan, _) = latch_player();
+    app.autosave_dir = Some(dir.0.join("Autosave"));
+    let midi = app.run("track.new", json!({"kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap();
+    app.run("mix.record_arm", json!({"tracks": [midi], "value": true})).unwrap();
+    for _ in 0..3 {
+        step(&mut app, false);
+    }
+    app.run("transport.record", json!({})).unwrap();
+    until_recording(&mut app, |a| step(a, false));
+    ride(&mut app, Target::Pan(a), |k| 0.1 + 0.02 * k as f32);
+    assert!(app.auto.latched.iter().any(|k| k.0 == a), "latched while recording");
+    app.run("transport.locate", json!({"at": AGAIN})).unwrap();
+    assert!(!matches!(app.lifecycle.phase, TransportPhase::Recording { .. }), "stopping to record again: {:?}", app.lifecycle.phase);
+    until_recording(&mut app, before_the_write_pass);
+    // timing: a stall bound on device-free blocks; playback is required below.
+    for _ in 0..20 {
+        if app.is_playing() {
+            break;
+        }
+        before_the_write_pass(&mut app);
+    }
+    assert!(app.is_playing());
+    for _ in 0..40 {
+        step(&mut app, false);
+    }
+    assert!(app.auto.latched.is_empty(), "the latch ended with the pass before the locate");
+    let to = app.engine.transport.position;
+    stop_and_settle(&mut app);
+    let now = drawn(&app, a, &AutoParam::Pan(0));
+    let kept = after(&pan, to);
+    assert!(kept.len() >= 4, "old points after the locate: {kept:?}");
+    assert!(kept.iter().all(|p| now.contains(p)), "nothing is written without a new touch: {now:?}");
+}
