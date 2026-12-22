@@ -244,7 +244,9 @@ impl AutoState {
         self.stopped = true;
     }
 
-    /// Nothing of a pass is kept: what it wrote and where, its open holds, its latches.
+    /// Nothing of a pass is kept: what it wrote and where, its open holds, its latches, and how long a
+    /// save question has waited for it (the next pass gets a Stop and a wait of its own,
+    /// [`question_waits`]).
     fn forget_pass(&mut self) {
         self.passed.clear();
         self.spans.clear();
@@ -255,6 +257,7 @@ impl AutoState {
         self.ended.clear();
         self.latched.clear();
         self.last_at = None;
+        self.question_wait = 0;
     }
 }
 
@@ -908,8 +911,10 @@ const QUESTION_WAIT_FRAMES: u32 = 60;
 
 /// Leaving the session (New, Open, Quit) asks to save it: the question waits, not shown, until the
 /// running pass has ended, so what was played is in the session that Save writes. As for a take,
-/// playback stops first; a pass that begins under the question (Play from a controller) is stopped
-/// again. Returns whether the question waits this frame.
+/// playback stops first. Each pass gets one Stop and one bounded wait: the count starts again where
+/// a pass ends ([`AutoState::forget_pass`]), so a pass that begins while the question waits or shows
+/// (Play from a controller) is stopped and waited for too. Returns whether the question waits this
+/// frame.
 pub(crate) fn question_waits(app: &mut StudioApp) -> bool {
     // A real-time render owns the transport: its own question says what quitting does to it.
     if !unfinished(app) || app.render_in_progress() {

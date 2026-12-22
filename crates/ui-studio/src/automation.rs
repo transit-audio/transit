@@ -377,7 +377,8 @@ pub struct AutoState {
     /// Playback stopped since the write pass last ran (`playback_stopped`).
     stopped: bool,
     pub(crate) writing: bool,
-    /// How many frames a save question has waited for the pass to end (`pass::question_waits`).
+    /// How many frames a save question has waited for the running pass to end
+    /// (`pass::question_waits`).
     question_wait: u32,
     pub points_written: usize,
     /// The tracks the running pass wrote to (thinned when the pass or their Write ends).
