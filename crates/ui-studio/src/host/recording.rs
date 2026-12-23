@@ -648,9 +648,9 @@ impl StudioApp {
             files.clone_from(&unplaced.files);
         }
         // What of the takes is not in their own files (the disk failed): said beside each take.
-        let mut apart = self.recorder.as_mut().map(transit_playback::record::Recorder::take_apart).unwrap_or_default();
+        let apart = self.recorder.as_mut().map(transit_playback::record::Recorder::take_apart).unwrap_or_default();
         #[cfg(test)]
-        apart.append(&mut self.finished_test_apart);
+        let apart = [apart, std::mem::take(&mut self.finished_test_apart)].concat();
         #[cfg(test)]
         if finished.is_some() && self.test_approximate_at_finish {
             self.test_approximate_start = true;
