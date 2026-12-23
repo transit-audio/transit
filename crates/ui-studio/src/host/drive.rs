@@ -213,7 +213,7 @@ impl StudioApp {
             Refusal::Th => super::recording::HALF_SPEED_WHILE_RECORDING.into(),
             Refusal::Td => crate::audio_devices::REFUSED_RECORDING.into(),
             Refusal::Tn => crate::finish::REALTIME_REFUSED_TRANSPORT.into(),
-            Refusal::Tx => RENDER_NEEDS_STOP.into(),
+            Refusal::Tx => self.dead_refusal().unwrap_or_else(|| RENDER_NEEDS_STOP.into()),
             Refusal::RenderRunning => RENDER_RUNNING.into(),
             Refusal::Faulted => self.fault_refusal(),
             Refusal::DeferredFull => DEFERRED_FULL.into(),

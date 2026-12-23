@@ -160,6 +160,8 @@ pub struct MeasureState {
 /// What Measure needs, as the app sees it now (pure inputs of [`measure_blocker`]).
 #[derive(Debug, Clone, Default)]
 pub struct Conditions {
+    /// The audio side is lost: which device it was and what to do.
+    pub dead: Option<String>,
     /// An audio device is open.
     pub live: bool,
     /// Its input is open (a duplex device).
@@ -180,7 +182,9 @@ pub struct Conditions {
 /// Why Measure is off, in decision 3's and decision 7's words; `None` when it can run.
 #[must_use]
 pub fn measure_blocker(c: &Conditions) -> Option<String> {
-    Some(if !c.live {
+    Some(if let Some(dead) = &c.dead {
+        dead.clone()
+    } else if !c.live {
         "No audio device".into()
     } else if !c.duplex {
         "Needs a duplex device".into()
@@ -329,6 +333,7 @@ impl StudioApp {
             _ => None,
         };
         let c = Conditions {
+            dead: self.dead_refusal(),
             live: self.player.as_ref().is_some_and(|p| !p.silent),
             duplex: self.player.as_ref().is_some_and(|p| p.duplex()),
             playing: self.exclusive_blocked(),

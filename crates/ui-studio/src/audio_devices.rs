@@ -493,26 +493,29 @@ impl StudioApp {
 
     /// Why the native ASIO Calibration line's Measure is off, `None` when it can run: it times
     /// the driver as it is open, so the window's choices must be the open ones.
-    pub(crate) fn calibration_blocker(&self, draft: &AudioConfig) -> Option<&'static str> {
+    pub(crate) fn calibration_blocker(&self, draft: &AudioConfig) -> Option<String> {
         if self.measuring_kind() == Some(crate::hardware_measure::MeasureKind::Insert) {
-            return Some("A hardware insert measurement is running.");
+            return Some("A hardware insert measurement is running.".into());
         }
         #[cfg(test)]
         if self.audio_devices.fake_probe.is_some() {
             return None;
         }
-        let Some(player) = self.player.as_ref().filter(|p| !p.silent) else { return Some("Measuring needs the open audio device.") };
+        if let Some(dead) = self.dead_refusal() {
+            return Some(dead);
+        }
+        let Some(player) = self.player.as_ref().filter(|p| !p.silent) else { return Some("Measuring needs the open audio device.".into()) };
         if !(player.native_backend && devices::is_asio_system(Some(&player.device_system))) {
-            return Some("Apply Native ASIO first: Measure times the open driver.");
+            return Some("Apply Native ASIO first: Measure times the open driver.".into());
         }
         if player.calibration_key.is_none() {
-            return Some("The driver's input is not open with its output: there is no loop to time.");
+            return Some("The driver's input is not open with its output: there is no loop to time.".into());
         }
         if !self.draft_is_open(draft) {
-            return Some("Apply the changes first: Measure times the driver as it is open.");
+            return Some("Apply the changes first: Measure times the driver as it is open.".into());
         }
         if self.exclusive_blocked_by_playback() {
-            return Some("Stop the transport to measure.");
+            return Some("Stop the transport to measure.".into());
         }
         None
     }

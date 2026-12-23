@@ -199,6 +199,9 @@ impl StudioApp {
             f.started.push((out, back));
             return Ok(pending);
         }
+        if let Some(dead) = self.dead_refusal() {
+            return Err(dead);
+        }
         let player = self.player.as_ref().filter(|p| !p.silent).ok_or("measuring needs a live audio device")?;
         if self.exclusive_blocked_by_playback() {
             return Err("stop the transport before measuring".into());

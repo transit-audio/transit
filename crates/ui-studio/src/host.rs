@@ -450,6 +450,11 @@ impl PlayerRequests {
     /// frame. A distinct error of this frame stays.
     pub(crate) fn output_died(&mut self, line: String) {
         self.dead_output = Some(line);
+        self.drop_fault();
+    }
+
+    /// Drops the runtime's own diagnostic, where the device's line is said in its place.
+    pub(crate) fn drop_fault(&mut self) {
         if self.error.as_deref() == Some(&*transit_playback::PlayerError::Faulted.to_string()) {
             self.clear_error();
         }

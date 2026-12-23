@@ -256,17 +256,25 @@ impl StudioApp {
     /// reset or stall, or after the automatic reopen gave up (until the user reconnects): the
     /// runtime can play nothing then, and Play must not just do nothing.
     pub(crate) fn refuse_for_reopen(&mut self) -> bool {
+        let text = self.reopening_text();
+        if let Some(text) = &text {
+            self.status.set(text);
+        }
+        text.is_some()
+    }
+
+    /// What [`Self::refuse_for_reopen`] says, while it refuses.
+    pub(super) fn reopening_text(&self) -> Option<String> {
         let waiting = self.player.as_ref().is_some_and(|p| p.reopen_cause().is_some());
         if !waiting && !self.reopen.gave_up() {
-            return false;
+            return None;
         }
         let what = self.reopen.cause().map_or("driver reset", ReopenCause::text);
-        self.status.set(if self.reopen.gave_up() {
+        Some(if self.reopen.gave_up() {
             format!("The audio device did not reopen after the {what}. Use Audio › Reconnect Device.")
         } else {
             format!("The audio device is reopening after the {what}; try again in a moment.")
-        });
-        true
+        })
     }
 
     /// Stops the transport of a Player whose driver asked to be reset, for good: a take in

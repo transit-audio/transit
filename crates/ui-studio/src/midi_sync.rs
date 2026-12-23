@@ -292,7 +292,7 @@ impl StudioApp {
         Some(if self.render_in_progress() {
             crate::finish::REALTIME_REFUSED_TRANSPORT.to_owned()
         } else if self.player.is_some() && self.lifecycle.faulted {
-            transit_playback::PlayerError::Faulted.to_string()
+            self.fault_refusal()
         } else {
             REFUSED_NOT_EXCLUSIVE.to_owned()
         })

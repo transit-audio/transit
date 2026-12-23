@@ -196,14 +196,14 @@ impl StudioApp {
     }
 
     /// Why Measure is off right now.
-    pub fn measure_blocker(&self) -> Option<&'static str> {
+    pub fn measure_blocker(&self) -> Option<String> {
         let live = self.player.as_ref().is_some_and(|p| !p.silent);
         let duplex = self.player.as_ref().is_some_and(|p| p.duplex());
         #[cfg(test)]
         if self.audio_devices.fake_probe.is_some() {
-            return measure_blocker(true, true, false);
+            return measure_blocker(true, true, false).map(Into::into);
         }
-        measure_blocker(live, duplex, self.exclusive_blocked_by_playback())
+        self.dead_refusal().or_else(|| measure_blocker(live, duplex, self.exclusive_blocked_by_playback()).map(Into::into))
     }
 
     /// Put a hardware insert on `t`'s chain: after the last device, like any other.

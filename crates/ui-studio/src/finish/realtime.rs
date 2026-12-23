@@ -166,6 +166,8 @@ pub(crate) fn render_stops(stops: &RenderStops) -> Vec<crate::host::lifecycle::S
 /// What a real-time render needs of the device, as the app sees it now.
 #[derive(Debug, Clone, Default)]
 pub struct Conditions {
+    /// The audio side is lost: which device it was and what to do.
+    pub dead: Option<String>,
     pub live: bool,
     pub duplex: bool,
     pub playing: bool,
@@ -180,7 +182,9 @@ pub struct Conditions {
 /// Why the device cannot render in real time now, in ADR 0020 decision 7's words; `None` when it can.
 #[must_use]
 pub fn device_blocker(c: &Conditions) -> Option<String> {
-    Some(if !c.live {
+    Some(if let Some(dead) = &c.dead {
+        dead.clone()
+    } else if !c.live {
         "No audio device".into()
     } else if !c.duplex {
         "Needs a duplex device".into()
@@ -224,6 +228,7 @@ impl StudioApp {
             .map(|t| view.port_label(&t.midi_output));
         let player = self.player.as_ref().filter(|p| !p.silent);
         let c = Conditions {
+            dead: self.dead_refusal(),
             live: player.is_some(),
             duplex: player.is_some_and(transit_playback::Player::duplex),
             playing: self.exclusive_blocked(),

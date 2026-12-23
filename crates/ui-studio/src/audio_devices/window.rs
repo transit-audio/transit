@@ -215,7 +215,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     // One measurement at a time: the running one's progress shows where it was started.
     let loop_running = app.measuring_kind() == Some(crate::hardware_measure::MeasureKind::Loop);
     let (progress, cal_progress) = if loop_running { (None, app.measure_progress()) } else { (app.measure_progress(), None) };
-    let blocker = if loop_running { Some("The calibration measurement is running.") } else { app.measure_blocker() };
+    let blocker = if loop_running { Some("The calibration measurement is running.".into()) } else { app.measure_blocker() };
     let cal_blocker = app.calibration_blocker(&draft);
     let (mut cal_send, mut cal_ret) = (app.audio_devices.calibration_send.clone(), app.audio_devices.calibration_return.clone());
     let cal_result = app.audio_devices.calibration_result.clone();
@@ -568,7 +568,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                                                             ui,
                                                             &io,
                                                             (&draft, &mut cal_send, &mut cal_ret),
-                                                            cal_blocker,
+                                                            cal_blocker.as_deref(),
                                                             cal_progress,
                                                             &cal_result,
                                                             (&mut controls, &mut lay.items),
@@ -715,7 +715,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                                                 ui,
                                                 &io,
                                                 (rate, timing),
-                                                blocker,
+                                                blocker.as_deref(),
                                                 progress,
                                                 &mut editor,
                                                 &mut io_items,
