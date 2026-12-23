@@ -236,6 +236,41 @@ fn an_output_that_dies_in_the_count_in_keeps_the_audio() {
     holds(&r, armed, r.block);
 }
 
+/// Record from stop on an output that is dead already: no transport ever starts. The watchdog ends
+/// that pass too, and the audio is kept.
+#[test]
+fn a_record_from_stop_on_a_dead_output_ends_and_keeps_the_audio() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "dead-output-stopped");
+    r.t.app.test_watch = Some(crate::host::testing::WatchClock::default());
+    pump(&mut r, 10);
+    r.cmd("transport.record", json!({}));
+    let armed = r.block;
+    for _ in 0..WATCHDOG {
+        if r.t.app.take_plan.is_none() {
+            break;
+        }
+        pump_input(&mut r, 1);
+    }
+    assert!(r.t.app.take_plan.is_none(), "the watchdog ended the pass");
+    let status = r.t.app.status.last_text();
+    assert!(status.starts_with("Recording stopped: "), "{status}");
+    holds(&r, armed, r.block);
+}
+
+/// Playback on an output that dies: the line says that and what to do, and keeps saying it, though
+/// every call to the runtime is refused from then on.
+#[test]
+fn a_dead_output_is_said_by_its_cause_and_not_by_what_the_runtime_refuses() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "dead-output-playing");
+    r.t.app.test_watch = Some(crate::host::testing::WatchClock::default());
+    pump(&mut r, 10);
+    r.cmd("transport.play", json!({"from": 0}));
+    pump(&mut r, 10);
+    pump_input(&mut r, WATCHDOG);
+    let status = r.t.app.status.last_text();
+    assert!(status.starts_with("Playback stopped: ") && status.contains("stopped asking for audio"), "{status}");
+}
+
 /// The driver asks for a reset during the count-in, a device fault the host answers by ending the
 /// pass: everything captured until then is kept.
 #[test]
