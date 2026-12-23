@@ -435,7 +435,6 @@ dependencies = [
  "transit-clap-host",
  "transit-midi-io",
  "transit-playback",
- "transit-plugin-host",
  "transit-resample",
  "transit-rt",
  "transit-test-support",

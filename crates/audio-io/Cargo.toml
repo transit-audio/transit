@@ -30,7 +30,7 @@ serde_json.workspace = true
 
 # The system bindings (through `tempfile`) as every other test build has them.
 [target.'cfg(windows)'.dev-dependencies]
-transit-rt = { workspace = true, features = ["testing"] }
+transit-rt = { workspace = true, features = ["test-bindings"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = { version = "0.2", features = ["extra_traits"] }

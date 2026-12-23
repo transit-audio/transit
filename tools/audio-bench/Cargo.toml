@@ -40,15 +40,14 @@ transit-rt = { workspace = true, features = ["testing"] }
 # A test never scans the machine's plug-in folders (the hosts' test default, #365).
 transit-clap-host = { workspace = true, features = ["test-hooks"] }
 transit-vst3-host = { workspace = true, features = ["test-hooks"] }
-# Not playback's `test-hooks`, the mix's `testing` or `oracle`, nor transit-dsp's `testing`: CI tests this
-# package and playback in one run, the one that has playback and the mix as they ship
-# (xtask/src/feature_leaks.rs, ALLOWED). What those features turn on in other crates is named here.
+# Not playback's `test-hooks`, the mix's `testing` or `oracle`, nor `testing` of transit-dsp and
+# transit-plugin-host: CI tests this package and playback in one run, the one that has playback and the
+# mix as they ship (xtask/src/feature_leaks.rs, ALLOWED). What those features turn on in other crates is named here.
 bytemuck = { version = "1", features = ["aarch64_simd", "derive", "extern_crate_alloc", "min_const_generics"] }
 either = { version = "1", features = ["use_std"] }
 num-traits = { version = "0.2", features = ["libm"] }
 serde = { workspace = true, features = ["alloc"] }
-# As every other test build has them, so that they share one build.
-transit-plugin-host = { workspace = true, features = ["testing"] }
+# As every other test build has it.
 transit-resample = { workspace = true, features = ["default"] }
 
 [target.'cfg(windows)'.dev-dependencies]
