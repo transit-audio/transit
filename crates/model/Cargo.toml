@@ -23,6 +23,9 @@ log.workspace = true
 
 [dev-dependencies]
 transit-test-support.workspace = true
+# The shared dependencies' features as every other test build has them, so that they share one build.
+serde = { workspace = true, features = ["alloc"] }
+log = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true
