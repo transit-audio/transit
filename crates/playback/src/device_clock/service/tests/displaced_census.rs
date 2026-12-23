@@ -7,8 +7,10 @@
 //! an Exact the oracle rejects fails it. Malformed backward-timestamp streams (a host stamp
 //! stepping back, one backend stamp stepping back beyond the tolerance alone) are not counted here:
 //! they are the robustness fixtures of `displaced_witness.rs`.
-use super::displaced_sweep::{Tally, generated};
-use super::displaced_widened::{FAMILIES, widened};
+//!
+//! Each start is recorded and judged once: the sweep of a population at a period (`displaced_sweep.rs`,
+//! `displaced_widened.rs`) hands its tally to [`assert_census`].
+use super::displaced_sweep::Tally;
 
 /// Outcome counts per (population, period): (Exact, Estimated, Unplaced), MEASURED on the
 /// conventions-based population (b076j: small backsteps, restarts, all-zero invalid stamps and the
@@ -87,29 +89,25 @@ fn report(label: &str, period: u64, tally: &Tally) -> [usize; 3] {
     counts
 }
 
+/// The census of one population at one period, from the tally its sweep judged: print the table,
+/// then no Exact with an oracle failure, no oracle failure at all, and the [`PINNED`] counts.
+pub(super) fn assert_census(label: &str, period: u64, tally: &Tally) {
+    let counts = report(label, period, tally);
+    // Exact with an oracle failure: none (every failure is logged by kind).
+    tally.log(&format!("census {label} {period}"));
+    let exact_failures = tally.failures.values().flatten().filter(|line| line.contains(": Exact(")).count();
+    assert_eq!(exact_failures, 0, "census {label} {period}: Exact with an oracle failure");
+    assert_eq!(tally.failed(), 0, "census {label} {period}: oracle failures");
+    let pinned = PINNED.iter().find(|&&(l, p, _)| l == label && p == period).map(|&(_, _, counts)| counts);
+    assert_eq!(Some(counts), pinned, "census {label} {period}: [Exact, Estimated, Unplaced]");
+}
+
+/// The table holds each population at each period once, and every generated start.
 #[test]
-fn the_census_of_every_generated_start_by_outcome() {
-    let mut measured = Vec::new();
-    for period in [256, 1_024, 4_096] {
-        let mut original = Tally::default();
-        for g in generated(period) {
-            original.add(&g.case, &g.what);
-        }
-        let mut wide = Tally::default();
-        for family in FAMILIES {
-            for w in widened(period, family) {
-                wide.add(&w.case, &w.what);
-            }
-        }
-        for (label, tally) in [("original", &original), ("widened", &wide)] {
-            let counts = report(label, period, tally);
-            // Exact with an oracle failure: none (every failure is logged by kind).
-            tally.log(&format!("census {label} {period}"));
-            let exact_failures = tally.failures.values().flatten().filter(|line| line.contains(": Exact(")).count();
-            assert_eq!(exact_failures, 0, "census {label} {period}: Exact with an oracle failure");
-            assert_eq!(tally.failed(), 0, "census {label} {period}: oracle failures");
-            measured.push((label, period, counts));
-        }
-    }
-    assert_eq!(measured, PINNED.to_vec(), "census (population, period, [Exact, Estimated, Unplaced])");
+fn the_census_pins_every_population_at_every_period() {
+    let rows = PINNED.map(|(label, period, _)| (label, period));
+    let periods = [256, 1_024, 4_096].map(|period| [("original", period), ("widened", period)]);
+    assert_eq!(rows.as_slice(), periods.as_flattened());
+    let starts = |label| PINNED.iter().filter(|(l, ..)| *l == label).flat_map(|(_, _, counts)| counts).sum::<usize>();
+    assert_eq!((starts("original"), starts("widened")), (15_123, 16_796));
 }

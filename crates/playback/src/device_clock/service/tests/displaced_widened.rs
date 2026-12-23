@@ -28,6 +28,7 @@
 //! part of this population.
 use super::contract::PLACEMENT_FROM_OBSERVATIONS;
 use super::displaced::{Blocks, Cadence, Case, Convention, Kind, Shift};
+use super::displaced_census::assert_census;
 use super::displaced_sweep::{KINDS, Latch, MAGNITUDES, RATES, Tally, first_displaced, latch};
 
 /// The families, in the generator's order.
@@ -285,6 +286,7 @@ pub(super) fn widened(period: u64, family: Family) -> Vec<Widened> {
 
 fn widened_sweep(period: u64) {
     let mut wrong = Vec::new();
+    let mut every = Tally::default();
     for family in FAMILIES {
         let mut tally = Tally::default();
         for w in widened(period, family) {
@@ -296,9 +298,11 @@ fn widened_sweep(period: u64) {
         if measured != (cases, failures, off) {
             wrong.push(format!("{family:?}: measured (cases, failures, off the truth) {measured:?}, pinned {:?}", (cases, failures, off)));
         }
+        every.append(tally);
     }
     const { assert!(PLACEMENT_FROM_OBSERVATIONS, "the widened population judges observed placement") };
     assert!(wrong.is_empty(), "widened {period}: {wrong:#?}");
+    assert_census("widened", period, &every);
 }
 
 #[test]

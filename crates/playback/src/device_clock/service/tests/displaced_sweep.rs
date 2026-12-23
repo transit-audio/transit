@@ -23,6 +23,7 @@
 //! - O6: any approximate placement of a separate input fails.
 use super::contract::PLACEMENT_FROM_OBSERVATIONS;
 use super::displaced::{Blocks, Cadence, Case, Kind, Shift};
+use super::displaced_census::assert_census;
 use super::displaced_stream::{Outcome, Run, record};
 
 pub(super) const RATES: [u64; 3] = [44_100, 48_000, 96_000];
@@ -339,6 +340,18 @@ impl Tally {
             }
         }
     }
+    /// Take over `other`'s cases, after this tally's own.
+    pub(super) fn append(&mut self, other: Self) {
+        self.cases += other.cases;
+        for (class, count) in other.classes {
+            *self.classes.entry(class).or_default() += count;
+        }
+        for (kind, lines) in other.failures {
+            self.failures.entry(kind).or_default().extend(lines);
+        }
+        self.off_truth.extend(other.off_truth);
+        self.estimated.extend(other.estimated);
+    }
     pub(super) fn failed(&self) -> usize {
         self.failures.values().map(Vec::len).sum()
     }
@@ -440,6 +453,7 @@ fn sweep(period: u64) {
         tally.add(&g.case, &g.what);
     }
     tally.assert_judged(period);
+    assert_census("original", period, &tally);
 }
 
 #[test]
