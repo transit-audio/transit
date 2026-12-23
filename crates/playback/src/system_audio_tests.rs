@@ -466,7 +466,26 @@ struct Opts<'a> {
     tone_hz: Option<f64>,
 }
 
+/// The simulation's stand-in for [`BandLimited`]: it computes no samples (the frame stays zeros).
+/// Positions, the dry check, the ring's commits and the servo are the shipped code either way; the
+/// tests in `system_audio_reader_tests.rs` hold the two to the same run, bit for bit.
+struct PositionsOnly;
+
+impl FrameReader for PositionsOnly {
+    fn read(_: &band_limited::SincTable, _: &Pairs<'_>, _: f64, _: f64, _: &mut [f32; 2]) {}
+}
+
+/// [`simulate_as`] with the shipped reader where the run keeps its output ([`Opts::tone_hz`]), and
+/// without the sample calculation where the output is dropped unread.
 fn simulate_with(ppm: &dyn Fn(f64) -> f64, cb: usize, jitter_ms: f64, seconds: f64, opts: Opts) -> Run {
+    if opts.tone_hz.is_some() {
+        simulate_as::<BandLimited>(ppm, cb, jitter_ms, seconds, opts)
+    } else {
+        simulate_as::<PositionsOnly>(ppm, cb, jitter_ms, seconds, opts)
+    }
+}
+
+fn simulate_as<R: FrameReader>(ppm: &dyn Fn(f64) -> f64, cb: usize, jitter_ms: f64, seconds: f64, opts: Opts) -> Run {
     const RATE: f64 = 48_000.0;
     const PACKET: u64 = 480;
     const SETTLE_S: f64 = 30.0;
@@ -565,7 +584,7 @@ fn simulate_with(ppm: &dyn Fn(f64) -> f64, cb: usize, jitter_ms: f64, seconds: f
         let mut left = cb;
         while left > 0 {
             let n = left.min(PIECE);
-            resampler.pull(&mut source.queue, &mut out[..2 * n], &status);
+            resampler.pull_with::<R>(&mut source.queue, &mut out[..2 * n], &status);
             trace(&mut run.trace, &resampler, &source.queue);
             if opts.tone_hz.is_some() {
                 run.output.extend(out[..2 * n].as_chunks::<2>().0.iter().map(|f| f[0]));
@@ -1142,3 +1161,6 @@ fn a_refused_loopback_leaves_the_pair_silent_and_the_input_running() {
 
 #[path = "system_audio_spell_tests.rs"]
 mod spells;
+
+#[path = "system_audio_reader_tests.rs"]
+mod reader;
