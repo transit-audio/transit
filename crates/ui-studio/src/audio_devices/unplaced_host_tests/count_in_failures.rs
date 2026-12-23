@@ -152,6 +152,23 @@ fn an_output_found_dead_after_the_inputs_line_is_gone_says_nothing_of_the_record
     assert!(status.starts_with("Audio output: ") && status.contains("stopped asking for audio"), "{status}");
 }
 
+/// An ordinary recording, a hang of the screen, and Stop before the next look: only the take writer,
+/// which goes on hearing the input meanwhile, says whether the input was silent. It was not, so the
+/// recording is known to be complete.
+#[test]
+fn a_stop_after_a_hang_in_an_ordinary_recording_leaves_it_known_to_be_complete() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "recording-hang");
+    counting_in(&mut r, 20);
+    pump(&mut r, WATCHDOG);
+    assert!(matches!(r.t.app.lifecycle.phase, TransportPhase::Recording { .. }), "{:?}", r.t.app.lifecycle.phase);
+    r.t.app.test_watch.as_ref().unwrap().advance(Duration::from_millis(500));
+    r.cmd("transport.stop", json!({}));
+    pump(&mut r, 10);
+    assert_eq!(r.t.app.engine.session().unplaced_takes, Vec::new(), "placed");
+    let files = r.t.app.recorder.as_ref().expect("the input stays open").files();
+    assert!(!files.is_empty() && files.iter().all(|file| file.capture.known), "{files:?}");
+}
+
 /// A Stop that came when the output had asked for no block for a while keeps the audio, and the output
 /// then takes it: nothing was wrong with it. When that output fails later, no recording is said to have stopped.
 #[test]
