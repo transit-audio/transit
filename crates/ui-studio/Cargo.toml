@@ -43,6 +43,10 @@ transit-rt = { workspace = true, features = ["testing"] }
 # The independent write oracle (#614): the real-writer property judges the mix and the interface.
 # With `testing` too, as every other test build has it, so that they share one build of the mix.
 transit-mix = { workspace = true, features = ["testing", "oracle"] }
+# What the app turns on in the interface's libraries (its window, renderer and clipboard), so that this
+# crate's test build shares their build, and this crate's own, with a workspace run.
+egui = { workspace = true, features = ["bytemuck"] }
+image = { workspace = true, features = ["bmp"] }
 
 [lints]
 workspace = true
