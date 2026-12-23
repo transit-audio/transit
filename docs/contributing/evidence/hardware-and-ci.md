@@ -11,7 +11,7 @@ result is checked. A red `main` stops every landing until it is fixed, and a rel
 external pull request merge need green CI. Jobs:
 
 - `windows` (native WASAPI and native ASIO in every Windows build; no feature, ADR 0046): the tooling
-  script checks (`xtask/tests/tooling.ps1`), `cargo xtask layers` (which includes the file-size
+  script checks (`xtask/tests/tooling.ps1`), `cargo xtask feature-leaks`, `cargo xtask layers` (which includes the file-size
   ratchet), `assets`, `timing`, `help` and `indexes --validate`, a library check of the CLAP and VST3
   hosts, the workspace clippy (`--all-targets`, `-D warnings`), the library-only clippy of
   `transit-mix`, `transit-plugin-host`, `transit-dsp` and `transit-rt` (#215), and the workspace tests.

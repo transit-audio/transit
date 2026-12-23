@@ -5,7 +5,7 @@
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy --locked -p transit-mix -p transit-plugin-host -p transit-dsp -p transit-rt -- -D warnings   # lib targets only: the `testing` feature stays off (#215)
+cargo clippy --locked -p transit-mix -p transit-plugin-host -p transit-dsp -p transit-rt -p transit-playback -- -D warnings   # lib targets only: the `testing` feature stays off (#215)
 cargo test --locked --workspace --no-fail-fast
 cargo test -p transit-rt --release
 cargo xtask layers      # crate layering and the no-UI-below-L6 rule (xtask/src/main.rs, LAYERS)
