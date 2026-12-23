@@ -230,17 +230,26 @@ fn an_output_found_dead_after_the_inputs_line_is_gone_says_nothing_of_the_record
 /// the device and says what to do stays. The runtime's refusal of the host's own Stop does not take it.
 #[test]
 fn an_output_that_dies_in_plain_playback_is_named_and_stays_named() {
-    let mut r = rig(Reference::Heard, false, Clock::Degraded, "playback-dead-output");
-    pump(&mut r, 10);
-    r.cmd("transport.play", json!({}));
-    pump(&mut r, 20);
-    assert!(r.t.app.engine.transport.playing);
-    assert!(inject(&r.driver, ab::Direction::Output, ab::StreamError::DeviceNotAvailable));
-    r.t.frames(3);
-    let status = r.t.app.status.last_text();
-    assert!(status.starts_with("Playback stopped: ") && status.contains("was disconnected"), "{status}");
-    assert!(status.ends_with("Plug it back in, then use Audio \u{203a} Reconnect Device."), "{status}");
-    assert!(!r.t.app.engine.transport.playing);
+    // A device the driver reports as gone is no longer playing when the host looks at it.
+    for (tag, start, end) in [
+        ("gone", "Audio output: ", "was disconnected. Plug it back in, then use Audio \u{203a} Reconnect Device."),
+        ("stalled", "Playback stopped: ", "stopped asking for audio. Use Audio \u{203a} Reconnect Device."),
+    ] {
+        let mut r = rig(Reference::Heard, false, Clock::Degraded, &format!("playback-dead-output-{tag}"));
+        pump(&mut r, 10);
+        r.cmd("transport.play", json!({}));
+        pump(&mut r, 20);
+        assert!(r.t.app.engine.transport.playing, "{tag}");
+        if tag == "gone" {
+            assert!(inject(&r.driver, ab::Direction::Output, ab::StreamError::DeviceNotAvailable));
+            r.t.frames(3);
+        } else {
+            r.t.frames(WATCHDOG);
+        }
+        let status = r.t.app.status.last_text();
+        assert!(status.starts_with(start) && status.ends_with(end), "{tag}: {status}");
+        assert!(!r.t.app.engine.transport.playing, "{tag}");
+    }
 }
 
 /// An ordinary recording, a hang of the screen, and Stop before the next look: only the take writer,
