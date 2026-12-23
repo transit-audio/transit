@@ -420,6 +420,7 @@ fn recorder(shared: &Arc<Shared>) -> Recorder {
         files: Vec::new(),
         silent: false,
         seen: (0, Instant::now()),
+        delivered: None,
     }
 }
 

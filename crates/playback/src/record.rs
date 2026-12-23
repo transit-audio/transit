@@ -14,6 +14,7 @@ pub mod start;
 #[cfg(feature = "test-hooks")]
 pub mod write_log;
 
+use crate::delivered::Delivered;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -384,6 +385,8 @@ pub struct Recorder {
     silent: bool,
     /// The callback count last seen, and since when.
     seen: (u64, Instant),
+    /// What the host's looks at that count say of the last callback ([`Self::failing_at`]).
+    delivered: Option<Delivered>,
 }
 
 /// The interface round trip `T` of a latched pass ([`Recorder::latch_round_trip`]).
@@ -663,6 +666,7 @@ impl Recorder {
             files: Vec::new(),
             silent: false,
             seen,
+            delivered: None,
         })
     }
 
@@ -728,6 +732,7 @@ impl Recorder {
             files: Vec::new(),
             silent: false,
             seen: (0, Instant::now()),
+            delivered: None,
         }
     }
 
@@ -901,19 +906,15 @@ impl Recorder {
     /// [`Self::trouble`] with the capture-stall watchdog read at `now` (the host's clock: a test
     /// steps it, so no outcome waits on a real instant).
     pub fn trouble_at(&mut self, now: Instant) -> Option<Trouble> {
+        self.delivered = Some(Delivered::seen(self.delivered, self.shared.beats.load(Ordering::Relaxed), now));
         if let Some(why) = self.shared.refused.lock().unwrap_or_else(PoisonError::into_inner).take() {
             return Some(Trouble::Clock(why));
         }
         if let Some(e) = self.shared.failed.lock().unwrap_or_else(PoisonError::into_inner).take() {
             return Some(Trouble::Disk(e));
         }
-        let name = &self.device_name;
-        match self.shared.fault.load(Ordering::Relaxed) {
-            GONE => return Some(Trouble::Device(format!("“{name}” was disconnected"))),
-            BROKEN => return Some(Trouble::Device("the audio input hit an internal error (see the log)".into())),
-            RESET => return Some(Trouble::Device(crate::RESET_REQUESTED_TEXT.into())),
-            DRIVER_STALLED => return Some(Trouble::Device(crate::DRIVER_STALLED_TEXT.into())),
-            _ => {}
+        if let Some(why) = self.fault_text() {
+            return Some(Trouble::Device(why));
         }
         let beats = self.shared.beats.load(Ordering::Relaxed);
         if beats != self.seen.0 || !self.shared.armed() {
@@ -923,7 +924,32 @@ impl Recorder {
             return None;
         }
         self.silent = true;
-        Some(Trouble::Device(format!("“{name}” stopped sending audio")))
+        Some(Trouble::Device(format!("“{}” stopped sending audio", self.device_name)))
+    }
+
+    /// What the input's callbacks reported that ends it.
+    fn fault_text(&self) -> Option<String> {
+        Some(match self.shared.fault.load(Ordering::Relaxed) {
+            GONE => format!("“{}” was disconnected", self.device_name),
+            BROKEN => "the audio input hit an internal error (see the log)".into(),
+            RESET => crate::RESET_REQUESTED_TEXT.into(),
+            DRIVER_STALLED => crate::DRIVER_STALLED_TEXT.into(),
+            _ => return None,
+        })
+    }
+
+    /// Why the input of the take being recorded is not known to deliver at `now` (the host's clock), as
+    /// [`crate::Player::delivers_at`] says it of the output: it reported a failure, or no block came
+    /// lately, long before [`Self::trouble_at`] calls that a stall. None: it delivers, or no take is
+    /// recorded. What a silent input lacks up to its end is then not known.
+    pub fn failing_at(&mut self, now: Instant) -> Option<String> {
+        self.writer.as_ref()?;
+        let (beats, frames) = (self.shared.beats.load(Ordering::Relaxed), self.shared.block_frames.load(Ordering::Relaxed));
+        let delivers = Delivered::delivers(self.delivered, beats, now, frames, self.sample_rate);
+        self.fault_text().or_else(|| {
+            self.silent |= !delivers;
+            (!delivers).then(|| format!("“{}” was sending no audio", self.device_name))
+        })
     }
 
     /// Input the current take has lost so far (the full ring refused it, or the backend lost it
