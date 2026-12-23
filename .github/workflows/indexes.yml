@@ -30,6 +30,7 @@ on:
       - 'docs/contributing/evidence/**'
       - 'docs/design/**'
       - '.github/ISSUE_TEMPLATE/**'
+      - 'Cargo.lock'
   # No path filter: this is a required check, and a required check that a path filter skips stays pending
   # forever. Validation takes seconds and passes when no entry changed.
   pull_request:

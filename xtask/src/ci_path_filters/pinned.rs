@@ -25,6 +25,7 @@ const CI_SKIPS: &[&str] = &[
     "docs/design/language/mockups/**/canvas.json",
     "docs/design/*.html",
     ".github/ISSUE_TEMPLATE/**.yml",
+    "Cargo.lock",
 ];
 
 /// What `indexes.yml` runs on: its inputs, the workflows, and everything `ci.yml` skips.
@@ -42,6 +43,7 @@ const INDEXES_RUNS_ON: &[&str] = &[
     "docs/contributing/evidence/**",
     "docs/design/**",
     ".github/ISSUE_TEMPLATE/**",
+    "Cargo.lock",
 ];
 
 /// What `rt.yml` runs on: the crates its jobs build and the settings they read.
