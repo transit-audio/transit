@@ -137,51 +137,102 @@ fn list_problems(c: &Checkout) -> Vec<String> {
 }
 
 #[test]
+fn each_workflow_starts_on_exactly_the_known_events() {
+    assert_none(event_problems(&Checkout::read()));
+}
+
+#[test]
 fn the_push_and_pull_request_lists_are_identical() {
     assert_none(list_problems(&Checkout::read()));
 }
 
 // ---- the index workflow runs these tests, whatever the filters say ----
 
-/// The step of `indexes.yml` that runs this module.
-const GUARD_STEP: &str = "      - run: cargo test --locked -p xtask ci_path_filters";
+/// What starts a workflow: each event with its keys and their values (none for a path list, which has its own check).
+type Events = &'static [(&'static str, &'static [(&'static str, &'static str)])];
 
-/// The index workflow is where a change that `ci.yml` skips meets these tests, so nothing may keep them from running
-/// there: each job has the step, without a condition, the conditions of the two jobs cover every event, no filter of
-/// any kind narrows its pull requests (it is a required check too, which a filter would leave pending), and a push
-/// that changes any workflow starts it.
-fn guard_problems(c: &Checkout) -> Vec<String> {
+/// Exactly what starts the four workflows. An event less, or a key more (`types`, `branches`, another list), can keep
+/// a workflow from running, so a change is made here too, on purpose.
+const EVENTS: &[(&str, Events)] = &[
+    ("ci.yml", &[("push", &[("branches", "[main]"), ("paths-ignore", "")]), ("pull_request", &[("paths-ignore", "")]), ("workflow_dispatch", &[])]),
+    ("indexes.yml", &[("push", &[("branches", "[main]"), ("paths", "")]), ("pull_request", &[]), ("workflow_dispatch", &[])]),
+    (
+        "rt.yml",
+        &[("push", &[("branches", "[main]"), ("tags", "[\"v*\"]"), ("paths", "")]), ("pull_request", &[("paths", "")]), ("workflow_dispatch", &[])],
+    ),
+    // The website is built after the merge only.
+    ("pages.yml", &[("push", &[("branches", "[main]"), ("paths", "")]), ("workflow_dispatch", &[])]),
+];
+
+fn event_problems(c: &Checkout) -> Vec<String> {
     let mut problems = Vec::new();
-    let lines: Vec<&str> = c.index_workflow.lines().skip_while(|l| *l != "jobs:").skip(1).collect();
-    let is_job = |line: &str| line.starts_with("  ") && !line.starts_with("   ") && !line.trim().starts_with('#');
-    let starts: Vec<usize> = (0..lines.len()).filter(|n| is_job(lines[*n])).collect();
-    if starts.is_empty() {
-        problems.push("indexes.yml has no job".to_string());
-    }
-    for (i, start) in starts.iter().enumerate() {
-        let job = &lines[*start..starts.get(i + 1).copied().unwrap_or(lines.len())];
-        // A key below the step (`if:`, `continue-on-error:`) is indented further than its dash.
-        let plain = |n: usize| job[n] == GUARD_STEP && !job.get(n + 1).is_some_and(|next| next.starts_with("        "));
-        if !(0..job.len()).any(plain) {
-            problems.push(format!("indexes.yml: the job {} lacks the step `{}`", job[0].trim(), GUARD_STEP.trim()));
+    for (name, events) in EVENTS {
+        let found = match *name {
+            "ci.yml" => &c.ci,
+            "indexes.yml" => &c.indexes,
+            "rt.yml" => &c.rt,
+            _ => &c.pages,
+        };
+        let wanted: BTreeMap<String, BTreeMap<String, String>> =
+            events.iter().map(|(event, keys)| (event.to_string(), keys.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())).collect();
+        if found.events != wanted {
+            problems.push(format!("{name} starts on {:?}, not {wanted:?}: a change here is made in EVENTS too, on purpose", found.events));
         }
     }
-    let mut conditions: Vec<&str> = lines.iter().filter_map(|l| l.strip_prefix("    if: ")).collect();
-    conditions.sort();
-    if conditions != ["github.event_name != 'pull_request'", "github.event_name == 'pull_request'"] {
-        problems.push(format!("indexes.yml: one job runs on pull requests and one on everything else, not {conditions:?}"));
+    problems
+}
+
+/// The step of `indexes.yml` that runs this module.
+const GUARD_STEP: &str = "- run: cargo test --locked -p xtask ci_path_filters";
+
+/// The jobs of `indexes.yml`: the condition and the keys of each. The two conditions cover every event.
+const INDEX_JOBS: &[(&str, &str, &[&str])] = &[
+    ("validate", "github.event_name == 'pull_request'", &["if", "name", "runs-on", "steps", "timeout-minutes"]),
+    ("regenerate", "github.event_name != 'pull_request'", &["if", "name", "permissions", "runs-on", "steps", "timeout-minutes"]),
+];
+const INDEX_KEYS: &[&str] = &["concurrency", "env", "jobs", "name", "on", "permissions"];
+const INDEX_ENVIRONMENT: &[&str] = &["CARGO_TERM_COLOR", "RUST_TOOLCHAIN"];
+
+/// The index workflow is where a change that `ci.yml` skips meets these tests, so nothing may keep them from running
+/// there or hide their failure: each job has the step, plain, and no key that is not known here (a `strategy`,
+/// `defaults` or `continue-on-error` could turn it off), and a push that changes any workflow starts it. `EVENTS`
+/// holds its triggers. `ci.yml` runs them too and never skips a workflow or an xtask source, which are their inputs.
+fn guard_problems(c: &Checkout) -> Vec<String> {
+    let mut problems = Vec::new();
+    let known = "a new one is added in xtask/src/ci_path_filters.rs too, on purpose";
+    let top: Vec<&str> = c.indexes.top.iter().map(String::as_str).collect();
+    if top != INDEX_KEYS {
+        problems.push(format!("indexes.yml has the top-level keys {top:?}, not {INDEX_KEYS:?}: {known}"));
     }
-    if c.index_workflow.contains("continue-on-error") {
-        problems.push("indexes.yml: a failure must fail the job, without continue-on-error".to_string());
+    match workflow::environment(&c.index_workflow) {
+        Ok(names) if names.iter().eq(INDEX_ENVIRONMENT) => {}
+        Ok(names) => problems.push(format!("indexes.yml sets the variables {names:?}, not {INDEX_ENVIRONMENT:?}: {known}")),
+        Err(e) => problems.push(format!("indexes.yml: {e}")),
     }
-    if !c.indexes.events.contains("pull_request") {
-        problems.push("indexes.yml does not run on pull requests".to_string());
+    let jobs = workflow::jobs(&c.index_workflow).unwrap_or_else(|e| {
+        problems.push(format!("indexes.yml: {e}"));
+        Vec::new()
+    });
+    if !jobs.iter().map(|job| job.name).eq(INDEX_JOBS.iter().map(|(name, ..)| *name)) {
+        problems.push(format!("indexes.yml has the jobs {:?}: {known}", jobs.iter().map(|job| job.name).collect::<Vec<_>>()));
     }
-    if c.indexes.narrowed.contains("pull_request") {
-        problems.push("indexes.yml narrows its pull requests with a filter, which can skip these tests".to_string());
+    for (job, (name, condition, keys)) in jobs.iter().zip(INDEX_JOBS) {
+        if job.keys.get("if") != Some(condition) {
+            problems.push(format!("indexes.yml: the job {name} needs `if: {condition}`, and has {:?}", job.keys.get("if")));
+        }
+        if !job.keys.keys().eq(keys.iter()) {
+            problems.push(format!("indexes.yml: the job {name} has the keys {:?}, not {keys:?}: {known}", job.keys.keys().collect::<Vec<_>>()));
+        }
+        // A line indented further than the dash belongs to the step: an `if:`, or more of the command.
+        let plain = |n: usize| job.steps[n] == (6, GUARD_STEP) && job.steps.get(n + 1).is_none_or(|(indent, _)| *indent <= 6);
+        if !(0..job.steps.len()).any(plain) {
+            problems.push(format!("indexes.yml: the job {name} lacks the step `{GUARD_STEP}`, with nothing added to it"));
+        }
     }
     let workflows = c.at(".github/workflows").filter(|f| !any(c.indexes.list("push", "paths"), f));
     problems.extend(workflows.map(|f| format!("indexes.yml does not run on a push that changes {f}, so a filter could skip its own test")));
+    let own = c.skipped().into_iter().filter(|f| f.starts_with(".github/workflows/") || f.starts_with("xtask/"));
+    problems.extend(own.map(|f| format!("ci.yml skips {f}, which can change these tests or what they judge")));
     problems
 }
 
@@ -190,12 +241,6 @@ fn the_index_workflow_runs_these_tests_on_every_pull_request_and_workflow_change
     let module = module_path!().rsplit("::").next().unwrap();
     assert!(GUARD_STEP.ends_with(&format!(" {module}")), "the step selects the tests of this module, {module}");
     assert_none(guard_problems(&Checkout::read()));
-}
-
-/// The website is built after the merge only, so its filter on pushes is the only one.
-#[test]
-fn the_website_workflow_does_not_run_on_pull_requests() {
-    assert!(!Checkout::read().pages.events.contains("pull_request"));
 }
 
 // ---- 2. the Realtime workflow runs on what it builds ----
@@ -506,18 +551,12 @@ fn each_check_fails_when_its_filter_is_wrong() {
 
     let without_step = |job: &str| {
         let (before, after) = c.index_workflow.split_once(job).unwrap();
-        Checkout { index_workflow: format!("{before}{job}{}", after.replacen(&format!("{GUARD_STEP}\n"), "", 1)), ..c.clone() }
+        Checkout { index_workflow: format!("{before}{job}{}", after.replacen(&format!("      {GUARD_STEP}\n"), "", 1)), ..c.clone() }
     };
-    fails(guard_problems(&without_step("  validate:\n")), "the job validate: lacks the step");
-    fails(guard_problems(&without_step("  regenerate:\n")), "the job regenerate: lacks the step");
+    fails(guard_problems(&without_step("  validate:\n")), "the job validate lacks the step");
+    fails(guard_problems(&without_step("  regenerate:\n")), "the job regenerate lacks the step");
     let conditional = c.index_workflow.replace(GUARD_STEP, &format!("{GUARD_STEP}\n        if: false"));
-    fails(guard_problems(&Checkout { index_workflow: conditional, ..c.clone() }), "the job validate: lacks the step");
-    for filter in ["paths:\n      - 'xtask/**'", "paths-ignore:\n      - 'docs/**'", "branches: [main]"] {
-        let filtered = c.index_workflow.replace("  pull_request:\n", &format!("  pull_request:\n    {filter}\n"));
-        fails(guard_problems(&Checkout { indexes: workflow::triggers(&filtered).unwrap(), ..c.clone() }), "narrows its pull requests");
-    }
-    let never = c.index_workflow.replace("if: github.event_name == 'pull_request'", "if: false");
-    fails(guard_problems(&Checkout { index_workflow: never, ..c.clone() }), "one job runs on pull requests");
+    fails(guard_problems(&Checkout { index_workflow: conditional, ..c.clone() }), "the job validate lacks the step");
     let indexes = c.indexes.without(".github/workflows/**");
     fails(guard_problems(&Checkout { indexes: indexes.clone(), ..c.clone() }), "a push that changes .github/workflows/indexes.yml");
     let ci = c.ci.with(BOTH, "**");
@@ -547,6 +586,7 @@ fn after_edit(c: &Checkout, workflow: &str, from: &str, to: &str) -> Vec<String>
         _ => (c.indexes, c.index_workflow) = (triggers, edited),
     }
     let mut problems = list_problems(&c);
+    problems.extend(event_problems(&c));
     problems.extend(guard_problems(&c));
     problems
 }
@@ -558,7 +598,7 @@ fn an_edit_that_narrows_or_disables_a_workflow_is_a_problem() {
     let pull = "  pull_request:\n";
     let pull_job = "    if: github.event_name == 'pull_request'\n";
     let limit = "    timeout-minutes: 15\n";
-    let step = format!("{GUARD_STEP}\n");
+    let step = format!("      {GUARD_STEP}\n");
     let after = |line: &str, added: &str| (line.to_string(), format!("{line}{added}"));
     let edits = [
         ("indexes.yml", (pull.to_string(), "  pull_request: { paths: ['xtask/**'] }\n".to_string())),
@@ -575,6 +615,7 @@ fn an_edit_that_narrows_or_disables_a_workflow_is_a_problem() {
         ("indexes.yml", after(limit, "    needs: regenerate\n")),
         ("indexes.yml", after("\n", "defaults:\n  run:\n    shell: echo {0}\n")),
         ("indexes.yml", after("  CARGO_TERM_COLOR: always\n", "  CARGO_ALIAS_XTASK: version\n")),
+        ("indexes.yml", ("if: github.event_name == 'pull_request'".to_string(), "if: false".to_string())),
         ("ci.yml", after(pull, "    types: [closed]\n")),
         ("ci.yml", after(pull, "    branches: [none]\n")),
         ("ci.yml", ("branches: [main]".to_string(), "branches: [none]".to_string())),
