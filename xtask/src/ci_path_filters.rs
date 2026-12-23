@@ -1,25 +1,64 @@
-//! `ci_path_filters_cover_every_reader`: the tests that hold the path filters of `.github/workflows/` to the rule in
+//! `cargo xtask ci-filters`: holds the path filters of `.github/workflows/` to the rule in
 //! `docs/contributing/evidence/ci-path-filters.md`. `ci.yml` may skip a file only when no build and no test reads it
-//! and another workflow runs every check that does. They read the workflow files, the manifests, the sources and the
-//! documents of the checkout, so an edit to any of them that breaks the rule fails here. `indexes.yml` runs them too,
-//! on every pull request and on every push that changes a workflow or a file `ci.yml` skips.
+//! and another workflow runs every check that does. The checks read the workflow files, the manifests, the sources and
+//! the documents of the checkout, so an edit to any of them that breaks the rule fails here. The tests of this module
+//! run the same checks in `ci.yml`, and break what each one guards.
 //!
 //! What they cannot see:
 //!
-//! - a file that code reads under a path put together at run time from pieces these tests do not join, for example a
+//! - a file that code reads under a path put together at run time from pieces these checks do not join, for example a
 //!   folder kept in a variable or a file name read from data (a new reader of that kind needs its row added by hand);
-//! - a path in a string that also holds a space, and a file type that is not scanned;
+//! - a path in a string that also holds a space, a file type that is not scanned, and vendored code;
 //! - whether GitHub matches a renamed file under its old name.
 
 mod glob;
 mod named_paths;
+#[cfg(test)]
+mod tests;
 mod workflow;
 
 use crate::doc_links::{self, Link, NOT_VENDORED};
 use named_paths::Named;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use workflow::Triggers;
+
+/// The problems a check finds, or why it could not look.
+type Found = Result<Vec<String>, String>;
+
+/// Every check, by name. The command runs them all; the tests run each on the checkout and break what each guards.
+const CHECKS: &[(&str, fn(&Checkout) -> Found)] = &[
+    ("lists", list_problems),
+    ("events", event_problems),
+    ("guard", guard_problems),
+    ("realtime", realtime_problems),
+    ("readers", reader_problems),
+    ("stale rows", stale_row_problems),
+    ("help pages", help_page_problems),
+    ("index", index_problems),
+    ("website", website_problems),
+    ("assets", asset_problems),
+    ("new pictures", new_picture_problems),
+    ("release notes", release_note_problems),
+];
+
+/// `cargo xtask ci-filters`.
+pub fn run(root: &Path) -> Result<(), String> {
+    judge(&Checkout::read(root)?)?;
+    println!("ci-filters: ok ({} checks)", CHECKS.len());
+    Ok(())
+}
+
+fn judge(c: &Checkout) -> Result<(), String> {
+    let mut problems = Vec::new();
+    for (name, find) in CHECKS {
+        problems.extend(find(c).unwrap_or_else(|e| vec![format!("could not look: {e}")]).into_iter().map(|problem| format!("{name}: {problem}")));
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(format!("ci-filters: {} problem(s), see docs/contributing/evidence/ci-path-filters.md:\n{}", problems.len(), problems.join("\n")))
+}
 
 /// Who may name a skipped path: the file, exactly that path and why it is no reader `ci.yml` misses. A path below a
 /// listed folder needs its own row, so a new read in a listed file is found.
@@ -40,8 +79,13 @@ const ALLOWED: &[(&str, &str, &str)] = &[
 
 /// Tests of the index tool and of these filters, whose paths are examples and lists: they may name any path,
 /// but not include a skipped file, which the build of the tests in `ci.yml` would read.
-const EXAMPLES: &[&str] =
-    &["xtask/src/indexes_tests.rs", "xtask/src/ci_path_filters.rs", "xtask/src/ci_path_filters/glob.rs", "xtask/src/ci_path_filters/named_paths.rs"];
+const EXAMPLES: &[&str] = &[
+    "xtask/src/indexes_tests.rs",
+    "xtask/src/ci_path_filters.rs",
+    "xtask/src/ci_path_filters/glob.rs",
+    "xtask/src/ci_path_filters/named_paths.rs",
+    "xtask/src/ci_path_filters/tests.rs",
+];
 
 fn may_name(file: &str, named: &Named) -> bool {
     (EXAMPLES.contains(&file) && !named.include) || ALLOWED.iter().any(|(f, p, _)| *f == file && *p == named.path)
@@ -77,52 +121,47 @@ struct Checkout {
 }
 
 impl Checkout {
-    fn read() -> Checkout {
-        let root = crate::root();
-        let triggers = |name: &str| workflow::triggers(&read(&root, &format!(".github/workflows/{name}"))).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let files = doc_links::repository_files(&root, &[]).unwrap();
-        let index_workflow = read(&root, ".github/workflows/indexes.yml");
-        Checkout {
-            files,
-            ci: triggers("ci.yml"),
-            rt: triggers("rt.yml"),
-            indexes: triggers("indexes.yml"),
-            index_workflow,
-            pages: triggers("pages.yml"),
-            root,
-        }
+    fn read(root: &Path) -> Result<Checkout, String> {
+        let triggers = |name: &str| workflow::triggers(&read(root, &format!(".github/workflows/{name}"))?).map_err(|e| format!("{name}: {e}"));
+        Ok(Checkout {
+            files: doc_links::repository_files(root, &[])?,
+            ci: triggers("ci.yml")?,
+            rt: triggers("rt.yml")?,
+            indexes: triggers("indexes.yml")?,
+            index_workflow: read(root, ".github/workflows/indexes.yml")?,
+            pages: triggers("pages.yml")?,
+            root: root.to_path_buf(),
+        })
     }
 
-    /// The files `ci.yml` skips: those either of its lists ignores.
-    fn skipped(&self) -> Vec<&str> {
-        let skipped = self.files.iter().filter(|f| ["push", "pull_request"].iter().any(|event| any(self.ci.list(event, "paths-ignore"), f)));
-        let skipped: Vec<&str> = skipped.map(String::as_str).collect();
-        assert!(!skipped.is_empty(), "ci.yml skips nothing: these tests would check nothing");
-        skipped
+    /// Whether either list of `ci.yml` ignores `path`.
+    fn ci_skips(&self, path: &str) -> bool {
+        ["push", "pull_request"].iter().any(|event| any(self.ci.list(event, "paths-ignore"), path))
+    }
+
+    fn skipped(&self) -> Result<Vec<&str>, String> {
+        let skipped: Vec<&str> = self.files.iter().map(String::as_str).filter(|f| self.ci_skips(f)).collect();
+        if skipped.is_empty() { Err("ci.yml skips nothing: this would check nothing".into()) } else { Ok(skipped) }
     }
 
     /// The files at `path`: itself, or everything under it when it is a folder.
     fn at<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a str> {
-        self.files.iter().map(String::as_str).filter(move |f| f.strip_prefix(path).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+        self.files.iter().map(String::as_str).filter(move |f| is_at_or_under(f, path))
     }
 }
 
-fn read(root: &std::path::Path, file: &str) -> String {
-    crate::indexes::normalize(&std::fs::read_to_string(root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}")))
+fn read(root: &Path, file: &str) -> Result<String, String> {
+    std::fs::read_to_string(root.join(file)).map(|text| crate::indexes::normalize(&text)).map_err(|e| format!("{file}: {e}"))
 }
 
-/// Whether a pattern of `list` matches `path`.
+/// Whether a pattern of `list` matches `path`. The workflow reader has refused every pattern `glob` does not know.
 fn any(list: Option<&[String]>, path: &str) -> bool {
-    list.unwrap_or_default().iter().any(|pattern| glob::matches(pattern, path).unwrap())
-}
-
-fn assert_none(problems: Vec<String>) {
-    assert!(problems.is_empty(), "{} problem(s), see docs/contributing/evidence/ci-path-filters.md:\n{}", problems.len(), problems.join("\n"));
+    list.unwrap_or_default().iter().any(|pattern| glob::matches(pattern, path) == Ok(true))
 }
 
 // ---- 1. the lists of one workflow agree ----
 
-fn list_problems(c: &Checkout) -> Vec<String> {
+fn list_problems(c: &Checkout) -> Found {
     let mut problems = Vec::new();
     for (name, triggers, key) in [("ci.yml", &c.ci, "paths-ignore"), ("rt.yml", &c.rt, "paths")] {
         match (triggers.list("push", key), triggers.list("pull_request", key)) {
@@ -134,20 +173,10 @@ fn list_problems(c: &Checkout) -> Vec<String> {
             _ => problems.push(format!("{name}: push and pull_request both need a `{key}` list")),
         }
     }
-    problems
+    Ok(problems)
 }
 
-#[test]
-fn each_workflow_starts_on_exactly_the_known_events() {
-    assert_none(event_problems(&Checkout::read()));
-}
-
-#[test]
-fn the_push_and_pull_request_lists_are_identical() {
-    assert_none(list_problems(&Checkout::read()));
-}
-
-// ---- the index workflow runs these tests, whatever the filters say ----
+// ---- what starts each workflow, and the index workflow runs these checks whatever the filters say ----
 
 /// What starts a workflow: each event with its keys and their values (none for a path list, which has its own check).
 type Events = &'static [(&'static str, &'static [(&'static str, &'static str)])];
@@ -165,7 +194,7 @@ const EVENTS: &[(&str, Events)] = &[
     ("pages.yml", &[("push", &[("branches", "[main]"), ("paths", "")]), ("workflow_dispatch", &[])]),
 ];
 
-fn event_problems(c: &Checkout) -> Vec<String> {
+fn event_problems(c: &Checkout) -> Found {
     let mut problems = Vec::new();
     for (name, events) in EVENTS {
         let found = match *name {
@@ -180,7 +209,7 @@ fn event_problems(c: &Checkout) -> Vec<String> {
             problems.push(format!("{name} starts on {:?}, not {wanted:?}: a change here is made in EVENTS too, on purpose", found.events));
         }
     }
-    problems
+    Ok(problems)
 }
 
 /// The step of `indexes.yml` that runs this module.
@@ -194,11 +223,14 @@ const INDEX_JOBS: &[(&str, &str, &[&str])] = &[
 const INDEX_KEYS: &[&str] = &["concurrency", "env", "jobs", "name", "on", "permissions"];
 const INDEX_ENVIRONMENT: &[&str] = &["CARGO_TERM_COLOR", "RUST_TOOLCHAIN"];
 
-/// The index workflow is where a change that `ci.yml` skips meets these tests, so nothing may keep them from running
+/// What `cargo xtask` stands for in `.cargo/config.toml`.
+const XTASK: &str = "run --package xtask --";
+
+/// The index workflow is where a change that `ci.yml` skips meets these checks, so nothing may keep them from running
 /// there or hide their failure: each job has the step, plain, and no key that is not known here (a `strategy`,
 /// `defaults` or `continue-on-error` could turn it off), and a push that changes any workflow starts it. `EVENTS`
 /// holds its triggers. `ci.yml` runs them too and never skips a workflow or an xtask source, which are their inputs.
-fn guard_problems(c: &Checkout) -> Vec<String> {
+fn guard_problems(c: &Checkout) -> Found {
     let mut problems = Vec::new();
     let known = "a new one is added in xtask/src/ci_path_filters.rs too, on purpose";
     let top: Vec<&str> = c.indexes.top.iter().map(String::as_str).collect();
@@ -230,62 +262,79 @@ fn guard_problems(c: &Checkout) -> Vec<String> {
             problems.push(format!("indexes.yml: the job {name} lacks the step `{GUARD_STEP}`, with nothing added to it"));
         }
     }
+    let config: toml::Table = read(&c.root, ".cargo/config.toml")?.parse().map_err(|e| format!(".cargo/config.toml: {e}"))?;
+    let alias = config.get("alias").and_then(|alias| alias.get("xtask")).and_then(toml::Value::as_str);
+    if alias != Some(XTASK) {
+        problems.push(format!(".cargo/config.toml: `cargo xtask` is {alias:?}, not {XTASK:?}, so its gates may not run"));
+    }
     let workflows = c.at(".github/workflows").filter(|f| !any(c.indexes.list("push", "paths"), f));
-    problems.extend(workflows.map(|f| format!("indexes.yml does not run on a push that changes {f}, so a filter could skip its own test")));
-    let own = c.skipped().into_iter().filter(|f| f.starts_with(".github/workflows/") || f.starts_with("xtask/"));
-    problems.extend(own.map(|f| format!("ci.yml skips {f}, which can change these tests or what they judge")));
-    problems
-}
-
-#[test]
-fn the_index_workflow_runs_these_tests_on_every_pull_request_and_workflow_change() {
-    let module = module_path!().rsplit("::").next().unwrap();
-    assert!(GUARD_STEP.ends_with(&format!(" {module}")), "the step selects the tests of this module, {module}");
-    assert_none(guard_problems(&Checkout::read()));
+    problems.extend(workflows.map(|f| format!("indexes.yml does not run on a push that changes {f}, so a filter could skip its own check")));
+    let own = c.skipped()?.into_iter().filter(|f| f.starts_with(".github/workflows/") || f.starts_with("xtask/"));
+    problems.extend(own.map(|f| format!("ci.yml skips {f}, which can change these checks or what they judge")));
+    Ok(problems)
 }
 
 // ---- 2. the Realtime workflow runs on what it builds ----
 
 /// The folders of `transit-rt`, `transit-mix` and `xtask` and of every path dependency they build. A dependency's
 /// own development dependencies are not built with it.
-fn realtime_folders(c: &Checkout) -> BTreeSet<String> {
+fn realtime_folders(c: &Checkout) -> Result<BTreeSet<String>, String> {
+    #[derive(serde::Deserialize)]
+    struct Metadata {
+        packages: Vec<Package>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Package {
+        name: String,
+        manifest_path: String,
+        dependencies: Vec<Dependency>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Dependency {
+        kind: Option<String>,
+        path: Option<String>,
+    }
     let args = ["metadata", "--no-deps", "--offline", "--locked", "--format-version", "1"];
-    let out = crate::cargo_command().args(args).output().unwrap();
-    assert!(out.status.success(), "cargo metadata: {}", String::from_utf8_lossy(&out.stderr));
-    let metadata: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let out = crate::cargo_command().args(args).output().map_err(|e| format!("cargo metadata: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("cargo metadata: {}", String::from_utf8_lossy(&out.stderr)));
+    }
+    let metadata: Metadata = serde_json::from_slice(&out.stdout).map_err(|e| format!("cargo metadata: {e}"))?;
+    let root = format!("{}/", c.root.to_string_lossy().replace('\\', "/"));
     let relative = |path: &str| {
         let path = path.replace('\\', "/");
-        let root = c.root.to_string_lossy().replace('\\', "/");
-        path.strip_prefix(&format!("{root}/")).unwrap_or_else(|| panic!("{path} is outside {root}")).to_string()
+        path.strip_prefix(&root).map(str::to_string).ok_or_else(|| format!("{path} is outside {root}"))
     };
-    let packages: BTreeMap<String, &serde_json::Value> = metadata["packages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| (relative(p["manifest_path"].as_str().unwrap()).trim_end_matches("/Cargo.toml").to_string(), p))
-        .collect();
+    let mut packages = BTreeMap::new();
+    for package in &metadata.packages {
+        packages.insert(relative(&package.manifest_path)?.trim_end_matches("/Cargo.toml").to_string(), package);
+    }
     let roots = ["transit-rt", "transit-mix", "xtask"];
-    let mut todo: Vec<String> = packages.iter().filter(|(_, p)| roots.iter().any(|r| p["name"] == *r)).map(|(folder, _)| folder.clone()).collect();
-    assert_eq!(todo.len(), roots.len(), "{todo:?}");
+    let mut todo: Vec<String> = packages.iter().filter(|(_, p)| roots.contains(&p.name.as_str())).map(|(folder, _)| folder.clone()).collect();
+    if todo.len() != roots.len() {
+        return Err(format!("the crates {roots:?} are in {todo:?}"));
+    }
     let own_tests: BTreeSet<String> = todo.iter().cloned().collect();
     let mut found = BTreeSet::new();
     while let Some(folder) = todo.pop() {
         if !found.insert(folder.clone()) {
             continue;
         }
-        let package = packages.get(&folder).unwrap_or_else(|| panic!("the path dependency {folder} is not a workspace member"));
-        for dependency in package["dependencies"].as_array().unwrap() {
-            if let Some(path) = dependency["path"].as_str()
-                && (dependency["kind"] != "dev" || own_tests.contains(&folder))
+        let package = packages.get(&folder).ok_or_else(|| format!("the path dependency {folder} is not a workspace member"))?;
+        for dependency in &package.dependencies {
+            if let Some(path) = &dependency.path
+                && (dependency.kind.as_deref() != Some("dev") || own_tests.contains(&folder))
             {
-                todo.push(relative(path));
+                todo.push(relative(path)?);
             }
         }
     }
-    found
+    // The closure of transit-mix is deep; a short one means the metadata was read wrongly.
+    if found.contains("crates/time") && found.len() > 10 { Ok(found) } else { Err(format!("the Realtime jobs build only {found:?}")) }
 }
 
-fn realtime_problems(c: &Checkout, folders: &BTreeSet<String>) -> Vec<String> {
+fn realtime_problems(c: &Checkout) -> Found {
+    let folders = realtime_folders(c)?;
     let mut problems = Vec::new();
     for event in ["push", "pull_request"] {
         let list = c.rt.list(event, "paths");
@@ -298,31 +347,23 @@ fn realtime_problems(c: &Checkout, folders: &BTreeSet<String>) -> Vec<String> {
         let settings = REALTIME_SETTINGS.iter().copied().chain(manifests);
         problems.extend(settings.filter(|f| !any(list, f)).map(|f| format!("rt.yml ({event}) does not run on {f}, which its jobs read")));
     }
-    problems
-}
-
-#[test]
-fn the_realtime_workflow_runs_on_everything_its_jobs_build() {
-    let c = Checkout::read();
-    let folders = realtime_folders(&c);
-    assert!(folders.contains("crates/time") && folders.len() > 10, "transit-mix has a deep closure: {folders:?}");
-    assert_none(realtime_problems(&c, &folders));
+    Ok(problems)
 }
 
 // ---- 3. nothing reads a skipped file ----
 
 /// Every path the sources, scripts and workflows name, by file.
-fn named_paths(c: &Checkout, skipped: &[&str]) -> Vec<(String, Named)> {
+fn named_paths(c: &Checkout, skipped: &[&str]) -> Result<Vec<(String, Named)>, String> {
     let tops: BTreeSet<&str> = skipped.iter().filter_map(|f| f.split('/').next()).collect();
     let mut out = Vec::new();
-    for file in doc_links::repository_files(&c.root, &[NOT_VENDORED]).unwrap() {
+    for file in doc_links::repository_files(&c.root, &[NOT_VENDORED])? {
         let extension = file.rsplit_once('.').map_or("", |(_, e)| e);
         let named = if extension == "rs" {
-            named_paths::in_rust(&file, &read(&c.root, &file), &tops).unwrap()
+            named_paths::in_rust(&file, &read(&c.root, &file)?, &tops)?
         } else if SCRIPTS.contains(&extension) && !file.starts_with("docs/") && !file.starts_with("site/") {
-            let text = read(&c.root, &file);
+            let text = read(&c.root, &file)?;
             let filters = if file.starts_with(".github/workflows/") {
-                workflow::triggers(&text).unwrap_or_else(|e| panic!("{file}: {e}")).lines
+                workflow::triggers(&text).map_err(|e| format!("{file}: {e}"))?.lines
             } else {
                 BTreeSet::new()
             };
@@ -332,7 +373,7 @@ fn named_paths(c: &Checkout, skipped: &[&str]) -> Vec<(String, Named)> {
         };
         out.extend(named.into_iter().map(|n| (file.clone(), n)));
     }
-    out
+    Ok(out)
 }
 
 fn is_at_or_under(path: &str, folder: &str) -> bool {
@@ -344,122 +385,101 @@ fn readers<'a>(named: &'a [(String, Named)], skipped: &[&str]) -> Vec<&'a (Strin
     named.iter().filter(|(_, n)| skipped.iter().any(|f| is_at_or_under(f, &n.path))).collect()
 }
 
-fn reader_problems(c: &Checkout) -> Vec<String> {
-    let skipped = c.skipped();
-    let named = named_paths(c, &skipped);
+fn reader_problems(c: &Checkout) -> Found {
+    let skipped = c.skipped()?;
+    let named = named_paths(c, &skipped)?;
     let problems = readers(&named, &skipped).into_iter().filter(|(file, n)| !may_name(file, n));
-    problems.map(|(file, n)| format!("{file}:{} names {}, which ci.yml skips (a reader the skip list misses?)", n.line, n.path)).collect()
+    Ok(problems.map(|(file, n)| format!("{file}:{} names {}, which ci.yml skips (a reader the skip list misses?)", n.line, n.path)).collect())
 }
 
-#[test]
-fn no_source_script_or_workflow_names_a_skipped_file() {
-    assert_none(reader_problems(&Checkout::read()));
-}
-
-#[test]
-fn every_allowed_name_of_a_skipped_file_is_still_there() {
-    let c = Checkout::read();
-    let skipped = c.skipped();
-    let named = named_paths(&c, &skipped);
+/// A row of `ALLOWED` or `EXAMPLES` that nothing needs any more would hide the next reader.
+fn stale_row_problems(c: &Checkout) -> Found {
+    let skipped = c.skipped()?;
+    let named = named_paths(c, &skipped)?;
     let found = readers(&named, &skipped);
     let rows = ALLOWED.iter().filter(|(f, p, _)| !found.iter().any(|(file, n)| file == f && n.path == *p));
     let stale = rows.map(|(f, p, _)| format!("ALLOWED lists {p} in {f}, which no longer names it: remove the row"));
     let files = EXAMPLES.iter().filter(|f| !found.iter().any(|(file, _)| file == *f));
-    assert_none(stale.chain(files.map(|f| format!("EXAMPLES lists {f}, which names no skipped path: remove it"))).collect());
-}
-
-/// A row for a folder does not cover a file in it: the help tool may join `docs`, not read a record.
-#[test]
-fn an_allowed_folder_does_not_cover_what_is_in_it() {
-    for file in ["apps/transit/src/cli.rs", "xtask/src/help.rs"] {
-        let may = |path: &str| may_name(file, &Named { line: 1, path: path.to_string(), include: false });
-        assert!(may("docs"));
-        assert!(!may("docs/adr") && !may("docs/adr/0050-generated-indexes.md"), "{file}");
-    }
-}
-
-/// The index tests run in `ci.yml` only, so an ADR they include would change them unseen.
-#[test]
-fn a_file_of_examples_may_name_a_skipped_file_but_not_include_it() {
-    for file in EXAMPLES {
-        let may = |include: bool| may_name(file, &Named { line: 1, path: "docs/adr/0050-generated-indexes.md".to_string(), include });
-        assert!(may(false) && !may(true), "{file}");
-    }
+    Ok(stale.chain(files.map(|f| format!("EXAMPLES lists {f}, which names no skipped path: remove it"))).collect())
 }
 
 /// `page = "x.md"` in a help catalog names `docs/x.md`, which `cargo xtask help` reads.
-fn help_page_problems(c: &Checkout) -> Vec<String> {
-    let skipped = c.skipped();
+fn help_page_problems(c: &Checkout) -> Found {
+    let skipped = c.skipped()?;
     let mut pages = Vec::new();
     for file in c.at("docs/help").filter(|f| f.ends_with(".toml")) {
-        let table: toml::Table = read(&c.root, file).parse().unwrap_or_else(|e| panic!("{file}: {e}"));
+        let table: toml::Table = read(&c.root, file)?.parse().map_err(|e| format!("{file}: {e}"))?;
         pages.extend(table.get("page").and_then(toml::Value::as_str).map(|page| (file, format!("docs/{page}"))));
     }
-    assert!(!pages.is_empty(), "no help catalog names a page: has the key moved?");
-    pages.iter().filter(|(_, page)| skipped.contains(&page.as_str())).map(|(file, page)| format!("{file} fills {page}, which ci.yml skips")).collect()
-}
-
-#[test]
-fn no_help_catalog_fills_a_skipped_page() {
-    assert_none(help_page_problems(&Checkout::read()));
+    if pages.is_empty() {
+        return Err("no help catalog names a page: has the key moved?".into());
+    }
+    let problems =
+        pages.iter().filter(|(_, page)| skipped.contains(&page.as_str())).map(|(file, page)| format!("{file} fills {page}, which ci.yml skips"));
+    Ok(problems.collect())
 }
 
 // ---- 4. the index workflow runs on what ci.yml skips ----
 
-fn index_problems(c: &Checkout) -> Vec<String> {
+fn index_problems(c: &Checkout) -> Found {
     let list = c.indexes.list("push", "paths");
-    let skipped: BTreeSet<&str> = c.skipped().into_iter().collect();
+    let skipped: BTreeSet<&str> = c.skipped()?.into_iter().collect();
     let mut problems: Vec<String> = skipped
         .iter()
         .filter(|f| !any(list, f))
         .map(|f| format!("ci.yml skips {f} and indexes.yml does not run on a push that changes it"))
         .collect();
     // The check resolves these, so deleting one must run the check in one of the two workflows.
-    let links = doc_links::checked_links(&c.root).unwrap().into_iter().filter_map(|l| Some((format!("{}:{}", l.file, l.link.line), l.resolved?)));
-    let coming = doc_links::coming_adrs(&c.root).unwrap().into_iter().map(|l| (format!("{}:{}", doc_links::COMING, l.line), l.target));
+    let links = doc_links::checked_links(&c.root)?.into_iter().filter_map(|l| Some((format!("{}:{}", l.file, l.link.line), l.resolved?)));
+    let coming = doc_links::coming_adrs(&c.root)?.into_iter().map(|l| (format!("{}:{}", doc_links::COMING, l.line), l.target));
     let targets: Vec<(String, String)> = links.chain(coming).collect();
-    assert!(targets.len() > 100, "the index check follows {} links", targets.len());
+    if targets.len() < 100 {
+        return Err(format!("the index check follows only {} links", targets.len()));
+    }
     for (at, target) in &targets {
         let missed = c.at(target).find(|f| skipped.contains(f) && !any(list, f));
         problems.extend(missed.map(|f| format!("{at} links to {f}, whose deletion runs neither ci.yml nor indexes.yml")));
     }
-    problems
-}
-
-#[test]
-fn the_index_workflow_runs_on_every_skipped_file_and_link_target() {
-    assert_none(index_problems(&Checkout::read()));
+    Ok(problems)
 }
 
 // ---- 5. the website workflow runs on what the site reads ----
 
 /// The Markdown pages the website publishes from outside `site/`, from the content mounts of `site/hugo.toml`.
-fn website_pages(c: &Checkout) -> Vec<String> {
-    let config: toml::Table = read(&c.root, "site/hugo.toml").parse().unwrap();
+fn website_pages(c: &Checkout) -> Result<Vec<String>, String> {
+    let config: toml::Table = read(&c.root, "site/hugo.toml")?.parse().map_err(|e| format!("site/hugo.toml: {e}"))?;
+    let mounts =
+        config.get("module").and_then(|module| module.get("mounts")).and_then(toml::Value::as_array).ok_or("site/hugo.toml has no mounts")?;
     let mut pages = Vec::new();
-    for mount in config["module"]["mounts"].as_array().unwrap() {
+    for mount in mounts {
         let text = |key: &str| mount.get(key).and_then(toml::Value::as_str).unwrap_or_default();
         let Some(source) = text("source").strip_prefix("../").filter(|_| text("target").starts_with("content/")) else { continue };
         let patterns: Vec<&str> = mount.get("files").and_then(toml::Value::as_array).into_iter().flatten().filter_map(toml::Value::as_str).collect();
-        pages.extend(c.at(source).filter(|f| {
-            let name = f[source.len()..].trim_start_matches('/');
-            patterns.is_empty() || patterns.iter().any(|p| glob::matches(p, name).unwrap())
-        }));
+        for file in c.at(source) {
+            let name = file.strip_prefix(source).unwrap_or(file).trim_start_matches('/');
+            let mut published = patterns.is_empty();
+            for pattern in &patterns {
+                published |= glob::matches(pattern, name)?;
+            }
+            if published {
+                pages.push(file.to_string());
+            }
+        }
     }
-    assert!(pages.contains(&"docs/user-guide.md") && pages.iter().any(|p| p.starts_with("docs/releases/v")), "{pages:?}");
-    pages.into_iter().map(str::to_string).collect()
+    let known = pages.iter().any(|p| p == "docs/user-guide.md") && pages.iter().any(|p| p.starts_with("docs/releases/v"));
+    if known { Ok(pages) } else { Err(format!("site/hugo.toml publishes only {pages:?}")) }
 }
 
 /// The Features section of the README, cut as `site/layouts/features/single.html` cuts it.
-fn features(readme: &str) -> &str {
-    let (_, rest) = readme.split_once("\n## Features\n").expect("README.md has a Features section");
-    rest.split("\n## ").next().unwrap_or(rest)
+fn features(readme: &str) -> Result<&str, String> {
+    let (_, rest) = readme.split_once("\n## Features\n").ok_or("README.md has no Features section")?;
+    Ok(rest.split("\n## ").next().unwrap_or(rest))
 }
 
-fn website_problems(c: &Checkout) -> Vec<String> {
-    let pages = website_pages(c);
+fn website_problems(c: &Checkout) -> Found {
+    let pages = website_pages(c)?;
     let mut targets: Vec<(String, String)> = Vec::new();
-    let mut add = |file: &str, folder: &str, links: Vec<Link>| {
+    let mut add = |file: &str, folder: &str, links: Vec<Link>| -> Result<(), String> {
         for link in links {
             // The website reads a target that starts with `/` from the repository root.
             let (folder, target) = match link.target.strip_prefix('/') {
@@ -467,181 +487,50 @@ fn website_problems(c: &Checkout) -> Vec<String> {
                 None => (folder, link.path()),
             };
             let Some(target) = target else { continue };
-            let path = doc_links::resolve(folder, target).unwrap_or_else(|| panic!("{file}: {target} leaves the repository"));
+            let path = doc_links::resolve(folder, target).ok_or_else(|| format!("{file}: {target} leaves the repository"))?;
             targets.push((file.to_string(), path));
         }
+        Ok(())
     };
     for page in &pages {
-        add(page, page.rsplit_once('/').map_or("", |(folder, _)| folder), doc_links::links(&read(&c.root, page)));
+        add(page, page.rsplit_once('/').map_or("", |(folder, _)| folder), doc_links::links(&read(&c.root, page)?))?;
     }
-    let readme = read(&c.root, "README.md");
-    add("README.md (Features)", "", doc_links::links(features(&readme)));
-    add(doc_links::COMING, "", doc_links::coming_adrs(&c.root).unwrap());
-    assert!(targets.iter().any(|(file, _)| file == doc_links::COMING), "coming.toml names no ADR: has the key moved?");
+    add("README.md (Features)", "", doc_links::links(features(&read(&c.root, "README.md")?)?))?;
+    let coming = doc_links::coming_adrs(&c.root)?;
+    if coming.is_empty() {
+        return Err(format!("{} names no ADR: has the key moved?", doc_links::COMING));
+    }
+    add(doc_links::COMING, "", coming)?;
     let sources = pages.into_iter().chain(["README.md", "docs/news.toml"].map(String::from)).chain(c.at("site").map(str::to_string));
     targets.extend(sources.map(|page| ("the site itself".to_string(), page)));
 
     let list = c.pages.list("push", "paths");
     let missed = targets.iter().filter_map(|(file, target)| Some((file, c.at(target).find(|f| !any(list, f))?)));
-    missed.map(|(file, f)| format!("{file} links to or is built from {f}, and pages.yml does not run on a push that changes it")).collect()
-}
-
-#[test]
-fn the_website_workflow_runs_on_every_page_and_link_target() {
-    assert_none(website_problems(&Checkout::read()));
+    Ok(missed.map(|(file, f)| format!("{file} links to or is built from {f}, and pages.yml does not run on a push that changes it")).collect())
 }
 
 // ---- 6. the asset gate ----
 
 /// `cargo xtask assets` lists every tracked file, so a picture or sound must run `ci.yml` wherever it is.
-fn asset_problems(c: &Checkout) -> Vec<String> {
+fn asset_problems(c: &Checkout) -> Found {
     let asset = |f: &&str| f.rsplit_once('.').is_some_and(|(_, e)| crate::ASSET_EXT.contains(&e.to_ascii_lowercase().as_str()));
-    c.skipped().into_iter().filter(asset).map(|f| format!("ci.yml skips {f}, which `cargo xtask assets` wants a row for")).collect()
-}
-
-#[test]
-fn no_skipped_file_is_an_asset() {
-    assert_none(asset_problems(&Checkout::read()));
+    Ok(c.skipped()?.into_iter().filter(asset).map(|f| format!("ci.yml skips {f}, which `cargo xtask assets` wants a row for")).collect())
 }
 
 /// A picture that does not exist yet must run `ci.yml` too, in any folder that holds a skipped file.
-#[test]
-fn a_new_picture_beside_a_skipped_file_would_not_be_skipped() {
-    let c = Checkout::read();
-    let folders: BTreeSet<&str> = c.skipped().iter().filter_map(|f| f.rsplit_once('/').map(|(folder, _)| folder)).collect();
-    for folder in folders {
-        for extension in crate::ASSET_EXT {
-            let picture = format!("{folder}/new.{extension}");
-            assert!(!any(c.ci.list("push", "paths-ignore"), &picture), "ci.yml would skip {picture}");
-        }
-    }
+fn new_picture_problems(c: &Checkout) -> Found {
+    let folders: BTreeSet<&str> = c.skipped()?.iter().filter_map(|f| f.rsplit_once('/').map(|(folder, _)| folder)).collect();
+    let pictures = folders.iter().flat_map(|folder| crate::ASSET_EXT.iter().map(move |extension| format!("{folder}/new.{extension}")));
+    Ok(pictures.filter(|picture| c.ci_skips(picture)).map(|picture| format!("ci.yml would skip {picture}")).collect())
 }
 
 /// Only the release notes themselves are skipped under `docs/releases/`, not a picture or data beside them.
-#[test]
-fn a_file_beside_the_release_notes_runs_ci_unless_it_is_markdown() {
-    let c = Checkout::read();
-    for event in ["push", "pull_request"] {
-        let list = c.ci.list(event, "paths-ignore");
-        assert!(any(list, "docs/releases/v9.9.9.md"), "{event}: a release note is skipped");
-        for file in ["docs/releases/v9.9.9.png", "docs/releases/images/mixer.webp", "docs/releases/demo.wav", "docs/releases/data.json"] {
-            assert!(!any(list, file), "{event}: ci.yml would skip {file}");
-        }
+fn release_note_problems(c: &Checkout) -> Found {
+    let mut problems = Vec::new();
+    if !c.ci_skips("docs/releases/v9.9.9.md") {
+        problems.push("ci.yml does not skip a release note".to_string());
     }
-}
-
-// ---- negative controls ----
-
-/// Each check fails when the filter it guards is wrong. The lists are the real ones with one pattern changed.
-#[test]
-fn each_check_fails_when_its_filter_is_wrong() {
-    const BOTH: &[&str] = &["push", "pull_request"];
-    let fails = |problems: Vec<String>, needle: &str| assert!(problems.iter().any(|p| p.contains(needle)), "wanted {needle}: {problems:#?}");
-    let c = Checkout::read();
-
-    let ci = c.ci.with(&["push"], "NOTICE");
-    fails(list_problems(&Checkout { ci, ..c.clone() }), "ci.yml: the push and pull_request `paths-ignore` lists differ: [\"NOTICE\"]");
-    let rt = c.rt.with(&["pull_request"], "NOTICE");
-    fails(list_problems(&Checkout { rt, ..c.clone() }), "rt.yml: the push and pull_request `paths` lists differ");
-
-    let folders = realtime_folders(&c);
-    for (pattern, needle) in
-        [(".gitattributes", "does not run on .gitattributes"), ("crates/time/**", "add 'crates/time/**'"), ("**/Cargo.toml", "Cargo.toml")]
-    {
-        assert_ne!(c.rt.without(pattern).list("push", "paths"), c.rt.list("push", "paths"), "{pattern} is in rt.yml");
-        fails(realtime_problems(&Checkout { rt: c.rt.without(pattern), ..c.clone() }, &folders), needle);
-    }
-
-    let help = Checkout { ci: c.ci.with(BOTH, "docs/help/**"), ..c.clone() };
-    fails(reader_problems(&help), "crates/ui-studio/src/help/catalog.rs");
-    fails(index_problems(&help), "ci.yml skips docs/help/");
-    let docs = Checkout { ci: c.ci.with(BOTH, "docs/**"), ..c.clone() };
-    fails(reader_problems(&docs), "docs/shortcuts.md");
-    fails(help_page_problems(&docs), "docs/troubleshooting.md");
-    fails(asset_problems(&docs), "docs/images/");
-
-    let without_step = |job: &str| {
-        let (before, after) = c.index_workflow.split_once(job).unwrap();
-        Checkout { index_workflow: format!("{before}{job}{}", after.replacen(&format!("      {GUARD_STEP}\n"), "", 1)), ..c.clone() }
-    };
-    fails(guard_problems(&without_step("  validate:\n")), "the job validate lacks the step");
-    fails(guard_problems(&without_step("  regenerate:\n")), "the job regenerate lacks the step");
-    let conditional = c.index_workflow.replace(GUARD_STEP, &format!("{GUARD_STEP}\n        if: false"));
-    fails(guard_problems(&Checkout { index_workflow: conditional, ..c.clone() }), "the job validate lacks the step");
-    let indexes = c.indexes.without(".github/workflows/**");
-    fails(guard_problems(&Checkout { indexes: indexes.clone(), ..c.clone() }), "a push that changes .github/workflows/indexes.yml");
-    let ci = c.ci.with(BOTH, "**");
-    fails(index_problems(&Checkout { ci, ..c.clone() }), "ci.yml skips Cargo.toml");
-    let ci = c.ci.with(BOTH, ".github/workflows/**");
-    fails(index_problems(&Checkout { ci, indexes, ..c.clone() }), "ci.yml skips .github/workflows/ci.yml");
-
-    let indexes = c.indexes.without("docs/contributing/evidence/**");
-    fails(index_problems(&Checkout { indexes, ..c.clone() }), "docs/contributing/evidence/gates.md");
-    let pages = c.pages.without("docs/**").with(&["push"], "docs/*.md").with(&["push"], "docs/releases/**");
-    fails(website_problems(&Checkout { pages, ..c.clone() }), "site/data/coming.toml links to or is built from docs/adr/");
-}
-
-/// The problems after one edit of a workflow file. A form the reader refuses is a problem.
-fn after_edit(c: &Checkout, workflow: &str, from: &str, to: &str) -> Vec<String> {
-    let text = read(&c.root, &format!(".github/workflows/{workflow}"));
-    let edited = text.replacen(from, to, 1);
-    assert_ne!(edited, text, "{workflow} has {from}");
-    let triggers = match workflow::triggers(&edited) {
-        Ok(triggers) => triggers,
-        Err(e) => return vec![e],
-    };
-    let mut c = c.clone();
-    match workflow {
-        "ci.yml" => c.ci = triggers,
-        "rt.yml" => c.rt = triggers,
-        _ => (c.indexes, c.index_workflow) = (triggers, edited),
-    }
-    let mut problems = list_problems(&c);
-    problems.extend(event_problems(&c));
-    problems.extend(guard_problems(&c));
-    problems
-}
-
-/// Every edit here keeps a workflow from running, or keeps a failure of these tests from showing.
-#[test]
-fn an_edit_that_narrows_or_disables_a_workflow_is_a_problem() {
-    let c = Checkout::read();
-    let pull = "  pull_request:\n";
-    let pull_job = "    if: github.event_name == 'pull_request'\n";
-    let limit = "    timeout-minutes: 15\n";
-    let step = format!("      {GUARD_STEP}\n");
-    let after = |line: &str, added: &str| (line.to_string(), format!("{line}{added}"));
-    let edits = [
-        ("indexes.yml", (pull.to_string(), "  pull_request: { paths: ['xtask/**'] }\n".to_string())),
-        ("indexes.yml", after(pull, "      paths:\n        - 'xtask/**'\n")),
-        ("indexes.yml", after(pull, "    types: [closed]\n")),
-        ("indexes.yml", ("branches: [main]".to_string(), "branches: [none]".to_string())),
-        ("indexes.yml", after(&step, "        # a note\n        if: false\n")),
-        ("indexes.yml", after(&step, "\n        if: false\n")),
-        ("indexes.yml", after(&step, "        || true\n")),
-        ("indexes.yml", after(pull_job, "      && false\n")),
-        ("indexes.yml", after(limit, "    continue-on-error: true\n")),
-        ("indexes.yml", after(limit, "    strategy:\n      matrix:\n        x: []\n")),
-        ("indexes.yml", after(limit, "    defaults:\n      run:\n        working-directory: site\n")),
-        ("indexes.yml", after(limit, "    needs: regenerate\n")),
-        ("indexes.yml", after("\n", "defaults:\n  run:\n    shell: echo {0}\n")),
-        ("indexes.yml", after("  CARGO_TERM_COLOR: always\n", "  CARGO_ALIAS_XTASK: version\n")),
-        ("indexes.yml", ("if: github.event_name == 'pull_request'".to_string(), "if: false".to_string())),
-        ("ci.yml", after(pull, "    types: [closed]\n")),
-        ("ci.yml", after(pull, "    branches: [none]\n")),
-        ("ci.yml", ("branches: [main]".to_string(), "branches: [none]".to_string())),
-        ("rt.yml", after(pull, "    types: [closed]\n")),
-    ];
-    let accepted = edits.iter().filter(|(workflow, (from, to))| after_edit(&c, workflow, from, to).is_empty());
-    assert_none(accepted.map(|(workflow, (_, to))| format!("{workflow} may say:\n{to}")).collect());
-}
-
-/// Both workflows that run these tests would go with the folder, so the rule does not lean on another check.
-#[test]
-fn a_workflow_or_a_source_of_these_tests_is_never_skipped() {
-    let c = Checkout::read();
-    for (pattern, file) in [(".github/workflows/**", ".github/workflows/ci.yml"), ("xtask/**", "xtask/Cargo.toml")] {
-        let problems = guard_problems(&Checkout { ci: c.ci.with(&["push", "pull_request"], pattern), ..c.clone() });
-        assert!(problems.iter().any(|p| p.starts_with(&format!("ci.yml skips {file}"))), "{pattern}: {problems:?}");
-    }
+    let others = ["docs/releases/v9.9.9.png", "docs/releases/images/mixer.webp", "docs/releases/demo.wav", "docs/releases/data.json"];
+    problems.extend(others.iter().filter(|f| c.ci_skips(f)).map(|f| format!("ci.yml would skip {f}")));
+    Ok(problems)
 }

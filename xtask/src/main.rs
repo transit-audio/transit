@@ -1,7 +1,8 @@
-//! `cargo xtask <ci|layers|file-size|temp-dirs|assets|timing|rt-targets|audio-bench|ico|help|indexes>` — repository gates.
+//! `cargo xtask <ci|layers|file-size|temp-dirs|assets|timing|rt-targets|audio-bench|ico|help|indexes|ci-filters>` — repository gates.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod ci_path_filters;
 mod doc_links;
 mod file_size;
 mod help;
@@ -374,6 +375,7 @@ fn ci() -> Result<(), String> {
         ("timing", Box::new(|| timing::run(&root()))),
         ("help", Box::new(|| help::run(&root(), &[]))),
         ("indexes", Box::new(|| indexes::run(&root(), &["--check".to_string()]))),
+        ("ci-filters", Box::new(|| ci_path_filters::run(&root()))),
         ("rt-targets", Box::new(rt_targets)),
         ("audio-bench-fake", Box::new(audio_bench_fake)),
     ];
@@ -394,11 +396,10 @@ fn ci() -> Result<(), String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(gate) = args
-        .first()
-        .map(String::as_str)
-        .filter(|g| ["ci", "layers", "file-size", "temp-dirs", "assets", "timing", "rt-targets", "audio-bench", "ico", "help", "indexes"].contains(g))
-    {
+    if let Some(gate) = args.first().map(String::as_str).filter(|g| {
+        ["ci", "layers", "file-size", "temp-dirs", "assets", "timing", "rt-targets", "audio-bench", "ico", "help", "indexes", "ci-filters"]
+            .contains(g)
+    }) {
         announce(gate);
     }
     let r = match args.first().map(String::as_str) {
@@ -408,12 +409,13 @@ fn main() -> ExitCode {
         Some("temp-dirs") => temp_dirs::run(&root()),
         Some("help") => help::run(&root(), args.get(1..).unwrap_or(&[])),
         Some("indexes") => indexes::run(&root(), args.get(1..).unwrap_or(&[])),
+        Some("ci-filters") => ci_path_filters::run(&root()),
         Some("assets") => assets(),
         Some("timing") => timing::run(&root()),
         Some("rt-targets") => rt_targets(),
         Some("audio-bench") => audio_bench(args.get(1..).unwrap_or(&[])),
         Some("ico") => ico::run(args.get(1..).unwrap_or(&[])),
-        _ => Err("usage: cargo xtask <ci|layers|file-size|temp-dirs|assets|timing|rt-targets|audio-bench|ico|help|indexes>".into()),
+        _ => Err("usage: cargo xtask <ci|layers|file-size|temp-dirs|assets|timing|rt-targets|audio-bench|ico|help|indexes|ci-filters>".into()),
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,
@@ -424,7 +426,5 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(test)]
-mod ci_path_filters;
 #[cfg(test)]
 mod tests;
