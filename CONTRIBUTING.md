@@ -33,7 +33,7 @@ cargo xtask timing
 cargo xtask file-size
 cargo xtask temp-dirs   # rejects a direct system temp directory call in tests
 cargo xtask help        # the in-app help catalog matches docs/help (`cargo xtask help --write` refreshes the generated sections)
-cargo xtask indexes --validate   # the known-issue and escape entry files are well formed (ADR 0050)
+cargo xtask indexes --validate   # the known-issue and escape entry files are well formed, and links into and out of the index folders resolve (ADR 0050)
 cargo xtask indexes --check      # the generated tables match the entry files; a pull request that only adds an entry file skips this (main regenerates)
 cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-instrument-core   # Tier B bare-metal check (ADR 0037); `rustup target add thumbv7em-none-eabihf` once
 cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-sampler-core      # Tier B bare-metal check (ADR 0041)
