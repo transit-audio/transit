@@ -57,6 +57,8 @@ impl<'de> Deserialize<'de> for PassId {
 /// filled in, or one an older file does not have, never reads as a complete recording.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capture {
+    /// Frames a second; 0: not known, and no duration is said then.
+    #[serde(default)]
     pub rate: u32,
     /// Every frame that is missing is counted below. False: more may be missing.
     #[serde(default)]
@@ -141,8 +143,11 @@ impl Capture {
     /// [`Capture`]'s words after `reason`, less the missing parts `reason` counts itself ("its first
     /// 480 frames (10 ms) are not in its file"). Empty when nothing is left to say.
     pub fn said_after(&self, reason: &str) -> String {
-        let rate = u64::from(self.rate.max(1));
-        let ms = |n: u64| (n.saturating_mul(1000) + rate / 2) / rate;
+        let rate = u64::from(self.rate);
+        let length = |n: u64| match rate {
+            0 => format!("{n} frames"),
+            rate => format!("{n} frames ({} ms)", (n.saturating_mul(1000) + rate / 2) / rate),
+        };
         let parts = [
             (self.beginning, "its first", "are missing"),
             (self.gaps, "it holds silence for", "of lost input"),
@@ -160,7 +165,7 @@ impl Capture {
             said.push(whole.trim_end_matches(", and that part is whole").into());
         }
         for (n, before, after) in parts.iter().filter(|(n, ..)| *n > 0) {
-            let part = format!("{before} {n} frames ({} ms)", ms(*n));
+            let part = format!("{before} {}", length(*n));
             if !reason.contains(&part) {
                 said.push(format!("{part} {after}"));
             }
@@ -173,7 +178,7 @@ impl Capture {
             (false, true) => said.push("whether more of it is missing is not known".into()),
         }
         if self.before_press > 0 {
-            said.push(format!("up to its first {} frames ({} ms) may be from before Record was pressed", self.before_press, ms(self.before_press)));
+            said.push(format!("up to its first {} may be from before Record was pressed", length(self.before_press)));
         }
         said.join("; ")
     }
