@@ -565,9 +565,10 @@ fn a_refused_punch_whose_lead_is_partly_gone_says_how_much_is_missing() {
     let mut punch = Punch::new("undecided-punch-lost", arm);
     let history = punch.recorder.input_history();
     let (generation, oldest) = (history.generation(), arm + 4 * BLOCK - history.capacity());
-    let (mut control, _publisher) = start::pair(transit_mix::EngineEpoch(847));
+    let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(847));
     let press = start::Press { host_ns: host_of(oldest - 700), fallback: Some(start::PressFallback { generation, frame: oldest - 700 }) };
     let reader = control.prepare_pressed(press).unwrap();
+    assert!(publisher.start(reader.ticket(), start::Point { host_ns: host_of(arm + 2_000), ..point(0) }));
     let (mapping, input_start) = start::mapping::pair(reader.clone(), input_key());
     (punch.mapping, punch.gate) = (mapping, Some(crate::record::late_latch::gate(&reader, input_start)));
     let (end, unplaced, kept) = punch.refused_after(4 * BLOCK);
