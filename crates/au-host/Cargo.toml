@@ -13,13 +13,13 @@ serde.workspace = true
 thiserror.workspace = true
 log.workspace = true
 
-# An isolated unsafe helper crate (craftrules never-crash), like transit-vst3-host: this crate
-# opts out of the workspace `unsafe_code = "forbid"` for itself only. It denies unsafe everywhere
-# and allows it solely on the FFI module (`src/ffi.rs`). The rest mirrors `[workspace.lints]`.
 [dev-dependencies]
 # The DSP crates as every other test build has them, so that they share one build.
 transit-dsp = { workspace = true, features = ["testing"] }
 
+# An isolated unsafe helper crate (craftrules never-crash), like transit-vst3-host: this crate
+# opts out of the workspace `unsafe_code = "forbid"` for itself only. It denies unsafe everywhere
+# and allows it solely on the FFI module (`src/ffi.rs`). The rest mirrors `[workspace.lints]`.
 [lints.rust]
 unsafe_code = "deny"
 
