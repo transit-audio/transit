@@ -32,14 +32,23 @@ quote = "1"
 
 # What the derive macros are built with. This package has no build script, so nothing is compiled for
 # these entries; they are build dependencies because Cargo resolves the features of a macro's
-# dependencies apart from a program's. One list for every platform: Cargo reads a condition on a build
-# dependency for the machine that builds, not for the one built for. `extra-traits`, `full` and
-# `visit-mut` are the desktop bus libraries' (Linux) and the Objective-C bindings' (macOS).
+# dependencies apart from a program's. syn is among the slowest crates to build, so each platform names
+# only what its own workspace run has. The condition is on the machine that builds, as Cargo reads it for
+# a build dependency.
 [build-dependencies]
 proc-macro2 = "1"
 quote = "1"
-syn2 = { package = "syn", version = "2", features = ["extra-traits", "full", "visit-mut"] }
-syn3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
+syn2 = { package = "syn", version = "2", features = ["full"] }
+syn3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "visit"] }
+
+# The desktop bus libraries' macros.
+[target.'cfg(target_os = "linux")'.build-dependencies]
+syn2 = { package = "syn", version = "2", features = ["extra-traits", "visit-mut"] }
+syn3 = { package = "syn", version = "3", features = ["full", "visit-mut"] }
+
+# The Objective-C bindings' macros.
+[target.'cfg(target_os = "macos")'.build-dependencies]
+syn3 = { package = "syn", version = "3", features = ["full"] }
 
 [lints]
 workspace = true

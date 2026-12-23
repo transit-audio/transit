@@ -81,9 +81,10 @@ transit-dsp = { workspace = true, features = ["testing"] }
 proptest.workspace = true
 # The shared dependencies' features as every other test build has them.
 transit-test-support.workspace = true
-# As every other test build has them (through `proptest`).
+# As every other test build has it (through `proptest`). `zerocopy/derive` is not named: it would add its
+# macro and syn 2 to this crate's build in an empty target directory, a fifth of the whole
+# (xtask/src/feature_leaks.rs, ALLOWED).
 once_cell = "1"
-zerocopy = { version = "0.8", features = ["derive", "simd"] }
 # The editor Scale setting's saved form (issue #153).
 serde_json.workspace = true
 # The transplant harness keeps lossless state records (ADR 0029, #742).

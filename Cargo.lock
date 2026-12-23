@@ -4168,7 +4168,6 @@ dependencies = [
  "transit-opus",
  "transit-rt",
  "transit-test-support",
- "zerocopy",
 ]
 
 [[package]]
@@ -4290,7 +4289,6 @@ dependencies = [
  "transit-state-record",
  "transit-test-support",
  "transit-texture",
- "zerocopy",
 ]
 
 [[package]]
@@ -4406,7 +4404,6 @@ dependencies = [
  "thiserror 2.0.21",
  "transit-rt",
  "transit-test-support",
- "zerocopy",
 ]
 
 [[package]]
