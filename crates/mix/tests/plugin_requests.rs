@@ -5,6 +5,7 @@
 //! Uses transit-clap-host's fixture built with its `requests` feature (from
 //! `crates/clap-host/tests/fixture`); the requests plug-in reports its lifecycle log as its
 //! "state" (see that crate's `tests/requests.rs`).
+// Its own test binary: it registers plug-in fixtures in the process-wide host registry (`add_search_dir`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
