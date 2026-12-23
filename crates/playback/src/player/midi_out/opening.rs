@@ -18,13 +18,16 @@
 //! * a note still waiting for its own track's state when a later program goes is withheld and reported:
 //!   the opened track pays, not the program.
 //!
-//! A group is up to five messages, 14 bytes: the bank that selected the program, the program, the bank
-//! latched since. On a DIN port (320 us a byte) that is 4.48 ms, and with a message on the wire before
-//! it a neighbor's program waits at most 5.44 ms. The usual group of 8 bytes makes that 3.52 ms. Each
-//! further group owed before the program (tracks opened one after the other, with a note between that
-//! needs the earlier group) adds its own bytes and that note's: 10.88 ms for two groups of 14 and one
-//! note. What other channels have due meanwhile adds its time too. Nothing goes faster past a limit: a
-//! neighbor's notes there are late.
+//! That wait is bounded by what was already due ahead of the program on that wire: the message leaving,
+//! every group owed on its channel, and each note of the opened track that was due before the program
+//! and needs an earlier group. Nothing due after it on its channel goes first; what other channels have
+//! due meanwhile keeps its time and adds its own. A group is up to five messages, 14 bytes: the bank
+//! that selected the program, the program, the bank latched since. On a DIN port (320 us a byte) a
+//! message on the wire and such a group take 5.44 ms, 6.40 ms with one such note, 8.32 ms with three,
+//! 10.88 ms with two groups and one note; with the usual group of 8 bytes and no note, 3.52 ms. So a
+//! neighbor's program can go more than [`RESTORE_BOUND_NS`] late. It is late, never withheld, and what
+//! queued behind it is too; the opened track's note that would start past that bound is withheld, and
+//! adds nothing. Nothing goes faster past a limit.
 //!
 //! What is owed is bounded: a newer value replaces the older one of its kind, unless something waiting
 //! between the two needs the older ([`Worker::merge_owed`]).

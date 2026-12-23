@@ -233,59 +233,82 @@ fn two_neighbors_banks_and_programs_never_mix_behind_an_openings_group() {
     }
 }
 
-/// The most with a group of five messages (the bank latched since the program is another): 14 bytes.
-const FULL_GROUP_NS: u64 = (3 + 3 + 2 + 3 + 3) * BYTE_NS;
-const FULL_GROUP_WAIT_NS: u64 = MESSAGE_NS + FULL_GROUP_NS;
+/// A group of five messages (the bank latched since the program is another): 14 bytes.
+const FULL_GROUP: transit_mix::BankProgram = transit_mix::BankProgram { selecting: [Some(1), Some(2)], program: Some(5), latch: [Some(3), Some(4)] };
 
-/// A track heard on channel 1 from `at_ns` on: a pedal up (with `pedal`), and `program` with a group of
-/// five messages.
+/// A track heard on channel 1 from `at_ns` on: a pedal up (with `pedal`), and the group, of `program`.
 fn full_group(track: u64, at_ns: u64, program: u8, pedal: bool) -> Vec<OutEvent> {
-    let group = transit_mix::BankProgram { selecting: [Some(1), Some(2)], program: Some(program), latch: [Some(3), Some(4)] };
     let restore = |kind, bytes| OutEvent { kind, delay_ns: YIELDS, ..message(track, at_ns, bytes) };
     let up = pedal.then(|| restore(Kind::Restore { quiet: false }, [0xB0, 64, 0]));
+    let group = transit_mix::BankProgram { program: Some(program), ..FULL_GROUP };
     let patch = restore(Kind::RestorePatch { quiet: false, group }, [0xB0, 0, 0]);
     up.into_iter().chain([patch, OutEvent { kind: Kind::Opened, track, ..OutEvent::default() }]).collect()
 }
 
-/// A neighbor's program meets one group of five messages, and two (two tracks opened one after the
-/// other, a note between them that needs the first's): it waits for the message on the wire, the groups
-/// and that note, no longer, and for all of them also past the bound of the opened tracks' notes. A
-/// track on another channel has at most one message ahead of its notes all along.
+/// How long a neighbor's program waits for an opening on its channel, on a DIN port: exactly for what
+/// was due ahead of it there. The message on the wire (a pedal), each group owed (one, or two tracks'
+/// opened one after the other), and the opened track's own notes that were due before the program and
+/// need the first group; one of these that would start more than the bound late is withheld and adds
+/// nothing. The program itself is never withheld, so it can be later than that bound. Nothing due after
+/// it on its channel leaves before it, and nothing at all with no other channel busy; another channel's
+/// notes keep their time all along, and each that comes meanwhile adds its own.
 #[test]
 fn a_neighbors_program_waits_for_full_groups_and_no_one_else_does() {
-    const { assert!(FULL_GROUP_WAIT_NS == 5_440_000) };
-    for groups in [1u64, 2] {
-        let bound = FULL_GROUP_WAIT_NS + (groups - 1) * (MESSAGE_NS + FULL_GROUP_NS);
-        assert_eq!(bound, [5_440_000, 10_880_000][groups as usize - 1]);
-        let mut longest = 0;
-        for (tenth, busy) in (1..40u64).flat_map(|t| [(t, false), (t, true)]) {
+    let bytes = |messages: &[usize]| messages.iter().sum::<usize>() as u64 * BYTE_NS;
+    let group: Vec<usize> = FULL_GROUP.messages(0, None).into_iter().flatten().map(|(_, len)| usize::from(len)).collect();
+    // The groups, the opened track's notes and when they are due, how many of them play, and when the
+    // program leaves after the opening.
+    let cases = [
+        (1, 0, 0, 0, 5_440_000),
+        (1, 1, 0, 1, 6_400_000),
+        // A chord with the opening: its second note would start 6.4 ms late.
+        (1, 3, 0, 1, 6_400_000),
+        (1, 3, 2 * MS, 3, 8_320_000),
+        (2, 1, 0, 1, 10_880_000),
+    ];
+    for (groups, chord, due, plays, figure) in cases {
+        // The figure from the bytes alone: the pedal, the first group, its notes, the other group.
+        let mut ahead = bytes(&[3]) + bytes(&group);
+        let first = (0..chord).filter(|_| {
+            let in_time = ahead - due <= RESTORE_BOUND_NS;
+            ahead += if in_time { bytes(&[3]) } else { 0 };
+            in_time
+        });
+        assert_eq!(first.count(), plays);
+        ahead += (groups - 1) * bytes(&group);
+        assert_eq!(ahead, figure, "{groups} groups, {chord} notes");
+        for (at, busy) in (1..40u64).map(|tenth| B + tenth * MS / 10).filter(|&at| at > B + due).flat_map(|at| [(at, false), (at, true)]) {
             let mut s = tracks([OPENED, BESIDE, APART, THIRD]);
             push(&mut s, full_group(OPENED, B, 5, true));
-            push(&mut s, [note_on(OPENED, B, 0, 60)]);
+            push(&mut s, (0..chord).map(|k| note_on(OPENED, B + due, 0, 60 + k)));
             if groups == 2 {
                 push(&mut s, full_group(THIRD, B + 10_000, 6, false));
             }
-            let at = B + tenth * MS / 10;
             push(&mut s, [program(at, 0), note_on(BESIDE, at, 0, 70)]);
+            let after = [message(BESIDE, at + 1, [0xB0, 11, 55]), note_on(BESIDE, at + 1, 0, 75)];
+            push(&mut s, after);
             let apart: Vec<OutEvent> = (0..6 * u64::from(busy)).map(|k| note_on(APART, at + 1 + k * 2 * MS, 9, 80 + k as u8)).collect();
             push(&mut s, apart.clone());
             run(&mut s, B, B + 100 * MS);
             let wire = on_wire(&s);
-            let case = format!("{groups} groups, program at {tenth}, others {busy}: {wire:x?}");
+            let case = format!("{groups} groups, {chord} notes, program {} ns after the opening, others {busy}: {wire:x?}", at - B);
             on_time(&wire, &apart);
-            let own = wire.iter().find(|(_, m)| m[..] == [0xC0, 40]).unwrap_or_else(|| panic!("the program is missing, {case}"));
-            let late = own.0 - at;
-            assert!(late <= bound + apart.len() as u64 * MESSAGE_NS, "{late} ns late, {case}");
+            let own = wire.iter().position(|(_, m)| m[..] == [0xC0, 40]).unwrap_or_else(|| panic!("the program is missing, {case}"));
+            let meanwhile = wire[..own].iter().filter(|(_, m)| m[0] & 0x0F == 9).count() as u64;
+            let leaves = wire[own].0 - B;
+            assert!(!wire[..own].iter().any(|(_, m)| after.iter().any(|e| m == e.message()) || m[..] == [0x90, 70, 100]), "due after it, {case}");
             let notes = patches(&wire, 0);
-            assert!(notes.contains(&(70, Some(40), [Some(3), Some(4)])), "on its program, {case}");
-            assert!(notes.iter().all(|n| n.0 == 70 || *n == (60, Some(5), [Some(1), Some(2)])), "on the first group, {case}");
-            if !busy {
-                assert_eq!(notes.len(), 2, "both play, {case}");
-                assert_eq!(withheld(&s), 0);
-                longest = longest.max(late);
+            let on_the_first = |n: &&(u8, Option<u8>, [Option<u8>; 2])| (60..63).contains(&n.0) && (n.1, n.2) == (Some(5), [Some(1), Some(2)]);
+            let on_the_program = [70, 75].map(|key| (key, Some(40), [Some(3), Some(4)]));
+            let own_notes = notes.iter().filter(on_the_first).count();
+            assert_eq!(notes[own_notes..], on_the_program, "the notes after it on its program, {case}");
+            if busy {
+                assert!(leaves <= ahead + meanwhile * MESSAGE_NS, "{leaves} ns after the opening, {case}");
+            } else {
+                assert_eq!(leaves, ahead, "{case}");
+                assert_eq!((own_notes, withheld(&s)), (plays, chord as u64 - plays as u64), "{case}");
             }
         }
-        assert!(longest > bound - MS / 5, "the longest wait is met: {longest}");
     }
 }
 

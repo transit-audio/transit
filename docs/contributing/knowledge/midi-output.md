@@ -110,9 +110,12 @@ sends it at `H + destination offset`.
   everything else due on the port and one at a time, each only when nothing is on the wire. `Kind::Opened` names the track
   whose notes wait for them. A value a neighbor wrote later replaces the owed one; a neighbor's bank select or program
   waits for the owed bank and program group, whole, and everything of later arrival on that port and channel waits behind it,
-  whichever track it is of. On DIN that is at most 5.44 ms (a message on the wire, 3 bytes, and a group of five messages, 14
-  bytes, at 320 us a byte; 3.52 ms with the usual group of 8), and more only where several groups are owed on the channel
-  with notes between them. Past the opened track's 6 ms nothing is hurried: its own notes are withheld, a neighbor's stay late.
+  whichever track it is of. That wait is bounded by what was already due ahead of the program on that wire: the
+  message leaving, every group owed on its channel, and each note of the opened track that was due before it and needs an
+  earlier group. On DIN (320 us a byte; a full group is 14 bytes): 5.44 ms for a message and a group, 6.40 ms with one such
+  note, 8.32 ms with three, 10.88 ms with two groups and one note; 3.52 ms with the usual group of 8 bytes and no note. What
+  other channels have due meanwhile adds its time. So a neighbor's program can go more than 6 ms late: it is late, not
+  withheld. The opened track's own note that would start more than 6 ms late is withheld and adds nothing.
   Each value is owed once, at most 4,096 on a port. A track that leaves the port hands on what another opened track waits
   for, never a held pedal (CC 64, 66, 67, 69 at 64 or more), which nobody would lift. Other channels never wait for more than the message on the wire. A jump's restorations go as before, in one pass.
 - **Rig check, open:** does the synth cut, change or leave a sounding note when a program change or sustain-off reaches its
