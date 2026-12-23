@@ -13,7 +13,10 @@ publish = false
 [features]
 # Test seams: the voice's complete state record and restore (ADR 0029, amendment for #742); never
 # enabled by the app. The codec is the crate's only workspace dependency, optional behind it.
-testing = ["dep:transit-state-record"]
+# `num-traits/libm` is what the app's graphics libraries turn on in a workspace test run (with `std` on it
+# changes no function): named here, every test build shares one build of num-traits, rustfft and the
+# DSP crates.
+testing = ["dep:transit-state-record", "num-traits/libm"]
 
 [dependencies]
 num-traits = "0.2"
