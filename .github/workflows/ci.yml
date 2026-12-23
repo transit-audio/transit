@@ -3,9 +3,10 @@
 # Hardware tests are #[ignore]d and never run here (docs/contributing/evidence/hardware-and-ci.md).
 # release.yml and rt.yml still run on tags; rt.yml also runs on pushes and pull requests that touch
 # the realtime crates.
-# CI is skipped only for files that no build, test, generator or gate reads
-# (docs/contributing/evidence/ci-path-filters.md). Markdown and docs/ are not skipped as a whole:
-# tests and the build read some of those files. Add a path below only after adding its row there.
+# CI is skipped only for files that no build or behavioral test reads and whose checks, if any,
+# another workflow runs (docs/contributing/evidence/ci-path-filters.md): the ADRs, escape records and
+# known issues are checked by indexes.yml and pages.yml. Markdown and docs/ are not skipped as a
+# whole: tests and the build read some of those files. Add a path below only after adding its row.
 # The two lists are identical.
 name: CI
 
@@ -13,6 +14,9 @@ on:
   push:
     branches: [main]
     paths-ignore:
+      - 'docs/adr/**.md'
+      - 'docs/escapes/**.md'
+      - 'docs/known-issues/**.md'
       - 'docs/contributing/evidence/**.md'
       - 'docs/design/language/mockups/**.html'
       - 'docs/design/language/mockups/**/canvas.json'
@@ -20,6 +24,9 @@ on:
       - '.github/ISSUE_TEMPLATE/**.yml'
   pull_request:
     paths-ignore:
+      - 'docs/adr/**.md'
+      - 'docs/escapes/**.md'
+      - 'docs/known-issues/**.md'
       - 'docs/contributing/evidence/**.md'
       - 'docs/design/language/mockups/**.html'
       - 'docs/design/language/mockups/**/canvas.json'
