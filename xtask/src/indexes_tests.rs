@@ -10,6 +10,14 @@ struct Scratch(transit_test_support::TestDir);
 impl Scratch {
     fn new(name: &str) -> Scratch {
         let root = transit_test_support::TestDir::new(&format!("indexes-{name}"));
+        // The link check asks git which files the repository holds.
+        let init = std::process::Command::new("git").arg("init").arg("-q").arg(root.path()).output().unwrap();
+        assert!(init.status.success(), "git init: {}", String::from_utf8_lossy(&init.stderr));
+        // What the text around the frozen tables links to.
+        for page in ["CONTRIBUTING.md", "docs/contributing/evidence/refutation-review.md", "docs/contributing/evidence/escape-record.md"] {
+            fs::create_dir_all(root.join(page).parent().unwrap()).unwrap();
+            fs::write(root.join(page), "A page.\n").unwrap();
+        }
         for dir in [ADR_DIR, ESCAPES_DIR, "docs/known-issues"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
@@ -311,4 +319,147 @@ fn a_readme_without_markers_is_refused_and_the_block_is_replaced_in_place() {
 fn splitting_twice_is_refused() {
     let scratch = Scratch::split("twice");
     assert!(split_legacy(&scratch.0).unwrap_err().contains("already has the markers"));
+}
+
+// ---- the links into and out of the index folders ----
+
+const ADR_TO_MISSING_ADR: &str = include_str!("../tests/fixtures/indexes/links/adr-to-missing-adr.md");
+const ESCAPE_TO_MISSING_FILE: &str = include_str!("../tests/fixtures/indexes/links/escape-to-missing-file.md");
+const OUTSIDE_INTO_MISSING_ADR: &str = include_str!("../tests/fixtures/indexes/links/outside-into-missing-adr.md");
+const COMING_MISSING_ADR: &str = include_str!("../tests/fixtures/indexes/links/coming-missing-adr.toml");
+const NOT_LINKS: &str = include_str!("../tests/fixtures/indexes/links/not-links.md");
+const CODE_THAT_ENDS: &str = include_str!("../tests/fixtures/indexes/links/code-that-ends.md");
+
+/// A scratch repository whose links all resolve; it holds the record the fixtures link to.
+fn linked(name: &str) -> Scratch {
+    let scratch = Scratch::split(name);
+    scratch.drop_legacy_entries();
+    scratch.write("docs/adr/0901-links-that-are-fine.md", NOT_LINKS);
+    run_generate(&scratch.0, false).unwrap();
+    check_links(&scratch.0).unwrap();
+    scratch
+}
+
+impl Scratch {
+    fn write(&self, rel: &str, text: &str) {
+        let path = self.0.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// The problems of `--validate`, one per line, which are also those of `--check`.
+    fn broken(&self) -> Vec<String> {
+        let validate = run(&self.0, &["--validate".to_string()]).unwrap_err();
+        assert_eq!(run(&self.0, &["--check".to_string()]).unwrap_err(), validate, "--validate and --check read the same links");
+        validate.lines().map(str::to_string).collect()
+    }
+}
+
+/// `problems` names each `(file:line, target)` in turn and nothing else.
+fn assert_broken(problems: &[String], want: &[(&str, &str)]) {
+    assert_eq!(problems.len(), want.len(), "{problems:#?}");
+    for (problem, (at, target)) in problems.iter().zip(want) {
+        assert!(problem.starts_with(&format!("{at}: ")) && problem.contains(&format!("`{target}`")), "wanted {at} {target}: {problem}");
+    }
+}
+
+#[test]
+fn every_broken_link_in_an_adr_is_reported_with_its_file_line_and_target() {
+    let scratch = linked("adr-link");
+    scratch.write("docs/adr/0900-links-out.md", ADR_TO_MISSING_ADR);
+    let at = "docs/adr/0900-links-out.md";
+    assert_broken(&scratch.broken(), &[(&format!("{at}:5"), "0899-gone.md"), (&format!("{at}:6"), "../adr/0898-also-gone.md#decision")]);
+}
+
+#[test]
+fn a_broken_link_in_an_escape_is_reported() {
+    let scratch = linked("escape-link");
+    scratch.write("docs/escapes/issue-900.md", ESCAPE_TO_MISSING_FILE);
+    assert_broken(&scratch.broken(), &[("docs/escapes/issue-900.md:3", "../contributing/evidence/gone.md?plain=1#top")]);
+}
+
+#[test]
+fn a_broken_link_in_the_text_around_a_generated_block_is_reported() {
+    let scratch = linked("readme-link");
+    for readme in READMES {
+        let text = scratch.read(readme);
+        scratch.write(readme, &text.replace(BEGIN, &format!("See [this](gone.md).\n\n{BEGIN}")));
+    }
+    let problems = scratch.broken();
+    assert_eq!(problems.len(), 3, "{problems:#?}");
+    for readme in READMES {
+        assert!(problems.iter().any(|p| p.starts_with(&format!("{readme}:")) && p.contains("`gone.md`")), "{readme}: {problems:#?}");
+    }
+}
+
+/// The block is regenerated on `main` after the merge, so a row for a deleted record does not fail the pull request.
+#[test]
+fn a_link_inside_a_generated_block_is_not_read() {
+    let scratch = linked("block-link");
+    for readme in READMES {
+        let text = scratch.read(readme);
+        scratch.write(readme, &text.replace(END, &format!("- [a deleted record](gone.md)\n{END}")));
+    }
+    run_validate(&scratch.0).unwrap();
+}
+
+#[test]
+fn a_link_from_any_other_page_into_an_index_folder_is_checked_and_its_other_links_are_not() {
+    let scratch = linked("outside-link");
+    scratch.write("docs/guide.md", OUTSIDE_INTO_MISSING_ADR);
+    scratch.write("crates/x/README.md", "See [it](../../docs/known-issues/entries/issue-899.md).\n");
+    assert_broken(
+        &scratch.broken(),
+        &[
+            ("crates/x/README.md:1", "../../docs/known-issues/entries/issue-899.md"),
+            ("docs/guide.md:3", "adr/0899-gone.md"),
+            ("docs/guide.md:3", "escapes/issue-899.md"),
+        ],
+    );
+}
+
+#[test]
+fn test_fixtures_and_vendored_pages_are_not_read() {
+    let scratch = linked("excluded-link");
+    let broken = "[a record](../../../../docs/adr/0899-gone.md)\n";
+    scratch.write("xtask/tests/fixtures/a/b.md", broken);
+    scratch.write("crates/x/vendor/upstream/b.md", broken);
+    // Vendored code is what .gitattributes marks as such: without the mark the page is read.
+    assert_broken(&scratch.broken(), &[("crates/x/vendor/upstream/b.md:1", "../../../../docs/adr/0899-gone.md")]);
+    scratch.write(".gitattributes", "crates/x/vendor/** linguist-vendored\n");
+    run_validate(&scratch.0).unwrap();
+}
+
+#[test]
+fn a_coming_item_that_names_a_missing_adr_is_reported() {
+    let scratch = linked("coming");
+    scratch.write("site/data/coming.toml", COMING_MISSING_ADR);
+    assert_broken(&scratch.broken(), &[("site/data/coming.toml:10", "docs/adr/0899-gone.md")]);
+}
+
+/// Anchors, URLs, addresses, placeholders and code are not links to files; fragments, queries, titles and folders resolve.
+#[test]
+fn what_is_not_a_link_to_a_file_is_left_alone() {
+    let scratch = linked("not-links");
+    assert!(NOT_LINKS.contains("gone-8.md"), "the fixture holds the cases");
+    run_validate(&scratch.0).unwrap();
+    // Control: the folder link is resolved, not skipped.
+    scratch.write("docs/adr/0903-folder.md", "# ADR 0903: Folder\n\n- **Status:** accepted\n\n[a](../escapes/) [b](../gone/)\n");
+    assert_broken(&scratch.broken(), &[("docs/adr/0903-folder.md:5", "../gone/")]);
+}
+
+#[test]
+fn a_code_span_or_fence_hides_no_link_outside_it() {
+    let scratch = linked("code-ends");
+    let at = "docs/adr/0902-code.md";
+    scratch.write(at, CODE_THAT_ENDS);
+    let want = [(5, "gone-1.md"), (6, "gone-2.md"), (8, "gone-3.md"), (14, "gone-5.md")].map(|(n, target)| (format!("{at}:{n}"), target));
+    assert_broken(&scratch.broken(), &want.each_ref().map(|(at, target)| (at.as_str(), *target)));
+}
+
+#[test]
+fn a_link_that_leaves_the_repository_is_broken() {
+    let scratch = linked("leaves");
+    scratch.write("docs/adr/0904-out.md", "# ADR 0904: Out\n\n- **Status:** accepted\n\n[up](../../../)\n");
+    assert_broken(&scratch.broken(), &[("docs/adr/0904-out.md:5", "../../../")]);
 }
