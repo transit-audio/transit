@@ -78,7 +78,9 @@ impl Player {
         looped: Option<Range>,
         count_in: Option<CountIn>,
     ) -> Result<action_lane::Sequence, PlayerError> {
-        let result = {
+        let submit = || -> Result<action_lane::Sequence, PlayerError> {
+            #[cfg(feature = "test-hooks")]
+            self.test_refusal(super::drain::TestRefusal::Record)?;
             let mut owner = self.owner()?;
             owner.note_loop(looped);
             if count_in.is_some()
@@ -88,8 +90,9 @@ impl Player {
             }
             owner.send_action(Command::Record { ticket, from, end, looped, count_in }, true)
         };
+        let result = submit();
         if result.is_err() {
-            self.cancel_record_start()?;
+            self.refuse_record_start();
         }
         result
     }
@@ -299,6 +302,17 @@ impl Player {
             && let Some(control) = control.as_ref()
         {
             control.cancel_count_in_by_user();
+        }
+    }
+    /// Record was refused before its start reached the audio thread (here, or by the host before it
+    /// submitted it): the audio captured since its take was armed is kept with that reason when the
+    /// take is finished (#846). Nothing to do when the start already ended or started, or while the
+    /// Player is borrowed (the audio is then kept as a recording stopped before it started).
+    pub fn refuse_record_start(&self) {
+        if let Ok(control) = self.record_start.try_borrow()
+            && let Some(control) = control.as_ref()
+        {
+            control.refuse();
         }
     }
     pub(super) fn cancel_record_start(&self) -> Result<(), PlayerError> {

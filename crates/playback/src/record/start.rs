@@ -52,6 +52,9 @@ const FAILED: u64 = 5;
 /// The musician cancelled the count-in ([`Control::cancel_count_in_by_user`]). [`Status::Cancelled`]
 /// too; told apart because only that discards the audio captured since the press (#846).
 const CANCELLED_COUNT_IN: u64 = 6;
+/// Record was refused before the audio output had its start ([`Control::refuse`]). [`Status::Cancelled`]
+/// too; told apart because the audio kept since the take was armed says why.
+const REFUSED: u64 = 7;
 /// Main's cancel loses to at most two advances (Pending to CountingIn to Waiting); the third
 /// attempt meets a non-terminal state it can cancel or a terminal one it leaves.
 const CANCEL_ATTEMPTS: usize = 3;
@@ -434,6 +437,24 @@ impl Control {
     pub fn cancel(&self) {
         let ticket = Ticket { engine: self.shared.engine, sequence: self.shared.state.load(Ordering::Acquire) & !FLAGS };
         cancel(&self.shared, ticket);
+    }
+
+    /// The current ticket's Record was refused: it never reached the audio output. What was captured
+    /// since its take was armed is kept with that reason ([`Reader::start_refused`]). False when the
+    /// ticket already ended, or started. Main only.
+    pub fn refuse(&self) -> bool {
+        let mut current = self.shared.state.load(Ordering::Acquire);
+        for _ in 0..CANCEL_ATTEMPTS {
+            if rank(current & FLAGS).is_none() {
+                return false;
+            }
+            match self.shared.state.compare_exchange(current, (current & !FLAGS) | REFUSED, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return true,
+                // Lost to a stage advance: look again.
+                Err(seen) => current = seen,
+            }
+        }
+        false
     }
 
     /// The musician ends the current ticket's count-in, clicking or only asked for, before the
@@ -871,6 +892,11 @@ impl Reader {
     /// dropped.
     pub fn count_in_cancelled_by_user(&self) -> bool {
         self.shared.state.load(Ordering::Acquire) == self.ticket.sequence | CANCELLED_COUNT_IN
+    }
+
+    /// Was this ticket's Record refused ([`Control::refuse`])? False for a superseded ticket.
+    pub fn start_refused(&self) -> bool {
+        self.shared.state.load(Ordering::Acquire) == self.ticket.sequence | REFUSED
     }
 
     /// Mark the pass as carrying audio input takes. Main only, before the start is applied.

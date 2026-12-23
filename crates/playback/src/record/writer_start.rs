@@ -155,7 +155,7 @@ impl WriterStart {
             *shared.refused.lock().unwrap_or_else(PoisonError::into_inner) = Some(reason.to_string());
         }
         // A start that ended by itself with nothing captured leaves nothing to report.
-        self.quiet_if_empty = told == Told::Stage || reason == start::STOPPED_WAITING;
+        self.quiet_if_empty = told == Told::Stage || reason == start::STOPPED_WAITING || reason == start::START_REFUSED;
         self.lead.secure(shared, &self.reader, channels);
         let mut refused = self.keep_held(takes, channels, reason, told == Told::AtStop);
         refused.write(takes, block, channels);
@@ -209,7 +209,7 @@ impl WriterStart {
                 // The ticket says so, never what this thread last saw of it: a starved writer may
                 // have seen nothing.
                 Status::Cancelled if !self.discards(takes) => {
-                    self.refuse(shared, takes, block, channels, start::STOPPED_WAITING, Told::AtStop);
+                    self.refuse(shared, takes, block, channels, self.cancelled(), Told::AtStop);
                     return Ok(());
                 }
                 // The musician cancelled the count-in: there is no take.
@@ -426,6 +426,11 @@ impl WriterStart {
         self.beside = spill.rest(takes, self.begins);
     }
 
+    /// Why the audio of a start that ended as cancelled is kept.
+    fn cancelled(&self) -> &'static str {
+        if self.reader.start_refused() { start::START_REFUSED } else { start::STOPPED_WAITING }
+    }
+
     /// Is what was captured for this start discarded? Only when the musician cancelled its count-in,
     /// and nothing had failed before that: a file the disk refused is a failure the ticket does not
     /// carry, and its audio is kept.
@@ -459,7 +464,7 @@ impl WriterStart {
         let ended = match self.reader.status() {
             Status::Failed(failure) => Some(failure.reason()),
             Status::Cancelled if self.discards(takes) => None,
-            Status::Cancelled => Some(start::STOPPED_WAITING),
+            Status::Cancelled => Some(self.cancelled()),
             Status::Pending | Status::CountingIn | Status::Waiting | Status::Started(_) => Some(start::TAKE_FAILED),
         };
         if self.moving {
