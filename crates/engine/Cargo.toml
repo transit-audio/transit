@@ -54,6 +54,8 @@ transit-clap-host = { workspace = true, features = ["test-hooks"] }
 # The same for VST3 (the multi-output fixture, ADR 0068 M3).
 transit-vst3-host = { workspace = true, features = ["test-hooks"] }
 proptest.workspace = true
+# As the interface's image decoder has it in a workspace test run, so that they share one build.
+flate2 = { workspace = true, features = ["default"] }
 transit-rt = { workspace = true, features = ["testing"] }
 # The Cross Modulator's keyed test renders the C++ oracle (dev-only, ADR 0033).
 transit-macro-osc-oracle = { path = "../macro-osc-oracle" }
