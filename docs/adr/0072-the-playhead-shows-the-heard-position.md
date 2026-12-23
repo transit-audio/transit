@@ -498,3 +498,5 @@ Read at `main` `e55aa592`. Paths are under `crates/`. Both installments landed o
 5. Section 3's row "Recording: ..." and its later change "Punch in on the fly at the drawn playhead": ADR 0073 section 5 adds "Where a take is placed is ADR 0073's", and assigns the later change to ADR 0073 rule 3.13.
 6. Section 4.2's "ADR 0058's text is amended on the #614 branch, not here": that text is in ADR 0058 on `main` (P.8, P.11, P.15 question 1).
 7. "Related work": the recording-placement design named there became ADR 0073, accepted on 2026-12-12 and on `main`.
+
+Infrastructure qualification of the path filters.

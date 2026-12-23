@@ -235,3 +235,4 @@ mod tests {
         assert!(b.process_sample(f32::NAN) == 0.0);
     }
 }
+// Infrastructure qualification of the path filters.
