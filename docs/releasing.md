@@ -72,7 +72,8 @@ An entry is one `[[entries]]` table appended at the end of the file (the header 
 - A **landing** is a change that reached the main branch, announced as "New on main". Its `date` is the UTC
   time it landed, `bullets` are the lines of the announcement exactly as posted, and `url` is the GitHub
   compare link. Append the entry in a docs-only commit once CI on the landed commit is green, push it
-  (a push that touches only `docs/**` skips the Rust gates and CI), and post to the dev channel from the
+  (CI runs on it: the website is built from this file, see
+  [what CI may skip](contributing/evidence/ci-path-filters.md)), and post to the dev channel from the
   entry's text.
 - A **release** is added after the release is published: `id = "release-vX.Y.Z"`, `kind = "release"`,
   `date` the published time, `title`, `version` (the tag), `url` (the GitHub release page), and `bullets`

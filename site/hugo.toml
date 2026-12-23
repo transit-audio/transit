@@ -82,8 +82,7 @@ disableHugoGeneratorInject = true
   [[module.mounts]]
     source = "data"
     target = "data"
-  # The news behind /latest/ lives under docs/ so that appending an entry is a docs-only push
-  # (CI skips docs/**; it does not skip site/**).
+  # The news behind /latest/ lives under docs/, beside the release notes it summarizes.
   [[module.mounts]]
     source = "../docs"
     target = "data"
