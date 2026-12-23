@@ -1,4 +1,5 @@
 //! Mutated session files load (or fail) cleanly and render without panicking.
+// Its own test binary: the release workflow runs it by name, and its saved failures are found beside a file that has no `main.rs` above it.
 
 use proptest::prelude::*;
 use serde_json::Value;

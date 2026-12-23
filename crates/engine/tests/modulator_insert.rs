@@ -23,6 +23,7 @@ use transit_mix::{
 use transit_model::{ChannelFormat, Clip, Insert, KeyFrom, KeySource, Route, Session, SourceAudio, SourceId, Tap, TrackId, TrackKind};
 use transit_time::{Range, SampleRate};
 
+// Its own test binary: it switches the process-wide render paths, serial and graph, both ways.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 const SR: u32 = 96_000;
