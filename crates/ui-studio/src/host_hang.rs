@@ -162,13 +162,16 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     let plugin = Arc::clone(&first.plugin);
     match act {
         Some(Act::Save) => {
-            let mark = app.engine.message_pushes();
+            let (mark, rev) = (app.engine.message_pushes(), app.status.message_rev());
             if app.save() {
                 let saved = format!("Saved; {plugin} and the plug-ins waiting for it keep the state they had when they were last read");
                 let status = match app.save_notes_line(mark) {
                     Some(notes) => format!("{saved}. {notes}"),
                     None => saved,
                 };
+                // The save may have said that the audio output is dead: that is another reason.
+                let dead = app.status.message_rev() != rev && app.status.last_text().contains(crate::host::SAVED_WITH_STORED_STATES);
+                let status = if dead { format!("{}. {}", status.trim_end_matches('.'), crate::host::SAVED_WITH_STORED_STATES) } else { status };
                 let said_text = app.with_state_notice(status);
                 app.status.set(said_text);
             }
