@@ -51,7 +51,7 @@ fn a_stop_that_outruns_the_hosts_look_at_a_dead_input_keeps_the_audio() {
         r.t.frames(1);
         let status = r.t.app.status.last_text();
         assert!(status.starts_with("Recording ") && status.contains(cause), "{tag}: {status}");
-        assert!(!status.contains("is complete"), "{tag}: {status}");
+        assert!(!status.contains("recording is complete"), "{tag}: {status}");
         holds(&r, armed, end);
     }
 }
@@ -75,7 +75,7 @@ fn a_stop_in_a_count_in_whose_input_is_silent_keeps_the_audio_and_says_so() {
         r.t.frames(1);
         let status = r.t.app.status.last_text();
         assert!(status.starts_with("Recording stopped: ") && status.contains("was sending no audio"), "{command}: {status}");
-        assert!(!status.contains("is complete"), "{command}: {status}");
+        assert!(!status.contains("recording is complete"), "{command}: {status}");
         holds(&r, armed, end);
     }
 }

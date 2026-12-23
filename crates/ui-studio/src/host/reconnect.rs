@@ -52,8 +52,9 @@ impl StudioApp {
         // was said then, and is said again with the cause.
         let ended = std::mem::take(&mut self.player_requests.unheard);
         let said = self.pass_not_placed.take().filter(|_| ended);
-        let (recording, playing) = (ended || self.record_engaged(), self.engine.transport.playing);
         let beside = self.ended_line();
+        let recording = (ended && beside.is_none()) || self.record_engaged();
+        let playing = self.engine.transport.playing;
         // A driver that asked to be reset is reopened by the app (`step_reopen`); a take in
         // progress ends here and is kept, never spliced onto the reopened stream.
         if let Some(cause) = p.reopen_cause() {
@@ -95,9 +96,9 @@ impl StudioApp {
         self.say_trouble(beside, recording, line);
     }
 
-    /// The line that says why a recording ended, while it is still the last one written: an interface
-    /// that goes away takes its output and its input, and the second to be noticed must not take the
-    /// line from what became of the recording.
+    /// The line that says why a recording ended, while it is still the last one written: an
+    /// interface that goes away takes its output and its input, and the second to be noticed must not
+    /// take the line from what became of the recording.
     fn ended_line(&self) -> Option<String> {
         self.player_requests.ended.clone().filter(|line| *line == self.status.last_text())
     }
@@ -118,7 +119,7 @@ impl StudioApp {
     pub(crate) fn watch_input(&mut self) {
         let (recording, now) = (self.record_engaged(), self.watch_now());
         self.watch_placement(recording, now);
-        let Some(r) = &mut self.recorder else { return };
+        let Some(r) = &mut self.recorder else { return self.say_input_failed() };
         let Some(trouble) = r.trouble_at(now) else {
             let lost = r.lost_ms();
             if recording && lost > self.lost_shown {
@@ -129,6 +130,7 @@ impl StudioApp {
                 self.lost_shown = lost;
                 self.status.set(format!("This take has lost {lost} ms of input so far; it keeps its timing with silence there."));
             }
+            self.say_input_failed();
             return;
         };
         // A recording start that cannot be placed does not end the recording (#846): said at once,
@@ -142,12 +144,17 @@ impl StudioApp {
             return;
         }
         let beside = self.ended_line();
+        // As for the output: a recording a command ended after this input had failed is one it ended.
+        let ended = self.player_requests.input_failed.take().is_some();
+        let said = self.pass_not_placed.take().filter(|_| ended);
+        let recording = (ended && beside.is_none()) || recording;
         if self.player.is_some() {
             // V2: a pass ends with its take kept (Stop first); otherwise the message only.
             self.device_event(lifecycle::Event::InputTrouble);
         } else if recording {
             self.stop_play();
         }
+        self.pass_not_placed = self.pass_not_placed.take().or(said);
         let (what, then) = match trouble {
             Trouble::Clock(_) => return, // Said above.
             Trouble::Device(what) => {
@@ -155,7 +162,9 @@ impl StudioApp {
                 self.input_failure = Some(what.clone());
                 // The input's half of a driver reset: the device reopens with both directions.
                 if let Some(cause) = self.player.as_ref().and_then(Player::reopen_cause) {
+                    let said = self.pass_not_placed.take();
                     self.stop_for_reopen();
+                    self.pass_not_placed = self.pass_not_placed.take().or(said);
                     let now = self.last_frame.unwrap_or_default();
                     if self.reopen.trouble(cause, now) || recording {
                         let kept = if recording { self.ended_take() } else { String::new() };
@@ -171,6 +180,24 @@ impl StudioApp {
         let kept = if recording { self.ended_take() } else { String::new() };
         let line = if recording { format!("Recording stopped: {what}. {kept} {then}") } else { format!("Audio input: {what}. {then}") };
         self.say_trouble(beside, recording, line);
+    }
+
+    /// A command ended a recording before it had begun, and its input was sending nothing by then: said
+    /// with what became of the recording, once that is known. The input itself may still come back.
+    fn say_input_failed(&mut self) {
+        if self.take_plan.is_some() {
+            return;
+        }
+        let Some(what) = self.player_requests.input_failed.take() else { return };
+        let beside = self.ended_line();
+        let line = if beside.is_some() {
+            format!("Audio input: {what}.")
+        } else {
+            // The output's failure, found later, adds its own line to this one.
+            self.player_requests.unheard = false;
+            format!("Recording stopped: {what}. {} Check the audio input, then record again.", self.ended_take())
+        };
+        self.say_trouble(beside.clone(), beside.is_none(), line);
     }
 
     /// Say `why` (a sentence) of the start of the audio takes under way, which go on until Stop.

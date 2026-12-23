@@ -380,6 +380,8 @@ pub(crate) struct PlayerRequests {
     /// A recording was ended before it had begun by a command, while its output was not known to
     /// deliver: when the host finds out what is wrong with that output, it says it of the recording (#846).
     unheard: bool,
+    /// The same of its input, and what was wrong with it: said once the pass has ended.
+    input_failed: Option<String>,
     /// A Player call came back `Faulted`: the host feeds R13 to the lifecycle at its next
     /// boundary (the end of the admission or step block that saw it).
     pub(crate) faulted: bool,
@@ -387,7 +389,16 @@ pub(crate) struct PlayerRequests {
 
 impl Default for PlayerRequests {
     fn default() -> Self {
-        Self { notices: [None; 64], error: None, fault_said: false, output_said: false, ended: None, unheard: false, faulted: false }
+        Self {
+            notices: [None; 64],
+            error: None,
+            fault_said: false,
+            output_said: false,
+            ended: None,
+            unheard: false,
+            input_failed: None,
+            faulted: false,
+        }
     }
 }
 
@@ -437,7 +448,8 @@ impl PlayerRequests {
 
     /// Another Player is installed: nothing is known to be wrong with its output.
     pub(crate) fn player_replaced(&mut self) {
-        (self.faulted, self.output_said, self.unheard, self.ended) = (false, false, false, None);
+        (self.faulted, self.output_said, self.unheard) = (false, false, false);
+        (self.input_failed, self.ended) = (None, None);
     }
 
     /// The error text a replaced or reset runtime refused is not the user's: dropped.
