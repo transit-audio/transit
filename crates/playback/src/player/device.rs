@@ -566,11 +566,15 @@ impl Player {
         self.trouble_at(std::time::Instant::now())
     }
     /// [`Self::trouble`] with the stall watchdog read at `now` (the host's clock: a test steps it).
+    /// The output must deliver blocks while it plays, and while a record start waits for it: in its
+    /// count-in, or before it is taken up, the transport is not playing yet, and nothing else would
+    /// ever end a recording whose output died there (#846).
     pub fn trouble_at(&self, now: std::time::Instant) -> Option<OutputTrouble> {
-        let stalled = self
-            .watch
-            .try_borrow_mut()
-            .is_ok_and(|mut seen| crate::stalled(&mut seen, self.fault.beats.load(Ordering::Relaxed), self.is_playing() && !self.silent, now));
+        let start_waits =
+            || self.record_start.try_borrow().is_ok_and(|control| control.as_ref().is_some_and(crate::record::start::Control::undecided));
+        let expected = !self.silent && (self.is_playing() || start_waits());
+        let stalled =
+            self.watch.try_borrow_mut().is_ok_and(|mut seen| crate::stalled(&mut seen, self.fault.beats.load(Ordering::Relaxed), expected, now));
         let trouble = self.fault.trouble(stalled);
         if trouble.is_some()
             && let Ok(mut owner) = self.owner()

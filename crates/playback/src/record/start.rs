@@ -427,6 +427,12 @@ impl Control {
         self.next
     }
 
+    /// The last ticket issued waits for the audio thread: to take its start up, to count it in, or for
+    /// the clock to place it. An output that delivers no block then never decides it.
+    pub fn undecided(&self) -> bool {
+        self.next > 0 && rank(self.shared.state.load(Ordering::Acquire) & FLAGS).is_some()
+    }
+
     /// The handle a duplex device's input callback publishes its position through.
     pub fn input_progress(&self) -> InputProgress {
         InputProgress { shared: Arc::clone(&self.shared) }
