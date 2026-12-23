@@ -1,16 +1,11 @@
 //! #276: skipped readers release notes and pedals once, without allocating.
 #![allow(clippy::unwrap_used)]
 
-#[path = "support/reader_skip.rs"]
-mod support;
+use crate::support;
 use std::sync::atomic::Ordering::Relaxed;
 use support::Rig;
 use transit_mix::Message;
 use transit_model::TrackKind;
-use transit_rt::testing::CountingAlloc;
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
 
 #[test]
 fn a_skip_lifts_the_held_pedal_before_the_next_notes_release() {

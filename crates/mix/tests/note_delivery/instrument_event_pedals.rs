@@ -1,21 +1,18 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::common;
+use crate::pedal_edges;
+use crate::pedal_values;
+use crate::voice_releases;
+use common::*;
+use pedal_edges::*;
+use pedal_values::*;
 use std::sync::Arc;
 use transit_mix::{
     Adoption, Arrival, Due, EngineEpoch, EventLimits, EventOutcome, INSTRUMENT_SLOT, InstanceSpec, InstrumentEvent, MAX_PEDALS, Message, MixEngine,
     NewInstance, PlanCompiler, PlanGeneration, PlanLimits, RenderFrame, Shed, SlotGen, TransportEpoch,
 };
-mod common;
-use common::*;
-#[path = "common/voice_releases.rs"]
-mod voice_releases;
 use voice_releases::*;
-#[path = "common/pedal_edges.rs"]
-mod pedal_edges;
-use pedal_edges::*;
-#[path = "common/pedal_values.rs"]
-mod pedal_values;
-use pedal_values::*;
 
 #[test]
 fn pedals_from_two_ports_are_ored_and_a_revocation_releases_the_last_holder() {

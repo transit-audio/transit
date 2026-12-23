@@ -1,10 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::common;
+use common::*;
 use std::sync::atomic::Ordering;
 use transit_mix::{Message, NoteId, PluginEvent};
 use transit_rt::testing::{AllocStats, measure};
-mod common;
-use common::*;
 
 #[test]
 fn refused_note_release_stays_pending_until_accepted() {

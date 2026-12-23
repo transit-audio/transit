@@ -14,10 +14,8 @@ use transit_mix::{
     Adoption, DeviceGeneration, InstanceSpec, MixEngine, NewInstance, PlanCompiler, PlanGeneration, PlanLimits, RenderTarget, SlotGen,
 };
 use transit_model::{ChannelFormat, Clip, Insert, Session, TrackKind};
-use transit_rt::testing::{CountingAlloc, measure};
+use transit_rt::testing::measure;
 
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
 const NONE: usize = usize::MAX;
 
 struct Trace {

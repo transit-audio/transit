@@ -19,10 +19,7 @@ use transit_mix::{
     NewInstance, PlanCompiler, PlanGeneration, PlanLimits, RenderFrame, RenderTarget, SlotGen, Source, mark_audio_thread, midi_fx_of_slot,
 };
 use transit_model::{AutoParam, AutomationLane, ChannelFormat, Insert, MidiEffectSlot, Session, Track, TrackKind};
-use transit_rt::testing::{AllocStats, CountingAlloc, measure};
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
+use transit_rt::testing::{AllocStats, measure};
 
 const SR: u32 = 48_000;
 const BLOCK: usize = 256;

@@ -14,10 +14,7 @@ use transit_mix::{
     PluginEvent, RenderTarget, SlotGen,
 };
 use transit_model::{ChannelFormat, Clip, ClipContent, ClipId, Insert, Session, TrackId, TrackKind};
-use transit_rt::testing::{CountingAlloc, measure};
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
+use transit_rt::testing::measure;
 
 const SR: u32 = 48_000;
 const MAX_BLOCK: usize = 512;

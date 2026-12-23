@@ -1,14 +1,9 @@
 //! #276: no-pedal skip passage captured on 93efae7f before changing the skip release.
 #![allow(clippy::unwrap_used)]
 
-#[path = "support/reader_skip.rs"]
-mod support;
+use crate::support;
 use support::Rig;
 use transit_model::TrackKind;
-use transit_rt::testing::CountingAlloc;
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
 
 #[test]
 fn a_skip_without_a_pedal_matches_the_pre_change_render() {

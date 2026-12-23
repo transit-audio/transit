@@ -6,14 +6,12 @@
 //! new note of its source and key, never hang one.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::common;
+use crate::voice_ids;
+use common::*;
 use std::sync::atomic::Ordering;
 use transit_mix::{EventOutcome, INSTRUMENT_SLOT, Message, PluginEvent};
 use transit_model::{MidiEffectSlot, Session};
-#[allow(dead_code)] // The shared rig carries helpers this file does not use.
-mod common;
-use common::*;
-#[path = "common/voice_ids.rs"]
-mod voice_ids;
 use voice_ids::*;
 
 fn admitted(rig: &Rig) -> Vec<(u64, PluginEvent)> {

@@ -11,10 +11,8 @@ use transit_mix::{
     MixEngine, NewInstance, NoteId, PlanCompiler, PlanLimits, RenderFrame, RenderTarget, SlotGen, Source,
 };
 use transit_model::{ChannelFormat, Insert, MidiEffectSlot, Session, TrackId, TrackKind};
-use transit_rt::testing::{CountingAlloc, measure};
+use transit_rt::testing::measure;
 
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
 const BLOCK: usize = 64;
 const A: &str = "clap:test.source_a";
 const B: &str = "clap:test.source_b";

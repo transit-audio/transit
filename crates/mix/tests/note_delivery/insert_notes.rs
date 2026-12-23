@@ -15,11 +15,8 @@ use transit_mix::{
     mark_audio_thread, render_range,
 };
 use transit_model::{ChannelFormat, Clip, Insert, MidiEffectSlot, Session, TrackId, TrackKind};
-use transit_rt::testing::{CountingAlloc, measure};
+use transit_rt::testing::measure;
 use transit_time::Range;
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
 
 const SR: u32 = 48_000;
 const BLOCK: usize = 256;

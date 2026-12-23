@@ -16,11 +16,8 @@ use transit_model::{
     AutoParam, BusId, ChannelFormat, Clip, Insert, KeyFrom, KeySource, MACRO_SLOT, MacroMapping, ParamRange, Rack, RackMember, Route, Session, Tap,
     TrackId, TrackKind, Zone, macro_param,
 };
-use transit_rt::testing::{AllocStats, CountingAlloc, measure};
+use transit_rt::testing::{AllocStats, measure};
 use transit_time::Range;
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
 
 const SR: u32 = 48_000;
 const BLOCK: usize = 256;

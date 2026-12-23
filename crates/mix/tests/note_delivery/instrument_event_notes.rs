@@ -1,20 +1,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use transit_mix::{Due, EventLimits, EventOutcome, InstrumentEvent, MAX_OPEN, Message, PluginEvent, RenderFrame, Shed, TransportEpoch};
-mod common;
+use crate::common;
+use crate::pedal_edges;
+use crate::pedal_values;
+use crate::voice_ids;
+use crate::voice_releases;
 use common::*;
-#[path = "common/voice_ids.rs"]
-mod voice_ids;
-use voice_ids::*;
-#[path = "common/voice_releases.rs"]
-mod voice_releases;
-use voice_releases::*;
-#[path = "common/pedal_edges.rs"]
-mod pedal_edges;
 use pedal_edges::*;
-#[path = "common/pedal_values.rs"]
-mod pedal_values;
 use pedal_values::*;
+use transit_mix::{Due, EventLimits, EventOutcome, InstrumentEvent, MAX_OPEN, Message, PluginEvent, RenderFrame, Shed, TransportEpoch};
+use voice_ids::*;
+use voice_releases::*;
 
 #[test]
 fn a_note_off_survives_an_overfull_queue() {

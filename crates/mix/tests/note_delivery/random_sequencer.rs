@@ -3,12 +3,11 @@
 //! through a tempo change; a Stop ends them; and the slot with it allocates nothing.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::common;
+use common::*;
 use transit_mix::{Message, MixEngine, PluginEvent, mark_audio_thread};
 use transit_model::{MidiEffectSlot, Session};
 use transit_rt::testing::{AllocStats, measure};
-#[allow(dead_code)] // The shared rig carries helpers this file does not use.
-mod common;
-use common::*;
 
 fn with_sequencer(rig: &mut Rig, params: &[(&str, f32)]) {
     let mut s: Session = rig.session.clone();

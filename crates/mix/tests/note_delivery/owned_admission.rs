@@ -3,11 +3,10 @@
 //! without the queue's quotas, so the ledger is that path's only limit.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::common;
+use common::*;
 use std::sync::atomic::Ordering;
 use transit_mix::Message;
-#[allow(dead_code)] // The shared rig carries helpers this file does not use.
-mod common;
-use common::*;
 
 /// Decision 1's replay: 481 clip note cycles in one block are all admitted and each on gets its
 /// off. Ticks are 25 frames (960 per quarter at 120 BPM, 48 kHz); 48 notes start on each of the

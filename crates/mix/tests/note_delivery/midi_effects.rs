@@ -5,13 +5,12 @@
 //! it allocates on the audio thread.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::common;
+use crate::voice_releases;
+use common::*;
 use transit_mix::{Due, EventOutcome, Message, MixEngine, PluginEvent, RenderFrame, mark_audio_thread};
 use transit_model::{MidiEffectSlot, Session};
 use transit_rt::testing::{AllocStats, measure};
-mod common;
-use common::*;
-#[path = "common/voice_releases.rs"]
-mod voice_releases;
 use voice_releases::*;
 
 fn with_chain(rig: &mut Rig, chain: &[(&str, &[(&str, f32)], bool)]) {

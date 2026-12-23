@@ -1,21 +1,18 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::common;
+use crate::pedal_values;
+use crate::voice_ids;
+use crate::voice_releases;
+use common::*;
+use pedal_values::*;
 use std::sync::atomic::Ordering;
 use transit_mix::{
     Arrival, Due, EngineEpoch, EventLimits, EventOutcome, InstrumentEvent, MAX_PORTS, Message, MixEngine, RenderFrame, Source, TransportEpoch,
 };
 use transit_model::Insert;
-mod common;
-use common::*;
-#[path = "common/voice_ids.rs"]
-mod voice_ids;
 use voice_ids::*;
-#[path = "common/voice_releases.rs"]
-mod voice_releases;
 use voice_releases::*;
-#[path = "common/pedal_values.rs"]
-mod pedal_values;
-use pedal_values::*;
 
 #[test]
 fn a_new_document_refuses_old_slot_events_and_drops_queued_notes() {

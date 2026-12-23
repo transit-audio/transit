@@ -1,19 +1,17 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::common;
+use crate::pedal_values;
+use crate::voice_releases;
+use common::*;
+use pedal_values::*;
 use std::sync::Arc;
 use transit_mix::{
     Adoption, Arrival, Due, EngineEpoch, EventLimits, EventOutcome, INSTRUMENT_SLOT, InstanceSpec, InstrumentEvent, Message, MixEngine, NewInstance,
     PlanCompiler, PlanGeneration, PlanLimits, RenderFrame, SlotGen,
 };
 use transit_rt::testing::{AllocStats, measure};
-mod common;
-use common::*;
-#[path = "common/voice_releases.rs"]
-mod voice_releases;
 use voice_releases::*;
-#[path = "common/pedal_values.rs"]
-mod pedal_values;
-use pedal_values::*;
 
 fn add_event_clip(rig: &mut Rig, start: i64, seq: transit_midi::Sequence) {
     let mut s = rig.session.clone();
