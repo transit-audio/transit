@@ -340,7 +340,8 @@ enum HeldInput {
     Failed(String),
 }
 
-/// How long a playing output may go without a block before it counts as stalled.
+/// How long a playing output, or an input that records, may go without a block before it counts as
+/// stalled; and how long the host may not have looked at one and still know that it runs.
 const STALL: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// True once the block count `beats` has stood still for `STALL` while playing; `seen` is the

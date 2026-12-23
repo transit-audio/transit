@@ -14,7 +14,8 @@ pub mod start;
 #[cfg(feature = "test-hooks")]
 pub mod write_log;
 
-use crate::delivered::Delivered;
+use crate::STALL;
+use crate::delivered::{Delivered, Delivery};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -38,8 +39,6 @@ const LIVE_BLOCKS: usize = 1 << 22;
 pub type LiveTake = Vec<Vec<(f32, f32)>>;
 
 const RING_SECONDS: usize = 4;
-/// How long a recording input may go without a callback before it counts as gone.
-const STALL: Duration = Duration::from_secs(2);
 /// How long before Stop an input's last callback may lie for its count of delivered and lost input
 /// to run up to Stop; four of its longest blocks when that is longer.
 const HEARD: Duration = Duration::from_millis(100);
@@ -389,6 +388,16 @@ pub struct Recorder {
     seen: (u64, Instant),
     /// What the host's looks at that count say of the last callback ([`Self::failing_at`]).
     delivered: Option<Delivered>,
+}
+
+/// Why an input is not known to deliver ([`Recorder::failing_at`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputFailing {
+    /// What is wrong with it.
+    Failed(String),
+    /// The host did not look at it for as long as a stall takes, and cannot tell
+    /// ([`crate::Player::unconfirmed_at`]).
+    Unconfirmed,
 }
 
 /// The interface round trip `T` of a latched pass ([`Recorder::latch_round_trip`]).
@@ -945,15 +954,20 @@ impl Recorder {
     /// Why the input of the take being recorded is not known to deliver at `now` (the host's clock), as
     /// [`crate::Player::delivers_at`] says it of the output: it reported a failure, or no block came
     /// lately, long before [`Self::trouble_at`] calls that a stall. None: it delivers, or no take is
-    /// recorded. What a silent input lacks up to its end is then not known.
-    pub fn failing_at(&mut self, now: Instant) -> Option<String> {
+    /// recorded. What an input that is not known to deliver lacks up to its end is then not known.
+    pub fn failing_at(&mut self, now: Instant) -> Option<InputFailing> {
         self.writer.as_ref()?;
         let (beats, frames) = (self.shared.beats.load(Ordering::Relaxed), self.shared.block_frames.load(Ordering::Relaxed));
-        let delivers = Delivered::delivers(self.delivered, beats, now, frames, self.sample_rate);
-        self.fault_text().or_else(|| {
-            self.silent |= !delivers;
-            (!delivers).then(|| format!("“{}” was sending no audio", self.device_name))
-        })
+        let delivery = Delivered::delivery(self.delivered, beats, now, frames, self.sample_rate);
+        if let Some(why) = self.fault_text() {
+            return Some(InputFailing::Failed(why));
+        }
+        self.silent |= delivery != Delivery::Runs;
+        match delivery {
+            Delivery::Runs => None,
+            Delivery::Silent => Some(InputFailing::Failed(format!("“{}” was sending no audio", self.device_name))),
+            Delivery::Unconfirmed => Some(InputFailing::Unconfirmed),
+        }
     }
 
     /// Input the current take has lost so far (the full ring refused it, or the backend lost it

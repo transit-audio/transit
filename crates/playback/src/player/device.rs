@@ -573,14 +573,28 @@ impl Player {
     }
     /// Is the output known to deliver at `now` (the host's clock)? Nothing is wrong with it, and a block
     /// came since the host last looked ([`Self::trouble_at`], every frame), or the look that saw its last
-    /// one is no longer ago than 100 ms, or four of its blocks when those are longer. An output that may have died is not known to deliver.
+    /// one is no longer ago than 100 ms, or four of its blocks when those are longer. An output that may
+    /// have died is not known to deliver: nor is one the host did not look at for the 2 s of a stall
+    /// ([`Self::unconfirmed_at`]), until the next look sees it go on.
     pub fn delivers_at(&self, now: std::time::Instant) -> bool {
+        self.delivery_at(now) == crate::delivered::Delivery::Runs
+    }
+    /// Nothing is known to be wrong with the output, but the host did not look at it for as long as a
+    /// stall takes, and cannot tell whether it still delivers at `now`.
+    pub fn unconfirmed_at(&self, now: std::time::Instant) -> bool {
+        self.delivery_at(now) == crate::delivered::Delivery::Unconfirmed
+    }
+    fn delivery_at(&self, now: std::time::Instant) -> crate::delivered::Delivery {
+        use crate::delivered::{Delivered, Delivery};
         let fault = &self.fault;
         if [&fault.failed, &fault.gone, &fault.reset, &fault.driver_stalled].iter().any(|wrong| wrong.load(Ordering::Acquire)) {
-            return false;
+            return Delivery::Silent;
+        }
+        if self.silent {
+            return Delivery::Runs;
         }
         let (beats, frames) = (fault.beats.load(Ordering::Relaxed), u64::from(self.device_buffer.unwrap_or(0)));
-        self.silent || crate::delivered::Delivered::delivers(self.delivered.get(), beats, now, frames, self.device_rate)
+        Delivered::delivery(self.delivered.get(), beats, now, frames, self.device_rate)
     }
     pub fn trouble(&self) -> Option<OutputTrouble> {
         self.trouble_at(std::time::Instant::now())
