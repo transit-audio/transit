@@ -562,15 +562,14 @@ impl StudioApp {
     fn cancel_count_in_by_user(&mut self, r: &TransportRequest) {
         let cancels = matches!(r, TransportRequest::Stop | TransportRequest::Pause | TransportRequest::TogglePlay | TransportRequest::Record);
         let now = self.watch_now();
-        let Some(player) = self.player.as_ref().filter(|_| cancels) else { return };
+        // Only of a recording that has not begun: how an ordinary one ended is judged when it is finished.
+        let Some(player) = self.player.as_ref().filter(|player| cancels && player.record_start_undecided()) else { return };
         let input = self.recorder.as_mut().and_then(|recorder| recorder.failing_at(now));
         let unheard = !player.delivers_at(now);
         if unheard || input.is_some() {
-            if player.record_start_undecided() {
-                // What this command leaves of the recording is said again with what is wrong.
-                (self.player_requests.unheard, self.player_requests.input_failed) = (unheard, input);
-                self.pass_not_placed = None;
-            }
+            // What this command leaves of the recording is said again with what is wrong.
+            (self.player_requests.unheard, self.player_requests.input_failed) = (unheard, input);
+            self.pass_not_placed = None;
         } else if !self.midi_transport.from_device {
             player.cancel_count_in_by_user();
         }
