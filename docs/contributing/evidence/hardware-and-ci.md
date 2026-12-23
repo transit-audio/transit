@@ -14,7 +14,7 @@ external pull request merge need green CI. Jobs:
   script checks (`xtask/tests/tooling.ps1`), `cargo xtask feature-leaks`, `cargo xtask layers` (which includes the file-size
   ratchet), `assets`, `timing`, `help` and `indexes --validate`, a library check of the CLAP and VST3
   hosts, the workspace clippy (`--all-targets`, `-D warnings`), the library-only clippy of
-  `transit-mix`, `transit-plugin-host`, `transit-dsp` and `transit-rt` (#215), and the workspace tests.
+  `transit-mix`, `transit-plugin-host`, `transit-dsp`, `transit-rt` and `transit-playback` (#215), and the workspace tests.
 - `linux`: the packaging version checks (`xtask/tests/packaging-version.sh`), `cargo fmt --check`,
   `cargo xtask timing`, the device-free `audio-bench` run (the fake backend for two seconds), the
   bare-metal checks of `transit-instrument-core`, `transit-sampler-core` (ADR 0037 Tier B),
