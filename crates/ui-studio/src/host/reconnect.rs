@@ -53,6 +53,7 @@ impl StudioApp {
         let ended = std::mem::take(&mut self.player_requests.unheard);
         let said = self.pass_not_placed.take().filter(|_| ended);
         let (recording, playing) = (ended || self.record_engaged(), self.engine.transport.playing);
+        let beside = self.ended_line();
         // A driver that asked to be reset is reopened by the app (`step_reopen`); a take in
         // progress ends here and is kept, never spliced onto the reopened stream.
         if let Some(cause) = p.reopen_cause() {
@@ -62,11 +63,11 @@ impl StudioApp {
             if self.reopen.trouble(cause, now) || recording || playing {
                 let kept = if recording { self.ended_take() } else { String::new() };
                 let line = reopen_note(&self.reopen, recording.then_some(&*kept), playing);
-                self.status.set(line);
+                self.say_trouble(beside, recording, line);
             }
             return;
         }
-        if recording {
+        if recording || beside.is_some() {
             self.player_requests.output_said();
         }
         if self.player.is_some() {
@@ -91,7 +92,26 @@ impl StudioApp {
         } else {
             format!("Audio output: {cause}. {then}")
         };
-        self.status.set(line);
+        self.say_trouble(beside, recording, line);
+    }
+
+    /// The line that says why a recording ended, while it is still the last one written: an interface
+    /// that goes away takes its output and its input, and the second to be noticed must not take the
+    /// line from what became of the recording.
+    fn ended_line(&self) -> Option<String> {
+        self.player_requests.ended.clone().filter(|line| *line == self.status.last_text())
+    }
+
+    /// Say `line` of a device: of the recording it ended, or after the line of one the same interface
+    /// ended (`beside`, [`Self::ended_line`] before anything was done about it).
+    fn say_trouble(&mut self, beside: Option<String>, recording: bool, line: String) {
+        let ended = recording || beside.is_some();
+        let line = match beside.filter(|_| !recording) {
+            Some(ended) => format!("{ended} {line}"),
+            None => line,
+        };
+        self.status.set(line.as_str());
+        self.player_requests.ended = ended.then_some(line);
     }
 
     /// Stop recording, keeping the take, when the input device or the disk fails.
@@ -121,6 +141,7 @@ impl StudioApp {
             }
             return;
         }
+        let beside = self.ended_line();
         if self.player.is_some() {
             // V2: a pass ends with its take kept (Stop first); otherwise the message only.
             self.device_event(lifecycle::Event::InputTrouble);
@@ -139,7 +160,7 @@ impl StudioApp {
                     if self.reopen.trouble(cause, now) || recording {
                         let kept = if recording { self.ended_take() } else { String::new() };
                         let line = reopen_note(&self.reopen, recording.then_some(&*kept), false);
-                        self.status.set(line);
+                        self.say_trouble(beside, recording, line);
                     }
                     return;
                 }
@@ -149,7 +170,7 @@ impl StudioApp {
         };
         let kept = if recording { self.ended_take() } else { String::new() };
         let line = if recording { format!("Recording stopped: {what}. {kept} {then}") } else { format!("Audio input: {what}. {then}") };
-        self.status.set(line);
+        self.say_trouble(beside, recording, line);
     }
 
     /// Say `why` (a sentence) of the start of the audio takes under way, which go on until Stop.

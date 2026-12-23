@@ -374,6 +374,9 @@ pub(crate) struct PlayerRequests {
     /// runtime then refuses, until another Player is installed, is only logged. Its diagnostic names
     /// no cause and no take, and would take the line from the one that does (#846).
     output_said: bool,
+    /// The line that says why a recording ended, and what became of it: what is said of the same
+    /// interface next, while the line still shows it, is said after it ([`StudioApp::ended_line`]).
+    ended: Option<String>,
     /// A recording was ended before it had begun by a command, while its output was not known to
     /// deliver: when the host finds out what is wrong with that output, it says it of the recording (#846).
     unheard: bool,
@@ -384,7 +387,7 @@ pub(crate) struct PlayerRequests {
 
 impl Default for PlayerRequests {
     fn default() -> Self {
-        Self { notices: [None; 64], error: None, fault_said: false, output_said: false, unheard: false, faulted: false }
+        Self { notices: [None; 64], error: None, fault_said: false, output_said: false, ended: None, unheard: false, faulted: false }
     }
 }
 
@@ -434,7 +437,7 @@ impl PlayerRequests {
 
     /// Another Player is installed: nothing is known to be wrong with its output.
     pub(crate) fn player_replaced(&mut self) {
-        (self.faulted, self.output_said, self.unheard) = (false, false, false);
+        (self.faulted, self.output_said, self.unheard, self.ended) = (false, false, false, None);
     }
 
     /// The error text a replaced or reset runtime refused is not the user's: dropped.
