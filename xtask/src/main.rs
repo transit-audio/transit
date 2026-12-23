@@ -425,4 +425,6 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
+mod ci_path_filters;
+#[cfg(test)]
 mod tests;
