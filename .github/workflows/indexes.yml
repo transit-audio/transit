@@ -20,6 +20,8 @@ on:
       - 'docs/contributing/knowledge/**'
       - 'docs/user-guide.md'
       # Everything else ci.yml skips: a link may point there too, and no other workflow would check it.
+      - 'docs/releases/**'
+      - 'docs/news.toml'
       - 'docs/contributing/evidence/**'
       - 'docs/design/**'
       - '.github/ISSUE_TEMPLATE/**'

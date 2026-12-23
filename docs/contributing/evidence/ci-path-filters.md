@@ -11,6 +11,8 @@ lists to this rule (see [below](#the-test-that-guards-the-filters)). Line number
 | Path | Who reads it | Checked by |
 |---|---|---|
 | `docs/adr/**.md`, `docs/escapes/**.md`, `docs/known-issues/**.md` | `xtask/src/indexes.rs` (entries parsed) and `xtask/src/doc_links.rs` (links out of and into these folders resolved). The website build looks up the files that its pages, the README Features section and `data/coming.toml` link to (`site/hugo.toml:73`, `site/layouts/_partials/resolve-link.html`). | `indexes.yml` (entries and links: every pull request and pushes to main); `pages.yml` (links from the website's pages: pushes to main) |
+| `docs/releases/**.md` | The website build (`site/hugo.toml:67`) publishes the notes; `.github/workflows/release.yml:492` copies `docs/releases/vX.Y.Z.md` into the release body, only at a tag; the link check reads their links into the three folders above. | `pages.yml` on pushes to main; `indexes.yml` for the links; see the limit below |
+| `docs/news.toml` | The website build only (`site/hugo.toml:88`, `site/layouts/_partials/news-entries.html`). | `pages.yml` on pushes to main |
 | `docs/contributing/evidence/**.md` | Links only: README.md, CONTRIBUTING.md, ADRs, escape records and the known-issues README. | `indexes.yml`, for a link from the three folders above; nothing for a link from README.md or CONTRIBUTING.md |
 | `docs/design/language/mockups/**.html`, `docs/design/language/mockups/**/canvas.json` | Named in source comments; no check opens them. | `indexes.yml`, for a link from the three folders above |
 | `docs/design/*.html` | Links from ADRs only. | `indexes.yml`, for a link from the three folders above |
@@ -19,6 +21,16 @@ lists to this rule (see [below](#the-test-that-guards-the-filters)). Line number
 The patterns name extensions on purpose. `cargo xtask assets` (`xtask/src/main.rs:302-332`) lists
 every tracked file and wants an ATTRIBUTION.md row for each image, font and audio file, so a new
 picture in one of these folders must still run CI.
+
+No job of `ci.yml` reads a release note or `docs/news.toml`: the Rust sources, build scripts, `cargo xtask`
+gates, packaging scripts and workflow steps were searched for both names, for `releases` in a path, and for
+code that lists a folder of `docs/`. `cargo xtask assets` lists every file but looks only at its asset types,
+so a picture under `docs/releases/` still runs CI.
+
+**Limit: what checks a release note before its tag.** `release.yml` reads the note only when the tag is
+pushed. Before that, the website build checks its links and layout on the push to `main` that adds it. On a
+pull request only its links into the ADRs, escape records and known issues are checked (`indexes.yml`);
+nothing builds the page. The same holds for `docs/news.toml`, whose required fields the website build checks.
 
 ## Runs CI: read by something
 
@@ -30,8 +42,6 @@ picture in one of these folders must still run CI.
 | `docs/shortcuts.md` | `crates/ui-studio/src/shortcut_map_tests.rs:26`; `site/hugo.toml:61` | `ci.yml`: tests; `pages.yml` on push |
 | `docs/design/language/tokens.json` | `crates/ui-studio/src/tokens_tests.rs:12`, `widgets/level_meter_tests.rs:106` | `ci.yml`: tests |
 | `docs/benchmarks/`, `docs/contributing/knowledge/`, `docs/user-guide.md` | Targets of links in ADRs, escape records and known issues, which must resolve (`xtask/src/doc_links.rs`); the user guide is also a site page (`site/hugo.toml:58`) | `ci.yml`: `indexes --validate` |
-| `docs/releases/` | `site/hugo.toml:67`; `.github/workflows/release.yml:492` (release body) | `pages.yml` on push; `release.yml` on a tag |
-| `docs/news.toml` | `site/hugo.toml:88` | `pages.yml` on push |
 | `docs/images/` | `cargo xtask assets`; images shown by README.md | `ci.yml`: `xtask assets` |
 | `README.md`, `ATTRIBUTION.md` | `crates/ui-studio/src/about_splash_tests.rs:131-132`; `xtask/src/main.rs:312` (ATTRIBUTION); `site/layouts/features/single.html:5` (README) | `ci.yml`: tests, `xtask assets` |
 | `xtask/tests/fixtures/indexes/` | `xtask/src/indexes_tests.rs` | `ci.yml`: tests |
@@ -45,7 +55,6 @@ in `docs/` (`architecture.md`, `assistant-access.md`, `control-protocol.md`, `mc
 `AGENTS.md`, `CLAUDE.md` and `CONTRIBUTING.md`, and the Markdown beside the code (`crates/`,
 `packaging/`, `assets/`, `site/`).
 
-`docs/releases/` and `docs/news.toml` also stay, although the jobs in `ci.yml` do not read them.
 `.gitattributes` is not skipped either: it sets the bytes a checkout holds.
 
 ## Which links are checked
