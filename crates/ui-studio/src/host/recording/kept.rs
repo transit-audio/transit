@@ -104,7 +104,7 @@ impl StudioApp {
                 let audio = KeptAudio {
                     cause,
                     placement,
-                    track: Some(file.track).filter(|_| pass.replaced.is_none()),
+                    track: pass.replaced.is_none().then_some(file.track),
                     track_name,
                     session_rate,
                     rate: file.rate,
