@@ -65,7 +65,7 @@ pub(super) struct WriterStart {
     earlier: Option<Beside>,
     /// How many frames at the head of the takes' own files may be from before the press: takes kept
     /// not placed hold everything the input had.
-    before_press: u64,
+    before_press: press::BeforePress,
     /// Say nothing of `refused` when no file came of it.
     quiet_if_empty: bool,
     /// Passes Stop has waited for the start's placement.
@@ -96,7 +96,7 @@ impl WriterStart {
             missing: 0,
             beside: None,
             earlier: None,
-            before_press: 0,
+            before_press: press::BeforePress::default(),
             quiet_if_empty: false,
             stop_passes: 0,
             lead: press::Lead::default(),
@@ -552,13 +552,8 @@ impl WriterStart {
     }
 
     /// How many frames at the head of the takes' own files may be from before the press.
-    pub(super) fn before_press(&self) -> u64 {
+    pub(super) fn before_press(&self) -> press::BeforePress {
         self.before_press
-    }
-
-    /// Those figures allow a second for a latency the input did not report.
-    pub(super) fn assumes_latency(&self) -> bool {
-        self.lead.assumes_latency()
     }
 
     /// The writer is done: finish moving a late take's beginning, and close the kept files. A start

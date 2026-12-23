@@ -176,14 +176,30 @@ pub(super) struct Lead {
     /// what sounded then comes with the next block, and as much later as the input's latency. 0
     /// without a press.
     slack: u64,
-    /// The input reported no latency, and `slack` allows a second for it.
-    latency_unreported: bool,
+    /// How much of `slack` is the second allowed for a latency the input did not report.
+    allowed: u64,
 }
 
 /// Input frames from `from` to the arm, interleaved, copied out of the input's history.
 struct Secured {
     from: u64,
     data: Vec<f32>,
+}
+
+/// How many frames at a file's head may be from before the press ([`Lead::before_press`]).
+#[derive(Clone, Copy, Default)]
+pub(super) struct BeforePress {
+    most: u64,
+    /// The same without the second allowed for a latency the input did not report.
+    reported: u64,
+}
+
+impl BeforePress {
+    /// Of a file of `frames`, never more than it holds; and whether the allowed second is in that figure.
+    pub(super) fn in_file(self, frames: u64) -> (u64, bool) {
+        let most = self.most.min(frames);
+        (most, most > self.reported.min(frames))
+    }
 }
 
 impl Lead {
@@ -226,13 +242,7 @@ impl Lead {
         let ahead = latency.unwrap_or_else(|| u64::from(shared.history.rate()));
         let pressed = reader.press().is_some();
         self.slack = if pressed { shared.block_frames.load(Ordering::Relaxed).saturating_add(ahead) } else { 0 };
-        self.latency_unreported = pressed && latency.is_none();
-    }
-
-    /// [`Lead::before_press`] allows a second for a latency the input did not report: not once the press
-    /// is located.
-    pub(super) fn assumes_latency(&self) -> bool {
-        self.press.is_none() && self.latency_unreported
+        self.allowed = if pressed && latency.is_none() { ahead } else { 0 };
     }
 
     /// The frames before the arm, for a file that keeps the audio of a start that is not placed
@@ -266,11 +276,15 @@ impl Lead {
     /// of the lead and what the input had yet to deliver of the time before it, and whatever else
     /// precedes the frame a clock gave it after its latch: never less than may be there, unless the
     /// input's latency is more than it reports, or more than a second where it reports none
-    /// ([`Lead::assumes_latency`]). More than the file holds is the caller's to cut.
-    pub(super) fn before_press(&self, head: u64, lead: u64) -> u64 {
+    /// ([`BeforePress::in_file`] says when that second counts).
+    pub(super) fn before_press(&self, head: u64, lead: u64) -> BeforePress {
         match self.press {
-            Some(press) => press.saturating_sub(head),
-            None => lead.saturating_add(self.slack).max(self.disputed.map_or(0, |press| press.saturating_sub(head))),
+            Some(press) => BeforePress { most: press.saturating_sub(head), reported: press.saturating_sub(head) },
+            None => {
+                let disputed = self.disputed.map_or(0, |press| press.saturating_sub(head));
+                let most = |slack: u64| lead.saturating_add(slack).max(disputed);
+                BeforePress { most: most(self.slack), reported: most(self.slack - self.allowed) }
+            }
         }
     }
 

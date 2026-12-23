@@ -11,6 +11,7 @@
 //! that places a take (Stop, crash recovery through the recording plan) can place it. Take writer
 //! thread only; nothing here runs on the audio thread.
 use super::TakeWriter;
+use super::press::BeforePress;
 use std::path::{Path, PathBuf};
 use transit_model::{Capture, KeptFor, TakePart, TrackId};
 
@@ -378,7 +379,7 @@ impl Spill {
     /// `before_press`: how much of the files may be from before the press. `earlier`: where the press
     /// lies could not be told, so the files of the takes that did not fail stay too, cut to what
     /// precedes those takes (the second).
-    pub(super) fn rest(mut self, takes: &[TakeWriter], begins: u64, before_press: u64, earlier: bool) -> (Option<Beside>, Option<Beside>) {
+    pub(super) fn rest(mut self, takes: &[TakeWriter], begins: u64, before_press: BeforePress, earlier: bool) -> (Option<Beside>, Option<Beside>) {
         let head = self.head();
         let earlier = (earlier && begins > head).then(|| {
             let mut files = Files::earlier(takes.len());
@@ -400,7 +401,7 @@ impl Spill {
     /// The takes begin at input frame `begins`, after everything in these files, and where Record was
     /// pressed could not be told: the files stay, and what else precedes the takes joins them
     /// ([`Beside::write_before`]).
-    pub(super) fn before(mut self, takes: &[TakeWriter], begins: u64, before_press: u64) -> Beside {
+    pub(super) fn before(mut self, takes: &[TakeWriter], begins: u64, before_press: BeforePress) -> Beside {
         self.files.become_earlier(takes);
         let head = self.head();
         Beside { files: self.files, head, wants: head, begins, part: Part::Before, known: false, before_press, joins: true }
@@ -444,7 +445,7 @@ impl Spill {
     /// The takes begin at input frame `begins`, in what the buffer held: of what the recording has
     /// from input frame `wants` on (`known`: that is where it begins), these files hold a `part` (the
     /// disk refused what follows it).
-    pub(super) fn beginning(self, part: Part, (wants, begins): (u64, u64), known: bool, before_press: u64) -> Beside {
+    pub(super) fn beginning(self, part: Part, (wants, begins): (u64, u64), known: bool, before_press: BeforePress) -> Beside {
         Beside { head: self.head(), files: self.files, wants, begins, part, known, before_press, joins: false }
     }
 
@@ -474,7 +475,7 @@ pub(super) struct Beside {
     /// `wants` is where the recording begins: known for a press that could be placed.
     known: bool,
     /// How many frames at the files' head may be from before the press.
-    before_press: u64,
+    before_press: BeforePress,
     /// The files run on into what the input delivers next ([`Beside::write`], [`Beside::write_before`]).
     joins: bool,
 }
@@ -561,11 +562,13 @@ impl Beside {
                     Part::Rest => Some(TakePart::End),
                     Part::Before => Some(TakePart::Before),
                 };
+                let (before_press, latency_unreported) = self.before_press.in_file(kept.frames);
                 let capture = Capture {
                     known: self.known,
                     beginning,
                     end: frames - held - beginning,
-                    before_press: self.before_press.min(kept.frames),
+                    before_press,
+                    latency_unreported,
                     part,
                     ..Capture::default()
                 };
@@ -611,12 +614,12 @@ pub(super) struct Refused {
     beginning: Option<u64>,
     /// Frames the input delivered before the arm, at the files' head: a punch's press lies among
     /// them or after them, where is not known without a placed start.
-    before_press: u64,
+    before_press: BeforePress,
 }
 
 impl Refused {
     pub(super) fn new(reason: &'static str, at_stop: bool, takes: usize) -> Self {
-        Refused { reason, at_stop, files: Files::new(takes), beginning: None, before_press: 0 }
+        Refused { reason, at_stop, files: Files::new(takes), beginning: None, before_press: BeforePress::default() }
     }
 
     /// `frames` of the recording lie before everything kept, and are gone; None: how many is not
@@ -627,13 +630,13 @@ impl Refused {
 
     /// Up to how many frames at the files' head may be from before the press
     /// ([`super::press::Lead::before_press`]).
-    pub(super) fn may_precede(&mut self, frames: u64) {
+    pub(super) fn may_precede(&mut self, frames: BeforePress) {
         self.before_press = frames;
     }
 
     /// The files `spill` began are the kept files.
     pub(super) fn of_spill(reason: &'static str, at_stop: bool, spill: Spill) -> Self {
-        Refused { reason, at_stop, before_press: 0, files: spill.files, beginning: None }
+        Refused { reason, at_stop, before_press: BeforePress::default(), files: spill.files, beginning: None }
     }
 
     /// Append `block` to each take's kept file ([`Files::write`]).
@@ -674,11 +677,13 @@ impl Refused {
                             unplaced.incomplete.push(file.path.clone());
                         }
                         // Complete needs both counts: what precedes the file, and what the disk refused.
+                        let (before_press, latency_unreported) = self.before_press.in_file(file.frames);
                         let capture = Capture {
                             known: self.beginning.is_some(),
                             beginning: self.beginning.unwrap_or_default(),
                             end,
-                            before_press: self.before_press.min(file.frames),
+                            before_press,
+                            latency_unreported,
                             ..Capture::default()
                         };
                         unplaced.files.push(RecordedFile::of(&file, None, capture));

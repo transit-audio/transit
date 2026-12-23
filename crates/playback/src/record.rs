@@ -1263,14 +1263,11 @@ fn write_pass(shared: &Shared, mut takes: Vec<TakeWriter>, channels: usize, mut 
 fn close_into(mut takes: Vec<TakeWriter>, gate: Option<WriterStart>, files: &mut Vec<RecordedFile>) -> Written {
     // Without a start gate the takes begin at the first captured frame.
     let beginning = gate.as_ref().map_or((0, true), WriterStart::beginning);
-    let before_press = gate.as_ref().map_or(0, WriterStart::before_press);
+    let before_press = gate.as_ref().map_or_else(press::BeforePress::default, WriterStart::before_press);
     let from_latch = gate.as_ref().and_then(WriterStart::begins_from_latch);
-    let assumed = gate.as_ref().is_some_and(WriterStart::assumes_latency);
     let mut unplaced = gate.and_then(|gate| gate.close(&mut takes));
     let mut own = unplaced::takes_left(&takes, beginning, from_latch, &mut unplaced);
-    own.iter_mut().for_each(|file| file.capture.before_press = before_press.min(file.frames));
-    let kept = unplaced.iter_mut().flat_map(|unplaced| &mut unplaced.files);
-    kept.chain(&mut own).for_each(|file| file.capture.latency_unreported = assumed && file.capture.before_press > 0);
+    own.iter_mut().for_each(|file| (file.capture.before_press, file.capture.latency_unreported) = before_press.in_file(file.frames));
     files.extend(unplaced.iter().flat_map(|unplaced| unplaced.files.iter().cloned()).chain(own));
     let (mut done, mut problem) = (Vec::new(), None);
     for mut t in takes {
