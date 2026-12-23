@@ -737,6 +737,9 @@ struct Port {
     /// Per channel, the estimated instant the latest restoration message sent there has left the
     /// port: a note-on due before it waits for it, within [`RESTORE_BOUND_NS`].
     ready: [u64; 16],
+    /// For each of [`PEDALS`] the channels the device was last sent it down on. Kept when the port is
+    /// lost, for a synth behind it may go on holding it: it goes up when the port opens again.
+    down: [u16; PEDALS.len()],
 }
 
 /// A destination's held state, per origin: the open note-ons per channel and key (an off closes

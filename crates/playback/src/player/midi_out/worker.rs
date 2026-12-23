@@ -345,7 +345,19 @@ impl Worker {
         let state = if foreign { DestinationState::Missing } else { DestinationState::Pending };
         let rate = self.rate_of(&key);
         let sent = transit_mix::SentState::new();
-        self.ports.push(Port { key, label: label(port), handle: None, state, used: 0, foreign, sent, rate, wire_free: 0, ready: [0; 16] });
+        self.ports.push(Port {
+            key,
+            label: label(port),
+            handle: None,
+            state,
+            used: 0,
+            foreign,
+            sent,
+            rate,
+            wire_free: 0,
+            ready: [0; 16],
+            down: [0; PEDALS.len()],
+        });
         self.ports.len() - 1
     }
 
@@ -370,10 +382,17 @@ impl Worker {
             }
             match self.io.open_output(&port.key) {
                 Ok(mut handle) => {
-                    // A device that comes back (or a port opened for the first time) starts clean.
+                    // A device that comes back (or a port opened for the first time) starts clean. The
+                    // pedals go up first: a synth holds its notes through All Notes Off while one is down.
                     for channel in 0..16u8 {
-                        if port.used & (1 << channel) != 0 {
-                            let _ = handle.send(&[0xB0 | channel, 64, 0]);
+                        let used = port.used & (1 << channel) != 0;
+                        for (number, down) in PEDALS.into_iter().zip(&mut port.down) {
+                            let was = *down & (1 << channel) != 0;
+                            if (was || (used && number == 64)) && handle.send(&[0xB0 | channel, number, 0]).is_ok() {
+                                *down &= !(1 << channel);
+                            }
+                        }
+                        if used {
                             let _ = handle.send(&[0xB0 | channel, 123, 0]);
                         }
                     }
@@ -446,7 +465,8 @@ impl Worker {
         if let Some(p) = self.ports.get_mut(port) {
             p.handle = None;
             p.state = DestinationState::Missing;
-            // Nothing is known of a device that is gone, or of what it holds when it comes back.
+            // Nothing is known of a device that is gone, or of what it holds when it comes back; the
+            // pedals it was sent down it may well hold (`Port::down`).
             p.sent.clear();
             p.ready = [0; 16];
         }
@@ -778,6 +798,13 @@ impl Worker {
                 if let Some(status) = message.first().filter(|s| (0x80..0xF0).contains(*s)) {
                     p.used |= 1 << (status & 0x0F);
                     p.sent.record(message);
+                    if let Some(down) = pedal(message).and_then(|k| p.down.get_mut(k)) {
+                        if transit_midi_io::is_release(message) {
+                            *down &= !(1 << (status & 0x0F));
+                        } else {
+                            *down |= 1 << (status & 0x0F);
+                        }
+                    }
                 }
                 // The bytes queue behind what the port is still putting on the wire.
                 p.wire_free = p.wire_free.max(now).saturating_add(p.rate.byte_ns().saturating_mul(message.len() as u64));
