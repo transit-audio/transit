@@ -371,8 +371,8 @@ fn the_kept_file_covers_its_audio_at_every_header_rewrite() {
 }
 
 /// The disk refuses the kept file while the start is undecided (its name is taken by a folder, as a
-/// full disk refuses a create): the failure is known at once, nothing stops or panics, and the take
-/// begins in what the buffer still holds.
+/// full disk refuses a create): the failure is known at once, nothing stops or panics, the take
+/// begins in what the buffer still holds, and the reason names what is missing.
 #[test]
 fn a_disk_that_refuses_the_kept_file_is_said_at_once_and_costs_only_what_it_refused() {
     let mut pass = Pass::new("undecided-disk");
@@ -393,7 +393,7 @@ fn a_disk_that_refuses_the_kept_file_is_said_at_once_and_costs_only_what_it_refu
     let (((_, problem), unplaced), take, _) = pass.close();
     assert_eq!(problem, None, "the take itself was written");
     assert!(take.unwrap() == frames(from..end), "everything still held, not placed");
-    assert_eq!(reason.as_deref(), Some(start::OUTSIDE_HISTORY), "how much is missing is another fact than why it is not placed");
+    assert_eq!(reason.unwrap(), format!("{}; its first {} frames (11 ms) are missing", start::OUTSIDE_HISTORY, from - ARM));
     assert!(unplaced.is_none(), "no file beside the take holds any of it: {unplaced:?}");
     std::fs::remove_dir(&blocked).unwrap();
 }
@@ -416,7 +416,7 @@ fn a_beginning_the_disk_took_only_in_part_is_said_as_apart_and_counted() {
     assert_eq!(problem, None);
     assert!(take.unwrap() == frames(ARM + 4 * BLOCK..end));
     assert!(kept.unwrap() == frames(ARM..ARM + 2 * BLOCK));
-    assert_eq!(reason, start::OUTSIDE_HISTORY);
+    assert_eq!(reason, format!("{}; its first 1024 frames (21 ms) are not in its file", start::OUTSIDE_HISTORY));
     let apart = Apart { track: TrackId(1), part: Part::Beginning, frames: 1_024, held: 512, file: Some(path), rate: RATE as u32, known: true };
     let unplaced = unplaced.unwrap();
     assert_eq!((unplaced.apart, unplaced.kept, unplaced.lost), (vec![apart], Vec::new(), Vec::new()));
@@ -686,6 +686,21 @@ fn a_refused_punch_says_how_much_of_its_file_may_be_from_before_the_press() {
     let ((_, unplaced), ..) = pass.close();
     let capture = unplaced.unwrap().files[0].capture;
     assert_eq!((capture.before_press, capture.is_complete()), (0, true));
+}
+
+/// The start lies a little before the first frame captured after arm, so the take begins there: what
+/// it lacks before it is counted.
+#[test]
+fn a_take_moved_to_the_first_captured_frame_counts_what_it_lacks() {
+    let mut pass = Pass::new("undecided-moved");
+    pass.start(ARM - 40);
+    pass.place(ARM - 40);
+    pass.deliver(4 * BLOCK);
+    let mut files = Vec::new();
+    let _ = close_into(pass.takes, pass.gate, &mut files);
+    let _ = std::fs::remove_file(&pass.path);
+    let [own] = files.as_slice() else { panic!("one file: {files:?}") };
+    assert_eq!((own.capture.known, own.capture.beginning, own.capture.end), (true, 40, 0));
 }
 
 /// What a take kept not placed lacks of its beginning is a count in its record, not only words.
