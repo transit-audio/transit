@@ -85,6 +85,29 @@ fn a_controller_of_a_track_that_left_does_not_follow_a_neighbors() {
     }
 }
 
+/// The same with the track's program behind both: the program and what queued behind it still go, the
+/// controller ahead of it does not, and the note, which nothing at that place would end, does not sound.
+#[test]
+fn a_controller_ahead_of_the_program_of_a_track_that_left_does_not_follow_a_neighbors() {
+    let mut s = port();
+    push(&mut s, opening(B, 1, Content::Full));
+    push(&mut s, [note_on(OPENED, B, 0, 60), message(OPENED, B, [0xB0, 7, 20])]);
+    s.at(B);
+    push(&mut s, [message(BESIDE, B + MS / 2, [0xB0, 7, 99])]);
+    s.at(B + MS / 2);
+    push(&mut s, [program(OPENED, B + MS), message(OPENED, B + MS, [0xB0, 11, 30])]);
+    s.at(B + MS);
+    leave(&mut s, OPENED, B + 2 * MS);
+    run(&mut s, B + 2 * MS, B + 50 * MS);
+    let wire = sent(&s);
+    assert_eq!(values(&s, 7), [99], "{wire:x?}");
+    assert_eq!(values(&s, 11), [30], "{wire:x?}");
+    assert!(wire.iter().any(|m| m[..] == [0xC0, 40]), "the program: {wire:x?}");
+    assert!(!wire.iter().any(|m| m[0] == 0x90), "the note: {wire:x?}");
+    assert_eq!(withheld(&s), 1);
+    assert!(!s.worker.tracks.iter().any(Track::left), "it left");
+}
+
 /// On a port with more to send than its wire carries nothing that waits has a turn. The notes and the
 /// pedals of a track that leaves end at that instant all the same, and its waiting program, which a
 /// neighbor's notes are behind, is not lost.
@@ -210,6 +233,91 @@ fn a_waiting_all_notes_off_is_sent_from_a_silent_track_whose_live_route_ends() {
         s.worker.release_echo(BESIDE, 1);
         run(&mut s, B + 2, B + 50 * MS);
         assert_eq!(values(&s, number), [0], "CC {number}: {:x?}", sent(&s));
+    }
+}
+
+/// A plan silences a track and ends its live route: a controller that waits is not sent.
+#[test]
+fn a_track_a_plan_silences_as_its_live_route_ends_sends_no_waiting_controller() {
+    let mut s = port();
+    let book = Arc::new(crate::plan_bridge::MapBook::default());
+    let plan = |n| {
+        (transit_mix::PlanGeneration::from_raw(n), OutEvent { kind: Kind::Plan(transit_mix::PlanGeneration::from_raw(n)), ..OutEvent::default() })
+    };
+    book.issue_destinations(plan(1).0, asked(&s, BESIDE, |d| d));
+    book.issue_destinations(plan(2).0, asked(&s, BESIDE, |d| Destination { silent: true, echo: false, ..d }));
+    s.worker.sync.set_book(book);
+    push(&mut s, [OutEvent { at_ns: 1, ..plan(1).1 }]);
+    push(&mut s, opening(B, 1, Content::Full));
+    push(&mut s, [program(BESIDE, B)]);
+    s.at(B);
+    live(&mut s, B + 1, BESIDE, [0xB0, 7, 99]);
+    assert_eq!(values(&s, 7), [0u8; 0], "it waits");
+    push(&mut s, [OutEvent { at_ns: B + 2, ..plan(2).1 }]);
+    run(&mut s, B + 2, B + 50 * MS);
+    assert_eq!(values(&s, 7), [0u8; 0], "{:x?}", sent(&s));
+}
+
+/// How the output learns that the device is gone: from its port poll, or from the pedal-up it fails to send.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lost {
+    Polled,
+    Sending,
+    /// Polled, and its tracks have no output for a while.
+    Unused,
+}
+
+/// A device is unplugged with a pedal down, which its synth goes on holding, and the pedal is let go
+/// while it is gone: it goes up when the device returns. One that comes back with no pedal down gets
+/// the two resets every port gets, and no more.
+#[test]
+fn a_pedal_down_at_a_device_loss_goes_up_when_the_device_returns() {
+    for pedal in PEDALS {
+        for played_live in [false, true] {
+            for lost in [Lost::Polled, Lost::Sending, Lost::Unused] {
+                let mut s = port();
+                let play = |s: &mut Scheduler, at, value| {
+                    if played_live {
+                        live(s, at, BESIDE, [0xB0, pedal, value]);
+                    } else {
+                        push(s, [message(BESIDE, at, [0xB0, pedal, value])]);
+                        s.at(at);
+                    }
+                };
+                play(&mut s, B, 127);
+                let mut key = s.key.clone();
+                // The port watcher sees the device before it goes.
+                s.worker.poll_ports();
+                s.fake.remove_output(&key);
+                if lost != Lost::Sending {
+                    s.worker.poll_ports();
+                }
+                s.fake.fail_sends(true);
+                play(&mut s, B + MS, 0);
+                s.fake.fail_sends(false);
+                if lost == Lost::Unused {
+                    let all = asked(&s, BESIDE, |d| d);
+                    s.worker.set_destinations(Vec::new());
+                    s.worker.set_destinations(all);
+                }
+                key = s.fake.add_output_with_id(&key.name, &key.id);
+                s.worker.poll_ports();
+                let case = format!("pedal {pedal}, live {played_live}, {lost:?}");
+                let got = s.fake.sent(&key);
+                let ups = got.iter().filter(|m| m[..] == [0xB0, pedal, 0]).count();
+                assert_eq!(ups, 1, "{case}: {got:x?}");
+                if lost != Lost::Unused {
+                    let mut want = vec![vec![0xB0, 64, 0], vec![0xB0, pedal, 0], vec![0xB0, 123, 0]];
+                    want.dedup();
+                    assert_eq!(got, want, "{case}");
+                    s.fake.remove_output(&key);
+                    s.worker.poll_ports();
+                    key = s.fake.add_output_with_id(&key.name, &key.id);
+                    s.worker.poll_ports();
+                    assert_eq!(s.fake.sent(&key), [[0xB0, 64, 0], [0xB0, 123, 0]], "{case}: again, with none down");
+                }
+            }
+        }
     }
 }
 
