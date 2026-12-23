@@ -15,6 +15,7 @@ cargo xtask file-size   # no Rust file over 1500 lines; also part of `cargo xtas
 cargo xtask temp-dirs   # no test takes a folder from the system temp directory except through transit_test_support::TestDir; also part of `cargo xtask layers` (xtask/src/temp_dirs.rs, #497)
 cargo xtask indexes --validate   # the known-issue and escape entry files are well formed, and links into and out of the index folders resolve (ADR 0050)
 cargo xtask indexes --check   # the generated known-issues, ADR and escapes indexes match their entry files (xtask/src/indexes.rs, ADR 0050); `cargo xtask indexes` rewrites them; pull requests run `--validate` only
+cargo xtask ci-filters   # every file CI skips has no reader and is checked by another workflow, and the workflows start as recorded (xtask/src/ci_path_filters.rs, ci-path-filters.md)
 cargo xtask help        # the help catalog: every registered help id has an entry, every entry is used, the generated docs sections are current (xtask/src/help.rs)
 cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-instrument-core   # Tier B bare-metal check (ADR 0037)
 cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-sampler-core      # Tier B bare-metal check (ADR 0041)

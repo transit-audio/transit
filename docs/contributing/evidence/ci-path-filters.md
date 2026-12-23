@@ -2,8 +2,8 @@
 
 `ci.yml` skips a push or pull request only when every changed file matches its `paths-ignore` list.
 A file belongs on that list only when no build and no behavioral test reads it, and every other check
-that reads it runs in another workflow. Add the row here before adding the path there; a test holds the
-lists to this rule (see [below](#the-test-that-guards-the-filters)). Line numbers are as of main at
+that reads it runs in another workflow. Add the row here before adding the path there; a gate holds the
+lists to this rule (see [below](#the-gate-that-guards-the-filters)). Line numbers are as of main at
 84243ad0.
 
 ## A push or pull request of more than 3,000 files
@@ -12,8 +12,14 @@ GitHub compares a path filter with the first 3,000 changed files only
 ([workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)).
 When a larger change has no file that starts the workflow among those, the workflow does not run, whatever
 the rest holds. This repository has more than 4,000 files, so a mass rename or an update of the vendored
-sources can reach the limit. For such a change, start `ci.yml`, `rt.yml`, `indexes.yml` and `pages.yml` by
-hand (`workflow_dispatch`) on the pushed commit.
+sources can reach the limit. For such a change, start the workflows by hand (`workflow_dispatch`). A start by
+hand takes a branch or a tag, not a commit, and runs on its newest commit:
+
+- `ci.yml` and `rt.yml` judge the branch or tag you choose.
+- `indexes.yml` always judges the tip of `main`: its `regenerate` job checks out `main` whatever you choose.
+  Start it after such a push to `main`. Starting it by hand on a branch proves nothing about that branch; a
+  pull request needs no start, because `indexes.yml` has no path filter there.
+- `pages.yml` builds and publishes the website: start it on `main` only.
 
 ## Skipped
 
@@ -113,42 +119,66 @@ That a rename is covered the same way is to be confirmed by a trial: GitHub's do
 say whether a path filter sees a renamed file under its old name. The same holds for a file moved from
 a path that runs CI into a skipped one.
 
-## The test that guards the filters
+## The gate that guards the filters
 
-`ci_path_filters_cover_every_reader` is the test module `xtask/src/ci_path_filters.rs`
-(`cargo test -p xtask ci_path_filters`). It reads the workflow files of the checkout, so an edit to a
-filter is tested like code. It runs with all tests in `ci.yml`, and on its own in both jobs of
-`indexes.yml`: on every pull request, and on every push to `main` that changes a workflow or a file
-`ci.yml` skips. So a push of skipped files is judged at once, and a filter cannot skip the test that
-judges it. It fails when:
+`cargo xtask ci-filters` (`xtask/src/ci_path_filters.rs`) reads the workflow files of the checkout, so an
+edit to a filter is tested like code. It runs in both jobs of `indexes.yml`: on every pull request, and on
+every push to `main` that changes a workflow, `xtask/` or a file `ci.yml` skips. The tests of the same module
+run in `ci.yml`: each runs one check of the command, and a control for each check breaks what it guards and
+sees it fail. The command fails when:
 
 - the push and pull request lists of `ci.yml` or of `rt.yml` differ;
+- `ci.yml`, `indexes.yml`, `rt.yml` or `pages.yml` starts on another event than today, or an event has another
+  key or another value than today (`branches`, `types`, `tags`, a second list);
 - `rt.yml` misses a path dependency of the crates it builds, a `Cargo.toml`, `.gitattributes` or a
   settings file;
 - Rust source, a script or a workflow names a file `ci.yml` skips, or a folder that holds one, and the
-  test's own list of allowed names has no row for it; or a help catalog fills such a page;
+  gate's own list of allowed names has no row for it; or a help catalog fills such a page. The test sources
+  full of example paths may name any path, but not include a skipped file with `include_str!` or its siblings;
 - `ci.yml` skips a file that `indexes.yml` does not run on, or a link the index check follows has such a
   target;
+- `ci.yml` skips a workflow or any file of `xtask/`;
 - `pages.yml` misses a page of the website, or a file that a published page, README Features or
   `coming.toml` links to;
 - `ci.yml` skips a file of a type that `cargo xtask assets` lists;
-- `indexes.yml` no longer runs these tests in both jobs, puts a condition or any filter in front of them on
-  pull requests, or does not run on a push that changes a workflow.
+- a job of `indexes.yml` lacks the plain step `cargo xtask ci-filters`, or has another condition or key than
+  today; the workflow has another top-level key or variable than today; it does not run on a push that changes
+  a workflow; or `cargo xtask` stands for something else in `.cargo/config.toml`.
+
+It reads the workflow files in the one form they have now. Any other form, such as a list on one line or a
+quoted key, is an error, so it cannot pass over a filter. A deliberate change to an event, a key or a job is
+made in the lists of the module too.
 
 What it does not catch:
 
-- **A new reader that builds its path at run time.** The test finds a path that is written out: in an
+- **A new reader that builds its path at run time.** The gate finds a path that is written out: in an
   `include_str!`, in one string, or in a chain of `join` calls with fixed names. It does not find a file
   read through a folder kept in a variable, a name read from data, or a walk that starts above `docs/`.
   Such a reader needs its row on this page, and its path off the skip list, by hand.
 - **A path in a Rust string that also holds a space**, such as a whole command line: it is taken for prose.
-- **A path in a file type the test does not scan.** It scans Rust, shell, PowerShell, Python, JavaScript,
+- **A path in a file the gate does not scan.** It scans Rust, shell, PowerShell, Python, JavaScript,
   YAML, TOML, WiX and `.in` files, outside `docs/` and `site/`. It does not scan `.html`, `.json` and the
-  rest.
-- **One change that disables both places the test runs in.** A change that takes the step out of
-  `indexes.yml` is caught by `ci.yml`, and a change that makes `ci.yml` skip itself is caught by
-  `indexes.yml`. A change that does both at once is judged by neither: only its reviewer sees it.
+  rest, or any vendored code.
 - Whether GitHub matches a renamed file under its old name (see above).
+
+### What one pull request can still do
+
+A pull request brings its own copy of the workflows and of the gate, so no check inside it can hold against
+every change to itself. Only its reviewer sees:
+
+- **a weaker check**: an assertion loosened, a row added to the gate's own lists, or a check removed together
+  with its test and its control;
+- **a command that does nothing.** `ci.yml` still runs, because it never skips `xtask/`, and its tests fail when
+  the command's list of checks differs from the tested one. They call its function and do not start the
+  program, so they do not see a line of `xtask/src/main.rs` that no longer calls it and reports success;
+- **a change of both workflows at once**: the step taken out of `indexes.yml` and `ci.yml` widened to skip
+  itself or stopped from starting. Neither workflow then runs the checks. Either change alone is caught by the
+  other workflow;
+- **an earlier step of an `indexes.yml` job** that changes what the later ones run, and **the jobs of `ci.yml`**:
+  the gate holds what starts `ci.yml`, not what its jobs do.
+
+The answer to these lies outside the pull request: a workflow that a repository ruleset requires, or a code
+owner's review of `.github/workflows/` and the gate's sources. Whether to add one is the maintainer's decision.
 
 ## The website workflow
 
@@ -167,5 +197,5 @@ the workflow itself. Reads across crates fall inside
 those directories: `crates/mix/tests/common/sched.rs:211-214` and `render_graph.rs:415` read
 `crates/model/tests/corpus`, and several mix tests build the fixture crates under
 `crates/clap-host/tests/fixture` and `crates/vst3-host/tests/fixture`. A new path dependency, or a
-test that reads a file elsewhere, needs its path added in both lists; the guard test fails for a new
+test that reads a file elsewhere, needs its path added in both lists; the gate fails for a new
 path dependency, and cannot see the test that reads elsewhere.
