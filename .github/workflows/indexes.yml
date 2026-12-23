@@ -31,7 +31,8 @@ on:
       - 'docs/design/**'
       - '.github/ISSUE_TEMPLATE/**'
   # No path filter: it runs on every pull request, so it can judge changes that the filtered workflows
-  # skip. Nothing in the repository settings requires its result: whoever merges reads it.
+  # skip. The check is required by decision (ADR 0050, rule 6); repository settings do not enforce it
+  # yet, so whoever merges enforces it by hand.
   pull_request:
   workflow_dispatch:
 
