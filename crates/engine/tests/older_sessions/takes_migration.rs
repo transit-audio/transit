@@ -6,8 +6,8 @@ use transit_engine::{Engine, io};
 use transit_model::{ClipContent, ClipId, Frozen, Session, SourceId, TrackId};
 use transit_time::Range;
 
-const OLD: &str = include_str!("../../model/tests/corpus/v0.5.1-pre-take-lanes.transit");
-const CURRENT: &str = include_str!("../../model/tests/corpus/v0.6.0-takes.transit");
+const OLD: &str = include_str!("../../../model/tests/corpus/v0.5.1-pre-take-lanes.transit");
+const CURRENT: &str = include_str!("../../../model/tests/corpus/v0.6.0-takes.transit");
 const SUMMARY: &str = "2 tracks recorded with an earlier build now show their laps as takes";
 
 struct Dir(transit_test_support::TestDir);
