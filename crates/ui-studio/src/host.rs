@@ -370,9 +370,9 @@ pub(crate) struct PlayerRequests {
     error: Option<String>,
     /// The fault's diagnostic is in `error` already (said once per frame).
     fault_said: bool,
-    /// The host has said what is wrong with the output, and what to do about it: what the runtime
-    /// then refuses, until another Player is installed, is only logged. Its diagnostic names no
-    /// cause, and would take the line from the one that does (and that says where a take is).
+    /// The host has said why the output ended a recording, where its take is and what to do: what the
+    /// runtime then refuses, until another Player is installed, is only logged. Its diagnostic names
+    /// no cause and no take, and would take the line from the one that does (#846).
     output_said: bool,
     /// A Player call came back `Faulted`: the host feeds R13 to the lifecycle at its next
     /// boundary (the end of the admission or step block that saw it).
@@ -420,7 +420,7 @@ impl PlayerRequests {
         }
     }
 
-    /// The host says what is wrong with the output now, over the diagnostic a call met first this
+    /// The host says why the output ended a recording now, over the diagnostic a call met first this
     /// frame. A distinct error of this frame stays.
     pub(crate) fn output_said(&mut self) {
         self.output_said = true;

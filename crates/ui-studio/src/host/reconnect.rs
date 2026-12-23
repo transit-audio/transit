@@ -53,10 +53,17 @@ impl StudioApp {
             }
             return;
         }
-        self.player_requests.output_said();
+        if recording {
+            self.player_requests.output_said();
+        }
         if self.player.is_some() {
             // V1: the row decides what stops (a pass ends with its take kept, Stop first).
             self.device_event(lifecycle::Event::OutputTrouble);
+            // The dead runtime refuses that Stop, and the fault's own row then finalizes the pass:
+            // now, so that the line below says what became of the take, and nothing follows it.
+            if recording {
+                self.lifecycle_fault_boundary();
+            }
         } else if recording || playing {
             self.stop_play();
         }
