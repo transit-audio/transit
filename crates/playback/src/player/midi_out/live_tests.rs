@@ -283,6 +283,22 @@ fn a_sustain_up_that_waits_when_the_live_route_ends_is_not_sent_a_second_time() 
     }
 }
 
+/// Pressed and let go while both wait, it leaves nothing: its press goes nowhere, so nor does its end.
+#[test]
+fn a_sustain_pedal_pressed_and_let_go_behind_a_group_leaves_nothing_when_the_route_ends() {
+    let mut s = port(&[]);
+    push(&mut s, opening(B, 1, Content::Full));
+    push(&mut s, [OutEvent { len: 2, ..message(BESIDE, B, [0xC0, 40, 0]) }]);
+    s.at(B);
+    live(&mut s, B + 1, BESIDE, &[0xB0, 64, 127]);
+    live(&mut s, B + 2, BESIDE, &[0xB0, 64, 0]);
+    s.worker.release_echo(BESIDE, 1);
+    run(&mut s, B + 3, B + 50 * MS);
+    let wire = sent(&s);
+    let of: Vec<_> = wire.iter().filter(|m| m[..2] == [0xB0, 64]).map(|m| m[2]).collect();
+    assert_eq!(of, [127], "the opening's: {wire:x?}");
+}
+
 /// A controller that waits when its track is silenced and its live route ends is not sent, however the
 /// route ends; a return to rest is, and so is either from a track that is heard.
 #[test]

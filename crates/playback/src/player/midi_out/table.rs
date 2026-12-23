@@ -63,7 +63,7 @@ impl Worker {
             && !echo
             && let Some(mut track) = self.take_track(i)
         {
-            self.end_echo(track.key);
+            self.end_echo(&track);
             self.release_track(&mut track, Some(Origin::Echo), false);
             self.put_track(i, track);
         }
@@ -125,13 +125,14 @@ impl Worker {
         self.left += 1;
         let key = u64::MAX - self.left;
         let now = self.now();
-        let Some(track) = self.tracks.get_mut(i) else { return };
+        let Some(mut track) = self.take_track(i) else { return };
+        self.end_echo(&track);
         let id = std::mem::replace(&mut track.key, key);
         let delay = if track.destination.device { 0 } else { event.delay_ns };
         let at = if event.at_ns == 0 { now } else { event.at_ns.saturating_add(delay) };
         let at = at.saturating_add_signed(track.destination.offset_ns).max(track.last).max(track.hold);
         track.destination.echo = false;
-        self.end_echo(id);
+        self.put_track(i, track);
         let scheduled = self
             .pending
             .iter_mut()
