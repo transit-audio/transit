@@ -58,6 +58,8 @@ test-hooks = ["transit-rt/testing", "transit-resample/default"]
 native-jack = ["dep:transit-audio-jack", "transit-audio-jack/libjack"]
 
 [dev-dependencies]
+# As the interface's tests build this crate, so that every test build shares one build of it.
+transit-playback = { path = ".", features = ["test-hooks"] }
 transit-test-support.workspace = true
 # The converter's quality test generates and measures tones with the portable math (ADR 0055).
 transit-math = { path = "../math" }
