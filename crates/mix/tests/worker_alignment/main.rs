@@ -4,5 +4,7 @@
 mod click_alignment;
 mod gain_reduction;
 
-/// One render at a time: a render never takes the path another test asked for.
+/// The render switches (`MixEngine::force_serial`, `force_graph`) are process-wide: one render at a
+/// time, as the repository's other worker tests do (`render_workers.rs`, `render_graph.rs`), so a
+/// worker-count test never renders serially because another test switched the path.
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());

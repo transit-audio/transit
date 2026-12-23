@@ -42,9 +42,6 @@ const LEN: usize = (BEATS - 1) * BEAT + 8_192 + 2_048;
 const RING: usize = 16_384;
 const STRIP_DEADLINE: Duration = Duration::from_secs(60);
 
-/// The render switches (`MixEngine::force_serial`, `force_graph`) are process-wide: one render at a
-/// time, as the repository's other worker tests do (`render_workers.rs`, `render_graph.rs`), so a
-/// worker-count test never renders serially because another test switched the path.
 use crate::ONE_AT_A_TIME;
 
 /// Strip renders the test plug-ins did on a thread other than the render's callback thread, in the
