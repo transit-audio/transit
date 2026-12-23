@@ -253,11 +253,15 @@ impl Worker {
     /// behind such a message.
     pub(super) fn queues(&self, i: usize, p: &Pending) -> bool {
         let Some(t) = self.tracks.get(i) else { return false };
-        if p.origin == Origin::Echo && !self.echoes(i, p.event.message()) {
-            return false;
-        }
         let channel = self.channel_of(i, p);
         let line = (p.event.track, p.origin == Origin::Echo, channel);
+        // The end of a key or pedal that still waits goes behind it, if that goes.
+        let key = |q: &Pending| q.event.bytes[1] & 0x7F;
+        let pressed = |w: &Waiting| w.line() == line && (note_on(w.item.event.message()) || holds(w.item.event.message())) && key(&w.item) == key(p);
+        let ends = transit_midi_io::is_release(p.event.message());
+        if p.origin == Origin::Echo && !self.echoes(i, p.event.message()) && !(ends && self.waiting.iter().any(pressed)) {
+            return false;
+        }
         self.waiting.iter().any(|w| w.on(t.port, channel) && (w.queued || changes_patch(p) || w.line() == line))
             || self.owes(i, p, true)
             || self.meets_group(i, p)

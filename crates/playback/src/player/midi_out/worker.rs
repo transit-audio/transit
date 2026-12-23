@@ -631,10 +631,22 @@ impl Worker {
     /// what is not sent may not wait, hold anything back or stand for a value owed ([`opening`]).
     pub(super) fn echoes(&self, i: usize, message: &[u8]) -> bool {
         let Some(track) = self.tracks.get(i) else { return false };
-        // A late echo for a track no longer armed or monitored may only end things; live input on a
-        // track the mix silences may also bring a controller back to rest.
         let d = &track.destination;
-        transit_midi_io::is_release(message) || (d.echo && (!d.silent || returns_to_rest(message)))
+        let [status, key, ..] = *message else { return d.echo && (!d.silent || returns_to_rest(message)) };
+        let channel = usize::from(d.channel.resolve(status & 0x0F) & 0x0F);
+        let held = &track.held;
+        let echo = origin_index(Origin::Echo);
+        // While the route is on, the key-up of a key that was not sent (pressed in a silence) is not
+        // either: it would end the note of its pitch that a clip plays. Nor does a pedal pressed in the
+        // silence lift the clip's. A late echo for a track no longer armed or monitored may only end
+        // things; live input on a track the mix silences may also bring a controller back to rest.
+        match (status & 0xF0, key) {
+            (0x80 | 0x90, _) if d.echo && transit_midi_io::is_release(message) => {
+                held.notes[echo].get(channel).and_then(|c| c.get(usize::from(key & 0x7F))).is_some_and(|&n| n > 0)
+            }
+            (0xB0, 64) if d.echo && d.silent => transit_midi_io::is_release(message) && held.sustain[echo] & (1 << channel) != 0,
+            _ => transit_midi_io::is_release(message) || (d.echo && (!d.silent || returns_to_rest(message))),
+        }
     }
 
     /// One message for track `i`: channel resolved (echo keeps or rewrites the input channel as
