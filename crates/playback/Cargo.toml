@@ -59,8 +59,9 @@ test-hooks = ["transit-rt/testing", "transit-resample/default", "transit-audio-w
 native-jack = ["dep:transit-audio-jack", "transit-audio-jack/libjack"]
 
 [dev-dependencies]
-# As the interface's tests build this crate, so that every test build shares one build of it.
-transit-playback = { path = ".", features = ["test-hooks"] }
+# This crate's own `test-hooks` stay off here, unlike its dependencies' test features: this crate's test
+# run is the one that tests the shipped configuration of playback (a workspace run has the hooks on).
+transit-resample = { workspace = true, features = ["default"] }
 transit-test-support.workspace = true
 # The converter's quality test generates and measures tones with the portable math (ADR 0055).
 transit-math = { path = "../math" }
@@ -76,6 +77,10 @@ transit-midi-io = { workspace = true, features = ["fake"] }
 # A test never scans the machine's plug-in folders (the hosts' test default, #365).
 transit-clap-host = { workspace = true, features = ["test-hooks"] }
 transit-vst3-host = { workspace = true, features = ["test-hooks"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# The Windows bindings as every other test build has them.
+transit-audio-wasapi = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

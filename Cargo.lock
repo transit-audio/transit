@@ -4472,7 +4472,6 @@ dependencies = [
  "transit-midi-io",
  "transit-mix",
  "transit-model",
- "transit-playback",
  "transit-plugin-host",
  "transit-resample",
  "transit-rt",
