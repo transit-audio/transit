@@ -1270,6 +1270,8 @@ mod unplaced;
 #[doc(hidden)]
 pub use unplaced::partially_kept_for_test;
 pub use unplaced::{Apart, Part, RecordedFile, Unplaced};
+mod writer_start;
+use writer_start::WriterStart;
 
 mod monitor;
 pub use monitor::{ALIGNED_BACKLOG_BLOCKS_PAIRED, ALIGNED_BACKLOG_BLOCKS_UNPAIRED, Coordinates, InputRing, MonitorTelemetry};
