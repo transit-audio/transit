@@ -41,7 +41,11 @@ on:
       - 'crates/vst3-host/**'
       - 'xtask/**'
       - 'Cargo.toml'
+      # Cargo loads every workspace member's manifest to run `-p transit-mix`.
+      - '**/Cargo.toml'
       - 'Cargo.lock'
+      # Sets the checkout bytes of the mix offline goldens and the vendored libopus.
+      - '.gitattributes'
       - '.cargo/**'
       - 'clippy.toml'
       - 'rust-toolchain*'
@@ -77,7 +81,11 @@ on:
       - 'crates/vst3-host/**'
       - 'xtask/**'
       - 'Cargo.toml'
+      # Cargo loads every workspace member's manifest to run `-p transit-mix`.
+      - '**/Cargo.toml'
       - 'Cargo.lock'
+      # Sets the checkout bytes of the mix offline goldens and the vendored libopus.
+      - '.gitattributes'
       - '.cargo/**'
       - 'clippy.toml'
       - 'rust-toolchain*'
