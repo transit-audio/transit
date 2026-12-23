@@ -128,3 +128,5 @@ ADR 0069's U1b needs installment 1 (the same-time order and the destination-chan
 ## Related
 
 ADR 0052 (decisions 8, 17), ADR 0039 (A.5), ADR 0069 (punch recording; its 4.3 depends on C1), ADR 0065 (MIDI routing), ADR 0043 (hardware sync: clock and transport messages are unaffected). Issue #745.
+
+Infrastructure qualification of the path filters.
