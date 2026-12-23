@@ -119,13 +119,17 @@ sends it at `H + destination offset`.
   Each value is owed once, at most 4,096 on a port. A track that leaves the port hands on what another opened track waits
   for, never a held pedal (CC 64, 66, 67, 69 at 64 or more), which nobody would lift. Other channels never wait for more than the message on the wire. A jump's restorations go as before, in one pass.
 - **Live input on a silent track** (`Worker::echoes`, the one answer, in `midi_out/worker.rs`): sent are the key-up of a key the
-  echo holds, the pedal-up of a pedal it holds, and a controller's return to rest. What is not sent does not wait, hold a note
-  back or stand for an owed value. Two limits: live notes never wait for restored state (`owes` asks it of clips' notes only),
+  echo holds, the up of the sustain pedal (CC 64) if the echo holds it, every up of CC 66, 67 and 69 (the output does not track
+  who holds those), and a controller's return to rest. What is not sent does not wait, hold a note back or stand for an owed
+  value. The rule itself is `sends_live`; `end_echo` asks it of the input that waits when a live route ends. Limits: a sustain
+  pedal pressed in the silence and let go after the unmute still sends its up; a program played in the silence is dropped;
+  live notes never wait for restored state (`owes` asks it of clips' notes only),
   so a key played in the few milliseconds after an unmute can sound on the channel's earlier state; and a live bank select
   already out when an opening's group leaves is replaced by the group's bank, which a live program after it then selects from.
-- **A block's cuts are shared** (`PARTS`, eight parts): Mute lanes that change at eight or more places in one audio buffer, over all
-  tracks, leave the notes of those that open past the last cut withheld to the buffer's end, reported as
-  `WithheldWhy::Toggled`.
+- **A block's cuts are shared** (`PARTS`, eight parts): what counts is the different samples in one audio buffer where any hardware track's
+  silence changes (many members of a group at one sample are one). Past the seventh a mute is still on time; an unmute is late: the
+  notes that begin from there to the buffer's end are withheld, reported as `WithheldWhy::Toggled`, and the next buffer restores
+  the state.
 - **Rig check, open:** does the synth cut, change or leave a sounding note when a program change or sustain-off reaches its
   channel (an unmute on a channel another track is playing, and on a track that held a note through its silence)?
 - **Same-time order** (ADR 0071 C1): at one sample a track's clips send note-offs and clip-end releases, then controllers
