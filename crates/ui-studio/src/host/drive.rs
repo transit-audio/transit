@@ -24,6 +24,8 @@ pub(crate) type HostLifecycle = lc::Lifecycle<Sequence, TransportRequest>;
 pub(crate) const DEFERRED_FULL: &str = "The transport is finishing a take; try again in a moment.";
 /// Two Records while a take is finishing cancel each other (ADR 0069 section 9.5).
 pub(crate) const RECORD_CANCELLED: &str = "Record cancelled";
+/// The state while an audio take goes on whose start failed: Stop keeps it, not placed (#846).
+pub(crate) const RECORDING_NOT_PLACED: &str = "Recording, not placed";
 /// E1 in Rendering (D-3).
 const RENDER_RUNNING: &str = "A real-time render is already running.";
 /// Tx.
@@ -269,6 +271,10 @@ impl StudioApp {
                 crate::midi_sync::follow_wait::Wait::External => crate::midi_sync::follow_wait::WAITING,
             });
         }
+        // The start failed and the audio goes on (#846): nothing is pending any more.
+        if self.failed_start().is_some() {
+            return Some(RECORDING_NOT_PLACED);
+        }
         // S7: a Record held by the callback for the device's Start (Record pending, lit).
         if matches!(self.lifecycle.phase, TransportPhase::WaitingForClock { .. }) && self.master_owns_transport(self.followed_source().is_some()) {
             return Some(crate::midi_sync::follow_wait::WAITING);
@@ -448,6 +454,12 @@ impl StudioApp {
                     self.note_record_off_applied(ticket, output_frame);
                     self.note_follow_record_off(ticket);
                 }
+                // The audio thread publishes a failed start before it answers the Record, and both
+                // can be drained here together: the stage is the fact, and it retires the Record, so
+                // the refusal below finds nothing left to end.
+                if !ok && matches!(r.payload, transit_playback::PlayerCommand::Record { .. }) {
+                    self.failed_start_goes_on();
+                }
                 let event = self.lifecycle.receipt(runtime, r.sequence, kind);
                 // A Record's refusal after its Failed or Cancelled stage already retired it shows
                 // nothing new for that ticket (section 4): the stage said why.
@@ -468,6 +480,34 @@ impl StudioApp {
         &mut self.player_requests.notices
     }
 
+    /// The start of the current pass failed while audio takes record: true, and the pass goes on. The
+    /// transport did not start, but whether a recording is under way is the recorder's fact, not the
+    /// start's: its audio is kept, not placed, until the musician's Stop (#846). Said once, whichever
+    /// comes first, the failed stage or the Record's refused receipt, and the Record is retired then.
+    fn failed_start_goes_on(&mut self) -> bool {
+        let Some((ticket, failure)) = self.failed_start() else { return false };
+        if self.admission.failure_said.replace(ticket) != Some(ticket) {
+            let runtime = self.lifecycle.requests.runtime();
+            self.lifecycle.requests.terminal_stage(runtime, ticket);
+            log::warn!("recording: the start failed ({failure:?}); the audio is recorded until Stop, not placed");
+            self.say_still_recording(&super::start_failure_text(failure), true);
+        }
+        true
+    }
+
+    /// The current pass's ticket and why its start failed, while audio takes still record.
+    fn failed_start(&self) -> Option<(transit_playback::record::start::Ticket, transit_playback::StartFailure)> {
+        let ticket = match self.lifecycle.phase {
+            TransportPhase::RecordPending { ticket, .. }
+            | TransportPhase::CountIn { ticket, .. }
+            | TransportPhase::WaitingForClock { ticket, .. } => ticket,
+            _ => return None,
+        };
+        let reader = self.admission.pass_reader.as_ref().filter(|r| r.ticket() == ticket)?;
+        let Status::Failed(failure) = reader.status() else { return None };
+        self.recorder.as_ref().is_some_and(transit_playback::record::Recorder::has_pending_take).then_some((ticket, failure))
+    }
+
     /// Admission step 3's stage read: the current pass's ticket, read through its ticket-owned
     /// reader (a Failed or Cancelled stage retires its Record first).
     fn read_stage(&mut self) -> Option<Tagged<Event>> {
@@ -486,15 +526,7 @@ impl StudioApp {
             // The transport did not start; the audio recording goes on (#846). Whether a recording
             // is under way is the recorder's fact, not the start's: its audio is kept, not placed,
             // until the musician's Stop. Said once.
-            Status::Failed(failure) if self.recorder.as_ref().is_some_and(transit_playback::record::Recorder::has_pending_take) => {
-                if self.admission.failure_said.replace(ticket) != Some(ticket) {
-                    let runtime = self.lifecycle.requests.runtime();
-                    self.lifecycle.requests.terminal_stage(runtime, ticket);
-                    log::warn!("recording: the start failed ({failure:?}); the audio is recorded until Stop, not placed");
-                    self.say_still_recording(&super::start_failure_text(failure));
-                }
-                return None;
-            }
+            Status::Failed(_) if self.failed_start_goes_on() => return None,
             Status::Failed(failure) => Stage::Failed(failure),
             Status::Cancelled => Stage::Cancelled,
         };

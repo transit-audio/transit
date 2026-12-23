@@ -91,7 +91,7 @@ impl StudioApp {
         if let Trouble::Clock(why) = &trouble {
             log::warn!("recording: start not placed: {why}; the capture goes on until Stop");
             if recording {
-                self.say_still_recording(&format!("Recording start not placed: {why}."));
+                self.say_still_recording(&format!("Recording start not placed: {why}."), false);
             }
             return;
         }
@@ -128,15 +128,21 @@ impl StudioApp {
     }
 
     /// Say `why` (a sentence) of the start of the audio takes under way, which go on until Stop.
-    pub(super) fn say_still_recording(&mut self, why: &str) {
+    /// `failed`: the transport did not start, so MIDI armed with them records nothing.
+    pub(super) fn say_still_recording(&mut self, why: &str, failed: bool) {
         let s = self.engine.session_arc();
-        let mut tracks: Vec<String> = Vec::new();
-        for take in self.take_plan.iter().flat_map(|plan| &plan.takes) {
-            if let Some(track) = s.track(take.track).filter(|track| !tracks.contains(&track.name)) {
-                tracks.push(track.name.clone());
+        let named = |ids: &mut dyn Iterator<Item = TrackId>| {
+            let mut names: Vec<String> = Vec::new();
+            for track in ids.filter_map(|id| s.track(id)) {
+                if !names.contains(&track.name) {
+                    names.push(track.name.clone());
+                }
             }
-        }
-        self.status.set(super::recording::still_recording_note(why, &tracks));
+            names
+        };
+        let audio = named(&mut self.take_plan.iter().flat_map(|plan| &plan.takes).map(|take| take.track));
+        let midi = named(&mut self.take_plan.iter().filter(|_| failed).flat_map(|plan| &plan.midi_tracks).copied());
+        self.status.set(super::recording::still_recording_note(why, &audio, &midi));
     }
 
     /// Reopen audio with editors closed before teardown. Never interrupt a recording.

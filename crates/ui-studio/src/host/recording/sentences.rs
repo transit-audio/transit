@@ -46,10 +46,12 @@ pub(crate) fn apart_notice(a: &transit_playback::record::Apart, placed: bool) ->
 
 /// What the status line says, while recording, of a start that cannot be placed (#846): `why` (a
 /// whole sentence), and that the recording goes on. The tracks are named: the MIDI of the same pass
-/// or another take may be a different matter.
-pub(crate) fn still_recording_note(why: &str, tracks: &[String]) -> String {
+/// or another take may be a different matter. `midi`: the MIDI tracks that record nothing, for a
+/// start that failed (nothing times their events without one).
+pub(crate) fn still_recording_note(why: &str, tracks: &[String], midi: &[String]) -> String {
     let on = if tracks.is_empty() { String::new() } else { format!(" on {}", tracks.join(", ")) };
-    format!("{why} The audio{on} is still being recorded: Stop keeps it, not placed.")
+    let midi = if midi.is_empty() { String::new() } else { format!(" The MIDI on {} is not being recorded.", midi.join(", ")) };
+    format!("{why} The audio{on} is still being recorded: Stop keeps it, not placed.{midi}")
 }
 
 /// What a line that says why a recording stopped says of a pass that left nothing.
