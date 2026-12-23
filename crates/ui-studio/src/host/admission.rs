@@ -507,6 +507,9 @@ impl StudioApp {
             if self.follow_local_request(&r) {
                 continue;
             }
+            // For every request, before any of them is applied, whatever the arms below do with it: once
+            // the Stop is submitted the count-in can no longer be told to discard its audio. A Record that
+            // is refused has captured audio too, which `end_refused_record` keeps.
             self.cancel_count_in_by_user(&r);
             match r {
                 TransportRequest::ResetSession => self.reset_session(),

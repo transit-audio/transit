@@ -456,7 +456,8 @@ impl StudioApp {
                 }
                 // The audio thread publishes a failed start before it answers the Record, and both
                 // can be drained here together: the stage is the fact, and it retires the Record, so
-                // the refusal below finds nothing left to end.
+                // the refusal below finds nothing left to end. For a refused Record only, beside anything
+                // else that a receipt settles here.
                 if !ok && matches!(r.payload, transit_playback::PlayerCommand::Record { .. }) {
                     self.failed_start_goes_on();
                 }
@@ -600,7 +601,9 @@ impl StudioApp {
     }
 
     /// A Player call that came back `Faulted` feeds R13 once (a runtime whose driver asked to be
-    /// reset is retired by V3 and reopened instead).
+    /// reset is retired by V3 and reopened instead). The look at the output calls it too
+    /// ([`Self::watch_output`]), in the middle of a step: whatever ends with the requests that a fault
+    /// retires must be able to end there.
     pub(crate) fn lifecycle_fault_boundary(&mut self) {
         let faulted = std::mem::take(&mut self.player_requests.faulted);
         let reopening = self.player.as_ref().is_some_and(|p| p.reopen_cause().is_some());

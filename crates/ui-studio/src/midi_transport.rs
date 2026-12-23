@@ -378,6 +378,12 @@ impl StudioApp {
                 self.press_pass.controller_arrival = Some(event.raw.host_arrival_ns);
             }
             let kept = self.engine.session().unplaced_takes.len();
+            // Two facts, both needed for as long as the command runs, and only then: that a controller
+            // sent it, and that it is a device's own message and not a button taught by hand. Without the
+            // second a drum machine's Stop discards a count-in's audio
+            // (`a_stop_from_a_device_in_the_count_in_keeps_the_audio`). The count above is for the line
+            // about the command below, which must not take the place of where that audio is
+            // ([`Self::with_kept_since`]).
             (self.midi_transport.dispatching, self.midi_transport.from_device) = (true, own.is_some());
             let result = self.run(command, params);
             (self.midi_transport.dispatching, self.midi_transport.from_device) = (false, false);
