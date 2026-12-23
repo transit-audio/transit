@@ -22,7 +22,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 #[allow(dead_code)]
-mod common;
+use crate::common;
 
 use common::workers::{Rig, SR};
 use std::sync::Arc;

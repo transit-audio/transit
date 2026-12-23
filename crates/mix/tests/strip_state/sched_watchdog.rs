@@ -1,7 +1,6 @@
 //! E49: the scheduled hold's duration is not evidence that its owner stopped progressing.
 #[allow(dead_code)]
-#[path = "common/stall.rs"]
-mod stall;
+use crate::common::stall;
 
 use stall::{HANG, Watchdog};
 use std::time::Duration;

@@ -12,10 +12,8 @@ use transit_mix::{
     mark_audio_thread,
 };
 use transit_model::{ChannelFormat, Insert, Session, TrackKind};
-use transit_rt::testing::{CountingAlloc, measure};
+use transit_rt::testing::measure;
 
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
 const BLOCK: usize = 64;
 const N: usize = 6;
 
