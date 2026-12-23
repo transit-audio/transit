@@ -54,3 +54,4 @@ transit-macro-osc-oracle = { path = "../macro-osc-oracle" }
 
 [lints]
 workspace = true
+# Infrastructure qualification of the path filters.
