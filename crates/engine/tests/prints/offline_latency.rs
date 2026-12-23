@@ -1,7 +1,7 @@
 //! Freeze and encoded mix export must share RangeRender's changing-latency placement.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "../../mix/tests/support/offline_latency.rs"]
+#[path = "../../../mix/tests/support/offline_latency.rs"]
 mod fixture;
 
 use fixture::{IMPULSES, LEN, positions, session};
