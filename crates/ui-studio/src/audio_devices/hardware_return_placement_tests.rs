@@ -252,15 +252,17 @@ fn pass(tag: &str, setup: Setup) -> Pass {
             "{tag}: the pass ended before its latch placement was made, with no refusal said"
         );
     }
-    // A refused start ends the pass once the take writer meets the refusal (on its own thread):
-    // host frames until it has, or until the start is placed instead (the other outcome, which
-    // fails at once), so the pass read below is the one the product left.
+    // A refused start is said once the take writer meets the refusal (on its own thread), and the
+    // recording goes on until Stop: host frames until it is said, or until the start is placed
+    // instead (the other outcome, which fails at once).
     if setup.ordinal_lost_at_latch {
-        transit_rt::testing::stall::until("the refused start ends the pass, or the start is placed", || {
+        let reason = "the audio device reported no usable timing at the start";
+        transit_rt::testing::stall::until("the refusal is said, or the start is placed", || {
             t.frames(1);
-            t.app.take_plan.is_none() || t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
+            t.app.status.last_text().contains(reason) || t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
         });
-        assert!(t.app.take_plan.is_none(), "{tag}: the start was placed, not refused");
+        assert!(t.app.status.last_text().contains(reason), "{tag}: the start was placed, not refused");
+        assert!(t.app.take_plan.is_some(), "{tag}: a refused start does not end the recording");
     }
     run(&mut t, 2, &mut outlooks);
     // Every other pass is still recording when its shift is read: one that ended (a refusal is
