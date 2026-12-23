@@ -116,21 +116,147 @@ fn continue_after_a_reconnect_goes_on_where_the_silent_output_ended_the_playback
     assert!(r.t.app.is_playing() && r.t.app.position() > ended, "{} from {ended}", r.t.app.position());
 }
 
-/// The line about the device goes when the device is back; what became of a recording stays.
+/// The device's own remedies, which no line shows once it is back.
+fn no_remedy(line: &str, what: &str) {
+    assert!(!line.contains("Reconnect Device") && !line.contains("Plug it back") && !line.contains("Reopening the device"), "{what}: {line:?}");
+}
+
+/// Reconnect, as both of its buttons run it: the line about the device goes, the device that opened is
+/// named, and what became of a recording stays before it.
 #[test]
-fn a_reconnect_takes_the_remedy_off_the_line() {
+fn a_reconnect_names_the_device_that_opened_and_keeps_what_became_of_the_recording() {
     for death in [Death::Playback, Death::Recording, Death::AfterInput] {
         let mut r = died(death, "reconnected");
         let before = r.t.app.status.shown().to_string();
         assert!(before.contains("Reconnect Device"), "{death:?}: {before:?}");
-        r.t.app.reconnect_with_player(true).unwrap();
+        r.t.app.reconnect_audio_devices();
         pump(&mut r, 2);
         let line = r.t.app.status.shown().to_string();
-        assert!(!line.contains("Reconnect Device") && line.contains("Audio device reconnected."), "{death:?}: {line:?}");
-        if death != Death::Playback {
+        no_remedy(&line, &format!("{death:?}"));
+        assert!(line.contains("Audio devices reopened: Focusrite USB ASIO."), "{death:?}: {line:?}");
+        if death == Death::Playback {
+            assert!(line.starts_with("Audio devices reopened"), "{line:?}");
+        } else {
             let (file, _) = listed(&r);
             assert!(line.starts_with("Recording stopped: ") && line.contains(&*file.file_name().unwrap().to_string_lossy()), "{line:?}");
         }
+    }
+}
+
+/// A reopen that a command needed, which says nothing of its own: the same, the device named.
+#[test]
+fn a_reopen_nobody_asked_for_names_the_device_that_opened() {
+    for death in [Death::Playback, Death::Recording] {
+        let mut r = died(death, "reopened");
+        r.t.app.reconnect_with_player(false).unwrap();
+        pump(&mut r, 2);
+        let line = r.t.app.status.shown().to_string();
+        no_remedy(&line, &format!("{death:?}"));
+        assert!(line.contains("Audio device open: Focusrite USB ASIO.") && !line.contains("reconnected"), "{death:?}: {line:?}");
+        assert_eq!(line.starts_with("Recording stopped: "), death == Death::Recording, "{line:?}");
+    }
+}
+
+/// The reopen after a driver reset that ended a recording: what became of it stays through the reopen.
+#[test]
+fn the_reopen_after_a_driver_reset_keeps_what_became_of_the_recording() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "dead-reset-recording");
+    r.t.app.status_age = crate::status::StatusAge::default();
+    counting_in(&mut r, 20);
+    assert!(inject(&r.driver, ab::Direction::Output, ab::StreamError::ResetRequested));
+    r.t.frames(1);
+    let line = r.t.app.status.shown().to_string();
+    let (file, _) = listed(&r);
+    let file = file.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(line.contains(&file) && line.contains("Reopening the device."), "{line:?}");
+    for _ in 0..120 {
+        pump(&mut r, 1);
+        if r.t.app.reopen.reopened() > 0 {
+            break;
+        }
+    }
+    let line = r.t.app.status.shown().to_string();
+    no_remedy(&line, "reopened");
+    assert!(line.contains(&file) && line.contains("“Focusrite USB ASIO” reopened after the driver reset."), "{line:?}");
+}
+
+/// Reconnect on an output that died at rest, which nothing calls dead, with an edit the audio side never
+/// took: the device is reopened, and nothing says that the session is still updating.
+#[test]
+fn a_reconnect_works_on_an_output_that_died_at_rest_after_an_edit() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "reconnect-at-rest");
+    r.t.app.status_age = crate::status::StatusAge::default();
+    pump(&mut r, 40);
+    r.t.frames(WATCHDOG);
+    r.cmd("track.new", json!({"kind": "audio", "name": "Edited"}));
+    r.t.frames(2);
+    assert!(!r.t.app.lifecycle.faulted, "nothing calls it dead");
+    let opens = r.driver.opens().len();
+    r.t.app.reconnect_audio_devices();
+    assert!(r.driver.opens().len() > opens, "reopened: {}", r.t.app.status);
+    pump(&mut r, 5);
+    let line = r.t.app.status.shown().to_string();
+    no_internal_text(&line, "reconnected");
+    assert!(line.contains("Audio devices reopened"), "{line:?}");
+    r.cmd("transport.play", json!({}));
+    pump(&mut r, 20);
+    assert!(r.t.app.is_playing(), "{}", r.t.app.status);
+}
+
+/// Use the current ports waits for a stopped transport; on a dead output it is the device that is named,
+/// on the button and by the command.
+#[test]
+fn use_the_current_ports_names_a_dead_output() {
+    for death in [Death::Playback, Death::Recording, Death::AfterInput] {
+        let mut r = dead(death, "ports");
+        let blocker = r.t.app.use_ports_blocker().unwrap_or_default();
+        let error = r.t.app.run("setup.io_map", json!({"action": "use_current_ports"})).unwrap_err();
+        for text in [&blocker, &error] {
+            no_internal_text(text, &format!("{death:?}"));
+            assert!(text.contains("Reconnect Device"), "{death:?}: {text:?}");
+        }
+        // The rest of the page is the document's and this machine's: it goes on.
+        r.cmd("setup.io_map", json!({"action": "rename_path", "name": "Out 1-2", "direction": "output", "new_name": "Mains"}));
+    }
+}
+
+/// What a save with something to say of its own says on a dead output: that the session is saved first.
+#[test]
+fn a_save_with_notes_on_a_dead_output_still_says_that_the_session_is_saved() {
+    let ruled = "Session saved. The audio device has stopped. Recent changes to plug-in settings may not have been saved.";
+    assert_eq!(crate::host::saved_with_stored_states(None), ruled);
+    for note in ["Take 2 stays where it was", "Take 2 stays where it was."] {
+        let line = crate::host::saved_with_stored_states(Some(note));
+        assert_eq!(line, ruled.replacen("saved. ", "saved. Take 2 stays where it was. ", 1));
+    }
+}
+
+/// Save chosen in the question before New or Open: the note of the save is on the line after the other
+/// session is there, and the log has it.
+#[test]
+fn a_save_before_new_or_open_says_its_note_after_it() {
+    for command in ["session.new", "session.open"] {
+        let mut r = dead(Death::Playback, &format!("asked-{command}"));
+        let mut insert = transit_model::Insert::new("clap:test.dead846");
+        insert.set_state_bytes(b"stored");
+        let other = r.dir.join("Other.transit");
+        transit_engine::Engine::default().execute("session.save_as", &json!({"path": other.to_string_lossy()})).unwrap();
+        r.t.app.engine.session_mut().track_mut(r.take).unwrap().mixer.inserts[0] = Some(insert);
+        let path = r.dir.join("Asked.transit");
+        r.cmd("session.save_as", json!({"path": path.to_string_lossy(), "replace": true}));
+        r.cmd("track.new", json!({"kind": "audio", "name": "Edited"}));
+        r.t.frames(1);
+        crate::editors::tests::capture_log();
+        let params = if command == "session.open" { json!({"path": other.to_string_lossy()}) } else { json!({}) };
+        r.t.app.save_then(command, params);
+        r.t.frames(1);
+        assert_ne!(r.t.app.engine.path.as_deref(), Some(&*path), "{command}: the other session is there");
+        assert!(std::fs::read_to_string(&path).unwrap().contains("Edited"));
+        let line = r.t.app.status.shown().to_string();
+        assert!(line.contains("Session saved. ") && line.contains(crate::host::SAVED_WITH_STORED_STATES), "{command}: {line:?}");
+        assert_eq!(line.matches("Session saved").count(), 1, "{line:?}");
+        let logged = crate::editors::tests::logged();
+        assert!(logged.iter().any(|l| l.contains("plug-in states stored last")), "{logged:?}");
     }
 }
 

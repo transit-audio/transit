@@ -16,6 +16,8 @@ mod count_in_failures;
 mod count_in_stop;
 #[path = "unplaced_host_tests/dead_output.rs"]
 mod dead_output;
+#[path = "unplaced_host_tests/dead_output_reset.rs"]
+mod dead_output_reset;
 #[path = "unplaced_host_tests/dead_output_words.rs"]
 mod dead_output_words;
 
