@@ -4221,16 +4221,20 @@ dependencies = [
 name = "transit-automation"
 version = "0.8.0"
 dependencies = [
+ "bytemuck",
+ "either",
+ "flate2",
  "getrandom 0.3.4",
+ "hashbrown 0.17.1",
  "nix",
+ "num-traits",
+ "serde",
  "serde_json",
- "transit-clap-host",
+ "simd-adler32",
  "transit-engine",
- "transit-mix",
- "transit-plugin-host",
  "transit-resample",
+ "transit-rt",
  "transit-test-support",
- "transit-vst3-host",
 ]
 
 [[package]]
@@ -4255,16 +4259,23 @@ dependencies = [
 name = "transit-cli"
 version = "0.8.0"
 dependencies = [
+ "bytemuck",
+ "either",
+ "flate2",
+ "getrandom 0.3.4",
+ "hashbrown 0.17.1",
  "nix",
+ "num-traits",
+ "serde",
  "serde_json",
+ "simd-adler32",
  "transit-audio-io",
  "transit-automation",
  "transit-clap-host",
  "transit-dsp",
  "transit-engine",
- "transit-mix",
- "transit-plugin-host",
  "transit-resample",
+ "transit-rt",
  "transit-test-support",
  "transit-vst3-host",
 ]

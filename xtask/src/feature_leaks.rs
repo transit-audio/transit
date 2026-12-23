@@ -87,6 +87,7 @@ const DSP: &[Seams] = &[
 ];
 const RT: &[Seams] = &[("transit-rt", &["testing"])];
 const HOST_COMMON: &[Seams] = &[("transit-host-common", &["test-hooks"])];
+const HOSTS: &[Seams] = &[("transit-clap-host", &["test-hooks"]), ("transit-vst3-host", &["test-hooks"])];
 const PLUGIN_HOST: &[Seams] = &[("transit-plugin-host", &["testing"])];
 const MIX: &[Seams] = &[("transit-mix", &["oracle", "testing"])];
 const ENGINE: &[Seams] = &[("transit-engine", &["test-hooks"])];
@@ -110,6 +111,18 @@ pub const ALLOWED: &[Allowed] = &[
     shipped("audio-bench", DSP),
     shipped("audio-bench", MIX),
     shipped("audio-bench", PLAYBACK),
+    shipped("transit-automation", DSP),
+    shipped("transit-automation", RT),
+    shipped("transit-automation", HOST_COMMON),
+    shipped("transit-automation", HOSTS),
+    shipped("transit-automation", PLUGIN_HOST),
+    shipped("transit-automation", MIX),
+    shipped("transit-automation", ENGINE),
+    shipped("transit-cli", DSP),
+    shipped("transit-cli", RT),
+    shipped("transit-cli", PLUGIN_HOST),
+    shipped("transit-cli", MIX),
+    shipped("transit-cli", ENGINE),
     shipped("transit", DSP),
     shipped("transit", RT),
     shipped("transit", PLUGIN_HOST),
