@@ -4135,6 +4135,7 @@ name = "transit-au-host"
 version = "0.8.0"
 dependencies = [
  "log",
+ "num-traits",
  "serde",
  "thiserror 2.0.21",
  "transit-dsp",
@@ -4244,6 +4245,7 @@ dependencies = [
  "clap-sys",
  "libloading 0.8.9",
  "log",
+ "num-traits",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4564,6 +4566,8 @@ name = "transit-plugin-host"
 version = "0.8.0"
 dependencies = [
  "log",
+ "num-traits",
+ "serde",
  "transit-clap-host",
  "transit-dsp",
  "transit-plugin-host",
@@ -4704,6 +4708,7 @@ version = "0.8.0"
 dependencies = [
  "libloading 0.8.9",
  "log",
+ "num-traits",
  "objc2 0.6.5",
  "serde",
  "serde_json",

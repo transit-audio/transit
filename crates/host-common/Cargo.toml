@@ -21,8 +21,8 @@ test-hooks = []
 [dev-dependencies]
 serde = { workspace = true, features = ["alloc"] }
 transit-test-support.workspace = true
-# As every other test build has it, so that they share one build.
-transit-rt = { workspace = true, features = ["testing"] }
+# The system bindings as every other test build has them; not its `testing`: it is tested here as it ships.
+transit-rt = { workspace = true, features = ["test-bindings"] }
 
 [lints]
 workspace = true

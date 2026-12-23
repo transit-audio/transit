@@ -94,7 +94,9 @@ test-hooks = ["transit-host-common/test-hooks"]
 [dev-dependencies]
 transit-test-support.workspace = true
 transit-vst3-host = { path = ".", features = ["test-hooks"] }
-# The DSP crates as every other test build has them, so that they share one build.
-transit-dsp = { workspace = true, features = ["testing"] }
-# The same for the real-time primitives.
-transit-rt = { workspace = true, features = ["testing"] }
+# This package's own test run has our crates as they ship, without their test features (a workspace run has
+# them on; xtask/src/feature_leaks.rs, ALLOWED). What those turn on in other crates is named here, so that
+# only our crates are built again after a workspace run.
+num-traits = { version = "0.2", features = ["libm"] }
+serde = { workspace = true, features = ["alloc"] }
+transit-rt = { workspace = true, features = ["test-bindings"] }

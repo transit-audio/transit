@@ -23,8 +23,11 @@ testing = []
 transit-test-support.workspace = true
 transit-rt = { workspace = true, features = ["testing"] }
 transit-plugin-host = { path = ".", features = ["testing"] }
-# The DSP crates as every other test build has them, so that they share one build.
-transit-dsp = { workspace = true, features = ["testing"] }
+# This package's own test run has the DSP crates as they ship, without their test features (a workspace run has
+# them on; xtask/src/feature_leaks.rs, ALLOWED). What those turn on in other crates is named here, so that
+# only our crates are built again after a workspace run.
+num-traits = { version = "0.2", features = ["libm"] }
+serde = { workspace = true, features = ["alloc"] }
 # The fixture plug-ins' scan stays in their folders (tests/presets.rs).
 transit-clap-host = { workspace = true, features = ["test-hooks"] }
 transit-vst3-host = { workspace = true, features = ["test-hooks"] }
