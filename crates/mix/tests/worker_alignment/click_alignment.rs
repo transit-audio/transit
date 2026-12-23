@@ -45,7 +45,7 @@ const STRIP_DEADLINE: Duration = Duration::from_secs(60);
 /// The render switches (`MixEngine::force_serial`, `force_graph`) are process-wide: one render at a
 /// time, as the repository's other worker tests do (`render_workers.rs`, `render_graph.rs`), so a
 /// worker-count test never renders serially because another test switched the path.
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+use crate::ONE_AT_A_TIME;
 
 /// Strip renders the test plug-ins did on a thread other than the render's callback thread, in the
 /// render under way (one at a time, above).

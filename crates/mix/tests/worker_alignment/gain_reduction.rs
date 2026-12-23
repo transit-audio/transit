@@ -25,7 +25,7 @@
 //! depends on scheduling (E49).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use transit_audio_io::AudioBuffer;
 use transit_dsp::Plugin;
@@ -38,7 +38,7 @@ use transit_model::{
     TrackKind,
 };
 
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+use crate::ONE_AT_A_TIME;
 
 const SR: u32 = 48_000;
 const BLOCK: usize = 256;
