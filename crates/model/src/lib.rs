@@ -57,7 +57,9 @@ mod takes;
 mod track;
 mod track_group;
 mod unplaced_take;
-pub use unplaced_take::{Capture, Completeness, KeptAudio, KeptFor, PassId, TakePlacement, UnplacedTake, refused_start_file};
+pub use unplaced_take::{
+    Capture, Completeness, KeptAudio, KeptFor, PassId, TakePart, TakePlacement, UnplacedTake, earlier_audio_file, refused_start_file,
+};
 
 pub use audio_from::{AudioFrom, AudioRouteState, EffectiveInput, OutputKey, SourceSlot};
 pub use automation::{AutoParam, AutomationLane, AutomationMode, AutomationPoint};

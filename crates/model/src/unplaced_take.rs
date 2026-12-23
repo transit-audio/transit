@@ -75,6 +75,23 @@ pub struct Capture {
     /// was asked for.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub before_press: u64,
+    /// The file is no recording of its own but this part of a take, and everything above is said of
+    /// that part. None: it is a take's file, or holds everything a take would have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<TakePart>,
+}
+
+/// Which part of a take a file beside it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TakePart {
+    /// What precedes the first frame of the take's own file.
+    Beginning,
+    /// What follows its last frame.
+    End,
+    /// What the input delivered before the take begins, kept because where in it Record was pressed
+    /// could not be told.
+    Before,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -88,6 +105,9 @@ pub enum Completeness {
     Complete,
     /// Counted: [`Capture`] says how much, and where.
     Missing,
+    /// Counted, and nothing of the part of a take that the file holds is missing. It is no complete
+    /// recording: [`Capture::part`] says which part it is.
+    PartWhole,
     /// Not everything was counted: what [`Capture`] counts is missing, and more may be.
     NotKnown,
 }
@@ -96,6 +116,7 @@ impl Capture {
     pub fn completeness(&self) -> Completeness {
         match (self.known, (self.beginning, self.gaps, self.end)) {
             (false, _) => Completeness::NotKnown,
+            (true, (0, 0, 0)) if self.part.is_some() => Completeness::PartWhole,
             (true, (0, 0, 0)) => Completeness::Complete,
             (true, _) => Completeness::Missing,
         }
@@ -107,7 +128,7 @@ impl Capture {
     }
 }
 
-/// "the recording is complete", what of it is missing, or that this is not known; then how much of
+/// "the recording is complete" (or which part of a take it is), what of it is missing, or that this is not known; then how much of
 /// the file may be from before the press.
 impl std::fmt::Display for Capture {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -128,6 +149,15 @@ impl Capture {
         ];
         let counted = parts.iter().any(|(n, ..)| *n > 0);
         let mut said: Vec<String> = Vec::new();
+        let whole = match self.part {
+            None => "the recording is complete",
+            Some(TakePart::Beginning) => "only the beginning of its take, and that part is whole",
+            Some(TakePart::End) => "only the end of its take, and that part is whole",
+            Some(TakePart::Before) => "only audio from before its take, and that part is whole",
+        };
+        if self.part.is_some() && !(self.known && !counted) {
+            said.push(whole.trim_end_matches(", and that part is whole").into());
+        }
         for (n, before, after) in parts.iter().filter(|(n, ..)| *n > 0) {
             let part = format!("{before} {n} frames ({} ms)", ms(*n));
             if !reason.contains(&part) {
@@ -135,8 +165,9 @@ impl Capture {
             }
         }
         match (self.known, counted) {
-            (true, false) => said.push("the recording is complete".into()),
+            (true, false) => said.push(whole.into()),
             (true, true) => {}
+            (false, false) if self.part.is_some() => said.push("whether that part is whole is not known".into()),
             (false, false) => said.push("whether it is complete is not known".into()),
             (false, true) => said.push("whether more of it is missing is not known".into()),
         }
@@ -162,6 +193,9 @@ pub enum KeptFor {
     DiskError,
     /// It holds a part of a take that the take's own file does not.
     BesideTake,
+    /// The whole pass was refused when its takes were to be placed, for another reason than its
+    /// start (a locked clip, say): the entry's text says which.
+    PassRefused,
     /// Found after a crash.
     RecoveredAfterCrash,
 }
@@ -188,6 +222,13 @@ pub struct KeptAudio {
     /// The track it was recorded on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track: Option<TrackId>,
+    /// That track's name when it was recorded. With `track` absent, the session it was recorded in is
+    /// not this one, and the name is all that says which track it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_name: Option<String>,
+    /// The sample rate of the session it was recorded in, which `position` counts in; 0: not known.
+    #[serde(default)]
+    pub session_rate: u32,
     /// The file's own sample rate, channels and length in frames; 0: not known.
     #[serde(default)]
     pub rate: u32,
@@ -371,6 +412,15 @@ impl UnplacedTake {
 pub fn refused_start_file(take: &std::path::Path) -> std::path::PathBuf {
     let stem = take.file_stem().map_or_else(|| "Take".into(), |s| s.to_string_lossy().into_owned());
     take.with_file_name(format!("{stem} unplaced.wav"))
+}
+
+/// Where the audio that the input delivered before the take `take` begins is kept, when the take is
+/// placed and where in that audio Record was pressed could not be told: `<take stem> before.wav`
+/// beside the take. Another name than [`refused_start_file`]'s, whose presence says that the take
+/// itself is not placed.
+pub fn earlier_audio_file(take: &std::path::Path) -> std::path::PathBuf {
+    let stem = take.file_stem().map_or_else(|| "Take".into(), |s| s.to_string_lossy().into_owned());
+    take.with_file_name(format!("{stem} before.wav"))
 }
 
 /// The legacy reason must be one complete parenthesized group. Otherwise `Vox.wav` could
