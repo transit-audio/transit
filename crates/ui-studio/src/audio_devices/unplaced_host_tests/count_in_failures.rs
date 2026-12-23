@@ -132,6 +132,26 @@ fn a_cancel_on_a_slow_screen_still_keeps_nothing() {
     }
 }
 
+/// The output is silent, the input goes, and Stop ends the count-in: the input's line says what became
+/// of the recording. When another message has taken its place by the time the output's silence is a
+/// stall, that is said of the output alone, never that a take is kept up to there.
+#[test]
+fn an_output_found_dead_after_the_inputs_line_is_gone_says_nothing_of_the_recording() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "count-in-input-then-output");
+    let armed = counting_in(&mut r, 20);
+    pump_input(&mut r, A_SECOND);
+    let end = r.block;
+    assert!(inject(&r.driver, ab::Direction::Input, ab::StreamError::DeviceNotAvailable));
+    r.cmd("transport.stop", json!({}));
+    r.t.frames(1);
+    assert!(r.t.app.status.last_text().starts_with("Recording stopped: "), "{}", r.t.app.status.last_text());
+    holds(&r, armed, end);
+    r.t.app.status.set("Something else");
+    r.t.frames(WATCHDOG);
+    let status = r.t.app.status.last_text();
+    assert!(status.starts_with("Audio output: ") && status.contains("stopped asking for audio"), "{status}");
+}
+
 /// A Stop that came when the output had asked for no block for a while keeps the audio, and the output
 /// then takes it: nothing was wrong with it. When that output fails later, no recording is said to have stopped.
 #[test]
