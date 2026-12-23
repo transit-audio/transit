@@ -226,6 +226,23 @@ fn an_output_found_dead_after_the_inputs_line_is_gone_says_nothing_of_the_record
     assert!(status.starts_with("Audio output: ") && status.contains("stopped asking for audio"), "{status}");
 }
 
+/// The output dies in plain playback, with nothing recorded and no Stop on its way: the line that names
+/// the device and says what to do stays. The runtime's refusal of the host's own Stop does not take it.
+#[test]
+fn an_output_that_dies_in_plain_playback_is_named_and_stays_named() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "playback-dead-output");
+    pump(&mut r, 10);
+    r.cmd("transport.play", json!({}));
+    pump(&mut r, 20);
+    assert!(r.t.app.engine.transport.playing);
+    assert!(inject(&r.driver, ab::Direction::Output, ab::StreamError::DeviceNotAvailable));
+    r.t.frames(3);
+    let status = r.t.app.status.last_text();
+    assert!(status.starts_with("Playback stopped: ") && status.contains("was disconnected"), "{status}");
+    assert!(status.ends_with("Plug it back in, then use Audio \u{203a} Reconnect Device."), "{status}");
+    assert!(!r.t.app.engine.transport.playing);
+}
+
 /// An ordinary recording, a hang of the screen, and Stop before the next look: only the take writer,
 /// which goes on hearing the input meanwhile, says whether the input was silent. It was not, so the
 /// recording is known to be complete.
