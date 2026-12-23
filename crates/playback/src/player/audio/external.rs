@@ -818,6 +818,10 @@ mod unmute_silence_tests;
 mod unmute_onset_tests;
 
 #[cfg(test)]
+#[path = "external_silent_release_tests.rs"]
+mod silent_release_tests;
+
+#[cfg(test)]
 #[path = "external_move_tests.rs"]
 mod move_tests;
 
