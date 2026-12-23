@@ -443,7 +443,9 @@ fn takes_that_all_failed_before_the_start_was_decided_keep_what_is_in_memory() {
         }
         pass.deliver(2 * BLOCK);
         pass.takes[0].fail("the disk is full (test)");
-        pass.reader.cancel();
+        if counting {
+            pass.reader.cancel();
+        }
         let end = pass.next;
         let (((takes, problem), unplaced), _, kept) = pass.close();
         assert!(takes.is_empty() && problem.unwrap().contains("the disk is full"));
