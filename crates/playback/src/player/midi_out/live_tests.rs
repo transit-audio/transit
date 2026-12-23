@@ -197,6 +197,127 @@ fn the_key_up_of_a_key_that_was_sent_is_sent() {
     assert!(place(&[0xC0, 40]) < place(&on) && place(&on) < place(&off), "{wire:x?}");
 }
 
+/// The ways the live route to a track ends, or the place it goes to.
+#[derive(Clone, Copy, Debug)]
+enum End {
+    /// Main revokes it (disarm).
+    Revoked,
+    /// Control asks for the track without it, with no plan playing.
+    Stopped,
+    /// The same while a plan plays.
+    Playing,
+    /// The plan played now has the track on another channel.
+    Moved,
+}
+
+/// What the port received when the neighbor's `pressed` went out live, then its clip's program waits
+/// for the opening's group on their channel, `waits` is played behind that, before or after (`late`)
+/// the track is silenced, and the live route ends there.
+fn a_route_ending(end: End, pressed: &[u8], silent: bool, late: bool, waits: &[u8]) -> Vec<Vec<u8>> {
+    let mut s = port(&[]);
+    let key = s.key.clone();
+    let of = |silent, echo, channel| {
+        let beside = Destination { silent, echo, ..destination(BESIDE, &key, channel, 0) };
+        vec![destination(OPENED, &key, MidiOutChannel::AsRecorded, 0), beside]
+    };
+    let plan = |s: &mut Scheduler, n, at_ns| {
+        let plan = Kind::Plan(transit_mix::PlanGeneration::from_raw(n));
+        push(s, [OutEvent { kind: plan, at_ns, ..OutEvent::default() }]);
+    };
+    if matches!(end, End::Playing | End::Moved) {
+        let book = Arc::new(crate::plan_bridge::MapBook::default());
+        book.issue_destinations(transit_mix::PlanGeneration::from_raw(1), of(false, true, MidiOutChannel::AsRecorded));
+        book.issue_destinations(transit_mix::PlanGeneration::from_raw(2), of(silent, true, MidiOutChannel::Channel(9)));
+        s.worker.sync.set_book(book);
+        s.worker.request(of(false, true, MidiOutChannel::AsRecorded));
+        plan(&mut s, 1, 1);
+    }
+    live(&mut s, B - 10 * MS, BESIDE, pressed);
+    push(&mut s, opening(B, 1, Content::Full));
+    push(&mut s, [OutEvent { len: 2, ..message(BESIDE, B, [0xC0, 40, 0]) }]);
+    s.at(B);
+    if !late {
+        s.worker.request(of(silent, true, MidiOutChannel::AsRecorded));
+    }
+    live(&mut s, B + 1, BESIDE, waits);
+    assert!(!sent(&s).iter().any(|m| m == waits), "{end:?}: {waits:x?} waits behind the program");
+    if late {
+        s.worker.request(of(silent, true, MidiOutChannel::AsRecorded));
+    }
+    match end {
+        End::Revoked => s.worker.release_echo(BESIDE, 1),
+        End::Stopped | End::Playing => s.worker.request(of(silent, false, MidiOutChannel::AsRecorded)),
+        End::Moved => plan(&mut s, 2, B + 2),
+    }
+    run(&mut s, B + 2, B + 50 * MS);
+    sent(&s)
+}
+
+const ENDS: [End; 4] = [End::Revoked, End::Stopped, End::Playing, End::Moved];
+
+/// A sostenuto, soft or hold 2 pedal pressed live and let go in the silence, its pedal-up behind a
+/// neighbor's group when the live route ends: it is sent, for nothing else lifts these pedals.
+#[test]
+fn a_pedal_up_that_waits_when_the_live_route_ends_is_sent_from_a_silent_track_too() {
+    for end in ENDS {
+        for pedal in [66, 67, 69] {
+            for silent in [false, true] {
+                let wire = a_route_ending(end, &[0xB0, pedal, 127], silent, false, &[0xB0, pedal, 0]);
+                let of: Vec<_> = wire.iter().filter(|m| m[..2] == [0xB0, pedal]).map(|m| m[2]).collect();
+                assert_eq!(of, [127, 0], "{end:?}, pedal {pedal}, silent {silent}: {wire:x?}");
+            }
+        }
+    }
+}
+
+/// The sustain pedal is lifted by the end of the route itself, once: its pedal-up that waited does not
+/// follow, where it would stand for the pedal the opening still owes.
+#[test]
+fn a_sustain_up_that_waits_when_the_live_route_ends_is_not_sent_a_second_time() {
+    for end in [End::Revoked, End::Stopped, End::Playing] {
+        for silent in [false, true] {
+            let wire = a_route_ending(end, &[0xB0, 64, 127], silent, false, &[0xB0, 64, 0]);
+            let of: Vec<_> = wire.iter().filter(|m| m[..2] == [0xB0, 64]).map(|m| m[2]).collect();
+            assert_eq!(of, [127, 0, 127], "{end:?}, silent {silent}: {wire:x?}");
+        }
+    }
+}
+
+/// A controller that waits when its track is silenced and its live route ends is not sent, however the
+/// route ends; a return to rest is, and so is either from a track that is heard.
+#[test]
+fn what_a_silent_track_does_not_send_is_not_sent_because_its_live_route_ends() {
+    for end in ENDS {
+        for (value, silent, goes) in [(99, true, false), (0, true, true), (99, false, true)] {
+            let waits = [0xB0, 1, value];
+            let wire = a_route_ending(end, &[0xB0, 1, 50], silent, true, &waits);
+            assert_eq!(wire.iter().any(|m| m[..] == waits), goes, "{end:?}, {value}, silent {silent}: {wire:x?}");
+        }
+    }
+}
+
+/// An output that plays and stops before control has asked it for anything: once stopped it keeps no
+/// plan, so a port control asks for then holds at once.
+#[test]
+fn a_worker_control_has_not_configured_keeps_no_plan_past_stop() {
+    let mut s = Scheduler::new(|_| Vec::new());
+    let drums = s.fake.add_output("Drums OUT");
+    let book = Arc::new(crate::plan_bridge::MapBook::default());
+    let plan = transit_mix::PlanGeneration::from_raw(1);
+    book.issue_destinations(plan, vec![destination(1, &s.key, MidiOutChannel::AsRecorded, 0)]);
+    s.worker.sync.set_book(book);
+    push(&mut s, [OutEvent { kind: Kind::Plan(plan), at_ns: 1, ..OutEvent::default() }, note_on(1, B, 0, 60)]);
+    assert_eq!(s.at(B), [[0x90, 60, 100]], "it plays at the plan's place");
+    push(&mut s, [OutEvent { kind: Kind::Stop, at_ns: B + MS, ..OutEvent::default() }]);
+    let stopped = s.at(B + MS).len();
+    s.worker.request(vec![destination(1, &drums, MidiOutChannel::AsRecorded, 0)]);
+    let old = s.fake.sent(&s.key).len();
+    live(&mut s, B + 2 * MS, 1, &[0x90, 70, 100]);
+    assert_eq!(s.fake.sent(&drums), [[0x90, 70, 100]], "live input goes to the port asked for");
+    assert_eq!(s.fake.sent(&s.key).len(), old, "and not to the old one");
+    assert!(old >= stopped);
+}
+
 /// Played, stopped, an External Instrument measured (it sends notes with the transport stopped), then
 /// the track moved to another port and channel and a track added: live input goes where control says
 /// now, on a port that is open.
