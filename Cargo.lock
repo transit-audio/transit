@@ -4232,6 +4232,7 @@ name = "transit-dsp"
 version = "0.8.0"
 dependencies = [
  "log",
+ "once_cell",
  "proptest",
  "rtrb",
  "rustfft",
@@ -4255,6 +4256,7 @@ dependencies = [
  "transit-state-record",
  "transit-test-support",
  "transit-texture",
+ "zerocopy",
 ]
 
 [[package]]
@@ -4264,11 +4266,15 @@ dependencies = [
  "craft-docpath",
  "flate2",
  "getrandom 0.3.4",
+ "hashbrown 0.17.1",
  "log",
+ "nix",
+ "once_cell",
  "proptest",
  "roxmltree",
  "serde",
  "serde_json",
+ "simd-adler32",
  "thiserror 2.0.21",
  "transit-au-host",
  "transit-audio-io",
@@ -4285,6 +4291,7 @@ dependencies = [
  "transit-test-support",
  "transit-time",
  "transit-vst3-host",
+ "zerocopy",
  "zip",
 ]
 
@@ -4375,6 +4382,8 @@ dependencies = [
 name = "transit-mix"
 version = "0.8.0"
 dependencies = [
+ "bytemuck",
+ "either",
  "log",
  "rayon",
  "rtrb",
@@ -4408,6 +4417,7 @@ dependencies = [
 name = "transit-model"
 version = "0.8.0"
 dependencies = [
+ "bytemuck",
  "log",
  "serde",
  "serde_json",
@@ -4460,6 +4470,7 @@ dependencies = [
  "rtrb",
  "serde",
  "serde_json",
+ "smallvec",
  "transit-audio-asio",
  "transit-audio-backend",
  "transit-audio-io",
@@ -4556,18 +4567,11 @@ version = "0.8.0"
 name = "transit-test-support"
 version = "0.8.0"
 dependencies = [
- "bytemuck",
- "either",
- "hashbrown 0.17.1",
  "memchr",
- "once_cell",
  "proc-macro2",
  "quote",
- "simd-adler32",
- "smallvec",
  "syn 2.0.119",
  "syn 3.0.6",
- "zerocopy",
 ]
 
 [[package]]
@@ -4590,13 +4594,18 @@ dependencies = [
 name = "transit-ui-studio"
 version = "0.8.0"
 dependencies = [
+ "ahash",
  "egui",
  "egui_extras",
+ "half",
  "image",
  "log",
+ "nix",
+ "once_cell",
  "resvg",
  "serde",
  "serde_json",
+ "smallvec",
  "toml",
  "transit-audio-backend",
  "transit-audio-io",
@@ -4613,6 +4622,9 @@ dependencies = [
  "transit-test-support",
  "transit-time",
  "transit-vst3-host",
+ "uuid",
+ "winnow",
+ "zerocopy",
 ]
 
 [[package]]

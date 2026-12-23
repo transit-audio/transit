@@ -31,13 +31,17 @@ craft-docpath.workspace = true
 transit-rt.workspace = true
 # The 128 random bits of a kept recording pass's identity (ADR 0039 amendment, A.4).
 getrandom.workspace = true
+# Only for `test-hooks`, which says why; both already in the tree.
+hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more"], optional = true }
+simd-adler32 = { version = "0.3", optional = true }
 
 [features]
 # Test seam: offline renders make their hosted instances on a test's host with a test's factory
 # (`io::offline_render::hooks`).
-# `getrandom/std` is what a workspace test run turns on (through `proptest`'s generators): named here,
-# every test build with the hooks shares one build of this crate.
-test-hooks = ["getrandom/std"]
+# `getrandom/std` (through `proptest`'s generators) and `flate2/default` (the interface's image decoder)
+# are what a workspace test run turns on, and so are the features of the two optional crates (its
+# archive reader's): named here, every test build with the hooks shares one build of this crate.
+test-hooks = ["getrandom/std", "flate2/default", "dep:hashbrown", "dep:simd-adler32"]
 
 [dev-dependencies]
 transit-engine = { path = ".", features = ["test-hooks"] }
@@ -46,6 +50,9 @@ transit-plugin-host = { workspace = true, features = ["testing"] }
 # The mix as every other test build has it, so that they share one build of it.
 transit-mix = { workspace = true, features = ["testing", "oracle"] }
 transit-test-support.workspace = true
+# As every other test build has them (through `proptest`).
+once_cell = "1"
+zerocopy = { version = "0.8", features = ["derive", "simd"] }
 # The clip reader as every other test build has it, so that they share one build of the model.
 transit-resample = { workspace = true, features = ["default"] }
 # A test session naming a hosted plug-in no scan lists: the hosts look in the test's folders only
@@ -54,11 +61,13 @@ transit-clap-host = { workspace = true, features = ["test-hooks"] }
 # The same for VST3 (the multi-output fixture, ADR 0068 M3).
 transit-vst3-host = { workspace = true, features = ["test-hooks"] }
 proptest.workspace = true
-# As the interface's image decoder has it in a workspace test run, so that they share one build.
-flate2 = { workspace = true, features = ["default"] }
 transit-rt = { workspace = true, features = ["testing"] }
 # The Cross Modulator's keyed test renders the C++ oracle (dev-only, ADR 0033).
 transit-macro-osc-oracle = { path = "../macro-osc-oracle" }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# As every other test build has it.
+nix = { version = "0.31", default-features = false, features = ["fs", "process", "signal"] }
 
 [lints]
 workspace = true

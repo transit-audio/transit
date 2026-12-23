@@ -35,10 +35,7 @@ testing = [
     "transit-sampler-core/default",
     "transit-parametric-eq/default",
     "transit-multiband-dynamics/default",
-    # The features the workspace's other crates turn on in shared dependencies (the interface's
-    # libraries `log/std`, `toml` serde's `alloc`): one build of each, and of the crates above them,
-    # for every test build.
-    "log/std",
+    # What `toml` (the interface's preferences) turns on in serde: one build of it for every test build.
     "serde/alloc",
 ]
 
@@ -84,6 +81,9 @@ transit-dsp = { workspace = true, features = ["testing"] }
 proptest.workspace = true
 # The shared dependencies' features as every other test build has them.
 transit-test-support.workspace = true
+# As every other test build has them (through `proptest`).
+once_cell = "1"
+zerocopy = { version = "0.8", features = ["derive", "simd"] }
 # The editor Scale setting's saved form (issue #153).
 serde_json.workspace = true
 # The transplant harness keeps lossless state records (ADR 0029, #742).

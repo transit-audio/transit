@@ -63,6 +63,8 @@ native-jack = ["dep:transit-audio-jack", "transit-audio-jack/libjack"]
 # run is the one that tests the shipped configuration of playback (a workspace run has the hooks on).
 transit-resample = { workspace = true, features = ["default"] }
 transit-test-support.workspace = true
+# As every other test build has it (the MIDI and graphics libraries).
+smallvec = { version = "1", features = ["const_generics", "const_new", "union"] }
 # The converter's quality test generates and measures tones with the portable math (ADR 0055).
 transit-math = { path = "../math" }
 transit-midi.workspace = true

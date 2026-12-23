@@ -23,9 +23,10 @@ log.workspace = true
 
 [dev-dependencies]
 transit-test-support.workspace = true
-# The shared dependencies' features as every other test build has them, so that they share one build.
+bytemuck = { version = "1", features = ["aarch64_simd", "derive", "extern_crate_alloc", "min_const_generics"] }
 serde = { workspace = true, features = ["alloc"] }
 log = { workspace = true, features = ["std"] }
+# The reader as every other test build has it, so that they share one build.
 transit-resample = { workspace = true, features = ["default"] }
 
 [lints]

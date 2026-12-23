@@ -8,22 +8,17 @@ rust-version.workspace = true
 repository.workspace = true
 publish = false
 
-# Not used by the code. A workspace test run turns on features of the shared dependencies that one
-# crate's own test run does not, and Cargo then builds the dependency and everything above it twice.
-# Naming those features here, in the dev-dependency the test builds have in common, gives every test
-# build one set. A dev-dependency never reaches a shipped program. Only features the app's test build
-# has anyway belong here.
+# The dependencies below are not used by the code. A workspace test run turns on features of shared
+# dependencies that one crate's own test run does not, and Cargo then builds the dependency and
+# everything above it twice. Naming those features here, in the dev-dependency the test builds have in
+# common, gives every test build one set. A dev-dependency never reaches a shipped program. Only
+# features the app's test build has anyway belong here, and only of small crates nearly every package's
+# test build has: each is one more to build for a package tested alone. The others are named where
+# they are used, in the test feature of the lowest crate that brings them (`test-bindings` of
+# transit-rt, `testing` of transit-dsp and transit-mix, `test-hooks` of transit-engine) or in a package's
+# dev-dependencies. `cargo xtask feature-leaks` names what is missing.
 [dependencies]
-# What the interface's, the app's and the test libraries turn on in small shared crates: one build of
-# each, and of symphonia, rayon, serde_json and the crates above them.
-bytemuck = { version = "1", features = ["aarch64_simd", "derive", "extern_crate_alloc", "min_const_generics"] }
-either = { version = "1", features = ["use_std"] }
-hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
 memchr = "2"
-once_cell = "1"
-simd-adler32 = "0.3"
-smallvec = { version = "1", features = ["const_new", "union"] }
-zerocopy = { version = "0.8", features = ["derive", "simd"] }
 
 # What the derive macros are built with. This package has no build script, so nothing is compiled for
 # these entries; they are build dependencies because Cargo resolves the features of a macro's

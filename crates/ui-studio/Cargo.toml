@@ -30,6 +30,11 @@ toml.workspace = true
 
 [dev-dependencies]
 transit-test-support.workspace = true
+# As every other test build has them (through `proptest`).
+once_cell = "1"
+zerocopy = { version = "0.8", features = ["derive", "simd"] }
+# As every other test build has it (the MIDI and graphics libraries).
+smallvec = { version = "1", features = ["const_generics", "const_new", "union"] }
 # Offline renders make their hosted instances on a test's host with a test's factory (ADR 0018 G.2).
 transit-engine = { workspace = true, features = ["test-hooks"] }
 transit-playback = { workspace = true, features = ["test-hooks"] }
@@ -47,6 +52,16 @@ transit-mix = { workspace = true, features = ["testing", "oracle"] }
 # crate's test build shares their build, and this crate's own, with a workspace run.
 egui = { workspace = true, features = ["bytemuck"] }
 image = { workspace = true, features = ["bmp"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+image = { workspace = true, features = ["tiff"] }
+nix = { version = "0.31", default-features = false, features = ["fs", "process", "signal"] }
+half = { version = "2", features = ["num-traits"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+ahash = { version = "0.8", features = ["no-rng"] }
+uuid = { version = "1", features = ["serde"] }
+winnow = "1"
 
 [lints]
 workspace = true
