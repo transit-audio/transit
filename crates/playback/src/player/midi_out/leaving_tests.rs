@@ -2,7 +2,7 @@
 //! ends (#818, #888): what it holds there goes up, once and in time, and what it still had to send
 //! disturbs nobody who plays there. No hardware MIDI is opened.
 use super::chase_wire_tests::{Content, note_on};
-use super::opening_tests::{B, BESIDE, OPENED, opening, push, run};
+use super::opening_tests::{B, BESIDE, OPENED, opening, push, run, withheld};
 use super::*;
 
 /// One on a channel of its own.
@@ -106,6 +106,38 @@ fn a_track_that_leaves_a_saturated_port_ends_its_notes_and_pedals_at_once() {
         assert_eq!(at(&[0xB0, pedal, 0]), Some(B + 1), "pedal {pedal}: the pedal-up");
         assert!(at(&[0xC0, 40]).is_some(), "pedal {pedal}: the program");
         assert!(!s.worker.tracks.iter().any(Track::left), "it left");
+    }
+}
+
+/// A program waits when its track leaves, and behind it the end of a note that sounds, or a note and
+/// its end: each note ends once, so no second note-off cuts a neighbor's note of that key. A waiting note
+/// has its turn if a controller that queued behind it keeps the place, else it is withheld and reported.
+#[test]
+fn a_waiting_note_off_ends_its_note_once_when_the_track_leaves() {
+    let (on, off) = ([0x90, 70, 100], [0x80, 70, 64]);
+    for (sounds, controller) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut s = port();
+        if sounds {
+            push(&mut s, [message(BESIDE, B - 10 * MS, on)]);
+            s.at(B - 10 * MS);
+        }
+        push(&mut s, opening(B, 1, Content::Full));
+        push(&mut s, [program(BESIDE, B)]);
+        if !sounds {
+            push(&mut s, [message(BESIDE, B, on)]);
+        }
+        push(&mut s, [message(BESIDE, B, off)]);
+        if controller {
+            push(&mut s, [message(BESIDE, B, [0xB0, 7, 20])]);
+        }
+        s.at(B);
+        leave(&mut s, BESIDE, B + 1);
+        run(&mut s, B + 1, B + 50 * MS);
+        let of: Vec<_> = sent(&s).into_iter().filter(|m| m[1] == 70).collect();
+        let plays = sounds || controller;
+        let want = if plays { vec![on.to_vec(), off.to_vec()] } else { Vec::new() };
+        assert_eq!(of, want, "sounds before {sounds}, controller {controller}: {:x?}", sent(&s));
+        assert_eq!(withheld(&s), u64::from(!plays), "sounds before {sounds}, controller {controller}");
     }
 }
 
