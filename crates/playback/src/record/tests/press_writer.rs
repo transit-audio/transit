@@ -97,7 +97,7 @@ fn the_press_lead_is_written_at_once_without_waiting_for_main() {
 }
 
 /// Part 6, the writer's pre-start buffer stays bounded: when the latch is placed only after the
-/// buffer let go of the lead's first frames, the lead starts at the earliest frame it still holds,
+/// buffer let go of the lead's first frames, and the disk refused them, the lead starts at the earliest frame it still holds,
 /// marked approximate and shortened (said by its descriptor), every frame after it once; nothing
 /// held, nothing dropped silently.
 #[test]

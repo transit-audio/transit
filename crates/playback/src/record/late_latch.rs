@@ -131,7 +131,8 @@ pub struct LateLatch {
 /// material remains. Report it as lost only when none survives." A mono punch take of `pass` on
 /// `track`, its file at `path`, whose latch (session sample `latch_sample`) is placed only after
 /// the bounded pre-start buffer let go of the input up to `held_before_latch` frames before the
-/// latch (the press 500 frames before the arm, the latch 2,000 after it). Every write goes through
+/// latch, and the disk refused them (the press 500 frames before the arm, the latch 2,000 after it):
+/// with a disk that takes them such a take is whole (#846). Every write goes through
 /// the production writer; the file's size fields are rewritten as at an orderly Stop.
 pub fn latch_with_held(path: &std::path::Path, track: TrackId, pass: PassId, latch_sample: i64, held_before_latch: u64) -> LateLatch {
     let (_fake, recorder) = pumped(40, 4);
