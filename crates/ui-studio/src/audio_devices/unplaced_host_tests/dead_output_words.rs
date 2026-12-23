@@ -294,7 +294,7 @@ fn a_save_before_new_or_open_says_its_note_after_it() {
         let params = if command == "session.open" { json!({"path": other.to_string_lossy()}) } else { json!({}) };
         r.t.app.save_then(command, params);
         r.t.frames(1);
-        assert_ne!(r.t.app.engine.path.as_deref(), Some(&*path), "{command}: the other session is there");
+        assert_ne!(r.t.app.engine.path.as_deref(), Some(&*path.to_string_lossy()), "{command}: the other session is there");
         assert!(std::fs::read_to_string(&path).unwrap().contains("Edited"));
         let line = r.t.app.status.shown().to_string();
         assert!(line.contains("Session saved. ") && line.contains(crate::host::SAVED_WITH_STORED_STATES), "{command}: {line:?}");
