@@ -382,14 +382,14 @@ fn trace(hash: &mut Fnv, resampler: &Resampler, queue: &rtrb::Consumer<f32>) {
         integral,
         trim,
         step,
-        // Never written by the pull. Set by `retune` alone, before the first callback:
+        // Never written by the pull. Fixed when the reader is made or retuned:
         nominal: _,
         device_rate: _,
         behind: _,
         base: _,
         table: _,
-        // Written by `begin` alone, which no reader is part of: `packet` and `callback` go into
-        // `target`, and `rate` into `trim` and `step`, all hashed.
+        // Written by `begin` alone after that, which no reader is part of: `packet` and `callback`
+        // go into `target`, and `device_frames` through `rate` into `trim` and `step`, all hashed.
         packet: _,
         callback: _,
         device_frames: _,
