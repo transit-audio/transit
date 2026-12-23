@@ -22,10 +22,7 @@ use transit_mix::{
     MixEngine, NoteId, PlanCompiler, PlanGeneration, PlanLimits, RenderFrame, RenderTarget, SlotGen, Source, mark_audio_thread,
 };
 use transit_model::{ChannelFormat, Clip, Insert, Session, TrackId, TrackKind};
-use transit_rt::testing::{AllocStats, CountingAlloc, measure};
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
+use transit_rt::testing::{AllocStats, measure};
 
 const SR: u32 = 48_000;
 /// Not a multiple of 12: the instrument carries rendered frames across host blocks.

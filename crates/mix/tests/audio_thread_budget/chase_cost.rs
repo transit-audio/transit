@@ -16,10 +16,7 @@ use transit_mix::{
     chase_history_clips, chase_passed_events, chase_scanned_events,
 };
 use transit_model::{ChannelFormat, Clip, ClipLoop, MidiOutChannel, MidiOutPort, MidiOutput, Session, TrackId, TrackKind};
-use transit_rt::testing::{AllocStats, CountingAlloc, measure};
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
+use transit_rt::testing::{AllocStats, measure};
 
 /// Controller numbers written on every track: ten plain values (no bank pair, pedal or parameter
 /// number), so every port restores ten messages.

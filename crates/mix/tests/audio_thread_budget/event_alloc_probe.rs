@@ -12,10 +12,7 @@ use transit_mix::{
     MixEngine, NoteId, PlanCompiler, PlanGeneration, PlanLimits, RenderFrame, RenderTarget, SlotGen, Source, TransportEpoch, mark_audio_thread,
 };
 use transit_model::{ChannelFormat, Insert, Session, TrackKind};
-use transit_rt::testing::{AllocStats, CountingAlloc, measure};
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
+use transit_rt::testing::{AllocStats, measure};
 
 const SR: u32 = 48_000;
 const BLOCK: usize = 256;
