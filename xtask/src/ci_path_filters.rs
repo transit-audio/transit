@@ -301,6 +301,12 @@ fn guard_problems(c: &Checkout) -> Found {
         if !(0..job.steps.len()).any(plain) {
             problems.push(format!("indexes.yml: the job {name} lacks the step `{GUARD_STEP}`, with nothing added to it"));
         }
+        // Without inputs, the checkout of a pull request is the pull request; `ref: main` belongs to the other job.
+        let checkout = job.steps.iter().position(|(_, line)| line.starts_with("- uses: actions/checkout@"));
+        let bare = checkout.is_some_and(|n| job.steps.get(n + 1).is_none_or(|(indent, _)| *indent <= 6));
+        if *name == "validate" && !bare {
+            problems.push("indexes.yml: the checkout of the job validate takes no `with:`: it judges the pull request itself".to_string());
+        }
     }
     let config: toml::Table = read(&c.root, ".cargo/config.toml")?.parse().map_err(|e| format!(".cargo/config.toml: {e}"))?;
     let alias = config.get("alias").and_then(|alias| alias.get("xtask")).and_then(toml::Value::as_str);
