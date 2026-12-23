@@ -8,6 +8,8 @@ pub struct Triggers {
     pub events: BTreeSet<String>,
     /// The patterns by event and key (`paths` or `paths-ignore`).
     lists: BTreeMap<(String, String), Vec<String>>,
+    /// The events with any key of their own (a filter on branches, types or paths).
+    pub narrowed: BTreeSet<String>,
     /// The lines of the lists, counted from 1.
     pub lines: BTreeSet<usize>,
 }
@@ -69,6 +71,7 @@ pub fn triggers(text: &str) -> Result<Triggers, String> {
             }
             (4, Some((name, value))) => {
                 list = None;
+                out.narrowed.insert(event.clone());
                 if name.starts_with("paths") {
                     if !value.is_empty() {
                         return Err(format!("line {}: `{name}` has its patterns on the lines below it", n + 1));
@@ -100,6 +103,7 @@ fn the_lists_are_read_by_event_and_key() {
     assert_eq!(read.list("push", "paths"), Some(&["a/**".to_string(), "b.md".to_string()][..]));
     assert_eq!(read.list("pull_request", "paths"), None);
     assert_eq!(read.events.iter().map(String::as_str).collect::<Vec<_>>(), ["pull_request", "push", "workflow_dispatch"]);
+    assert_eq!(read.narrowed.iter().map(String::as_str).collect::<Vec<_>>(), ["push"]);
     assert_eq!(read.lines.iter().copied().collect::<Vec<_>>(), [8, 10]);
 }
 
