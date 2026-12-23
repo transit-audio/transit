@@ -66,11 +66,13 @@ pub enum TestRefusal {
     UpdateSession,
     /// A Record's submission, its take armed.
     Record,
+    /// The MIDI side of a Record's preparation, its audio take armed.
+    PrepareMidi,
 }
 
 #[cfg(feature = "test-hooks")]
 impl TestRefusal {
-    const COUNT: usize = 10;
+    const COUNT: usize = 11;
 }
 
 #[cfg(feature = "test-hooks")]

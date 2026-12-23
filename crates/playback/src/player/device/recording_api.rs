@@ -143,6 +143,8 @@ impl Player {
         audio: Option<record::start::Reader>,
         press: Option<record::start::Press>,
     ) -> Result<(), String> {
+        #[cfg(feature = "test-hooks")]
+        self.test_refusal(super::drain::TestRefusal::PrepareMidi).map_err(|error| error.to_string())?;
         self.owner().map_err(|error| error.to_string())?;
         let begun = self.midi_capture_begun.take().ok_or("the MIDI capture of the pass was not begun")?;
         if audio.as_ref().is_some_and(|reader| reader.ticket().sequence() <= begun) {

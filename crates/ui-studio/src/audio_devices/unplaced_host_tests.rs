@@ -304,15 +304,10 @@ fn a_kept_take_of_a_real_pass_has_every_fact_a_list_shows() {
     assert_eq!(read, entry);
 }
 
-/// Record is refused by the Player when it is submitted, one block having arrived since the take was
-/// armed: the block is kept, listed with that reason and kind, and said with its file.
-#[test]
-fn a_record_refused_at_submission_keeps_and_lists_what_was_captured() {
-    let mut r = rig(Reference::Heard, false, Clock::Degraded, "refused-submission");
-    pump(&mut r, 10);
-    r.t.app.player.as_ref().unwrap().refuse_for_test(transit_playback::player::TestRefusal::Record, true);
+/// The input's next block arrives while the pass that ends next waits for its writer.
+fn a_block_at_the_writers_join(r: &mut Rig) -> f32 {
     let (driver, block) = (r.driver.clone(), r.block);
-    // The input's next block arrives before the refused pass is cleaned up.
+    r.block += 1;
     r.t.app.test_at_writer_join = Some(Box::new(move |_| {
         std::thread::spawn(move || {
             let data = [signal(block); 512];
@@ -322,15 +317,45 @@ fn a_record_refused_at_submission_keeps_and_lists_what_was_captured() {
         .join()
         .unwrap();
     }));
-    assert!(r.t.app.run("transport.record", json!({})).is_err(), "refused");
-    r.block += 1;
-    pump(&mut r, 4);
+    signal(block)
+}
+
+/// The refused recording's `value` block is in its kept file, listed with that reason and kind, and
+/// said with the file.
+fn kept_as_refused(r: &Rig, value: f32) {
     assert!(r.t.app.take_plan.is_none(), "nothing records");
-    let (kept, entry) = listed(&r);
+    let (kept, entry) = listed(r);
     assert!(entry.contains(transit_playback::record::start::START_REFUSED), "{entry}");
     let facts = r.t.app.engine.session().unplaced_takes[0].audio().expect("stored").clone();
     assert_eq!(facts.cause, Some(transit_model::KeptFor::StartRefused));
-    assert!(decoded(&kept).ends_with(&[signal(block); 256]), "the block captured after the arm");
+    assert!(decoded(&kept).ends_with(&[value; 256]), "the block captured after the arm");
     let events: Vec<String> = r.t.app.engine.notices().events().map(|event| event.reason.clone()).collect();
     assert!(events.iter().any(|said| said.contains(&kept.display().to_string())), "noticed: {events:?}");
+}
+
+/// Record is refused by the Player when it is submitted, one block having arrived since the take was
+/// armed: the block is kept, listed with that reason and kind, and said with its file.
+#[test]
+fn a_record_refused_at_submission_keeps_and_lists_what_was_captured() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "refused-submission");
+    pump(&mut r, 10);
+    r.t.app.player.as_ref().unwrap().refuse_for_test(transit_playback::player::TestRefusal::Record, true);
+    let value = a_block_at_the_writers_join(&mut r);
+    assert!(r.t.app.run("transport.record", json!({})).is_err(), "refused");
+    pump(&mut r, 4);
+    kept_as_refused(&r, value);
+}
+
+/// Audio and MIDI are armed together and the MIDI side cannot be prepared: Record is refused with the
+/// audio take already armed. It does not go on recording unseen; what it captured is kept.
+#[test]
+fn a_record_whose_midi_cannot_be_prepared_keeps_and_lists_the_audio() {
+    let mut r = rig(Reference::Heard, true, Clock::Degraded, "refused-midi");
+    pump(&mut r, 10);
+    r.t.app.player.as_ref().unwrap().refuse_for_test(transit_playback::player::TestRefusal::PrepareMidi, true);
+    let value = a_block_at_the_writers_join(&mut r);
+    assert!(r.t.app.run("transport.record", json!({})).is_err(), "refused");
+    assert!(r.t.app.test_at_writer_join.is_none(), "the armed take was finished");
+    pump(&mut r, 4);
+    kept_as_refused(&r, value);
 }
