@@ -59,8 +59,9 @@ impl StudioApp {
         } else if recording || playing {
             self.stop_play();
         }
+        let kept = if recording { self.ended_take() } else { String::new() };
         self.status.set(if recording {
-            format!("Recording stopped: {cause}. {} {then}", self.ended_take())
+            format!("Recording stopped: {cause}. {kept} {then}")
         } else if playing {
             format!("Playback stopped: {cause}. {then}")
         } else {
@@ -120,8 +121,9 @@ impl StudioApp {
             }
             Trouble::Disk(what) => (what, "Check the disk, then record again."),
         };
+        let kept = if recording { self.ended_take() } else { String::new() };
         self.status.set(if recording {
-            format!("Recording stopped: {what}. {} {then}", self.ended_take())
+            format!("Recording stopped: {what}. {kept} {then}")
         } else {
             format!("Audio input: {what}. {then}")
         });
