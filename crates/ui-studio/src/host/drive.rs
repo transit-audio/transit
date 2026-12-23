@@ -82,7 +82,8 @@ impl StudioApp {
     /// Playing and position read from the Player now, with what the host owns beside them.
     pub(crate) fn observed(&self) -> Observed {
         let (playing, position) = match &self.player {
-            Some(p) => (p.is_playing(), p.position()),
+            // As in [`Self::refresh_playback`]: a dead output never says that it stopped.
+            Some(p) => (p.is_playing() && !self.lifecycle.faulted, p.position()),
             None => (self.engine.transport.playing, self.engine.transport.position),
         };
         Observed { playing, position, cursor: self.cursor(), take_resources: self.take_resources(), reopen_pending: self.reopen_pending() }
