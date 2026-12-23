@@ -636,7 +636,7 @@ impl StudioApp {
         }
         let finished = self.recorder.as_mut().filter(|r| r.has_pending_take()).map(transit_playback::record::Recorder::finish);
         // What each file holds, as its writer closed it and the input's losses say.
-        let mut files = finished.as_ref().and_then(|_| self.recorder.as_ref()).map(|r| r.files().to_vec()).unwrap_or_default();
+        let mut files = finished.as_ref().and(self.recorder.as_ref()).map(|r| r.files().to_vec()).unwrap_or_default();
         // Tests substitute only the device's finished files; placement and stop ordering stay real.
         #[cfg(test)]
         let finished = finished.or_else(|| self.finished_test_takes.take());
