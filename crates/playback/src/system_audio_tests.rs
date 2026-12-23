@@ -369,14 +369,40 @@ impl Fnv {
 
 /// Everything the reader carries between output frames, and the ring's fill: the exact bits.
 fn trace(hash: &mut Fnv, resampler: &Resampler, queue: &rtrb::Consumer<f32>) {
-    hash.word(resampler.anchor as u64);
-    hash.float(resampler.fraction);
-    hash.word(resampler.n);
-    hash.word(resampler.consumed);
-    hash.word(u64::from(resampler.primed) | u64::from(resampler.started) << 1);
-    hash.word(resampler.target as u64);
-    for x in [resampler.fill, resampler.integral, resampler.trim, resampler.step] {
-        hash.float(x);
+    // No `..`: a new field is hashed here, or named below with the reason it is not.
+    let Resampler {
+        anchor,
+        fraction,
+        n,
+        consumed,
+        primed,
+        started,
+        target,
+        fill,
+        integral,
+        trim,
+        step,
+        // Never written by the pull. Set by `retune` alone, before the first callback:
+        nominal: _,
+        device_rate: _,
+        behind: _,
+        base: _,
+        table: _,
+        // Written by `begin` alone, which no reader is part of: `packet` and `callback` go into
+        // `target`, and `rate` into `trim` and `step`, all hashed.
+        packet: _,
+        callback: _,
+        device_frames: _,
+        rate: _,
+    } = resampler;
+    hash.word(*anchor as u64);
+    hash.float(*fraction);
+    hash.word(*n);
+    hash.word(*consumed);
+    hash.word(u64::from(*primed) | u64::from(*started) << 1);
+    hash.word(*target as u64);
+    for x in [fill, integral, trim, step] {
+        hash.float(*x);
     }
     hash.word(queue.slots() as u64);
 }
