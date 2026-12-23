@@ -375,17 +375,18 @@ impl Worker {
         self.waiting.retain(|w| w.item.origin == Origin::Echo);
     }
 
-    /// The live route to `track` ends: of its input that waits, the notes and held pedals go nowhere (its
-    /// release has ended them), nor what a silent track does not send, and the rest keeps its turn, as
-    /// playback, which no route stops.
-    pub(super) fn end_echo(&mut self, track: u64) {
-        let silent = self.place_of(track).and_then(|i| self.tracks.get(i)).is_some_and(|t| t.destination.silent);
+    /// The live route to `track` ends: of its input that waits, the notes and the sustain pedal go
+    /// nowhere (its release ends them), nor a pedal still to be pressed, nor what the track would not send
+    /// ([`worker::sends_live`]), and the rest keeps its turn, as playback, which no route stops.
+    pub(super) fn end_echo(&mut self, track: &Track) {
         self.waiting.retain_mut(|w| {
-            if !w.is_of(track) || w.item.origin != Origin::Echo {
+            if !w.is_of(track.key) || w.item.origin != Origin::Echo {
                 return true;
             }
+            let message = w.item.event.message();
             let status = w.item.event.bytes[0] & 0xF0;
-            if status < 0xB0 || holds(w.item.event.message()) || (silent && !worker::returns_to_rest(w.item.event.message())) {
+            let sustain = status == 0xB0 && message.get(1) == Some(&64);
+            if status < 0xB0 || sustain || holds(message) || !worker::sends_live(track, true, message) {
                 return false;
             }
             w.item.origin = Origin::Playback;
@@ -394,10 +395,12 @@ impl Worker {
         });
     }
 
-    /// The place `track` left still has a bank select or program to send, which a neighbor's notes there
-    /// wait behind: when to look again.
-    pub(super) fn still_queued(&self, track: u64, now: u64) -> Option<u64> {
-        let queued = self.waiting.iter().any(|w| w.is_of(track) && changes_patch(&w.item));
+    /// The place `track` left still has to be sent what is no note: a bank select or program, which a
+    /// neighbor's notes there wait behind, or a pedal-up or a controller, which nothing else would send.
+    /// When to look again. A pedal still to be pressed goes nowhere: nothing would lift it there.
+    pub(super) fn still_queued(&mut self, track: u64, now: u64) -> Option<u64> {
+        self.waiting.retain(|w| !w.is_of(track) || !holds(w.item.event.message()));
+        let queued = self.waiting.iter().any(|w| w.is_of(track) && w.item.event.bytes[0] >= 0xB0);
         queued.then(|| self.opening_due().unwrap_or(0).max(now + 1))
     }
 

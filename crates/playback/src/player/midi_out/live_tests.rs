@@ -299,6 +299,38 @@ fn a_sustain_pedal_pressed_and_let_go_behind_a_group_leaves_nothing_when_the_rou
     assert_eq!(of, [127], "the opening's: {wire:x?}");
 }
 
+/// A clip's pedal that waits when its track moves to another channel: let go, it goes up at the place
+/// left; still to be pressed, it is not pressed there, where nothing would lift it.
+#[test]
+fn a_clips_waiting_pedal_goes_up_at_the_place_its_track_leaves_and_not_down() {
+    for pedal in [66, 67, 69] {
+        for (waits, want) in [(0, &[127, 0][..]), (127, &[])] {
+            let mut s = port(&[]);
+            let key = s.key.clone();
+            let of = |channel| vec![destination(OPENED, &key, MidiOutChannel::AsRecorded, 0), destination(BESIDE, &key, channel, 0)];
+            let book = Arc::new(crate::plan_bridge::MapBook::default());
+            let plan = |n| OutEvent { kind: Kind::Plan(transit_mix::PlanGeneration::from_raw(n)), at_ns: 1, ..OutEvent::default() };
+            book.issue_destinations(transit_mix::PlanGeneration::from_raw(1), of(MidiOutChannel::AsRecorded));
+            book.issue_destinations(transit_mix::PlanGeneration::from_raw(2), of(MidiOutChannel::Channel(9)));
+            s.worker.sync.set_book(book);
+            push(&mut s, [plan(1)]);
+            if waits == 0 {
+                push(&mut s, [message(BESIDE, B - 10 * MS, [0xB0, pedal, 127])]);
+                s.at(B - 10 * MS);
+            }
+            push(&mut s, opening(B, 1, Content::Full));
+            push(&mut s, [OutEvent { len: 2, ..message(BESIDE, B, [0xC0, 40, 0]) }, message(BESIDE, B, [0xB0, pedal, waits])]);
+            s.at(B);
+            push(&mut s, [OutEvent { at_ns: B + 1, ..plan(2) }]);
+            run(&mut s, B + 1, B + 50 * MS);
+            let wire = sent(&s);
+            let got: Vec<_> = wire.iter().filter(|m| m[..2] == [0xB0, pedal]).map(|m| m[2]).collect();
+            assert_eq!(got, want, "pedal {pedal}, {waits} waits: {wire:x?}");
+            assert!(wire.iter().any(|m| m[..] == [0xC0, 40]), "the program before it goes: {wire:x?}");
+        }
+    }
+}
+
 /// A controller that waits when its track is silenced and its live route ends is not sent, however the
 /// route ends; a return to rest is, and so is either from a track that is heard.
 #[test]
