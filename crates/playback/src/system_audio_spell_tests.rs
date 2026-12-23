@@ -74,40 +74,71 @@ fn a_lag_that_eases_off_neither_moves_the_reading_nor_pins_the_trim() {
     }
 }
 
-#[test]
-fn spells_with_one_and_three_milliseconds_of_device_jitter_neither_move_the_reading_nor_pin_the_trim() {
-    // The committed chained spells and the 8192-frame runs of late callbacks, and a 45 ms lag,
-    // each with 1 and 3 ms of device arrival jitter: on 1e9e0feb they read up to -327 ppm.
-    for jitter_ms in [1.0, 3.0] {
-        for cb in sizes(&[128, 480, 960]) {
-            for (pattern, every, delay_ms, length) in
-                [("45 ms late every 50 ms for 0.5 s", 0.05, 45.0, 0.5), ("30 ms late every 35 ms for 1 s", 0.035, 30.0, 1.0)]
-            {
-                let opts = Opts {
-                    late: Some((60.0, every, delay_ms * 1e-3)),
-                    late_stop: Some(60.0 + length),
-                    device_jitter_ms: jitter_ms,
-                    ..Opts::default()
-                };
-                assert_row(cb, &format!("{pattern}, device jitter {jitter_ms} ms"), 200.0, opts);
-            }
-        }
-        let period = 8_192.0 / 48_000.0;
-        for n in [3.0, 4.0] {
+/// The committed chained spells with `jitter_ms` of device arrival jitter.
+fn assert_chained_spells(jitter_ms: f64) {
+    for cb in sizes(&[128, 480, 960]) {
+        for (pattern, every, delay_ms, length) in CHAINED {
             let opts =
-                Opts { late: Some((60.0, period, 0.06)), late_stop: Some(60.0 + n * period - 1e-6), device_jitter_ms: jitter_ms, ..Opts::default() };
-            assert_row(8_192, &format!("{n} callbacks in a row 60 ms late, device jitter {jitter_ms} ms"), 200.0, opts);
+                Opts { late: Some((60.0, every, delay_ms * 1e-3)), late_stop: Some(60.0 + length), device_jitter_ms: jitter_ms, ..Opts::default() };
+            assert_row(cb, &format!("{pattern}, device jitter {jitter_ms} ms"), 200.0, opts);
         }
-        let segments = [(0.5, 45.0)];
-        let delay = lag(&segments);
-        for cb in sizes(&[128, 480, 960, 8_192]) {
-            assert_row(
-                cb,
-                &format!("45 ms lag 0.5 s, device jitter {jitter_ms} ms"),
-                200.0,
-                Opts { delay: Some(&delay), device_jitter_ms: jitter_ms, ..Opts::default() },
-            );
-        }
+    }
+}
+
+/// Three and four 8192-frame callbacks in a row 60 ms late, with `jitter_ms` of device arrival
+/// jitter.
+fn assert_late_in_a_row(jitter_ms: f64) {
+    let period = 8_192.0 / 48_000.0;
+    for n in [3.0, 4.0] {
+        let opts =
+            Opts { late: Some((60.0, period, 0.06)), late_stop: Some(60.0 + n * period - 1e-6), device_jitter_ms: jitter_ms, ..Opts::default() };
+        assert_row(8_192, &format!("{n} callbacks in a row 60 ms late, device jitter {jitter_ms} ms"), 200.0, opts);
+    }
+}
+
+/// A 45 ms lag for half a second with `jitter_ms` of device arrival jitter.
+fn assert_lag(jitter_ms: f64) {
+    let segments = [(0.5, 45.0)];
+    let delay = lag(&segments);
+    for cb in sizes(&[128, 480, 960, 8_192]) {
+        assert_row(
+            cb,
+            &format!("45 ms lag 0.5 s, device jitter {jitter_ms} ms"),
+            200.0,
+            Opts { delay: Some(&delay), device_jitter_ms: jitter_ms, ..Opts::default() },
+        );
+    }
+}
+
+/// The committed chained spells and the 8192-frame runs of late callbacks, and a 45 ms lag, each
+/// with 1 and 3 ms of device arrival jitter: on 1e9e0feb they read up to -327 ppm.
+mod spells_with_one_and_three_milliseconds_of_device_jitter_neither_move_the_reading_nor_pin_the_trim {
+    use super::*;
+
+    #[test]
+    fn chained_spells_with_1_ms() {
+        assert_chained_spells(1.0);
+    }
+
+    #[test]
+    fn chained_spells_with_3_ms() {
+        assert_chained_spells(3.0);
+    }
+
+    #[test]
+    fn late_callbacks_in_a_row_with_1_and_3_ms() {
+        assert_late_in_a_row(1.0);
+        assert_late_in_a_row(3.0);
+    }
+
+    #[test]
+    fn a_lag_with_1_ms() {
+        assert_lag(1.0);
+    }
+
+    #[test]
+    fn a_lag_with_3_ms() {
+        assert_lag(3.0);
     }
 }
 
@@ -228,17 +259,15 @@ impl Pattern {
     }
 }
 
-#[test]
-fn fifty_seeded_patterns_of_spells_jitter_and_lasting_offsets_neither_move_the_reading_nor_pin_the_trim() {
-    // Per seed: the callback size (128, 480, 960 or 8192), the endpoint (0 or -1000 ppm), device
-    // jitter of 0 to 3 ms, spells every 1 to 15 s of 0.1 to 2 s at 5 to 80 ms in four shapes, and
-    // up to two lasting offsets of 5 to 25 ms for 5 to 40 s that start and end, one after the
-    // other; 300 s. Lasting offsets within the 1 ms band are K100; over 25 ms the ring itself
-    // resynchronizes when they start and runs dry when they end, which is not the estimate's
-    // doing.
+/// Per seed: the callback size (128, 480, 960 or 8192), the endpoint (0 or -1000 ppm), device
+/// jitter of 0 to 3 ms, spells every 1 to 15 s of 0.1 to 2 s at 5 to 80 ms in four shapes, and up
+/// to two lasting offsets of 5 to 25 ms for 5 to 40 s that start and end, one after the other;
+/// 300 s. Lasting offsets within the 1 ms band are K100; over 25 ms the ring itself resynchronizes
+/// when they start and runs dry when they end, which is not the estimate's doing.
+fn assert_seeds(seeds: Range<usize>) {
     let mut failures = Vec::new();
-    for seed in 0..50 {
-        let pattern = Pattern::new(seed, 300.0);
+    for seed in seeds.clone() {
+        let pattern = Pattern::new(seed as u64, 300.0);
         let delay = |t: f64| pattern.delay(t);
         let opts = Opts { delay: Some(&delay), device_jitter_ms: pattern.jitter_ms, ..Opts::default() };
         let run = simulate_with(&|_| pattern.true_ppm, pattern.cb, 0.0, 300.0, opts);
@@ -261,5 +290,14 @@ fn fifty_seeded_patterns_of_spells_jitter_and_lasting_offsets_neither_move_the_r
             failures.push(format!("seed {seed}: {pattern:?}: {run:?}"));
         }
     }
-    assert!(failures.is_empty(), "{} of 50 seeds failed:\n{}", failures.len(), failures.join("\n"));
+    assert!(failures.is_empty(), "{} of seeds {seeds:?} failed:\n{}", failures.len(), failures.join("\n"));
+}
+
+in_groups! {
+    fifty_seeded_patterns_of_spells_jitter_and_lasting_offsets_neither_move_the_reading_nor_pin_the_trim: assert_seeds, 50;
+    seeds_0_to_9 = 0..10,
+    seeds_10_to_19 = 10..20,
+    seeds_20_to_29 = 20..30,
+    seeds_30_to_39 = 30..40,
+    seeds_40_to_49 = 40..50,
 }
