@@ -41,6 +41,7 @@ pub(crate) fn apart_notice(a: &transit_playback::record::Apart, placed: bool) ->
         rate: a.rate,
         file: a.file.clone(),
         held: a.held,
+        known: a.known,
     }
 }
 

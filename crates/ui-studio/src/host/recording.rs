@@ -2,6 +2,8 @@ use super::*;
 
 /// The MIDI journal of a recording pass.
 mod journal;
+/// What the session records of the files a pass kept.
+mod kept;
 /// The status line's sentences of a recording pass.
 mod sentences;
 use journal::held_of;
@@ -618,6 +620,8 @@ impl StudioApp {
             hook(self);
         }
         let finished = self.recorder.as_mut().filter(|r| r.has_pending_take()).map(transit_playback::record::Recorder::finish);
+        // What each file holds, as its writer closed it and the input's losses say.
+        let mut files = finished.as_ref().and_then(|_| self.recorder.as_ref()).map(|r| r.files().to_vec()).unwrap_or_default();
         // Tests substitute only the device's finished files; placement and stop ordering stay real.
         #[cfg(test)]
         let finished = finished.or_else(|| self.finished_test_takes.take());
@@ -625,6 +629,9 @@ impl StudioApp {
         let refused = self.recorder.as_mut().and_then(transit_playback::record::Recorder::take_unplaced);
         #[cfg(test)]
         let refused = refused.or_else(|| self.finished_test_refused.take());
+        if let Some(unplaced) = refused.as_ref().filter(|_| files.is_empty()) {
+            files.clone_from(&unplaced.files);
+        }
         // What of the takes is not in their own files (the disk failed): said beside each take.
         let mut apart = self.recorder.as_mut().map(transit_playback::record::Recorder::take_apart).unwrap_or_default();
         #[cfg(test)]
@@ -813,6 +820,7 @@ impl StudioApp {
             if let Some(midi) = &midi {
                 warnings.extend(self.midi_warnings(&plan, midi, &events));
             }
+            warnings.extend(kept::not_known_notes(self.engine.session(), &plan, &files, why));
             report = refused_report(why, &warnings);
             if let Err(not_stored) = self.retain_refused(journal, &plan) {
                 log::warn!("recording: {not_stored}");
@@ -880,12 +888,12 @@ impl StudioApp {
         if let Some(unplaced) = &refused {
             // Listed (never placed, never retried), and each kept file said once, by its path.
             // With what each holds of the recording: complete or not is another fact than placed or not.
-            let held = |path: &std::path::PathBuf| unplaced.captures.iter().find(|(file, _)| file == path).map(|(_, held)| *held);
-            let kept: Vec<_> = unplaced.kept.iter().map(|(_, path)| (path.clone(), held(path))).collect();
+            let held = |path: &std::path::PathBuf| files.iter().find(|file| file.path == *path).map(|file| file.capture);
+            let kept: Vec<_> = unplaced.kept.iter().map(|(_, path)| path.clone()).collect();
             if unplaced.reason == transit_playback::record::start::TAKE_FAILED {
                 transit_engine::io::list_kept(&mut self.engine, &kept, &unplaced.reason);
             } else {
-                transit_engine::io::list_refused_captures(&mut self.engine, &kept, &unplaced.reason);
+                transit_engine::io::list_refused_start(&mut self.engine, &kept, &unplaced.reason);
             }
             if !beside_placed(unplaced, &pass.audio) {
                 self.record_start_outcome(format!("Unplaced: {}", unplaced.reason));
@@ -907,6 +915,8 @@ impl StudioApp {
             outcomes.push(Said::new(part.0, Reason::Apart(part.1)));
         }
         self.engine.say_recording_outcomes(plan.pass_id, &outcomes);
+        let ended = kept::Ended { plan: &plan, files: &files, refused: refused.as_ref(), apart: &apart, on_timeline: &on_timeline, approximate };
+        self.describe_kept(&ended, said);
         self.show_pickups(&placed, plan.start);
         self.report_lap_notes(&mut report, said);
         if let Some(unplaced) = refused.as_ref().filter(|u| beside_placed(u, &pass.audio)) {
@@ -924,7 +934,7 @@ impl StudioApp {
         if !report.is_empty() {
             self.status.set(report.as_str());
         }
-        self.pass_not_placed = if refused.is_some() || !apart.is_empty() || plan.unplaced.is_some() || pass.refused.is_some() {
+        self.pass_not_placed = if refused.is_some() || kept::says_more(&apart, &on_timeline) || plan.unplaced.is_some() || pass.refused.is_some() {
             Some(report.clone())
         } else {
             placed.is_empty().then(|| NOTHING_RECORDED.to_string())
