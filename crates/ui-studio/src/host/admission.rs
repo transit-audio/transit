@@ -512,14 +512,13 @@ impl StudioApp {
                     let (event, prepared) = self.record_event();
                     let ready = matches!(event, Event::Record(RecordPrep::Ready(_)));
                     let applied = self.lifecycle_admit(event, Some(r));
-                    if ready && applied.step.result.is_err() {
-                        // Refused before submission (a fault, a reopen): the preparation is not a
-                        // fact and is cleaned up (section 4).
-                        self.end_pass_capture();
-                        self.place_pass(None);
-                        self.admission.pass_reader = None;
-                    }
+                    let kept = if ready && applied.step.result.is_err() { self.end_refused_record() } else { None };
                     self.account(&applied, prepared);
+                    if let Some(kept) = kept {
+                        // The refusal, then what became of the audio captured by then.
+                        let line = format!("{} {kept}", self.status.last_text());
+                        self.status.set(&line);
+                    }
                 }
                 TransportRequest::AllNotesOff => {
                     self.live_clear();
@@ -532,6 +531,21 @@ impl StudioApp {
                 r => self.transport_event(Self::request_event(&r), Some(r)),
             }
         }
+    }
+
+    /// A Record refused before its submission (a fault, a reopen): the preparation is not a fact and
+    /// is cleaned up (section 4). Audio that arrived since its takes were armed is kept, not placed
+    /// (#846): the report of that, when there is any.
+    fn end_refused_record(&mut self) -> Option<String> {
+        if let Some(player) = &self.player {
+            player.refuse_record_start();
+        }
+        let listed = self.engine.session().unplaced_takes.len();
+        self.end_pass_capture();
+        self.place_pass(None);
+        self.admission.pass_reader = None;
+        let kept = self.engine.session().unplaced_takes.len() > listed;
+        self.pass_report.clone().filter(|_| kept)
     }
 
     /// The musician's own cancel of a count-in: Stop, Pause, the Play/Stop key, or Record again
