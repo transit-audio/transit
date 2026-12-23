@@ -22,7 +22,9 @@
 //! the capture begins ([`Lead::secure`]), so a latch placed late still keeps the whole lead (#846).
 //! Only when the disk refused those frames does the lead start at the earliest frame still held (a
 //! shortened beginning, said), or, when nothing before the latch is, is the press lost (said): the
-//! descriptor says which, never silently.
+//! descriptor says which, never silently. Audio that was held and is not in the take, because where
+//! the press lies in it could not be told or because frames after it are gone, is kept in a file
+//! beside the take (#846): the take's placement does not depend on it.
 
 use super::{Shared, TakeWriter, start};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -162,6 +164,9 @@ pub(super) struct Lead {
     /// press lies. The same None.
     short: Option<u64>,
     press: Option<u64>,
+    /// The start is placed and the press is not: it has no frame of this opening of the input, or
+    /// one after its own latch, which cannot be right.
+    unlocated: bool,
 }
 
 /// Input frames from `from` to the arm, interleaved, copied out of the input's history.
@@ -204,7 +209,8 @@ impl Lead {
 
     /// The frames before the arm, for a file that keeps the audio of a start that is not placed
     /// (#846), each invalid sample as zero. All of them: where the press lies among them is known
-    /// only from a placed start. Empty for a take without a press, and once the start is decided.
+    /// only from a placed start. Once the start is decided: what of them is not in the takes. Empty
+    /// for a take without a press.
     pub(super) fn before_arm(&self) -> Vec<f32> {
         let data = self.secured.iter().flat_map(|secured| &secured.data);
         data.map(|x| if x.is_finite() { *x } else { 0.0 }).collect()
@@ -214,6 +220,27 @@ impl Lead {
     /// known.
     pub(super) fn missing(&self) -> Option<u64> {
         self.missing
+    }
+
+    /// The start is placed, and where Record was pressed in the input could not be told: which of the
+    /// frames before the take belong to the recording is not known.
+    pub(super) fn unlocated(&self) -> bool {
+        self.unlocated
+    }
+
+    /// The input frame of the press, where it could be told.
+    pub(super) fn press(&self) -> Option<u64> {
+        self.press
+    }
+
+    /// Of a file that begins at input frame `head` with `lead` frames from before the arm, how many
+    /// may be from before the press: exactly those before it, else every one of the lead.
+    pub(super) fn before_press(&self, head: u64, lead: u64) -> u64 {
+        match self.press {
+            _ if lead == 0 => 0,
+            Some(press) => press.saturating_sub(head),
+            None => lead,
+        }
     }
 
     /// How many frames of the recording precede the placed take's first one. None: not known.
@@ -280,7 +307,6 @@ impl Lead {
         }
         self.decided = true;
         self.secure(shared, reader, channels);
-        let secured = self.secured.take();
         // Taken before this decision marks anything approximate.
         let degraded = reader.fallback().is_some_and(|f| f.approximate) || matches!(input.press(), Some(start::mapping::PressFrame::Fallback(_)));
         let decide = |flag: u16, lead_frames: u64| PressDecision {
@@ -305,6 +331,7 @@ impl Lead {
         let Some(press) = press else {
             log::warn!("recording: the press of this punch could not be placed on the input; the take starts at its latch and is approximate");
             reader.mark_approximate();
+            self.unlocated = true;
             publish(shared, reader, takes, &at_latch(flags::PRESS_LOST));
             return Decision::Start(latch);
         };
@@ -315,6 +342,7 @@ impl Lead {
             if press > latch {
                 log::warn!("recording: the press placed {} frames after its latch; the take starts at the latch and is approximate", press - latch);
                 reader.mark_approximate();
+                self.unlocated = true;
                 flag = flags::PRESS_LOST;
             }
             publish(shared, reader, takes, &at_latch(flag));
@@ -323,8 +351,9 @@ impl Lead {
         let (mut from, mut fifo_start, mut history) = if press >= arm {
             (press, press, Vec::new())
         } else {
-            match secured {
-                Some(Secured { from, mut data }) => {
+            match &self.secured {
+                Some(Secured { from, data }) => {
+                    let from = *from;
                     if from > press {
                         log::warn!(
                             "recording: the input history no longer holds the press ({} frames before what it keeps); the take starts at the earliest frame kept",
@@ -333,8 +362,7 @@ impl Lead {
                     }
                     let begin = from.max(press);
                     let skip = usize::try_from(begin - from).unwrap_or(usize::MAX).saturating_mul(channels.max(1)).min(data.len());
-                    data.drain(..skip);
-                    (begin, arm, data)
+                    (begin, arm, data[skip..].to_vec())
                 }
                 // Nothing retained before the arm (a cut, a fresh open), or a gap up to it: the take
                 // starts at the arm's first frame.
@@ -346,7 +374,9 @@ impl Lead {
         };
         // What the pre-start buffer let go of waits on disk (#846). Only when the disk refused it are
         // the frames from the arm to `oldest` gone: the lead then starts at the earliest frame still
-        // held, and the history before the arm goes with them (one source per frame, no gap).
+        // held, and the history before the arm stays out of it (one source per frame, no gap): it is
+        // kept beside the take ([`Lead::before_arm`]).
+        let gap = oldest.is_some_and(|oldest| oldest > fifo_start);
         if let Some(oldest) = oldest.filter(|&o| o > fifo_start) {
             log::warn!(
                 "recording: the press lead's first {} frames are gone (the latch was placed late and the disk did not keep them); the take starts at the earliest frame held",
@@ -367,6 +397,9 @@ impl Lead {
         let data: Vec<f32> = history.iter().map(|x| shared.losses.finite(*x)).collect();
         if !data.is_empty() {
             takes.iter_mut().for_each(|take| take.write(&data, channels));
+        }
+        if !gap {
+            self.secured = None;
         }
         shared.lead.written(latch - from);
         Decision::Start(fifo_start)

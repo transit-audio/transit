@@ -1145,6 +1145,15 @@ impl History {
         self.data.iter().take(evict).chain(data.iter().take(data.len() - keep)).copied().collect()
     }
 
+    /// The samples [`History::push`] of `data` at input frame `first` would drop because they lie
+    /// before the start, oldest first: none for a start before everything held, and none once the
+    /// take has begun.
+    pub(super) fn before_start(&self, first: u64, data: &[f32]) -> Vec<f32> {
+        let before = self.start.map_or(0, |start| start.saturating_sub(self.first.unwrap_or(first)));
+        let samples = usize::try_from(before).unwrap_or(usize::MAX).saturating_mul(self.channels);
+        self.data.iter().chain(data).take(samples).copied().collect()
+    }
+
     /// Where a start at input frame `start` lies in audio held from `oldest` on. Only before the
     /// first frame captured after arm (`arm`, until this buffer received one) is it moved, never
     /// before frames that were let go of: moving the start there would drop captured audio.

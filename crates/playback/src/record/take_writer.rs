@@ -160,6 +160,23 @@ impl TakeWriter {
         read().map_err(|e| format!("could not be read back: {e}"))
     }
 
+    /// Keep only the first `frames` frames: nothing is appended afterwards. The header is shortened
+    /// first, so a crash in between leaves a file that reads as the shorter one.
+    pub(super) fn cut(&mut self, frames: u64) {
+        if frames >= self.frames {
+            return;
+        }
+        self.frames = frames;
+        self.write_header();
+        let cut = || -> std::io::Result<()> {
+            let header = transit_audio_io::wav_float_header(self.inputs.len(), self.rate, 0).map_err(std::io::Error::other)?.len() as u64;
+            std::fs::OpenOptions::new().write(true).open(&self.path)?.set_len(header + frames * self.inputs.len() as u64 * 4)
+        };
+        if let Err(error) = cut() {
+            log::warn!("recording: {}: what follows frame {frames} stays in the file, past its header's length: {error}", self.path.display());
+        }
+    }
+
     /// Add this take's channels of `block` to its live take.
     pub(super) fn summarize(&self, block: &[f32], channels: usize) {
         let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);

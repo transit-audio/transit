@@ -10,7 +10,7 @@
 //! under way is this pass's fact, and whether the transport started, and on what basis, is the
 //! start ticket's. The capture goes on into the kept files until Stop.
 use super::start::{History, Reach, Status};
-use super::unplaced::{Beside, Refused, Spill, Unplaced};
+use super::unplaced::{Beside, Part, Refused, Spill, Unplaced};
 use super::{Shared, TakeWriter, press, start};
 use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
@@ -55,8 +55,17 @@ pub(super) struct WriterStart {
     /// How many frames of the recording precede the takes' first one, once the start is placed. None:
     /// not known.
     beginning: Option<u64>,
+    /// How many are known to be missing when that is not known.
+    missing: u64,
     /// Kept beside takes that have audio of their own: what of theirs is not in them.
     beside: Option<Beside>,
+    /// Kept beside takes that are placed: what the input delivered before them, where in it Record was
+    /// pressed not being known, or their press lead, when frames after it are gone. A disk that
+    /// refuses it does not end the recording, whose takes need nothing of it; it is said at Stop.
+    earlier: Option<Beside>,
+    /// How many frames at the head of the takes' own files may be from before the press: takes kept
+    /// not placed hold everything the input had.
+    before_press: u64,
     /// Say nothing of `refused` when no file came of it.
     quiet_if_empty: bool,
     /// Passes Stop has waited for the start's placement.
@@ -84,7 +93,10 @@ impl WriterStart {
             lead_frames: 0,
             moved_by: 0,
             beginning: None,
+            missing: 0,
             beside: None,
+            earlier: None,
+            before_press: 0,
             quiet_if_empty: false,
             stop_passes: 0,
             lead: press::Lead::default(),
@@ -137,7 +149,7 @@ impl WriterStart {
         if let Some(refused) = &mut self.refused {
             refused.write_headers();
         }
-        if let Some(beside) = &mut self.beside {
+        for beside in self.beside.iter_mut().chain(&mut self.earlier) {
             beside.write_headers();
         }
         if let Some(spill) = &mut self.spill {
@@ -241,18 +253,34 @@ impl WriterStart {
         if !self.placed {
             self.keep_evicted(shared, takes, first, block, channels);
         }
+        if let Some(earlier) = &mut self.earlier {
+            earlier.write_before(takes, &self.history.before_start(first, block), channels);
+        }
         let moved = self.history.moved();
         match self.history.push(first, block, |data| takes.iter_mut().for_each(|take| take.write(data, channels))) {
             // The start lies before the audio by more than the writer may move it (#846): it cannot
             // be placed on it, so the takes keep every captured frame, not placed, with the reason.
             // Captured audio is never discarded because its placement failed.
             Err(start::OUTSIDE_HISTORY) => {
-                let oldest = self.history.oldest().unwrap_or(first);
+                let mut oldest = self.history.oldest().unwrap_or(first);
                 self.latch = None;
-                let missing = self.history.let_go();
-                self.beginning = self.lead.missing_from_unplaced(oldest, missing);
+                let let_go = self.history.let_go();
+                // A punch's frames from before the arm run on into these unless frames in between are
+                // gone: they are in a file beside the take then.
+                let lead = if let_go == 0 { self.lead.before_arm() } else { Vec::new() };
+                let lead_frames = (lead.len() / channels.max(1)) as u64;
+                oldest = oldest.saturating_sub(lead_frames);
+                self.before_press = self.lead.before_press(oldest, lead_frames);
+                self.beginning = self.lead.missing_from_unplaced(oldest, let_go);
+                self.missing = let_go;
+                takes.iter_mut().for_each(|take| take.write(&lead, channels));
                 self.history.keep_unplaced(block, |data| takes.iter_mut().for_each(|take| take.write(data, channels)));
-                not_placed(shared, takes, missing, self.beside.is_some());
+                // One figure, the one the files' records count: with a file beside the take, all that
+                // precedes the take; else from the press, or without one from the first frame captured.
+                let beside = self.beside.iter().chain(&self.earlier).map(Beside::precede).max();
+                let missing = beside.or(self.lead.press().and(self.beginning)).unwrap_or(let_go);
+                let pressed = self.lead.press().is_some() && !(beside.is_some() && self.lead.unlocated());
+                not_placed(shared, takes, missing, beside.is_some(), pressed);
             }
             other => other?,
         }
@@ -304,7 +332,18 @@ impl WriterStart {
         self.placed = true;
         (self.latch, self.beginning) = (Some(latch), self.lead.missing_from_take());
         (self.lead_frames, self.moved_by) = (lead_frames(shared), 0);
-        let Some(spill) = self.spill.take() else {
+        let unlocated = self.lead.unlocated();
+        let arm = shared.first_frame.load(Ordering::Acquire);
+        let Some(mut spill) = self.spill.take() else {
+            // Where the press lies is not known: the takes begin at their start all the same, and what
+            // is held from before it is kept beside them. A start outside what is held is not placed:
+            // the takes then keep all of it themselves.
+            if unlocated && self.history.reach(start, self.history.oldest().unwrap_or(arm), arm) != Reach::Outside {
+                let mut earlier = Spill::earlier(takes.len(), arm);
+                earlier.write_lead(takes, &self.lead.before_arm(), channels);
+                let before_press = self.lead.before_press(earlier.head(), earlier.lead());
+                self.earlier = Some(earlier.before(takes, start.max(arm), before_press));
+            }
             self.history.set_start(start);
             return;
         };
@@ -312,9 +351,15 @@ impl WriterStart {
             Some(first) if self.history.oldest().is_some_and(|oldest| start < oldest) => {
                 self.begin_late(shared, takes, spill, (start, latch), first, channels);
             }
-            // Decided in time: everything in the files lies before the start.
+            // Decided in time: everything in the files lies before the start. It is dropped only when
+            // where the press lies is known.
             Some(_) => {
-                spill.remove(takes);
+                if unlocated {
+                    let before_press = self.lead.before_press(spill.head(), spill.lead());
+                    self.earlier = Some(spill.before(takes, start, before_press));
+                } else {
+                    spill.remove(takes);
+                }
                 self.history.set_start(start);
             }
             // A part the disk refused lies between the files and the buffer: the takes begin in the
@@ -331,17 +376,38 @@ impl WriterStart {
                     Some(start::mapping::PressFrame::Fallback(press)) if press.generation == shared.history.generation() => Some(press.frame),
                     Some(start::mapping::PressFrame::Fallback(_)) | None => None,
                 };
-                let wants = press.unwrap_or(if outside { spill.head() } else { latch }).min(latch);
+                let wants = match press.filter(|_| !unlocated) {
+                    Some(press) => press.min(latch),
+                    None if outside || unlocated => spill.head(),
+                    None => latch,
+                };
                 let begins = if lead > 0 { latch.saturating_sub(lead) } else { start.max(first) };
-                let beside = spill.beginning(wants, begins, self.lead.missing_from_take().is_some());
+                let part = if unlocated && !outside { Part::Before } else { Part::Beginning };
+                let known = self.lead.missing_from_take().is_some();
+                // The press lead is still in memory where the disk refused the file it was to be in.
+                let held = if wants < arm { self.lead.before_arm() } else { Vec::new() };
+                let apart = if self.refuses_lead() { None } else { spill.lead_apart(takes, &held, channels) };
                 // A take not placed says itself what is missing, when no file holds any of it.
-                if wants < begins && (!outside || beside.holds_any()) {
-                    self.beside = Some(beside);
-                } else {
+                let keep = |spill: Spill| {
+                    let before_press = self.lead.before_press(spill.head(), spill.lead());
+                    let beside = spill.beginning(part, (wants, begins), known, before_press);
+                    if wants < begins && (!outside || beside.holds_any()) {
+                        return Some(beside);
+                    }
                     beside.remove(takes);
-                }
+                    None
+                };
+                (self.beside, self.earlier) = (keep(spill), apart.and_then(keep));
             }
         }
+    }
+
+    /// Tests: a disk that refused what the buffer let go of refuses the press lead's own file too.
+    fn refuses_lead(&self) -> bool {
+        #[cfg(any(test, feature = "test-hooks"))]
+        return self.refuse_spill;
+        #[cfg(not(any(test, feature = "test-hooks")))]
+        false
     }
 
     /// The take begins at `start`, before what the buffer still holds: its beginning is in `spill`
@@ -362,9 +428,13 @@ impl WriterStart {
             Reach::Outside => {
                 log::warn!("recording start at input frame {start} is {} frames before the first retained frame {first}", first - start);
                 self.latch = None;
-                self.beginning = self.lead.missing_from_unplaced(first, 0);
-                not_placed(shared, takes, 0, false);
-                first
+                // Not placed, the take keeps everything the files hold, a punch's frames from before
+                // the arm at their head included.
+                let head = spill.head();
+                self.before_press = self.lead.before_press(head, spill.lead());
+                self.beginning = self.lead.missing_from_unplaced(head, 0);
+                not_placed(shared, takes, self.lead.press().and(self.beginning).unwrap_or(0), false, true);
+                head
             }
         };
         log::info!("recording: the start was placed late; the beginning moves from the kept files into the takes");
@@ -411,7 +481,7 @@ impl WriterStart {
         let moved = spill.move_into(takes, false);
         note_origin(shared, takes, spill.moved_to());
         if moved {
-            self.beside = spill.rest(takes, self.begins);
+            self.keep_rest(takes, spill);
         } else {
             self.spill = Some(spill);
         }
@@ -423,7 +493,15 @@ impl WriterStart {
         spill.move_into(takes, true);
         note_origin(shared, takes, spill.moved_to());
         takes.iter_mut().for_each(|take| take.write(data, channels));
-        self.beside = spill.rest(takes, self.begins);
+        self.keep_rest(takes, spill);
+    }
+
+    /// The takes have everything of `spill` that is theirs: what stays beside them of it.
+    fn keep_rest(&mut self, takes: &[TakeWriter], spill: Spill) {
+        let before_press = self.lead.before_press(spill.head(), spill.lead());
+        // A take that is not placed has all of it itself.
+        let earlier = self.lead.unlocated() && self.latch.is_some();
+        (self.beside, self.earlier) = spill.rest(takes, self.begins, before_press, earlier);
     }
 
     /// Why the audio of a start that ended as cancelled is kept.
@@ -452,9 +530,15 @@ impl WriterStart {
         self.latch.map(|_| if self.lead_frames > 0 { -frames(self.lead_frames) } else { frames(self.moved_by) })
     }
 
-    /// How many frames of the recording precede the first one of the takes' own files. None: not known.
-    pub(super) fn beginning(&self) -> Option<u64> {
-        self.beginning
+    /// How many frames of the recording are known to precede the first one of the takes' own files,
+    /// and whether that is all.
+    pub(super) fn beginning(&self) -> (u64, bool) {
+        (self.beginning.unwrap_or(self.missing), self.beginning.is_some())
+    }
+
+    /// How many frames at the head of the takes' own files may be from before the press.
+    pub(super) fn before_press(&self) -> u64 {
+        self.before_press
     }
 
     /// The writer is done: finish moving a late take's beginning, and close the kept files. A start
@@ -470,7 +554,7 @@ impl WriterStart {
         if self.moving {
             if let Some(mut spill) = self.spill.take() {
                 spill.move_into(takes, true);
-                self.beside = spill.rest(takes, self.begins);
+                self.keep_rest(takes, spill);
             }
         } else if !self.placed && self.refused.is_none() {
             if let Some(reason) = ended {
@@ -481,9 +565,10 @@ impl WriterStart {
                 spill.remove(takes);
             }
         }
-        if let Some(beside) = self.beside {
-            // `next`: the input frame after the last one received.
-            let unplaced = beside.finish(takes, self.next.unwrap_or_default(), self.latch);
+        // `next`: the input frame after the last one received.
+        let (end, latch) = (self.next.unwrap_or_default(), self.latch);
+        let beside = [self.beside.take(), self.earlier.take()].into_iter().flatten().map(|beside| beside.finish(takes, end, latch));
+        if let Some(unplaced) = beside.reduce(Unplaced::join) {
             return (unplaced != Unplaced { at_stop: true, ..Unplaced::default() }).then_some(unplaced);
         }
         let quiet = self.quiet_if_empty;
@@ -500,12 +585,14 @@ fn lead_frames(shared: &Shared) -> u64 {
 /// The takes keep their captured audio, not placed (#846): the reason, with how much of the
 /// beginning is not in it (`missing` frames; 0 while the disk took what the buffer let go of; the
 /// file's own record counts it too, [`WriterStart::beginning`]).
-/// `apart`: a kept file holds a part of that, which is said take by take.
-fn not_placed(shared: &Shared, takes: &[TakeWriter], missing: u64, apart: bool) {
+/// `apart`: a kept file holds a part of that, which is said take by take. `pressed`: it is counted
+/// from the Record press, else from the first frame captured.
+fn not_placed(shared: &Shared, takes: &[TakeWriter], missing: u64, apart: bool, pressed: bool) {
     let mut reason = start::OUTSIDE_HISTORY.to_string();
     if let Some(rate) = takes.first().map(|take| u64::from(take.rate.max(1))).filter(|_| missing > 0) {
         let how = if apart { "are not in its file" } else { "are missing" };
-        reason = format!("{reason}; its first {missing} frames ({} ms) {how}", (missing * 1000 + rate / 2) / rate);
+        let from = if pressed { ", counted from the Record press" } else { "" };
+        reason = format!("{reason}; its first {missing} frames ({} ms) {how}{from}", (missing * 1000 + rate / 2) / rate);
     }
     // Writer thread, once per take.
     for take in takes {
