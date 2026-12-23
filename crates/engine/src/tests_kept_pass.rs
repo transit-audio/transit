@@ -374,6 +374,7 @@ fn open_retained_neither_repairs_nor_places_recordings() {
             member: None,
             track: None,
             capture: None,
+            audio: None,
         };
         assert!(entry.retry_on_open());
         s.unplaced_takes.push(entry);
