@@ -770,12 +770,17 @@ drifts! {
     drift_at_4096_frame_callbacks: 4_096;
 }
 
+/// QPC against the device, and the endpoint's true drift, in ppm: the rows of
+/// [`assert_qpc_skew_at`].
+const SKEWS: [f64; 6] = [50.0, -50.0, 300.0, -300.0, 1_000.0, -1_000.0];
+const SKEW_ENDPOINTS: [f64; 3] = [0.0, 200.0, -200.0];
+
 /// ASIO-style device stamps (the position at the nominal rate, exactly) while QPC runs against the
 /// interface by `qpc_ppm`: the estimate must time the input by QPC (the host callback time), the
 /// clock the loopback packets are on, so the endpoint's true drift reads whatever QPC does. The
 /// true drifts here are 0 and +-200 ppm; each runs five simulated minutes.
 fn assert_qpc_skew_at(cb: usize, rows: Range<usize>) {
-    let all = [50.0, -50.0, 300.0, -300.0, 1_000.0, -1_000.0].map(|qpc_ppm| [0.0, 200.0, -200.0].map(|true_ppm| (qpc_ppm, true_ppm)));
+    let all = SKEWS.map(|qpc_ppm| SKEW_ENDPOINTS.map(|true_ppm| (qpc_ppm, true_ppm)));
     for &(qpc_ppm, true_ppm) in &all.as_flattened()[rows] {
         let label = format!("cb {cb}, QPC {qpc_ppm:+} ppm against the device, endpoint {true_ppm:+} ppm");
         let run = simulate_with(&|_| true_ppm, cb, 0.0, 300.0, Opts { qpc_ppm, ..Opts::default() });
@@ -796,7 +801,7 @@ fn assert_qpc_skew_at(cb: usize, rows: Range<usize>) {
 macro_rules! qpc_skews {
     ($($module:ident: $cb:literal $(, release $what:literal)?;)+) => {$(
         in_groups! {
-            $module $(, release $what)?: |rows| assert_qpc_skew_at($cb, rows), 18;
+            $module $(, release $what)?: |rows| assert_qpc_skew_at($cb, rows), SKEWS.len() * SKEW_ENDPOINTS.len();
             qpc_50_ppm_off = 0..6,
             qpc_300_ppm_off = 6..12,
             qpc_1000_ppm_off = 12..18,
@@ -843,6 +848,12 @@ fn a_stalled_endpoint_without_a_discontinuity_flag_neither_moves_the_reading_nor
     }
 }
 
+/// The late events `(label, first, every)`, the lateness in ms and the endpoint's true drift in
+/// ppm: the rows of [`assert_late_callbacks_at`].
+const LATE_PATTERNS: [(&str, f64, f64); 3] = [("once at 60 s", 60.0, f64::MAX), ("every 5 s", 1.0, 5.0), ("every 1.5 s", 1.0, 1.5)];
+const LATE_MS: [f64; 3] = [45.0, 60.0, 120.0];
+const LATE_ENDPOINTS: [f64; 2] = [0.0, -1_000.0];
+
 /// Late input callbacks: one block arrives `delay` late and the blocks due inside the delay arrive
 /// with it, then the line is back on time (the device's clock never stopped, so nothing is lost).
 /// Once at 60 s, and from the start every 5 s and every 1.5 s, at 45 ms (under the 50 ms stall
@@ -853,8 +864,7 @@ fn a_stalled_endpoint_without_a_discontinuity_flag_neither_moves_the_reading_nor
 /// the ring a late block found (up to 3.8 targets for one callback) and its proportional term
 /// answers it for a moment (at most 263 ppm at 0 ppm, 8192-frame callbacks, 120 ms late).
 fn assert_late_callbacks_at(cb: usize, rows: Range<usize>) {
-    let patterns = [("once at 60 s", 60.0, f64::MAX), ("every 5 s", 1.0, 5.0), ("every 1.5 s", 1.0, 1.5)];
-    let all = patterns.map(|pattern| [45.0, 60.0, 120.0].map(|delay_ms| [0.0, -1_000.0].map(|true_ppm| (pattern, delay_ms, true_ppm))));
+    let all = LATE_PATTERNS.map(|pattern| LATE_MS.map(|delay_ms| LATE_ENDPOINTS.map(|true_ppm| (pattern, delay_ms, true_ppm))));
     for &((pattern, first, every), delay_ms, true_ppm) in &all.as_flattened().as_flattened()[rows] {
         let label = format!("cb {cb}, {delay_ms} ms late {pattern}, endpoint {true_ppm:+} ppm");
         let run = simulate_with(&|_| true_ppm, cb, 0.0, 200.0, Opts { late: Some((first, every, delay_ms * 1e-3)), ..Opts::default() });
@@ -878,7 +888,7 @@ fn assert_late_callbacks_at(cb: usize, rows: Range<usize>) {
 macro_rules! late_callbacks {
     ($($module:ident: $cb:literal $(, release $what:literal)?;)+) => {$(
         in_groups! {
-            $module $(, release $what)?: |rows| assert_late_callbacks_at($cb, rows), 18;
+            $module $(, release $what)?: |rows| assert_late_callbacks_at($cb, rows), LATE_PATTERNS.len() * LATE_MS.len() * LATE_ENDPOINTS.len();
             once_at_60_s = 0..6,
             every_5_s = 6..12,
             every_1500_ms = 12..18,
