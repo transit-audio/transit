@@ -1,14 +1,14 @@
 //! `ci_path_filters_cover_every_reader`: the tests that hold the path filters of `.github/workflows/` to the rule in
 //! `docs/contributing/evidence/ci-path-filters.md`. `ci.yml` may skip a file only when no build and no test reads it
 //! and another workflow runs every check that does. They read the workflow files, the manifests, the sources and the
-//! documents of the checkout, so an edit to any of them that breaks the rule fails here.
+//! documents of the checkout, so an edit to any of them that breaks the rule fails here. `indexes.yml` runs them too,
+//! on every pull request and on every push that changes a workflow or a file `ci.yml` skips.
 //!
 //! What they cannot see:
 //!
 //! - a file that code reads under a path put together at run time from pieces these tests do not join, for example a
 //!   folder kept in a variable or a file name read from data (a new reader of that kind needs its row added by hand);
-//! - a push that changes only skipped files does not run them, so a filter such a push breaks is found by the next
-//!   full run;
+//! - a path in a string that also holds a space, and a file type that is not scanned;
 //! - whether GitHub matches a renamed file under its old name.
 
 mod glob;
@@ -70,6 +70,8 @@ struct Checkout {
     ci: Triggers,
     rt: Triggers,
     indexes: Triggers,
+    /// The text of `indexes.yml`, for the steps of its jobs.
+    index_workflow: String,
     pages: Triggers,
 }
 
@@ -78,7 +80,16 @@ impl Checkout {
         let root = crate::root();
         let triggers = |name: &str| workflow::triggers(&read(&root, &format!(".github/workflows/{name}"))).unwrap_or_else(|e| panic!("{name}: {e}"));
         let files = doc_links::repository_files(&root, &[]).unwrap();
-        Checkout { files, ci: triggers("ci.yml"), rt: triggers("rt.yml"), indexes: triggers("indexes.yml"), pages: triggers("pages.yml"), root }
+        let index_workflow = read(&root, ".github/workflows/indexes.yml");
+        Checkout {
+            files,
+            ci: triggers("ci.yml"),
+            rt: triggers("rt.yml"),
+            indexes: triggers("indexes.yml"),
+            index_workflow,
+            pages: triggers("pages.yml"),
+            root,
+        }
     }
 
     /// The files `ci.yml` skips: those either of its lists ignores.
@@ -130,14 +141,61 @@ fn the_push_and_pull_request_lists_are_identical() {
     assert_none(list_problems(&Checkout::read()));
 }
 
-/// The index check is a required check, which a path filter would leave pending, and the website is built after the
-/// merge only.
+// ---- the index workflow runs these tests, whatever the filters say ----
+
+/// The step of `indexes.yml` that runs this module.
+const GUARD_STEP: &str = "      - run: cargo test --locked -p xtask ci_path_filters";
+
+/// The index workflow is where a change that `ci.yml` skips meets these tests, so nothing may keep them from running
+/// there: each job has the step, without a condition, the conditions of the two jobs cover every event, no filter of
+/// any kind narrows its pull requests (it is a required check too, which a filter would leave pending), and a push
+/// that changes any workflow starts it.
+fn guard_problems(c: &Checkout) -> Vec<String> {
+    let mut problems = Vec::new();
+    let lines: Vec<&str> = c.index_workflow.lines().skip_while(|l| *l != "jobs:").skip(1).collect();
+    let is_job = |line: &str| line.starts_with("  ") && !line.starts_with("   ") && !line.trim().starts_with('#');
+    let starts: Vec<usize> = (0..lines.len()).filter(|n| is_job(lines[*n])).collect();
+    if starts.is_empty() {
+        problems.push("indexes.yml has no job".to_string());
+    }
+    for (i, start) in starts.iter().enumerate() {
+        let job = &lines[*start..starts.get(i + 1).copied().unwrap_or(lines.len())];
+        // A key below the step (`if:`, `continue-on-error:`) is indented further than its dash.
+        let plain = |n: usize| job[n] == GUARD_STEP && !job.get(n + 1).is_some_and(|next| next.starts_with("        "));
+        if !(0..job.len()).any(plain) {
+            problems.push(format!("indexes.yml: the job {} lacks the step `{}`", job[0].trim(), GUARD_STEP.trim()));
+        }
+    }
+    let mut conditions: Vec<&str> = lines.iter().filter_map(|l| l.strip_prefix("    if: ")).collect();
+    conditions.sort();
+    if conditions != ["github.event_name != 'pull_request'", "github.event_name == 'pull_request'"] {
+        problems.push(format!("indexes.yml: one job runs on pull requests and one on everything else, not {conditions:?}"));
+    }
+    if c.index_workflow.contains("continue-on-error") {
+        problems.push("indexes.yml: a failure must fail the job, without continue-on-error".to_string());
+    }
+    if !c.indexes.events.contains("pull_request") {
+        problems.push("indexes.yml does not run on pull requests".to_string());
+    }
+    if c.indexes.narrowed.contains("pull_request") {
+        problems.push("indexes.yml narrows its pull requests with a filter, which can skip these tests".to_string());
+    }
+    let workflows = c.at(".github/workflows").filter(|f| !any(c.indexes.list("push", "paths"), f));
+    problems.extend(workflows.map(|f| format!("indexes.yml does not run on a push that changes {f}, so a filter could skip its own test")));
+    problems
+}
+
 #[test]
-fn the_index_check_runs_on_every_pull_request_and_the_website_on_none() {
-    let c = Checkout::read();
-    assert!(c.indexes.events.contains("pull_request"));
-    assert_eq!((c.indexes.list("pull_request", "paths"), c.indexes.list("pull_request", "paths-ignore")), (None, None));
-    assert!(!c.pages.events.contains("pull_request"));
+fn the_index_workflow_runs_these_tests_on_every_pull_request_and_workflow_change() {
+    let module = module_path!().rsplit("::").next().unwrap();
+    assert!(GUARD_STEP.ends_with(&format!(" {module}")), "the step selects the tests of this module, {module}");
+    assert_none(guard_problems(&Checkout::read()));
+}
+
+/// The website is built after the merge only, so its filter on pushes is the only one.
+#[test]
+fn the_website_workflow_does_not_run_on_pull_requests() {
+    assert!(!Checkout::read().pages.events.contains("pull_request"));
 }
 
 // ---- 2. the Realtime workflow runs on what it builds ----
@@ -445,6 +503,27 @@ fn each_check_fails_when_its_filter_is_wrong() {
     fails(reader_problems(&docs), "docs/shortcuts.md");
     fails(help_page_problems(&docs), "docs/troubleshooting.md");
     fails(asset_problems(&docs), "docs/images/");
+
+    let without_step = |job: &str| {
+        let (before, after) = c.index_workflow.split_once(job).unwrap();
+        Checkout { index_workflow: format!("{before}{job}{}", after.replacen(&format!("{GUARD_STEP}\n"), "", 1)), ..c.clone() }
+    };
+    fails(guard_problems(&without_step("  validate:\n")), "the job validate: lacks the step");
+    fails(guard_problems(&without_step("  regenerate:\n")), "the job regenerate: lacks the step");
+    let conditional = c.index_workflow.replace(GUARD_STEP, &format!("{GUARD_STEP}\n        if: false"));
+    fails(guard_problems(&Checkout { index_workflow: conditional, ..c.clone() }), "the job validate: lacks the step");
+    for filter in ["paths:\n      - 'xtask/**'", "paths-ignore:\n      - 'docs/**'", "branches: [main]"] {
+        let filtered = c.index_workflow.replace("  pull_request:\n", &format!("  pull_request:\n    {filter}\n"));
+        fails(guard_problems(&Checkout { indexes: workflow::triggers(&filtered).unwrap(), ..c.clone() }), "narrows its pull requests");
+    }
+    let never = c.index_workflow.replace("if: github.event_name == 'pull_request'", "if: false");
+    fails(guard_problems(&Checkout { index_workflow: never, ..c.clone() }), "one job runs on pull requests");
+    let indexes = c.indexes.without(".github/workflows/**");
+    fails(guard_problems(&Checkout { indexes: indexes.clone(), ..c.clone() }), "a push that changes .github/workflows/indexes.yml");
+    let ci = c.ci.with(BOTH, "**");
+    fails(index_problems(&Checkout { ci, ..c.clone() }), "ci.yml skips Cargo.toml");
+    let ci = c.ci.with(BOTH, ".github/workflows/**");
+    fails(index_problems(&Checkout { ci, indexes, ..c.clone() }), "ci.yml skips .github/workflows/ci.yml");
 
     let indexes = c.indexes.without("docs/contributing/evidence/**");
     fails(index_problems(&Checkout { indexes, ..c.clone() }), "docs/contributing/evidence/gates.md");
