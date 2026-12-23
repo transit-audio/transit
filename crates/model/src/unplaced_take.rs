@@ -411,6 +411,23 @@ mod capture_tests {
         );
     }
 
+    /// A part the reason itself counts is not said again; the rest is.
+    #[test]
+    fn an_entry_says_each_missing_part_once() {
+        let held = Capture { rate: 48_000, known: true, beginning: 480, ..Capture::default() };
+        let entry = |c| {
+            UnplacedTake::new("Vox.wav".into(), "why; its first 480 frames (10 ms) are not in its file".into(), None, false)
+                .captured(Some(c))
+                .to_string()
+        };
+        assert_eq!(entry(held), "Vox.wav (why; its first 480 frames (10 ms) are not in its file)");
+        assert_eq!(
+            entry(Capture { gaps: 48, ..held }),
+            "Vox.wav (why; its first 480 frames (10 ms) are not in its file; it holds silence for 48 frames (1 ms) of lost input)"
+        );
+        assert!(entry(Capture { known: false, ..held }).ends_with("; whether more of it is missing is not known)"));
+    }
+
     /// Complete needs evidence: a record nobody filled in, and one read from a file without that
     /// field, is not known, and says so. What is counted is said even when more may be missing.
     #[test]
