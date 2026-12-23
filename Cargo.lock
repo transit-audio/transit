@@ -4118,6 +4118,7 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "transit-dsp",
+ "transit-test-support",
 ]
 
 [[package]]
@@ -4127,7 +4128,9 @@ dependencies = [
  "log",
  "transit-audio-backend",
  "transit-audio-pcm",
+ "transit-audio-wasapi",
  "transit-rt",
+ "transit-test-support",
  "windows 0.62.2",
  "windows-core 0.62.2",
 ]
@@ -4140,13 +4143,21 @@ version = "0.8.0"
 name = "transit-audio-io"
 version = "0.8.0"
 dependencies = [
+ "bytemuck",
+ "libc",
  "log",
+ "num-traits",
+ "once_cell",
  "proptest",
+ "rustix 1.1.5",
  "serde",
  "serde_json",
  "symphonia",
  "thiserror 2.0.21",
  "transit-opus",
+ "transit-rt",
+ "transit-test-support",
+ "zerocopy",
 ]
 
 [[package]]
@@ -4180,7 +4191,9 @@ dependencies = [
  "log",
  "transit-audio-backend",
  "transit-audio-pcm",
+ "transit-audio-wasapi",
  "transit-rt",
+ "transit-test-support",
  "windows 0.62.2",
  "windows-core 0.62.2",
 ]
@@ -4345,6 +4358,7 @@ name = "transit-math"
 version = "0.8.0"
 dependencies = [
  "libm",
+ "num-traits",
  "rustfft",
  "transit-rt",
 ]
@@ -4361,10 +4375,17 @@ dependencies = [
 name = "transit-midi"
 version = "0.8.0"
 dependencies = [
+ "libc",
+ "num-traits",
+ "once_cell",
  "proptest",
+ "rustix 1.1.5",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "transit-rt",
+ "transit-test-support",
+ "zerocopy",
 ]
 
 [[package]]
@@ -4374,8 +4395,10 @@ dependencies = [
  "log",
  "midir",
  "rtrb",
+ "smallvec",
  "thiserror 2.0.21",
  "transit-rt",
+ "transit-test-support",
 ]
 
 [[package]]
@@ -4451,6 +4474,7 @@ version = "0.8.0"
 dependencies = [
  "cc",
  "thiserror 2.0.21",
+ "transit-test-support",
 ]
 
 [[package]]
@@ -4501,6 +4525,7 @@ dependencies = [
  "transit-dsp",
  "transit-plugin-host",
  "transit-rt",
+ "transit-test-support",
  "transit-vst3-host",
 ]
 
@@ -4519,6 +4544,7 @@ version = "0.8.0"
 dependencies = [
  "transit-math",
  "transit-rt",
+ "transit-test-support",
 ]
 
 [[package]]
@@ -4557,6 +4583,7 @@ dependencies = [
  "transit-instrument-core",
  "transit-rt",
  "transit-state-record",
+ "transit-test-support",
 ]
 
 [[package]]
@@ -5904,11 +5931,13 @@ name = "xtask"
 version = "0.8.0"
 dependencies = [
  "proc-macro2",
+ "quote",
  "serde",
  "serde_json",
  "syn 2.0.119",
  "toml",
  "transit-test-support",
+ "winnow",
 ]
 
 [[package]]

@@ -19,6 +19,7 @@ log.workspace = true
 test-hooks = []
 
 [dev-dependencies]
+serde = { workspace = true, features = ["alloc"] }
 transit-test-support.workspace = true
 # As every other test build has it, so that they share one build.
 transit-rt = { workspace = true, features = ["testing"] }

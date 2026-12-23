@@ -15,8 +15,27 @@ symphonia.workspace = true
 transit-opus.workspace = true
 
 [dev-dependencies]
+# The shared dependencies' features as every other test build has them.
+transit-test-support.workspace = true
+bytemuck = { version = "1", features = ["aarch64_simd", "derive", "extern_crate_alloc", "min_const_generics"] }
+# As every other test build has them (through `proptest`).
+once_cell = "1"
+zerocopy = { version = "0.8", features = ["derive", "simd"] }
+log = { workspace = true, features = ["std"] }
+num-traits = { version = "0.2", features = ["i128", "libm"] }
+serde = { workspace = true, features = ["alloc"] }
 proptest.workspace = true
 serde_json.workspace = true
+
+# The system bindings (through `tempfile`) as every other test build has them.
+[target.'cfg(windows)'.dev-dependencies]
+transit-rt = { workspace = true, features = ["testing"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = { version = "0.2", features = ["extra_traits"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1", features = ["event", "net", "pipe", "process", "shm", "system", "time"] }
 
 [lints]
 workspace = true

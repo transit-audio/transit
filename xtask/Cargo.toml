@@ -13,7 +13,13 @@ syn = { version = "2", features = ["full", "visit"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 
 [dev-dependencies]
+# As every other test build has it.
+serde = { workspace = true, features = ["alloc"] }
 transit-test-support.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+quote = "1"
+winnow = "1"
 
 [lints]
 workspace = true

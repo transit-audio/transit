@@ -16,6 +16,9 @@ log.workspace = true
 [dev-dependencies]
 # The DSP crates as every other test build has them, so that they share one build.
 transit-dsp = { workspace = true, features = ["testing"] }
+# The shared dependencies' features as every other test build has them.
+transit-test-support.workspace = true
+log = { workspace = true, features = ["std"] }
 
 # An isolated unsafe helper crate (craftrules never-crash), like transit-vst3-host: this crate
 # opts out of the workspace `unsafe_code = "forbid"` for itself only. It denies unsafe everywhere

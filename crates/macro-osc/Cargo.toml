@@ -23,6 +23,8 @@ num-traits = "0.2"
 transit-state-record = { workspace = true, optional = true }
 
 [dev-dependencies]
+# As every other test build has it.
+num-traits = { version = "0.2", features = ["i128"] }
 transit-macro-osc-oracle = { path = "../macro-osc-oracle" }
 # Turns the `testing` feature on for this crate's own test targets (the record's unit tests).
 transit-macro-osc = { workspace = true, features = ["testing"] }

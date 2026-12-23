@@ -19,6 +19,8 @@ log.workspace = true
 testing = []
 
 [dev-dependencies]
+# The shared dependencies' features as every other test build has them.
+transit-test-support.workspace = true
 transit-rt = { workspace = true, features = ["testing"] }
 transit-plugin-host = { path = ".", features = ["testing"] }
 # The DSP crates as every other test build has them, so that they share one build.
