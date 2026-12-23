@@ -464,7 +464,8 @@ impl Control {
     }
 
     /// The musician ends the current ticket's count-in, clicking or only asked for, before the
-    /// recording begins: nothing of it is kept ([`Reader::count_in_cancelled_by_user`]). The only
+    /// recording begins: nothing of it is kept ([`Reader::count_in_cancelled_by_user`]). The ticket
+    /// does not know whether the output still counts: the caller asks that first. The only
     /// way to that stage: every other cancel, and every failure, keeps the audio (#846). Nothing
     /// changes, and false returns, when the ticket already ended (it failed, or something else
     /// cancelled it), when the count-in is over, or when there is none. Main only, before the

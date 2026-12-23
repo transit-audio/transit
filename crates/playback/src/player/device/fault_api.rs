@@ -61,4 +61,75 @@ mod tests {
         player.fault_runtime();
         assert_eq!(player.stop(), Err(PlayerError::Faulted));
     }
+
+    /// A start of `player` in progress, for the audio thread's side of it.
+    fn waiting_start(player: &Player) -> (crate::record::start::Publisher, crate::record::start::Ticket) {
+        let (mut control, publisher) = crate::record::start::pair(transit_mix::EngineEpoch(9));
+        let ticket = control.prepare().unwrap().ticket();
+        *player.record_start.borrow_mut() = Some(control);
+        (publisher, ticket)
+    }
+
+    /// The output must deliver while a start waits for it, at each stage, and while the host waits for
+    /// an answer: 2 s without a block is a stall then, and never while blocks arrive, however long the
+    /// wait is. With nothing to wait for, an output at rest is no trouble.
+    #[test]
+    fn a_wait_for_the_output_is_trouble_only_when_no_block_arrives() {
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+        for stage in ["pending", "counting in", "waiting", "stop awaited", "nothing"] {
+            let (mut player, _access, _clock) = Player::prepare(Arc::new(Session::default()), 48_000, transit_model::IoMap::default()).unwrap();
+            player.silent = false;
+            if stage == "stop awaited" {
+                player.await_blocks(true);
+            } else if stage != "nothing" {
+                let (mut publisher, ticket) = waiting_start(&player);
+                assert!(match stage {
+                    "counting in" => publisher.counting_in(ticket),
+                    "waiting" => publisher.waiting(ticket),
+                    _ => true,
+                });
+            }
+            let origin = Instant::now();
+            let at = |ms: u64| origin + Duration::from_millis(ms);
+            for ms in (0..60_000).step_by(20) {
+                player.fault.beats.fetch_add(1, Ordering::Relaxed);
+                assert_eq!(player.trouble_at(at(ms)), None, "{stage}: blocks arrive, {ms} ms");
+            }
+            assert_eq!(player.trouble_at(at(61_979)), None, "{stage}: a millisecond short of 2 s");
+            let expected = (stage != "nothing").then_some(crate::OutputTrouble::Stalled);
+            assert_eq!(player.trouble_at(at(61_980)), expected, "{stage}");
+        }
+    }
+
+    /// An output is known to deliver only while its last block, taken as old as the host's looks leave
+    /// it, is within 100 ms, or four of its blocks; and never once anything is wrong with it.
+    #[test]
+    fn an_output_is_known_to_deliver_by_its_last_block() {
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+        let origin = Instant::now();
+        let at = |ms: u64| origin + Duration::from_millis(ms);
+        for (buffer, allowed) in [(None, 100), (Some(256), 100), (Some(4_800), 400)] {
+            let (mut player, _access, _clock) = Player::prepare(Arc::new(Session::default()), 48_000, transit_model::IoMap::default()).unwrap();
+            (player.silent, player.device_buffer, player.device_rate) = (false, buffer, 48_000);
+            assert!(!player.delivers_at(at(0)), "never looked at");
+            let _ = player.trouble_at(at(0));
+            assert!(!player.delivers_at(at(0)), "no block was seen to come");
+            player.fault.beats.fetch_add(1, Ordering::Relaxed);
+            let _ = player.trouble_at(at(16));
+            // The block came after the look at 0 ms: it may be that old.
+            assert!(player.delivers_at(at(allowed)) && !player.delivers_at(at(allowed + 1)), "{buffer:?}");
+            let _ = player.trouble_at(at(allowed + 1));
+            assert!(!player.delivers_at(at(allowed + 1)), "{buffer:?}: a look is no block");
+        }
+        type Flag = fn(&crate::Fault) -> &std::sync::atomic::AtomicBool;
+        let flags: [Flag; 4] = [|f| &f.failed, |f| &f.gone, |f| &f.reset, |f| &f.driver_stalled];
+        for flag in flags {
+            let (player, _access, _clock) = Player::prepare(Arc::new(Session::default()), 48_000, transit_model::IoMap::default()).unwrap();
+            assert!(player.silent && player.delivers_at(at(0)), "without a device the app is its own clock");
+            flag(&player.fault).store(true, Ordering::Release);
+            assert!(!player.delivers_at(at(0)));
+        }
+    }
 }

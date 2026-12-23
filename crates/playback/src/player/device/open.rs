@@ -253,6 +253,8 @@ impl Player {
             arrival: Cell::new(0),
             initial_error: None,
             watch: RefCell::new(None),
+            delivered: Cell::new(None),
+            awaited: Cell::new(false),
             silent_worker: None,
             silent_stop: Arc::new(AtomicBool::new(false)),
             device_name: "No audio device (silent)".into(),

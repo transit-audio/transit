@@ -133,6 +133,10 @@ pub struct Player {
     arrival: Cell<u64>,
     initial_error: Option<String>,
     watch: RefCell<Option<(u64, std::time::Instant)>>,
+    /// What the host's looks at the output's blocks say of its last one ([`Self::delivers_at`]).
+    delivered: Cell<Option<Delivered>>,
+    /// The host waits for the audio thread to answer something ([`Self::await_blocks`]).
+    awaited: Cell<bool>,
     silent_worker: Option<std::thread::JoinHandle<()>>,
     silent_stop: Arc<AtomicBool>,
     pub device_name: String,
@@ -562,19 +566,37 @@ impl Player {
     pub fn clock_report(&self) -> Option<device_clock::ClockReport> {
         self.clock.try_borrow_mut().ok()?.as_mut().map(device_clock::MaintainedClock::report)
     }
+    /// The host waits for the output to answer a request it made (a Stop), or no longer does: until it
+    /// does, the output must deliver blocks, playing or not ([`Self::trouble_at`]).
+    pub fn await_blocks(&self, awaited: bool) {
+        self.awaited.set(awaited);
+    }
+    /// Is the output known to deliver at `now` (the host's clock)? Nothing is wrong with it, and its
+    /// last block came no longer ago than [`DELIVERS`], or four of its blocks when those are longer.
+    /// The host sees blocks only when it looks ([`Self::trouble_at`], every frame), so the last one is
+    /// taken as old as it may be: an output that may have died is not known to deliver.
+    pub fn delivers_at(&self, now: std::time::Instant) -> bool {
+        let fault = &self.fault;
+        if [&fault.failed, &fault.gone, &fault.reset, &fault.driver_stalled].iter().any(|wrong| wrong.load(Ordering::Acquire)) {
+            return false;
+        }
+        let blocks = u64::from(self.device_buffer.unwrap_or(0)) * 4_000 / u64::from(self.device_rate.max(1));
+        let allowed = DELIVERS.max(std::time::Duration::from_millis(blocks));
+        self.silent || self.delivered.get().and_then(|seen| seen.since).is_some_and(|at| now.saturating_duration_since(at) <= allowed)
+    }
     pub fn trouble(&self) -> Option<OutputTrouble> {
         self.trouble_at(std::time::Instant::now())
     }
     /// [`Self::trouble`] with the stall watchdog read at `now` (the host's clock: a test steps it).
     /// The output must deliver blocks while it plays, and while a record start waits for it: in its
     /// count-in, or before it is taken up, the transport is not playing yet, and nothing else would
-    /// ever end a recording whose output died there (#846).
+    /// ever end a recording whose output died there (#846). While the host waits for an answer too
+    /// ([`Self::await_blocks`]): a Stop that a dead output never takes would otherwise never end.
     pub fn trouble_at(&self, now: std::time::Instant) -> Option<OutputTrouble> {
-        let start_waits =
-            || self.record_start.try_borrow().is_ok_and(|control| control.as_ref().is_some_and(crate::record::start::Control::undecided));
-        let expected = !self.silent && (self.is_playing() || start_waits());
-        let stalled =
-            self.watch.try_borrow_mut().is_ok_and(|mut seen| crate::stalled(&mut seen, self.fault.beats.load(Ordering::Relaxed), expected, now));
+        let expected = !self.silent && (self.is_playing() || self.awaited.get() || self.record_start_undecided());
+        let beats = self.fault.beats.load(Ordering::Relaxed);
+        self.delivered.set(Some(Delivered::seen(self.delivered.get(), beats, now)));
+        let stalled = self.watch.try_borrow_mut().is_ok_and(|mut seen| crate::stalled(&mut seen, beats, expected, now));
         let trouble = self.fault.trouble(stalled);
         if trouble.is_some()
             && let Ok(mut owner) = self.owner()
@@ -603,6 +625,25 @@ impl Player {
     /// waits for it. False for cpal and for a silent runtime.
     pub fn host_blocked(&self, config: &AudioConfig) -> bool {
         self.native_factory.as_ref().and_then(|native| native.backend(config.system.as_deref())).is_some_and(|backend| backend.host_blocked())
+    }
+}
+
+/// How long ago the last block of an output that delivers may lie ([`Player::delivers_at`]).
+const DELIVERS: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// The host's last look at how many blocks the output has asked for.
+#[derive(Clone, Copy)]
+struct Delivered {
+    beats: u64,
+    looked: std::time::Instant,
+    /// The last new block came after this look. None: none was seen to come.
+    since: Option<std::time::Instant>,
+}
+
+impl Delivered {
+    fn seen(last: Option<Delivered>, beats: u64, now: std::time::Instant) -> Delivered {
+        let since = last.and_then(|last| if last.beats == beats { last.since } else { Some(last.looked) });
+        Delivered { beats, looked: now, since }
     }
 }
 

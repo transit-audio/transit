@@ -294,11 +294,18 @@ impl Player {
     pub fn fail_record_start_for_test(&self, failure: super::audio::StartFailure) -> bool {
         self.record_start.try_borrow().ok().and_then(|control| control.as_ref().map(|c| c.fail_for_test(failure))).unwrap_or(false)
     }
+    /// The record start in progress is not decided yet: the audio thread has not begun the recording,
+    /// and nothing has ended it.
+    pub fn record_start_undecided(&self) -> bool {
+        self.record_start.try_borrow().is_ok_and(|control| control.as_ref().is_some_and(crate::record::start::Control::undecided))
+    }
     /// The musician ends the count-in of the record start in progress (Stop, or the command that
     /// cancels a pending Record), before the recording begins: nothing captured since the press is
     /// kept. Called before that command's own transport action, and by nothing else: a stop the host
-    /// makes, a failure and a lost device or clock keep the audio (#846). Nothing to do when the
-    /// start already ended or its count-in is over, or while the Player is borrowed.
+    /// makes, a device's own Stop, a failure and a lost device or clock keep the audio (#846), and so
+    /// does the musician's while the output is not known to deliver ([`Self::delivers_at`]): the
+    /// count-in it would cancel has failed. Nothing to do when the start already ended or its
+    /// count-in is over, or while the Player is borrowed.
     pub fn cancel_count_in_by_user(&self) {
         if let Ok(control) = self.record_start.try_borrow()
             && let Some(control) = control.as_ref()
