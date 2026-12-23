@@ -705,6 +705,7 @@ fn a_take_moved_to_the_first_captured_frame_counts_what_it_lacks() {
     let _ = std::fs::remove_file(&pass.path);
     let [own] = files.as_slice() else { panic!("one file: {files:?}") };
     assert_eq!((own.capture.known, own.capture.beginning, own.capture.end), (true, 40, 0));
+    assert_eq!(own.from_latch, Some(40), "and it begins that much after its start");
 }
 
 /// What a take kept not placed lacks of its beginning is a count in its record, not only words.
@@ -723,6 +724,7 @@ fn a_take_that_cannot_be_placed_counts_what_precedes_it() {
     let own = files.iter().find(|file| file.path == path).expect("the take's own file");
     assert_eq!(own.frames + own.capture.beginning, end - ARM);
     assert!(own.capture.known && own.capture.beginning > 0, "{:?}", own.capture);
+    assert_eq!(own.from_latch, None, "where it lies is not known");
 }
 
 /// The disk fails a take that is placed: it stays on the timeline up to there, and how much follows
