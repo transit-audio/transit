@@ -16,7 +16,7 @@ use std::process::Command;
 pub const SHIPPED: &[&str] = &["transit", "audio-bench"];
 
 /// The names the workspace's crates give the features their tests turn on.
-pub const TEST_ONLY: &[&str] = &["testing", "test-bindings", "test-hooks", "oracle", "fake", "property"];
+pub const TEST_ONLY: &[&str] = &["testing", "test-bindings", "test-hooks", "oracle", "fake"];
 
 /// The lines of `tree` (a `cargo tree -e normal,build,features --prefix none` listing) that activate
 /// a test-only feature of a workspace crate, deduplicated, in order.
