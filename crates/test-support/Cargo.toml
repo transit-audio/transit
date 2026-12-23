@@ -19,6 +19,16 @@ publish = false
 # dev-dependencies. `cargo xtask feature-leaks` names what is missing.
 [dependencies]
 memchr = "2"
+# Not for a feature: xtask uses `syn` as a library, so a workspace run builds this crate for programs too,
+# and Cargo then has one build of it (with line tables) for programs and macros. Without it here a
+# package's own run has it for its macros alone, builds it again without debug information, and every
+# derive macro, serde and what is above them after it.
+unicode-ident = "1"
+
+# The same for `quote`, which the desktop bus libraries use as a library on Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
 
 # What the derive macros are built with. This package has no build script, so nothing is compiled for
 # these entries; they are build dependencies because Cargo resolves the features of a macro's

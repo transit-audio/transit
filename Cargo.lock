@@ -4101,7 +4101,6 @@ dependencies = [
  "image",
  "log",
  "nix",
- "proc-macro2",
  "raw-window-handle",
  "rfd",
  "semver",
@@ -4621,6 +4620,7 @@ dependencies = [
  "quote",
  "syn 2.0.119",
  "syn 3.0.6",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -5953,7 +5953,6 @@ name = "xtask"
 version = "0.8.0"
 dependencies = [
  "proc-macro2",
- "quote",
  "serde",
  "serde_json",
  "syn 2.0.119",
