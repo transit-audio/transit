@@ -114,6 +114,15 @@ fn a_list_in_another_form_is_refused() {
         ("- 'b.md'", "- b.md"),
         ("      - 'b.md'", "    - 'b.md'"),
         ("    paths:\n      - 'a/**'", "    paths: ['a/**']"),
+        ("  pull_request:\n", "  pull_request: { paths: ['a/**'] }\n"),
+        ("  pull_request:\n", "  pull_request:\n      paths:\n        - 'a/**'\n"),
+        ("  pull_request:\n", "  pull_request:\n   paths:\n   - 'a/**'\n"),
+        ("  pull_request:\n", "  pull_request:\n    branches:\n      - main\n"),
+        ("  pull_request:\n", "  pull_request:\n  pull_request:\n"),
+        ("    branches: [main]\n", "    branches: [main]\n    branches: [x]\n"),
+        ("    branches: [main]\n", "    branches: [main,\n      x]\n"),
+        ("    # a note\n", "    # a note\r    types: [x]\n"),
+        ("\njobs:", "\n\"on\": push\njobs:"),
     ] {
         let text = EXAMPLE.replacen(from, to, 1);
         assert_ne!(text, EXAMPLE);

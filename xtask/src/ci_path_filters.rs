@@ -530,3 +530,66 @@ fn each_check_fails_when_its_filter_is_wrong() {
     let pages = c.pages.without("docs/**").with(&["push"], "docs/*.md").with(&["push"], "docs/releases/**");
     fails(website_problems(&Checkout { pages, ..c.clone() }), "site/data/coming.toml links to or is built from docs/adr/");
 }
+
+/// The problems after one edit of a workflow file. A form the reader refuses is a problem.
+fn after_edit(c: &Checkout, workflow: &str, from: &str, to: &str) -> Vec<String> {
+    let text = read(&c.root, &format!(".github/workflows/{workflow}"));
+    let edited = text.replacen(from, to, 1);
+    assert_ne!(edited, text, "{workflow} has {from}");
+    let triggers = match workflow::triggers(&edited) {
+        Ok(triggers) => triggers,
+        Err(e) => return vec![e],
+    };
+    let mut c = c.clone();
+    match workflow {
+        "ci.yml" => c.ci = triggers,
+        "rt.yml" => c.rt = triggers,
+        _ => (c.indexes, c.index_workflow) = (triggers, edited),
+    }
+    let mut problems = list_problems(&c);
+    problems.extend(guard_problems(&c));
+    problems
+}
+
+/// Every edit here keeps a workflow from running, or keeps a failure of these tests from showing.
+#[test]
+fn an_edit_that_narrows_or_disables_a_workflow_is_a_problem() {
+    let c = Checkout::read();
+    let pull = "  pull_request:\n";
+    let pull_job = "    if: github.event_name == 'pull_request'\n";
+    let limit = "    timeout-minutes: 15\n";
+    let step = format!("{GUARD_STEP}\n");
+    let after = |line: &str, added: &str| (line.to_string(), format!("{line}{added}"));
+    let edits = [
+        ("indexes.yml", (pull.to_string(), "  pull_request: { paths: ['xtask/**'] }\n".to_string())),
+        ("indexes.yml", after(pull, "      paths:\n        - 'xtask/**'\n")),
+        ("indexes.yml", after(pull, "    types: [closed]\n")),
+        ("indexes.yml", ("branches: [main]".to_string(), "branches: [none]".to_string())),
+        ("indexes.yml", after(&step, "        # a note\n        if: false\n")),
+        ("indexes.yml", after(&step, "\n        if: false\n")),
+        ("indexes.yml", after(&step, "        || true\n")),
+        ("indexes.yml", after(pull_job, "      && false\n")),
+        ("indexes.yml", after(limit, "    continue-on-error: true\n")),
+        ("indexes.yml", after(limit, "    strategy:\n      matrix:\n        x: []\n")),
+        ("indexes.yml", after(limit, "    defaults:\n      run:\n        working-directory: site\n")),
+        ("indexes.yml", after(limit, "    needs: regenerate\n")),
+        ("indexes.yml", after("\n", "defaults:\n  run:\n    shell: echo {0}\n")),
+        ("indexes.yml", after("  CARGO_TERM_COLOR: always\n", "  CARGO_ALIAS_XTASK: version\n")),
+        ("ci.yml", after(pull, "    types: [closed]\n")),
+        ("ci.yml", after(pull, "    branches: [none]\n")),
+        ("ci.yml", ("branches: [main]".to_string(), "branches: [none]".to_string())),
+        ("rt.yml", after(pull, "    types: [closed]\n")),
+    ];
+    let accepted = edits.iter().filter(|(workflow, (from, to))| after_edit(&c, workflow, from, to).is_empty());
+    assert_none(accepted.map(|(workflow, (_, to))| format!("{workflow} may say:\n{to}")).collect());
+}
+
+/// Both workflows that run these tests would go with the folder, so the rule does not lean on another check.
+#[test]
+fn a_workflow_or_a_source_of_these_tests_is_never_skipped() {
+    let c = Checkout::read();
+    for (pattern, file) in [(".github/workflows/**", ".github/workflows/ci.yml"), ("xtask/**", "xtask/Cargo.toml")] {
+        let problems = guard_problems(&Checkout { ci: c.ci.with(&["push", "pull_request"], pattern), ..c.clone() });
+        assert!(problems.iter().any(|p| p.starts_with(&format!("ci.yml skips {file}"))), "{pattern}: {problems:?}");
+    }
+}
