@@ -572,8 +572,8 @@ impl Player {
         self.awaited.set(awaited);
     }
     /// Is the output known to deliver at `now` (the host's clock)? Nothing is wrong with it, and a block
-    /// came since the host last looked ([`Self::trouble_at`], every frame), or no longer ago than 100 ms,
-    /// or four of its blocks when those are longer. An output that may have died is not known to deliver.
+    /// came since the host last looked ([`Self::trouble_at`], every frame), or the look that saw its last
+    /// one is no longer ago than 100 ms, or four of its blocks when those are longer. An output that may have died is not known to deliver.
     pub fn delivers_at(&self, now: std::time::Instant) -> bool {
         let fault = &self.fault;
         if [&fault.failed, &fault.gone, &fault.reset, &fault.driver_stalled].iter().any(|wrong| wrong.load(Ordering::Acquire)) {
