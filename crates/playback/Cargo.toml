@@ -50,7 +50,8 @@ transit-audio-jack = { workspace = true, optional = true }
 # `transit-resample/default` (it is `std`, which this crate asks for anyway) gives the reader the
 # feature list a workspace test run builds it with, so that both share one build of it and of the
 # crates above.
-test-hooks = ["transit-rt/testing", "transit-resample/default"]
+# `transit-audio-wasapi/testing` does the same for the Windows bindings.
+test-hooks = ["transit-rt/testing", "transit-resample/default", "transit-audio-wasapi/testing"]
 # The native JACK backend (ADR 0021; JACK 2 or PipeWire's libjack, loaded at run time): the
 # "Native JACK" choice in Audio Devices on the JACK system. Linux only; off by default; without it
 # the JACK system is not listed and `Backend::NativeJack` opens cpal. The build needs no JACK
