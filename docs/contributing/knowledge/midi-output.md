@@ -119,8 +119,12 @@ sends it at `H + destination offset`.
   Each value is owed once, at most 4,096 on a port. A track that leaves the port hands on what another opened track waits
   for, never a held pedal (CC 64, 66, 67, 69 at 64 or more), which nobody would lift.
   At its old place the note-offs and pedal-ups go at the instant it leaves, on a saturated port too, and a press owed or waiting
-  goes nowhere (`vacate`). The entry stays only for a waiting bank select or program and what queued behind it (`still_queued`).
+  goes nowhere (`vacate`). A note that waits there is withheld and reported. The entry stays only for a waiting bank select or
+  program and the controllers that queued behind it (`still_queued`); one that waited ahead of it is dropped.
   Other channels never wait for more than the message on the wire. A jump's restorations go as before, in one pass.
+- **A silent track's clips** end only what the track sent: a note-off if its note-on went out, a pedal-up (CC 64, 66, 67, 69) if
+  its press did, from the clips or a chase (`Held::pedals`, `holds_pedal` in `player/audio/external.rs`, by output channel). CC 120,
+  121 and 123 are not sent. Anything else would end what a neighbor on the port and channel holds, or cancel what it is owed.
 - **Live input on a silent track** (`Worker::echoes`, the one answer, in `midi_out/worker.rs`): sent are the key-up of a key the
   echo holds, the up of a pedal it holds (`PEDALS`: CC 64, 66, 67 and 69, tracked for each origin and channel), and a controller's return
   to rest. Every release (Stop, panic, jump, move, end of the live route) lifts the pedals it finds held. What is not sent does not wait, hold a note back or stand for an owed
@@ -158,7 +162,7 @@ sends it at `H + destination offset`.
   for the callback.
 - **Echo route revoked** (disarm, monitor off, a MIDI input or channel filter change, the input
   controller unplugged): the key-up can no longer be echoed, so the output thread ends every note
-  and pedal the echo holds for that track (note-offs, Sustain off), as revoking the source does for
+  and pedal the echo holds for that track (note-offs, and each of CC 64, 66, 67 and 69 up), as revoking the source does for
   an instrument. `Native::service` sends `release_echo` for each revoked echo route; the
   destination's `echo` flag (armed or monitored) also releases when it goes false, and while it is
   false a late echo may only end notes, never start them.
@@ -179,7 +183,9 @@ sends it at `H + destination offset`.
 - **Device loss**: any `PortWatcher` poll (the output thread polls every 250 ms) flags the handle;
   the port is closed and marked missing, held state is forgotten and sends are counted as unsent.
   When the port appears again it reopens and first gets Sustain off and All Notes Off on its used
-  channels. A used port that is missing or failed to open is retried on every poll, so a port an
+  channels, with every pedal it was last sent down (`Port::down`: CC 64, 66, 67, 69) going up before All Notes Off: a synth
+  behind an unplugged interface keeps its pedals. Limits: a pedal-up the driver took after the device had gone counts as sent,
+  and an output thread that ends while the device is gone (the app closed, the audio device reopened) takes what it knew with it. A used port that is missing or failed to open is retried on every poll, so a port an
   old output thread still held (stuck in a driver at a device reopen) opens once it lets go.
 - **Exit**: dropping the Player stops the thread, which releases everything on every open port; the
   drop waits up to 500 ms for that and never joins a stuck driver.
