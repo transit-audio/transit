@@ -246,7 +246,9 @@ impl StudioApp {
         self.capture_plugin_states().map_err(|e| {
             let reopening = self.player.as_ref().is_some_and(|p| p.reopen_cause().is_some());
             let pending = e == STILL_UPDATING || e == transit_playback::PlayerError::SessionPending.to_string();
-            let said = if reopening {
+            let said = if let Some(dead) = &self.player_requests.dead_output {
+                dead.clone()
+            } else if reopening {
                 "Can't do that yet: the plug-ins' current settings can't be read while the audio device reopens. Try again once it is back."
                     .to_string()
             } else if pending {

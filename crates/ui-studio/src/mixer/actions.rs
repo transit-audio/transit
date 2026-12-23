@@ -304,7 +304,7 @@ impl StudioApp {
         if copy {
             // The copy clones `Insert.state`, which only a capture refreshes: take the live
             // state (editor tweaks included) first, as save does.
-            self.capture_plugin_states()?;
+            self.capture_for_command()?;
         }
         let before = uids(self);
         let id = if copy { "mix.insert_copy" } else { "mix.insert_move" };

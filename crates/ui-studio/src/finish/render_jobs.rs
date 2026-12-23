@@ -69,7 +69,7 @@ impl StudioApp {
             self.status.set(why.clone());
             return Err(why);
         }
-        self.capture_plugin_states()?;
+        self.capture_for_command()?;
         let job = match id {
             "file.export_dawproject" => transit_engine::cmd::export_dawproject_job(&self.engine, &params).map(|j| Job::Dawproject(Box::new(j))),
             _ => Ok(Job::Print(Box::new(PrintJob::new(&self.engine, id, params)))),

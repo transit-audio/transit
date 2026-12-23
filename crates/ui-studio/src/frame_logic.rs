@@ -141,7 +141,7 @@ impl StudioApp {
             if id.starts_with("session.save") {
                 self.wait_for_plan();
             }
-            self.capture_plugin_states()?;
+            self.capture_for_command()?;
         }
         if self.drops_live_state(id, &params) {
             // The step's undo snapshot keeps the state the plug-in has now (issue #574).
@@ -208,6 +208,10 @@ impl StudioApp {
                 ) && let Some(notice) = v["notice"].as_str()
                 {
                     self.status.set(notice.to_string());
+                }
+                // The click is turned, and nothing is heard of it on a dead output.
+                if id == "options.click" {
+                    self.say_dead_output();
                 }
                 // Edit-locked clips a command kept out of a selection, from any command (#819).
                 if v.get("kept_locked").is_some()

@@ -529,7 +529,7 @@ impl StudioApp {
         if f.without_external {
             p["without_external"] = json!(true);
         }
-        self.capture_plugin_states()?;
+        self.capture_for_command()?;
         match transit_engine::cmd::bounce_job(&self.engine, &p) {
             Ok(job) => {
                 self.finish.job = Some(job);
@@ -558,7 +558,7 @@ impl StudioApp {
         if f.without_external {
             p["without_external"] = json!(true);
         }
-        self.capture_plugin_states()?;
+        self.capture_for_command()?;
         match transit_engine::cmd::bounce_consolidated_job(&self.engine, &p) {
             Ok(job) if job.files().iter().any(|x| x.exists()) && self.finish.replace != Replace::Yes => {
                 self.finish.replace = Replace::Asking;
@@ -614,7 +614,7 @@ impl StudioApp {
         if f.without_external {
             p["without_external"] = json!(true);
         }
-        self.capture_plugin_states()?;
+        self.capture_for_command()?;
         match transit_engine::cmd::bounce_paths_job(&self.engine, &p) {
             Ok(job) if job.files().iter().any(|x| x.exists()) && self.finish.replace != Replace::Yes => {
                 self.finish.replace = Replace::Asking;

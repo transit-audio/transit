@@ -69,11 +69,8 @@ impl StudioApp {
             }
             return;
         }
-        // Also for a Stop this output never took, and the one its playback ends with here: the line below
-        // names the cause, the refusal does not.
-        if recording || beside.is_some() || stopping || playing {
-            self.player_requests.output_said();
-        }
+        // Whatever the runtime refuses from here on, the device is what the line names.
+        self.player_requests.output_died(format!("Audio output: {cause}. {then}"));
         if self.player.is_some() {
             // V1: the row decides what stops (a pass ends with its take kept, Stop first).
             self.device_event(lifecycle::Event::OutputTrouble);
@@ -94,7 +91,7 @@ impl StudioApp {
         } else if playing {
             format!("Playback stopped: {cause}. {then}")
         } else {
-            format!("Audio output: {cause}. {then}")
+            self.player_requests.dead_output.clone().unwrap_or_default()
         };
         self.say_trouble(beside, recording, line);
     }

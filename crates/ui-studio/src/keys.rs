@@ -694,6 +694,7 @@ impl StudioApp {
         if let Some(p) = &self.player
             && self.player_requests.result(&mut self.status, p.note(track, pitch, velocity)).is_none()
         {
+            self.say_dead_output();
             return;
         }
         self.keys.held.push((track, pitch, now + 0.15));

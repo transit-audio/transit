@@ -187,7 +187,10 @@ impl StudioApp {
             Ok(disposition) => match &applied.first_refusal {
                 Some(text) => self.admission.note_refused(text),
                 // A constituent request refused with `Faulted` is the command's refusal too.
-                None if applied.faulted => self.admission.note_refused(&transit_playback::PlayerError::Faulted.to_string()),
+                None if applied.faulted => {
+                    self.say_dead_output();
+                    self.admission.note_refused(&self.fault_refusal());
+                }
                 None => match disposition {
                     Disposition::Held => self.admission.note_held(),
                     Disposition::Deferred => self.admission.note_deferred(),
@@ -212,7 +215,7 @@ impl StudioApp {
             Refusal::Tn => crate::finish::REALTIME_REFUSED_TRANSPORT.into(),
             Refusal::Tx => RENDER_NEEDS_STOP.into(),
             Refusal::RenderRunning => RENDER_RUNNING.into(),
-            Refusal::Faulted => transit_playback::PlayerError::Faulted.to_string(),
+            Refusal::Faulted => self.fault_refusal(),
             Refusal::DeferredFull => DEFERRED_FULL.into(),
         }
     }

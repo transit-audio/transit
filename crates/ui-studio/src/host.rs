@@ -27,6 +27,7 @@ mod command_accounting_tests;
 mod compat_play_tests;
 #[cfg(test)]
 mod continue_park_tests;
+mod dead_output;
 #[cfg(test)]
 mod delivery_tests;
 #[cfg(test)]
@@ -370,10 +371,11 @@ pub(crate) struct PlayerRequests {
     error: Option<String>,
     /// The fault's diagnostic is in `error` already (said once per frame).
     fault_said: bool,
-    /// The host has said why the output ended a recording, where its take is and what to do: what the
-    /// runtime then refuses, until another Player is installed, is only logged. Its diagnostic names
-    /// no cause and no take, and would take the line from the one that does (#846).
-    output_said: bool,
+    /// The audio output is dead: which device it was, what is wrong with it and what to do. Until another
+    /// Player is installed, the runtime refuses every call with a diagnostic that names neither. Where
+    /// the host made the call that is only logged; where the musician asked for something this is said
+    /// ([`StudioApp::say_dead_output`], #846).
+    pub(crate) dead_output: Option<String>,
     /// The line that says why a recording ended, and what became of it: what is said of the same
     /// interface next, while the line still shows it, is said after it ([`StudioApp::ended_line`]).
     ended: Option<String>,
@@ -394,7 +396,7 @@ impl Default for PlayerRequests {
             notices: [None; 64],
             error: None,
             fault_said: false,
-            output_said: false,
+            dead_output: None,
             ended: None,
             unheard: false,
             input_failed: None,
@@ -409,11 +411,12 @@ impl PlayerRequests {
     /// each call made to it with the same error, as a Stop and the record-off of the pass it
     /// finalizes are in one transition (#739, slice S2f). Distinct errors are kept, in order.
     pub(crate) fn fail(&mut self, status: &mut StatusLine, message: String) {
-        log::warn!("{message}");
         let fault = message == transit_playback::PlayerError::Faulted.to_string();
-        if fault && self.output_said {
+        if fault && self.dead_output.is_some() {
+            log::debug!("{message}");
             return;
         }
+        log::warn!("{message}");
         let error = self.error.get_or_insert_with(String::new);
         if !(fault && self.fault_said) {
             if !error.is_empty() {
@@ -438,10 +441,10 @@ impl PlayerRequests {
         }
     }
 
-    /// The host says why the output ended a recording now, over the diagnostic a call met first this
+    /// The host found the output dead and says `line` of it, over the diagnostic a call met first this
     /// frame. A distinct error of this frame stays.
-    pub(crate) fn output_said(&mut self) {
-        self.output_said = true;
+    pub(crate) fn output_died(&mut self, line: String) {
+        self.dead_output = Some(line);
         if self.error.as_deref() == Some(&*transit_playback::PlayerError::Faulted.to_string()) {
             self.clear_error();
         }
@@ -449,7 +452,7 @@ impl PlayerRequests {
 
     /// Another Player is installed: nothing is known to be wrong with its output.
     pub(crate) fn player_replaced(&mut self) {
-        (self.faulted, self.output_said, self.unheard) = (false, false, false);
+        (self.faulted, self.dead_output, self.unheard) = (false, None, false);
         (self.input_failed, self.ended) = (None, None);
     }
 

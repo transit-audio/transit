@@ -143,6 +143,10 @@ impl StudioApp {
                 {
                     text = format!("{text} {kept}");
                 }
+                // The input went with a dead output: what to do about it is that output's line.
+                if let Some(dead) = &self.player_requests.dead_output {
+                    text = format!("{}. {dead}", text.trim_end_matches('.'));
+                }
                 self.status.set(&text);
                 return Err((RecordPrep::Cannot, text));
             }
