@@ -142,3 +142,5 @@ every kind: Shift-drag across empty space draws a straight ramp (controller poin
 in the Velocity lane, the velocities of the notes the line spans), one undo step. Alt while drawing,
 dragging or ramping a bend leaves out the snap to the center line. Double-click a point to type its
 value; Enter applies, Escape cancels without closing the piano roll.
+
+Infrastructure qualification of the path filters.
