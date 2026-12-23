@@ -8,6 +8,7 @@
 # known issues are checked by indexes.yml and pages.yml. Markdown and docs/ are not skipped as a
 # whole: tests and the build read some of those files. Add a path below only after adding its row.
 # The two lists are identical.
+# Infrastructure qualification of the path filters.
 name: CI
 
 on:
