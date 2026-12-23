@@ -49,8 +49,8 @@ const STARTED: u64 = 2;
 const COUNTING_IN: u64 = 3;
 const WAITING: u64 = 4;
 const FAILED: u64 = 5;
-/// Cancelled during its count-in, or before a start that has one was taken up. [`Status::Cancelled`]
-/// too; told apart because only a count-in's audio is dropped with it (#846).
+/// The musician cancelled the count-in ([`Control::cancel_count_in_by_user`]). [`Status::Cancelled`]
+/// too; told apart because only that discards the audio captured since the press (#846).
 const CANCELLED_COUNT_IN: u64 = 6;
 /// Main's cancel loses to at most two advances (Pending to CountingIn to Waiting); the third
 /// attempt meets a non-terminal state it can cancel or a terminal one it leaves.
@@ -411,9 +411,8 @@ impl Control {
         Some(Reader { shared: Arc::clone(&self.shared), ticket: Ticket { engine: self.shared.engine, sequence: next } })
     }
 
-    /// `ticket`, the current one, starts with a count-in: cancelled before that has ended, it leaves
-    /// nothing of a recording ([`Reader::cancelled_in_count_in`]). Main only, before the start is
-    /// submitted.
+    /// `ticket`, the current one, starts with a count-in: what [`Control::cancel_count_in_by_user`]
+    /// may cancel before the audio thread takes the start up. Main only, before the start is submitted.
     pub fn plan_count_in(&self, ticket: Ticket) {
         if ticket.engine == self.shared.engine && ticket.sequence == self.next {
             self.shared.count_in.store(true, Ordering::Release);
@@ -437,6 +436,29 @@ impl Control {
         cancel(&self.shared, ticket);
     }
 
+    /// The musician ends the current ticket's count-in, clicking or only asked for, before the
+    /// recording begins: nothing of it is kept ([`Reader::count_in_cancelled_by_user`]). The only
+    /// way to that stage: every other cancel, and every failure, keeps the audio (#846). Nothing
+    /// changes, and false returns, when the ticket already ended (it failed, or something else
+    /// cancelled it), when the count-in is over, or when there is none. Main only, before the
+    /// cancel every stop makes.
+    pub fn cancel_count_in_by_user(&self) -> bool {
+        let mut current = self.shared.state.load(Ordering::Acquire);
+        for _ in 0..CANCEL_ATTEMPTS {
+            let stage = current & FLAGS;
+            if !(stage == COUNTING_IN || stage == PENDING && self.shared.count_in.load(Ordering::Acquire)) {
+                return false;
+            }
+            let cancelled = (current & !FLAGS) | CANCELLED_COUNT_IN;
+            match self.shared.state.compare_exchange(current, cancelled, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return true,
+                // Lost to a stage advance: look again.
+                Err(seen) => current = seen,
+            }
+        }
+        false
+    }
+
     /// Tests: end the current ticket as Failed with `failure`, as the audio thread's refusal does
     /// (its code stored first, then one compare-and-swap from the non-terminal state read). False
     /// when the ticket is already terminal or a stage advance won the race.
@@ -448,14 +470,6 @@ impl Control {
         }
         self.shared.failure.store(failure as u8, Ordering::Release);
         self.shared.state.compare_exchange(current, (current & !FLAGS) | FAILED, Ordering::Release, Ordering::Relaxed).is_ok()
-    }
-}
-
-impl Shared {
-    /// The terminal stage a ticket at the non-terminal `stage` is cancelled to. One load at most; a
-    /// `count_in` of a later ticket is never published: the compare-and-swap that follows fails.
-    fn cancelled(&self, stage: u64) -> u64 {
-        if stage == COUNTING_IN || (stage == PENDING && self.count_in.load(Ordering::Acquire)) { CANCELLED_COUNT_IN } else { CANCELLED }
     }
 }
 
@@ -505,7 +519,7 @@ impl Publisher {
                 self.shared.failure.store(failure as u8, Ordering::Release);
                 self.publish(current, ticket, FAILED)
             }
-            None => self.publish(current, ticket, self.shared.cancelled(current & FLAGS)),
+            None => self.publish(current, ticket, CANCELLED),
         }
     }
 
@@ -715,7 +729,7 @@ impl Publisher {
     /// it): one compare-and-swap, never retried.
     pub fn cancel(&self, ticket: Ticket) {
         if let Some(current) = self.live(ticket) {
-            self.publish(current, ticket, self.shared.cancelled(current & FLAGS));
+            self.publish(current, ticket, CANCELLED);
         }
     }
 }
@@ -739,8 +753,7 @@ fn cancel_with(shared: &Shared, ticket: Ticket, mut between: impl FnMut(usize)) 
             return false;
         }
         between(attempt);
-        let cancelled = ticket.sequence | shared.cancelled(current & FLAGS);
-        match shared.state.compare_exchange(current, cancelled, Ordering::AcqRel, Ordering::Acquire) {
+        match shared.state.compare_exchange(current, ticket.sequence | CANCELLED, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => return true,
             // Lost to a stage advance (or a terminal stage, or a rearm): look again.
             Err(seen) => current = seen,
@@ -853,10 +866,10 @@ impl Reader {
     pub fn cancel(&self) {
         cancel(&self.shared, self.ticket);
     }
-    /// Was this ticket cancelled during its count-in, or before a start that has one was taken up?
-    /// The ticket's own evidence, whoever cancelled it. False for a superseded ticket: which it was
-    /// is no longer known, and audio is then kept rather than dropped.
-    pub fn cancelled_in_count_in(&self) -> bool {
+    /// Did the musician cancel this ticket's count-in ([`Control::cancel_count_in_by_user`])? False
+    /// for a superseded ticket: which it was is no longer known, and audio is then kept rather than
+    /// dropped.
+    pub fn count_in_cancelled_by_user(&self) -> bool {
         self.shared.state.load(Ordering::Acquire) == self.ticket.sequence | CANCELLED_COUNT_IN
     }
 

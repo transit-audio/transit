@@ -49,8 +49,6 @@ pub(super) struct WriterStart {
     beside: Option<Beside>,
     /// Say nothing of `refused` when no file came of it.
     quiet_if_empty: bool,
-    /// The last stage seen of a start that is not decided.
-    stage: Status,
     /// Passes Stop has waited for the start's placement.
     stop_passes: u32,
     /// The press lead of a punch in on the fly (ADR 0073 rule 3.13).
@@ -74,7 +72,6 @@ impl WriterStart {
             begins: 0,
             beside: None,
             quiet_if_empty: false,
-            stage: Status::Pending,
             stop_passes: 0,
             lead: press::Lead::default(),
             #[cfg(any(test, feature = "test-hooks"))]
@@ -172,10 +169,10 @@ impl WriterStart {
         if !self.placed && self.refused.is_none() {
             self.lead.secure(shared, &self.reader, channels);
             match self.reader.status() {
-                stage @ (Status::Pending | Status::CountingIn | Status::Waiting) => self.stage = stage,
+                Status::Pending | Status::CountingIn | Status::Waiting => {}
                 Status::Started(_) => match self.input_start.frame() {
                     Ok(Some(frame)) => self.place(shared, takes, frame, channels),
-                    Ok(None) => self.stage = Status::Waiting,
+                    Ok(None) => {}
                     Err(reason) => {
                         self.refuse(shared, takes, block, channels, reason, Told::Now);
                         return Ok(());
@@ -194,13 +191,14 @@ impl WriterStart {
                 #[cfg(feature = "test-hooks")]
                 Status::Cancelled if shared.killed.load(Ordering::Acquire) => return Ok(()),
                 // Stop, or a device gone, before the start was applied: Record was accepted, so what
-                // was captured is kept. The ticket says whether it was in its count-in, never what
-                // this thread last saw of it: a starved writer may have seen nothing.
-                Status::Cancelled if !self.reader.cancelled_in_count_in() => {
+                // was captured is kept, during a count-in too, unless the musician cancelled that.
+                // The ticket says so, never what this thread last saw of it: a starved writer may
+                // have seen nothing.
+                Status::Cancelled if !self.discards(takes) => {
                     self.refuse(shared, takes, block, channels, start::STOPPED_WAITING, Told::AtStop);
                     return Ok(());
                 }
-                // Cancelled during its count-in: there is no take.
+                // The musician cancelled the count-in: there is no take.
                 Status::Cancelled => {
                     shared.stop_capture();
                     if let Some(spill) = self.spill.take() {
@@ -253,12 +251,9 @@ impl WriterStart {
     }
 
     /// The start is not decided: what the pre-start buffer lets go of to hold `block` (at input
-    /// frame `first`) goes to disk. During a count-in that lies before the start, so it is not kept
-    /// (count-in audio is ADR 0052's), unless files are already under way: those stay unbroken.
+    /// frame `first`) goes to disk. During a count-in too: one that ends in a failure keeps what was
+    /// played since the press. One that ends in a recording, or that the musician cancels, removes it.
     fn keep_evicted(&mut self, shared: &Shared, takes: &[TakeWriter], first: u64, block: &[f32], channels: usize) {
-        if self.spill.is_none() && self.stage == Status::CountingIn {
-            return;
-        }
         let evicted = self.history.evicting(block);
         if evicted.is_empty() {
             return;
@@ -405,13 +400,20 @@ impl WriterStart {
         self.beside = spill.rest(takes, self.begins);
     }
 
+    /// Is what was captured for this start discarded? Only when the musician cancelled its count-in,
+    /// and nothing had failed before that: a file the disk refused is a failure the ticket does not
+    /// carry, and its audio is kept.
+    fn discards(&self, takes: &[TakeWriter]) -> bool {
+        self.reader.count_in_cancelled_by_user() && self.error().is_none() && takes.iter().all(|take| take.error.is_none())
+    }
+
     /// The writer is done: finish moving a late take's beginning, and close the kept files. A start
     /// that ended since the last write, or is still undecided here (every take failed first), keeps
-    /// what is on disk and in memory, a count-in's excepted.
+    /// what is on disk and in memory, unless the musician cancelled its count-in.
     pub(super) fn close(mut self, takes: &mut [TakeWriter]) -> Option<Unplaced> {
         let ended = match self.reader.status() {
             Status::Failed(failure) => Some(failure.reason()),
-            Status::Cancelled if self.reader.cancelled_in_count_in() => None,
+            Status::Cancelled if self.discards(takes) => None,
             Status::Cancelled => Some(start::STOPPED_WAITING),
             Status::Pending | Status::CountingIn | Status::Waiting | Status::Started(_) => Some(start::TAKE_FAILED),
         };

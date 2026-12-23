@@ -289,6 +289,18 @@ impl Player {
     pub fn fail_record_start_for_test(&self, failure: super::audio::StartFailure) -> bool {
         self.record_start.try_borrow().ok().and_then(|control| control.as_ref().map(|c| c.fail_for_test(failure))).unwrap_or(false)
     }
+    /// The musician ends the count-in of the record start in progress (Stop, or the command that
+    /// cancels a pending Record), before the recording begins: nothing captured since the press is
+    /// kept. Called before that command's own transport action, and by nothing else: a stop the host
+    /// makes, a failure and a lost device or clock keep the audio (#846). Nothing to do when the
+    /// start already ended or its count-in is over, or while the Player is borrowed.
+    pub fn cancel_count_in_by_user(&self) {
+        if let Ok(control) = self.record_start.try_borrow()
+            && let Some(control) = control.as_ref()
+        {
+            control.cancel_count_in_by_user();
+        }
+    }
     pub(super) fn cancel_record_start(&self) -> Result<(), PlayerError> {
         if let Some(control) = self.record_start.try_borrow().map_err(|_| PlayerError::Busy)?.as_ref() {
             control.cancel();
