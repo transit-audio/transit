@@ -266,18 +266,55 @@ fn notes_below_the_delay_line_and_at_the_top() {
 
 /// Long silences after a strum: the resonators, strings, follower, limiter and reverb decay into the
 /// subnormal range, where flush-to-zero decides the bits (the 100 ms sweep never gets there).
-#[test]
-fn long_silences_decay_through_the_subnormal_range() {
-    for model in 0..6 {
-        for polyphony in [1, 4] {
-            for (damping, seconds) in [(0.0_f32, 20_usize), (0.6, 20)] {
-                let blocks = seconds * 48_000 / 24;
-                let patch = ResonatorPatch { damping, brightness: 0.3, ..center() };
-                let mut steps = hold(blocks, 60.0, patch, true);
-                steps[0].model = Some(model);
-                steps[0].polyphony = Some(polyphony);
-                compare(&format!("silence m{model} p{polyphony} d{damping} {seconds} s"), &steps);
-            }
-        }
+/// One test per model, polyphony and damping.
+mod long_silences_decay_through_the_subnormal_range {
+    use super::*;
+
+    fn silence(model: usize, polyphony: usize, damping: f32) {
+        let seconds = 20;
+        let blocks = seconds * 48_000 / 24;
+        let patch = ResonatorPatch { damping, brightness: 0.3, ..center() };
+        let mut steps = hold(blocks, 60.0, patch, true);
+        steps[0].model = Some(model);
+        steps[0].polyphony = Some(polyphony);
+        compare(&format!("silence m{model} p{polyphony} d{damping} {seconds} s"), &steps);
+    }
+
+    macro_rules! rows {
+        ($($name:ident => $model:literal, $polyphony:literal, $damping:literal;)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    silence($model, $polyphony, $damping);
+                }
+            )*
+        };
+    }
+
+    rows! {
+        m0_p1_undamped => 0, 1, 0.0;
+        m0_p1_damped => 0, 1, 0.6;
+        m0_p4_undamped => 0, 4, 0.0;
+        m0_p4_damped => 0, 4, 0.6;
+        m1_p1_undamped => 1, 1, 0.0;
+        m1_p1_damped => 1, 1, 0.6;
+        m1_p4_undamped => 1, 4, 0.0;
+        m1_p4_damped => 1, 4, 0.6;
+        m2_p1_undamped => 2, 1, 0.0;
+        m2_p1_damped => 2, 1, 0.6;
+        m2_p4_undamped => 2, 4, 0.0;
+        m2_p4_damped => 2, 4, 0.6;
+        m3_p1_undamped => 3, 1, 0.0;
+        m3_p1_damped => 3, 1, 0.6;
+        m3_p4_undamped => 3, 4, 0.0;
+        m3_p4_damped => 3, 4, 0.6;
+        m4_p1_undamped => 4, 1, 0.0;
+        m4_p1_damped => 4, 1, 0.6;
+        m4_p4_undamped => 4, 4, 0.0;
+        m4_p4_damped => 4, 4, 0.6;
+        m5_p1_undamped => 5, 1, 0.0;
+        m5_p1_damped => 5, 1, 0.6;
+        m5_p4_undamped => 5, 4, 0.0;
+        m5_p4_damped => 5, 4, 0.6;
     }
 }
