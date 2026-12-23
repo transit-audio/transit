@@ -7,7 +7,7 @@
 //!
 //! The graph's switch and the serial switch are process-wide, so the renders take turns; they use
 //! the test's own clock (blocks back to back) and a far strips' deadline, so no outcome depends on
-//! scheduling (E49). The rig is `crates/mix/tests/gain_reduction.rs`'s (#179).
+//! scheduling (E49). The rig is `crates/mix/tests/worker_alignment/gain_reduction.rs`'s (#179).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use serde_json::json;
