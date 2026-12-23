@@ -231,6 +231,50 @@ fn a_save_with_notes_on_a_dead_output_still_says_that_the_session_is_saved() {
     }
 }
 
+/// The save question of Quit, New and Open says that plug-in settings may be missing from the save exactly
+/// when the save would say so after it: the device has stopped and what the plug-ins have now cannot be
+/// read. Not while the output works, not while the plug-ins still belong to the document, and not of a
+/// session without any.
+#[test]
+fn the_save_question_says_when_plugin_settings_may_not_be_saved() {
+    const PLAIN: &str = "Your changes are lost if you don't save them.";
+    const WARNS: &str =
+        "Your changes are lost if you don't save them. The audio device has stopped. Recent changes to plug-in settings may not be saved.";
+    for command in ["app.quit", "session.new", "session.open"] {
+        for (hosted, dies, edited, detail) in
+            [(true, true, true, WARNS), (true, true, false, PLAIN), (true, false, true, PLAIN), (false, true, true, PLAIN)]
+        {
+            let what = format!("{command}: hosted {hosted}, dies {dies}, edited after {edited}");
+            let mut r = rig(Reference::Heard, false, Clock::Degraded, "asks-dead");
+            if hosted {
+                host_gains(&r);
+                let insert = transit_model::Insert::new("clap:test.dead846");
+                r.t.app.engine.session_mut().track_mut(r.take).unwrap().mixer.inserts[0] = Some(insert);
+            }
+            r.cmd("track.new", json!({"kind": "audio", "name": "Before"}));
+            pump(&mut r, 40);
+            r.cmd("transport.play", json!({}));
+            pump(&mut r, 20);
+            if dies {
+                r.t.frames(WATCHDOG);
+                assert!(r.t.app.lifecycle.faulted, "{what}");
+            }
+            if edited {
+                r.cmd("track.new", json!({"kind": "audio", "name": "After"}));
+            }
+            r.t.app.run_or_ask(command, json!({"path": "none"}));
+            r.t.frames(2);
+            assert!(matches!(r.t.app.dialog, Some(crate::Dialog::SaveChanges { .. })), "{what}");
+            let layout = crate::chrome::modal_layout(&r.t.ctx, egui::Id::new("save_changes")).unwrap();
+            assert_eq!(layout.detail_text.as_deref(), Some(detail), "{what}");
+            // What the save then says agrees with it.
+            let path = r.dir.join("Asked.transit");
+            r.cmd("session.save_as", json!({"path": path.to_string_lossy(), "replace": true}));
+            assert_eq!(r.t.app.status.last_text().contains(crate::host::SAVED_WITH_STORED_STATES), detail == WARNS, "{what}");
+        }
+    }
+}
+
 /// Save chosen in the question before New or Open: the note of the save is on the line after the other
 /// session is there, and the log has it.
 #[test]
