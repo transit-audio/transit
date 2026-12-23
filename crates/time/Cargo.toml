@@ -11,5 +11,9 @@ repository.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+# The shared dependencies' features as every other test build has them.
+transit-test-support.workspace = true
+
 [lints]
 workspace = true

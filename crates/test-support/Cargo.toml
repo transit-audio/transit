@@ -8,5 +8,15 @@ rust-version.workspace = true
 repository.workspace = true
 publish = false
 
+# Not used by the code. A workspace test run turns on features of the shared dependencies that one
+# crate's own test run does not, and Cargo then builds the dependency and everything above it twice.
+# Naming those features here, in the dev-dependency the test builds have in common, gives every test
+# build one set. A dev-dependency never reaches a shipped program. Only features the app's test build
+# has anyway belong here.
+[dependencies]
+# `syn`'s `visit`, `fold` and `extra-traits` (the app's URL libraries), as the derive macros are built
+# with them: one build of `serde_derive`, `serde` and every crate that uses it.
+zerofrom-derive = "0.1"
+
 [lints]
 workspace = true
