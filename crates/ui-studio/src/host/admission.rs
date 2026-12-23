@@ -553,11 +553,21 @@ impl StudioApp {
     /// The musician's own cancel of a count-in: Stop, Pause, the Play/Stop key, or Record again
     /// (which cancels a pending Record). Only here, where a command's request is applied: a stop the
     /// host requires, a source's, a session reset, a device event and a Locate end a count-in too,
-    /// and the audio captured since the press is then kept (#846). The Player finds nothing to
-    /// cancel when the start already failed or its count-in is over.
-    fn cancel_count_in_by_user(&self, r: &TransportRequest) {
+    /// and the audio captured since the press is then kept (#846). A device's own command is not the
+    /// musician's (a drum machine reaching its end sends Stop); a button taught to the application is.
+    /// Nor is any command while the output is not known to deliver: a count-in whose clicks have
+    /// stopped failed before the musician stopped it. The Player finds nothing to cancel when the start
+    /// already failed or its count-in is over.
+    fn cancel_count_in_by_user(&mut self, r: &TransportRequest) {
         let cancels = matches!(r, TransportRequest::Stop | TransportRequest::Pause | TransportRequest::TogglePlay | TransportRequest::Record);
-        if let Some(player) = self.player.as_ref().filter(|_| cancels) {
+        let now = self.watch_now();
+        let Some(player) = self.player.as_ref().filter(|_| cancels) else { return };
+        if !player.delivers_at(now) {
+            if player.record_start_undecided() {
+                // What this command leaves of the recording is said again with what is wrong.
+                (self.player_requests.unheard, self.pass_not_placed) = (true, None);
+            }
+        } else if !self.midi_transport.from_device {
             player.cancel_count_in_by_user();
         }
     }

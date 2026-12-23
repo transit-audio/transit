@@ -30,8 +30,15 @@ impl StudioApp {
     /// Stop the transport, keeping a take in progress, when the audio output fails.
     pub(crate) fn watch_output(&mut self) {
         let now = self.watch_now();
+        // A Stop the output has not taken: one that never takes it is not left waiting for it.
+        let stopping = self.lifecycle.requests.newest_stop().is_some();
         let Some(p) = &self.player else { return };
-        let Some(trouble) = p.trouble_at(now) else { return };
+        p.await_blocks(stopping);
+        let Some(trouble) = p.trouble_at(now) else {
+            // It took it: nothing was wrong with it.
+            self.player_requests.unheard &= stopping;
+            return;
+        };
         let name = p.device_name.clone();
         let (cause, then) = match trouble {
             OutputTrouble::Bug => ("the audio engine hit an internal error (see the log)".to_string(), "Use Audio › Reconnect Device, or restart."),
@@ -41,15 +48,21 @@ impl StudioApp {
             // panel): the output is silent until the device is reopened.
             OutputTrouble::ResetRequested => (transit_playback::RESET_REQUESTED_TEXT.to_string(), "Use Audio › Reconnect Device."),
         };
-        let (recording, playing) = (self.record_engaged(), self.engine.transport.playing);
+        // A recording a command ended while this output was silent is one it ended: what became of it
+        // was said then, and is said again with the cause.
+        let ended = std::mem::take(&mut self.player_requests.unheard);
+        let said = self.pass_not_placed.take().filter(|_| ended);
+        let (recording, playing) = (ended || self.record_engaged(), self.engine.transport.playing);
         // A driver that asked to be reset is reopened by the app (`step_reopen`); a take in
         // progress ends here and is kept, never spliced onto the reopened stream.
         if let Some(cause) = p.reopen_cause() {
             self.stop_for_reopen();
+            self.pass_not_placed = self.pass_not_placed.take().or(said);
             let now = self.last_frame.unwrap_or_default();
             if self.reopen.trouble(cause, now) || recording || playing {
                 let kept = if recording { self.ended_take() } else { String::new() };
-                self.status.set(reopen_note(&self.reopen, recording.then_some(&*kept), playing));
+                let line = reopen_note(&self.reopen, recording.then_some(&*kept), playing);
+                self.status.set(line);
             }
             return;
         }
@@ -61,20 +74,24 @@ impl StudioApp {
             self.device_event(lifecycle::Event::OutputTrouble);
             // The dead runtime refuses that Stop, and the fault's own row then finalizes the pass:
             // now, so that the line below says what became of the take, and nothing follows it.
-            if recording {
+            // The same for a Stop it had not taken, which it never will.
+            self.player_requests.faulted |= stopping;
+            if recording || stopping {
                 self.lifecycle_fault_boundary();
             }
         } else if recording || playing {
             self.stop_play();
         }
+        self.pass_not_placed = self.pass_not_placed.take().or(said);
         let kept = if recording { self.ended_take() } else { String::new() };
-        self.status.set(if recording {
+        let line = if recording {
             format!("Recording stopped: {cause}. {kept} {then}")
         } else if playing {
             format!("Playback stopped: {cause}. {then}")
         } else {
             format!("Audio output: {cause}. {then}")
-        });
+        };
+        self.status.set(line);
     }
 
     /// Stop recording, keeping the take, when the input device or the disk fails.
@@ -121,7 +138,8 @@ impl StudioApp {
                     let now = self.last_frame.unwrap_or_default();
                     if self.reopen.trouble(cause, now) || recording {
                         let kept = if recording { self.ended_take() } else { String::new() };
-                        self.status.set(reopen_note(&self.reopen, recording.then_some(&*kept), false));
+                        let line = reopen_note(&self.reopen, recording.then_some(&*kept), false);
+                        self.status.set(line);
                     }
                     return;
                 }
@@ -130,7 +148,8 @@ impl StudioApp {
             Trouble::Disk(what) => (what, "Check the disk, then record again."),
         };
         let kept = if recording { self.ended_take() } else { String::new() };
-        self.status.set(if recording { format!("Recording stopped: {what}. {kept} {then}") } else { format!("Audio input: {what}. {then}") });
+        let line = if recording { format!("Recording stopped: {what}. {kept} {then}") } else { format!("Audio input: {what}. {then}") };
+        self.status.set(line);
     }
 
     /// Say `why` (a sentence) of the start of the audio takes under way, which go on until Stop.
