@@ -21,7 +21,6 @@
 //! duplex device whose live input is a fixed pattern (no device is opened).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[allow(dead_code)]
 use crate::common;
 
 use common::workers::{Rig, SR};

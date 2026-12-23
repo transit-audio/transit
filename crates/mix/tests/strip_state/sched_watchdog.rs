@@ -1,5 +1,4 @@
 //! E49: the scheduled hold's duration is not evidence that its owner stopped progressing.
-#[allow(dead_code)]
 use crate::common::stall;
 
 use stall::{HANG, Watchdog};
