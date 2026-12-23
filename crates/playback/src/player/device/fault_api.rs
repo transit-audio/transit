@@ -102,6 +102,35 @@ mod tests {
         }
     }
 
+    /// Two looks as far apart as a stall takes: a block in between says nothing of the output now, before
+    /// the second look or after it. The next block does; without one it is silent, as any output.
+    #[test]
+    fn an_output_not_looked_at_for_two_seconds_is_unconfirmed_until_its_next_block() {
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+        let origin = Instant::now();
+        let at = |ms: u64| origin + Duration::from_millis(ms);
+        for (gap, unconfirmed) in [(1_999, false), (2_000, true), (10_000, true)] {
+            let (mut player, _access, _clock) = Player::prepare(Arc::new(Session::default()), 48_000, transit_model::IoMap::default()).unwrap();
+            (player.silent, player.device_buffer, player.device_rate) = (false, Some(256), 48_000);
+            let state = |ms: u64| (player.delivers_at(at(ms)), player.unconfirmed_at(at(ms)));
+            let block = || player.fault.beats.fetch_add(1, Ordering::Relaxed);
+            let expected = (!unconfirmed, unconfirmed);
+            let _ = player.trouble_at(at(0));
+            block();
+            assert_eq!(state(gap), expected, "{gap}: before the look");
+            let _ = player.trouble_at(at(gap));
+            assert_eq!(state(gap + 5), expected, "{gap}: after it");
+            let _ = player.trouble_at(at(gap + 16));
+            assert_eq!(state(gap + 20), expected, "{gap}: another look, no block");
+            assert_eq!(state(gap + 101), (false, false), "{gap}: silent by now");
+            block();
+            assert_eq!(state(gap + 25), (true, false), "{gap}: a block");
+            let _ = player.trouble_at(at(gap + 32));
+            assert_eq!(state(gap + 40), (true, false), "{gap}: seen by the look after it");
+        }
+    }
+
     /// An output is known to deliver only while the look that saw its last block is within 100 ms, or
     /// four of its blocks; and never once anything is wrong with it.
     #[test]
@@ -124,7 +153,8 @@ mod tests {
             let _ = player.trouble_at(at(last + 1));
             assert!(!player.delivers_at(at(last + 1)), "{buffer:?}: a look is no block");
             player.fault.beats.fetch_add(1, Ordering::Relaxed);
-            assert!(player.delivers_at(at(last + 5_000)), "{buffer:?}: a block since the last look, whenever that was");
+            assert!(player.delivers_at(at(last + 2_000)), "{buffer:?}: a block since the last look");
+            assert!(!player.delivers_at(at(last + 2_001)), "{buffer:?}: that look is as long ago as a stall");
         }
         type Flag = fn(&crate::Fault) -> &std::sync::atomic::AtomicBool;
         let flags: [Flag; 4] = [|f| &f.failed, |f| &f.gone, |f| &f.reset, |f| &f.driver_stalled];
