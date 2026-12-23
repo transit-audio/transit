@@ -184,7 +184,7 @@ incoming All Notes Off sends no release), `crates/playback/src/player/ingress/st
 windows on stamped times: dense streams, a flood, a looping message, Clock, bursts, an NRPN sweep at
 500 updates a second and encoder ticks at 300 a second never muted, a returned echo muted),
 `crates/model/src/midi_output.rs` (the device rule, the opt-in's persistence),
-`crates/engine/tests/midi_output.rs`, `crates/ui-studio/src/midi_output.rs`. Escape record:
+`crates/engine/tests/routing/midi_output.rs`, `crates/ui-studio/src/midi_output.rs`. Escape record:
 [E55](../../escapes/E55-midi-feedback-loop-ran-until-the-app-was-closed.md).
 
 ## External Instrument (ADR 0020)
@@ -310,7 +310,7 @@ Tests: `crates/playback/src/player/midi_out/tests.rs` (fake backend: order and o
 identity, Stop, wrap, destination change, loss and reconnect, missing at load, echo, exit),
 `crates/playback/src/player/device/external_tests.rs` (through the Player: a looped clip to the
 port, no allocation in the callback, live echo without an instrument), `crates/mix/src/external_midi.rs`,
-`crates/engine/tests/midi_output.rs`, `crates/model/src/midi_output.rs`, `crates/ui-studio/src/midi_output.rs`.
+`crates/engine/tests/routing/midi_output.rs`, `crates/model/src/midi_output.rs`, `crates/ui-studio/src/midi_output.rs`.
 External Instrument: `crates/mix/tests/external_instrument.rs` (alignment at Main, bit exact; the
 missing states), `crates/mix/src/external.rs`, `crates/playback/src/player/audio/external.rs`
 (the send chained to the plan: the stamp External pushes, read back as a frame, feeds the fake

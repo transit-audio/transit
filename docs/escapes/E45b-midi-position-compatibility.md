@@ -10,7 +10,7 @@
    but did not mix them with existing clock formats on the same command entry points.
 4. **Regression tests.** `clip_position_formats_keep_clock_time_distinct_from_musical_time`
    and `retrospective_position_formats_keep_clock_time_distinct_from_musical_time` in
-   `crates/engine/tests/assistant_access.rs` assert exact sample positions for `0:12`,
+   `crates/engine/tests/midi_notes/assistant_access.rs` assert exact sample positions for `0:12`,
    `1:30`, `00:00:10:00`, `1:2`, `1|2`, `5|1|000`, and `bars_beats:5|1|000`.
    Both tests failed on `0:12` before the fix and passed afterward. The clip test also
    covers `end` and `length` routing. At 48 kHz, `1:2` is 2,976,000 samples, while `1|2`

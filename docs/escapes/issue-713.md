@@ -7,7 +7,7 @@
 3. **Why checks missed it.** The existing notice tests selected the clip before bar 1. They
    did not separate the printed span from the scope of the source action. They also lacked a
    track with both muted and unmuted clips before bar 1.
-4. **Regression test.** In `crates/engine/tests/bounce_notices.rs`,
+4. **Regression test.** In `crates/engine/tests/prints/bounce_notices.rs`,
    `bouncing_later_clips_reports_the_unselected_pickup_it_silences` rendered audible audio
    before the bounce and silence afterward, then failed on the missing notice before the fix.
    It covers all source choices and already-muted tracks and clips. The three
