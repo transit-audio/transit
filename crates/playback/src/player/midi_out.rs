@@ -740,17 +740,36 @@ struct Port {
 }
 
 /// A destination's held state, per origin: the open note-ons per channel and key (an off closes
-/// one, so a key struck twice before its first off still counts one open note, #292), pedals per
-/// channel.
+/// one, so a key struck twice before its first off still counts one open note, #292), and for each of
+/// [`PEDALS`] the channels it is down on.
 #[derive(Clone, Copy)]
 struct Held {
     notes: [[[u8; 128]; 16]; 2],
-    sustain: [u16; 2],
+    pedals: [[u16; PEDALS.len()]; 2],
 }
 
 impl Default for Held {
     fn default() -> Self {
-        Held { notes: [[[0; 128]; 16]; 2], sustain: [0; 2] }
+        Held { notes: [[[0; 128]; 16]; 2], pedals: [[0; PEDALS.len()]; 2] }
+    }
+}
+
+/// The controllers that stay down until their writer lifts them: sustain, sostenuto, soft and hold 2.
+const PEDALS: [u8; 4] = [64, 66, 67, 69];
+
+/// Which of [`PEDALS`] `message` moves.
+fn pedal(message: &[u8]) -> Option<usize> {
+    match *message {
+        [status, number, _] if status & 0xF0 == 0xB0 => PEDALS.iter().position(|p| *p == number),
+        _ => None,
+    }
+}
+
+impl Held {
+    /// Whether what came from `origin` holds the pedal `message` moves down on `channel`.
+    fn holds_pedal(&self, origin: usize, message: &[u8], channel: usize) -> bool {
+        let down = self.pedals.get(origin).zip(pedal(message)).and_then(|(of, p)| of.get(p));
+        down.is_some_and(|on| on & (1 << channel) != 0)
     }
 }
 

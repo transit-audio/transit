@@ -41,7 +41,9 @@ pub(super) fn sends_live(track: &Track, route: bool, message: &[u8]) -> bool {
         (0x80 | 0x90, _) if route && transit_midi_io::is_release(message) => {
             held.notes[echo].get(channel).and_then(|c| c.get(usize::from(key & 0x7F))).is_some_and(|&n| n > 0)
         }
-        (0xB0, 64) if route && d.silent => transit_midi_io::is_release(message) && held.sustain[echo] & (1 << channel) != 0,
+        (0xB0, _) if route && d.silent && pedal(message).is_some() => {
+            transit_midi_io::is_release(message) && held.holds_pedal(echo, message, channel)
+        }
         _ => transit_midi_io::is_release(message) || (route && (!d.silent || returns_to_rest(message))),
     }
 }
@@ -672,6 +674,13 @@ impl Worker {
         let channel = usize::from(bytes[0] & 0x0F);
         let held = &mut track.held;
         let o = origin_index(origin);
+        if let Some(on) = pedal(message).and_then(|p| held.pedals[o].get_mut(p)) {
+            if transit_midi_io::is_release(message) {
+                *on &= !(1 << channel);
+            } else {
+                *on |= 1 << channel;
+            }
+        }
         match (bytes[0] & 0xF0, message) {
             (0x90, [_, key, velocity]) if *velocity > 0 => {
                 if let Some(open) = held.notes[o].get_mut(channel).and_then(|c| c.get_mut(usize::from(key & 0x7F))) {
@@ -681,13 +690,6 @@ impl Worker {
             (0x80 | 0x90, [_, key, _]) => {
                 if let Some(open) = held.notes[o].get_mut(channel).and_then(|c| c.get_mut(usize::from(key & 0x7F))) {
                     *open = open.saturating_sub(1);
-                }
-            }
-            (0xB0, [_, 64, value]) => {
-                if *value >= 64 {
-                    held.sustain[o] |= 1 << channel;
-                } else {
-                    held.sustain[o] &= !(1 << channel);
                 }
             }
             (0xB0, [_, 120 | 123, _]) => {
@@ -788,7 +790,7 @@ impl Worker {
         }
     }
 
-    /// Note-offs for what `track` holds (from `origin`, or both), sustain off where it was down;
+    /// Note-offs for what `track` holds (from `origin`, or both), and each pedal up that is down;
     /// with `all_off` also Sustain off and All Notes Off on every channel its port was used on.
     pub(super) fn release_track(&mut self, track: &mut Track, origin: Option<Origin>, all_off: bool) {
         let port = track.port;
@@ -808,12 +810,14 @@ impl Worker {
                         self.send(port, &[0x80 | channel, key, 64]);
                     }
                 }
-                if track.held.sustain[i] & (1 << channel) != 0 {
-                    self.send(port, &[0xB0 | channel, 64, 0]);
+                for (number, on) in PEDALS.into_iter().zip(track.held.pedals[i]) {
+                    if on & (1 << channel) != 0 {
+                        self.send(port, &[0xB0 | channel, number, 0]);
+                    }
                 }
             }
             track.held.notes[i] = [[0; 128]; 16];
-            track.held.sustain[i] = 0;
+            track.held.pedals[i] = [0; PEDALS.len()];
             if o == Origin::Playback {
                 // A withheld note's off belongs to what ends here: none is owed any more.
                 track.withheld = [[0; 128]; 16];

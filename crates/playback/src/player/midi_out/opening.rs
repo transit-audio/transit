@@ -86,9 +86,9 @@ fn changes_patch(p: &Pending) -> bool {
     p.event.kind == Kind::Message && sets(p.event.message()).is_some_and(is_patch)
 }
 
-/// A controller held down until its writer lifts it: sustain, sostenuto, soft and hold 2.
+/// A pedal ([`PEDALS`]) going down.
 fn holds(message: &[u8]) -> bool {
-    matches!(message, [status, 64 | 66 | 67 | 69, value] if status & 0xF0 == 0xB0 && *value >= 64)
+    pedal(message).is_some() && message.get(2).is_some_and(|value| *value >= 64)
 }
 
 /// A message due that waits: for its track's state, for a bank and program group, or behind one that
@@ -375,8 +375,8 @@ impl Worker {
         self.waiting.retain(|w| w.item.origin == Origin::Echo);
     }
 
-    /// The live route to `track` ends: of its input that waits, the notes and the sustain pedal go
-    /// nowhere (its release ends them), nor a pedal still to be pressed, nor what the track would not send
+    /// The live route to `track` ends: of its input that waits, the notes and the pedals go nowhere (its
+    /// release follows and ends what the echo holds), nor what the track would not send
     /// ([`worker::sends_live`]), and the rest keeps its turn, as playback, which no route stops.
     pub(super) fn end_echo(&mut self, track: &Track) {
         self.waiting.retain_mut(|w| {
@@ -385,8 +385,7 @@ impl Worker {
             }
             let message = w.item.event.message();
             let status = w.item.event.bytes[0] & 0xF0;
-            let sustain = status == 0xB0 && message.get(1) == Some(&64);
-            if status < 0xB0 || sustain || holds(message) || !worker::sends_live(track, true, message) {
+            if status < 0xB0 || pedal(message).is_some() || !worker::sends_live(track, true, message) {
                 return false;
             }
             w.item.origin = Origin::Playback;
