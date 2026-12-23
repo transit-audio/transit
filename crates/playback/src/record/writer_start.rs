@@ -169,6 +169,7 @@ impl WriterStart {
         // A start that ended by itself with nothing captured leaves nothing to report.
         self.quiet_if_empty = told == Told::Stage || reason == start::STOPPED_WAITING || reason == start::START_REFUSED;
         self.lead.secure(shared, &self.reader, channels);
+        self.lead.may_lie_within(shared, &self.reader);
         let mut refused = self.keep_held(takes, channels, reason, told == Told::AtStop);
         refused.write(takes, block, channels);
         self.refused = Some(refused);
@@ -177,14 +178,19 @@ impl WriterStart {
     /// The takes' kept files with everything captured so far: a punch's frames before the arm, what
     /// the buffer let go of, then what it holds.
     fn keep_held(&mut self, takes: &[TakeWriter], channels: usize, reason: &'static str, at_stop: bool) -> Refused {
-        let mut refused = match self.spill.take() {
-            Some(spill) => Refused::of_spill(reason, at_stop, spill),
+        let (mut refused, lead) = match self.spill.take() {
+            Some(spill) => {
+                let lead = spill.lead();
+                (Refused::of_spill(reason, at_stop, spill), lead)
+            }
             None => {
-                let mut refused = Refused::new(reason, at_stop, takes.len());
-                refused.write_lead(takes, &self.lead.before_arm(), channels);
-                refused
+                let (mut refused, before) = (Refused::new(reason, at_stop, takes.len()), self.lead.before_arm());
+                refused.write(takes, &before, channels);
+                (refused, (before.len() / channels.max(1)) as u64)
             }
         };
+        // Its start was never placed, so its press is not located: the head does not matter.
+        refused.may_precede(self.lead.before_press(0, lead));
         refused.missing_before(self.lead.missing());
         refused.write(takes, self.history.retained(), channels);
         refused
@@ -192,6 +198,7 @@ impl WriterStart {
 
     pub(super) fn write(&mut self, shared: &Shared, takes: &mut [TakeWriter], block: &[f32], channels: usize) -> Result<(), String> {
         self.history.set_block(shared.block_frames.load(Ordering::Relaxed));
+        self.lead.may_lie_within(shared, &self.reader);
         if !self.placed && self.refused.is_none() {
             self.lead.secure(shared, &self.reader, channels);
             match self.reader.status() {

@@ -625,15 +625,15 @@ impl Refused {
         self.beginning = frames;
     }
 
-    /// Before anything else: a punch's frames from before the arm ([`super::press::Lead::before_arm`]).
-    pub(super) fn write_lead(&mut self, takes: &[TakeWriter], lead: &[f32], channels: usize) {
-        self.before_press = (lead.len() / channels.max(1)) as u64;
-        self.write(takes, lead, channels);
+    /// Up to how many frames at the files' head may be from before the press
+    /// ([`super::press::Lead::before_press`]).
+    pub(super) fn may_precede(&mut self, frames: u64) {
+        self.before_press = frames;
     }
 
     /// The files `spill` began are the kept files.
     pub(super) fn of_spill(reason: &'static str, at_stop: bool, spill: Spill) -> Self {
-        Refused { reason, at_stop, before_press: spill.lead, files: spill.files, beginning: None }
+        Refused { reason, at_stop, before_press: 0, files: spill.files, beginning: None }
     }
 
     /// Append `block` to each take's kept file ([`Files::write`]).

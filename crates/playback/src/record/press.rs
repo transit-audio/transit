@@ -172,6 +172,10 @@ pub(super) struct Lead {
     /// be: the host time of one of them is wrong, by no known amount. The frame is no location to
     /// count missing frames from; it only says that so much may be from before the press.
     disputed: Option<u64>,
+    /// How far past what the input had delivered when the host took the press on the press may lie:
+    /// what sounded then comes with the next block, and as much later as the input's latency. 0
+    /// without a press.
+    slack: u64,
 }
 
 /// Input frames from `from` to the arm, interleaved, copied out of the input's history.
@@ -212,6 +216,13 @@ impl Lead {
         self.missing = press.map(|press| first.saturating_sub(press.frame));
     }
 
+    /// The input's longest block and the latency it reports, for [`Lead::before_press`]: before each
+    /// write, since a longer block may come.
+    pub(super) fn may_lie_within(&mut self, shared: &Shared, reader: &start::Reader) {
+        let ahead = shared.block_frames.load(Ordering::Relaxed).saturating_add(shared.latency_frames.load(Ordering::Relaxed));
+        self.slack = reader.press().map_or(0, |_| ahead);
+    }
+
     /// The frames before the arm, for a file that keeps the audio of a start that is not placed
     /// (#846), each invalid sample as zero. All of them: where the press lies among them is known
     /// only from a placed start. Once the start is decided: what of them is not in the takes. Empty
@@ -240,12 +251,13 @@ impl Lead {
 
     /// Of a file that begins at input frame `head` with `lead` frames from before the arm, how many
     /// may be from before the press: exactly those before it. Where it lies is not known, every one
-    /// of the lead, and whatever else precedes the frame a clock gave it after its latch: never less
-    /// than may be there. More than the file holds is the caller's to cut.
+    /// of the lead and what the input had yet to deliver of the time before it, and whatever else
+    /// precedes the frame a clock gave it after its latch: never less than may be there. More than the
+    /// file holds is the caller's to cut.
     pub(super) fn before_press(&self, head: u64, lead: u64) -> u64 {
         match self.press {
             Some(press) => press.saturating_sub(head),
-            None => lead.max(self.disputed.map_or(0, |press| press.saturating_sub(head))),
+            None => lead.saturating_add(self.slack).max(self.disputed.map_or(0, |press| press.saturating_sub(head))),
         }
     }
 
