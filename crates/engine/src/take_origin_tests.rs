@@ -215,7 +215,7 @@ fn a_converted_rate_lead_agrees_at_its_q() {
 #[test]
 fn a_part_that_is_not_in_the_take_is_said_with_its_size_and_its_place() {
     let file = PathBuf::from("Audio Files/Vox_01 unplaced.wav");
-    let apart = Apart { placed: true, beginning: true, frames: 3_840, rate: 48_000, file: Some(file.clone()), held: 3_840 };
+    let apart = Apart { placed: true, beginning: true, frames: 3_840, rate: 48_000, file: Some(file.clone()), held: 3_840, known: true };
     let shown = file.display();
     assert_eq!(
         apart_text(&apart),
@@ -228,7 +228,10 @@ fn a_part_that_is_not_in_the_take_is_said_with_its_size_and_its_place() {
         )
     );
     assert_eq!(
-        apart_text(&Apart { placed: false, file: None, held: 0, ..apart }),
+        apart_text(&Apart { placed: false, file: None, held: 0, ..apart.clone() }),
         "The take's file does not hold everything: its first 3840 frames (80 ms) are not in it. They are lost: they could not be written."
     );
+    // Where the recording began is not known: what is counted is said, and that more may be missing.
+    let said = apart_text(&Apart { known: false, ..apart });
+    assert!(said.contains("3840 frames (80 ms)") && said.ends_with(" Whether more of it is missing is not known."), "{said}");
 }

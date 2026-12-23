@@ -21,6 +21,7 @@ fn reasons() -> [Reason; 16] {
             rate: 48_000,
             file: Some(PathBuf::from("Audio Files/Bass_01 unplaced.wav")),
             held: 3_840,
+            known: true,
         }),
         Reason::MidiPressLost,
         Reason::MidiPressInterrupted,
@@ -66,6 +67,28 @@ fn each_reason_says_the_records_words_and_has_its_own_class() {
     let ids: Vec<&str> = reasons().iter().map(|r| r.class().id.0).collect();
     assert!(ids.iter().enumerate().all(|(k, id)| !ids[..k].contains(id)), "one class per reason: {ids:?}");
     assert!(CLASSES.iter().all(|c| reasons().iter().any(|r| r.class() == *c)), "every class has its reason");
+}
+
+/// A shortened beginning is the same outcome with its size counted: how much is missing after the
+/// press, apart from whether the take's timing was estimated.
+#[test]
+fn a_counted_shortened_beginning_says_how_much_is_missing() {
+    use crate::take_origin as o;
+    let by = |estimated| Reason::ShortenedBy { frames: 1_000, rate: 48_000, estimated };
+    assert_eq!(by(false).text(), format!("{} 1000 frames (21 ms) from the Record press on are missing.", o::SHORTENED));
+    assert_eq!(by(true).text(), format!("{} 1000 frames (21 ms) from the Record press on are missing.", o::SHORTENED_ESTIMATED));
+    assert_eq!((by(false).class(), by(true).class()), (SHORTENED, SHORTENED_ESTIMATED));
+}
+
+/// What a kept file's notice says of audio from before the press: that it may be there, and how much.
+#[test]
+fn a_kept_files_notice_discloses_audio_from_before_the_press_and_what_is_not_known() {
+    let held = transit_model::Capture { rate: 48_000, known: true, before_press: 192_000, ..transit_model::Capture::default() };
+    let text = |c| Reason::UnplacedCapture(PathBuf::from("Vox_01 unplaced.wav"), c).text();
+    let said = text(held);
+    assert!(said.ends_with("The recording is complete; up to its first 192000 frames (4000 ms) may be from before Record was pressed."), "{said}");
+    let said = text(transit_model::Capture { known: false, ..held });
+    assert!(said.contains("Whether it is complete is not known; up to its first 192000 frames"), "{said}");
 }
 
 /// Every recording class, its events said for several tracks at once: no class id appears in any

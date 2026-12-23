@@ -177,3 +177,21 @@ fn an_outcome_whose_track_is_gone_names_the_recording_by_its_file() {
     let names: Vec<String> = e.notices().since(from).map(|ev| ev.subject.name().to_string()).collect();
     assert_eq!(names, ["Vox_01.wav"]);
 }
+
+/// A shortened lead whose missing frames the plan carries (the writer counted them) says how much is
+/// missing, in the notice; the plan keeps the count over a save, for recovery.
+#[test]
+fn a_shortened_beginning_says_the_frames_its_plan_counted() {
+    let dir = transit_test_support::TestDir::new("origin-shortened-counted");
+    let mut e = Engine::default();
+    let vox = armed(&mut e);
+    let pv = dir.join("Audio Files/Vox_01.wav");
+    write_take(&pv, 3_000, &TakeOrigin { flags: flags::FINALIZED | flags::SHORTENED, ..origin(vox) });
+    let mut p = plan(vox, &pv, 48_000, vec![LeadPiece { at: 47_000, len: 1_000 }]);
+    p.takes[0].press_missing = Some(480);
+    let p: Recording = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+    let from = e.notices().mark();
+    let _ = place_pass(&mut e, &p, vec![(vox, pv.clone())], true, None);
+    let said: Vec<String> = e.notices().since(from).map(|ev| ev.reason.clone()).collect();
+    assert!(said.iter().any(|s| s.contains("480 frames (10 ms) from the Record press on are missing")), "{said:?}");
+}
