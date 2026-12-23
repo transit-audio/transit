@@ -11,6 +11,22 @@ transit-test-support.workspace = true
 # A test never scans the machine's plug-in folders (the hosts' test default, #365).
 transit-clap-host = { workspace = true, features = ["test-hooks"] }
 transit-vst3-host = { workspace = true, features = ["test-hooks"] }
+# The workspace's crates as every other test build has them, so that they share one build.
+transit-engine = { workspace = true, features = ["test-hooks"] }
+transit-mix = { workspace = true, features = ["testing", "oracle"] }
+transit-midi-io = { workspace = true, features = ["fake"] }
+transit-playback = { workspace = true, features = ["test-hooks"] }
+transit-plugin-host = { workspace = true, features = ["testing"] }
+transit-resample = { workspace = true, features = ["default"] }
+image = { workspace = true, features = ["bmp"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# As every other test build has it.
+proc-macro2 = { version = "1", features = ["span-locations"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# As every other test build has it.
+nix = { version = "0.31", default-features = false, features = ["fs", "process", "signal"] }
 
 [lints]
 workspace = true

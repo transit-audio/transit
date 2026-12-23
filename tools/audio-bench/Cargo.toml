@@ -33,11 +33,27 @@ transit-audio-asio.workspace = true
 
 [dev-dependencies]
 transit-test-support.workspace = true
+# As every other test build has it (the MIDI and graphics libraries).
+smallvec = { version = "1", features = ["const_generics", "const_new", "union"] }
 transit-midi-io = { workspace = true, features = ["fake"] }
 transit-rt = { workspace = true, features = ["testing"] }
 # A test never scans the machine's plug-in folders (the hosts' test default, #365).
 transit-clap-host = { workspace = true, features = ["test-hooks"] }
 transit-vst3-host = { workspace = true, features = ["test-hooks"] }
+# The workspace's crates as every other test build has them, so that they share one build. Not
+# playback's `test-hooks`: CI tests this package and playback in one run, the one that has playback as
+# it ships (xtask/src/feature_leaks.rs, ALLOWED).
+transit-mix = { workspace = true, features = ["testing", "oracle"] }
+transit-plugin-host = { workspace = true, features = ["testing"] }
+transit-resample = { workspace = true, features = ["default"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# The Windows bindings as every other test build has them.
+transit-audio-wasapi = { workspace = true, features = ["testing"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# As every other test build has it.
+nix = { version = "0.31", default-features = false, features = ["fs", "process", "signal"] }
 
 [lints]
 workspace = true

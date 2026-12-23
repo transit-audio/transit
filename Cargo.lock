@@ -422,13 +422,18 @@ name = "audio-bench"
 version = "0.8.0"
 dependencies = [
  "ctrlc",
+ "nix",
  "serde_json",
+ "smallvec",
  "transit-audio-asio",
  "transit-audio-backend",
  "transit-audio-wasapi",
  "transit-clap-host",
  "transit-midi-io",
+ "transit-mix",
  "transit-playback",
+ "transit-plugin-host",
+ "transit-resample",
  "transit-rt",
  "transit-test-support",
  "transit-vst3-host",
@@ -4093,7 +4098,10 @@ version = "0.8.0"
 dependencies = [
  "eframe",
  "egui",
+ "image",
  "log",
+ "nix",
+ "proc-macro2",
  "raw-window-handle",
  "rfd",
  "semver",
@@ -4101,7 +4109,11 @@ dependencies = [
  "transit-automation",
  "transit-clap-host",
  "transit-engine",
+ "transit-midi-io",
+ "transit-mix",
  "transit-playback",
+ "transit-plugin-host",
+ "transit-resample",
  "transit-rt",
  "transit-test-support",
  "transit-ui-studio",
@@ -4203,9 +4215,15 @@ name = "transit-automation"
 version = "0.8.0"
 dependencies = [
  "getrandom 0.3.4",
+ "nix",
  "serde_json",
+ "transit-clap-host",
  "transit-engine",
+ "transit-mix",
+ "transit-plugin-host",
+ "transit-resample",
  "transit-test-support",
+ "transit-vst3-host",
 ]
 
 [[package]]
@@ -4230,12 +4248,16 @@ dependencies = [
 name = "transit-cli"
 version = "0.8.0"
 dependencies = [
+ "nix",
  "serde_json",
  "transit-audio-io",
  "transit-automation",
  "transit-clap-host",
  "transit-dsp",
  "transit-engine",
+ "transit-mix",
+ "transit-plugin-host",
+ "transit-resample",
  "transit-test-support",
  "transit-vst3-host",
 ]
