@@ -50,7 +50,8 @@ Cargo unifies a dependency's features over the packages it is asked for. When on
 - Name a dependency only in a package whose test build has it anyway. A crate added to `transit-test-support` is one more to build for every package tested alone in an empty target directory.
 - A test-only feature of our own crates (`testing`, `test-hooks`, `oracle`, `fake`) is named in the dev-dependencies of the package whose tests build that crate. `cargo xtask layers` refuses one in the normal or build graph of a shipped program.
 - A difference that must stay has a row with its reason in `ALLOWED` in `xtask/src/feature_leaks.rs`. Today these are packages whose own test run has their library as it ships, playback first: a workspace run has playback's `test-hooks` on, so `cargo test -p transit-playback` is the run that tests it with them off.
-- The check resolves build scripts and procedural macros for the machine it runs on, so another platform's own run is the exact one for those.
+- `zerocopy/derive`, which only the app's graphics library asks for, is not named for `transit-dsp`, `transit-midi` and `transit-audio-io`: it would lengthen their build in an empty target directory by more than it saves. They build five small crates and their own tests again after a workspace build.
+- Each platform is resolved as on a machine of that platform, so one run covers all three.
 
 ## Scratch folders in tests
 

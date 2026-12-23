@@ -18,8 +18,10 @@
 //! package (docs/contributing/evidence/gates.md). A shipped program never has them (`release_features`
 //! checks that). A difference that must stay has a row in [`ALLOWED`].
 //!
-//! A platform's build scripts and procedural macros are resolved for the machine the check runs on;
-//! everything else is resolved for the platform named.
+//! Each platform is resolved as on a machine of that platform, whatever machine the check runs on: the
+//! features of build scripts and procedural macros depend on it. Cargo asks `rustc` what it runs on, so
+//! the check names this program as Cargo's `rustc` and answers for the platform ([`answer_as_rustc`]).
+//! Nothing is compiled.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
@@ -50,6 +52,11 @@ const fn own(package: &'static str, features: &'static [&'static str]) -> Allowe
     Allowed { selection: package, package, features, reason: AS_IT_SHIPS }
 }
 
+const fn proptest_alone(selection: &'static str) -> Allowed {
+    let reason = "the macro and syn 2 would cost the package tested alone more than the few crates built again";
+    Allowed { selection, package: "zerocopy", features: &["derive", "zerocopy-derive"], reason }
+}
+
 /// A row that matches no difference on any platform fails the check until it is removed.
 pub const ALLOWED: &[Allowed] = &[
     own("transit-playback", &["test-hooks"]),
@@ -60,6 +67,12 @@ pub const ALLOWED: &[Allowed] = &[
     own("transit-sampler-core", &["testing"]),
     own("transit-parametric-eq", &["testing"]),
     own("transit-multiband-dynamics", &["testing"]),
+    // Only the app's graphics library asks for `zerocopy/derive`. Named here, it would add a macro and syn 2
+    // to the build of these three in an empty target directory, about a fifth of it for transit-dsp; not
+    // named, five small crates (up to `proptest`) and the package's own tests are built again.
+    proptest_alone("transit-dsp"),
+    proptest_alone("transit-midi"),
+    proptest_alone("transit-audio-io"),
     Allowed {
         selection: "audio-bench",
         package: "transit-playback",
@@ -272,9 +285,42 @@ pub fn check(workspaces: &BTreeMap<&str, Graph>, selections: &[(&str, String, Gr
     }
 }
 
+/// Set for a `cargo tree` whose `rustc` is this program: the platform to answer for.
+pub const HOST: &str = "XTASK_FEATURE_LEAKS_HOST";
+/// The `rustc` that knows the rest.
+const REAL_RUSTC: &str = "XTASK_FEATURE_LEAKS_RUSTC";
+
+/// `rustc` with `args`, on a machine of `platform`: the answer to `-vV` names it as the host, and every
+/// other question is about it unless it names a target.
+pub fn answer_as_rustc(platform: &str, args: &[String]) -> Result<(), String> {
+    let mut rustc = Command::new(std::env::var_os(REAL_RUSTC).unwrap_or_else(|| "rustc".into()));
+    rustc.args(args);
+    if args.iter().any(|a| a == "-vV") {
+        let out = rustc.output().map_err(|e| e.to_string())?;
+        print!("{}", with_host(&String::from_utf8_lossy(&out.stdout), platform));
+        return if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).into_owned()) };
+    }
+    if !args.iter().any(|a| a.starts_with("--target")) {
+        rustc.args(["--target", platform]);
+    }
+    let status = rustc.status().map_err(|e| e.to_string())?;
+    if status.success() { Ok(()) } else { Err(format!("rustc failed ({status})")) }
+}
+
+/// The output of `rustc -vV` with `platform` as its host.
+fn with_host(version: &str, platform: &str) -> String {
+    version.lines().map(|l| if l.starts_with("host: ") { format!("host: {platform}\n") } else { format!("{l}\n") }).collect()
+}
+
 /// `cargo tree` over the test build of `selection` on `platform`.
 fn tree(mut cargo: Command, selection: &[&str], platform: &str) -> Result<Graph, String> {
+    let this = std::env::current_exe().map_err(|e| e.to_string())?;
     let out = cargo
+        .env(REAL_RUSTC, std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .env("RUSTC", this)
+        .env(HOST, platform)
+        // Cargo keeps `rustc`'s answers in the target directory; these are not for the next build.
+        .env("CARGO_CACHE_RUSTC_INFO", "0")
         .args(["tree", "--locked", "-e", "normal,build,dev", "--charset", "ascii", "-f", "{p}|{f}", "--target", platform])
         .args(selection)
         .output()
@@ -419,6 +465,12 @@ lib v0.1.0 (E:\\w\\lib)| (*)
     fn a_row_that_matches_nothing_is_refused() {
         let error = run_check(&alone("alloc,std", "full"), &[row(&["alloc"])]).unwrap_err();
         assert!(error.contains("matches no difference"), "{error}");
+    }
+
+    #[test]
+    fn the_version_names_the_platform_asked_for_as_the_host() {
+        let version = "rustc 1.99.1\nhost: x86_64-pc-windows-msvc\nrelease: 1.99.1\n";
+        assert_eq!(with_host(version, "aarch64-apple-darwin"), "rustc 1.99.1\nhost: aarch64-apple-darwin\nrelease: 1.99.1\n");
     }
 
     #[test]

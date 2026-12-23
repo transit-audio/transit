@@ -405,11 +405,19 @@ fn ci() -> Result<(), String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(gate) = args
-        .first()
-        .map(String::as_str)
-        .filter(|g| ["ci", "layers", "file-size", "temp-dirs", "assets", "timing", "rt-targets", "audio-bench", "ico", "help", "indexes", "feature-leaks"].contains(g))
-    {
+    if let Ok(platform) = std::env::var(feature_leaks::HOST) {
+        return match feature_leaks::answer_as_rustc(&platform, &args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Some(gate) = args.first().map(String::as_str).filter(|g| {
+        ["ci", "layers", "file-size", "temp-dirs", "assets", "timing", "rt-targets", "audio-bench", "ico", "help", "indexes", "feature-leaks"]
+            .contains(g)
+    }) {
         announce(gate);
     }
     let r = match args.first().map(String::as_str) {
