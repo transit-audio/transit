@@ -936,7 +936,7 @@ pub use disk_reads::{DiskReads, unreadable_line};
 mod recording;
 mod refused_start;
 pub use refused_start::{KeptFacts, describe_kept, kept_position, list_apart, list_kept, list_refused_start, refused_start_reason};
-pub(crate) use refused_start::{describe_recovered, list_left_beside, list_left_refused, recovered_facts, start_refused};
+pub(crate) use refused_start::{describe_recovered, list_left_beside, list_left_earlier, list_left_refused, recovered_facts, start_refused};
 mod save_media;
 pub use recording::{
     KeptPass, MidiOutcome, MidiPass, PassPlaced, Recording, Take, UNREADABLE_KEPT, add_recording, add_recording_take, audio_end, frozen_refusal,

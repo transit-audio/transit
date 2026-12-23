@@ -47,8 +47,9 @@ pub fn plan_takes_with(e: &Engine, unsaved_dir: &Path, input_channels: usize, sy
                 _ => (0..width).map(|k| k % input_channels.max(1)).collect(),
             };
             let file = |n: usize| dir.join("Audio Files").join(format!("{}_{n:02}.wav", sanitize_name(&t.name)));
-            // Never a name whose refused start's kept file is there: one take, one kept file.
-            let free = |p: &PathBuf| !p.exists() && !super::start_refused(p);
+            // Never a name whose refused start's kept file, or audio from before it, is there: a file
+            // beside a take belongs to that one take.
+            let free = |p: &PathBuf| !p.exists() && !super::start_refused(p) && !transit_model::earlier_audio_file(p).exists();
             let path = (take_no..take_no + 1_000).map(file).find(free).unwrap_or_else(|| file(take_no));
             (t.id, inputs, path)
         })

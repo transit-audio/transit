@@ -286,6 +286,8 @@ pub struct Engine {
     short_laps: u64,
     /// What the engine said to the musician as notices (`notice`; recording outcomes first).
     notices: notice::NoticeLog,
+    /// Documents opened so far ([`Engine::document_number`]).
+    documents: u64,
     /// Ordinals given to recording passes without an identity, for their notices' occurrence.
     local_passes: u64,
     /// The edit selection (range, tracks) before the last change, for Restore Last Selection.
@@ -373,6 +375,7 @@ impl Engine {
             short_laps: 0,
             notices: notice::NoticeLog::default(),
             local_passes: 0,
+            documents: 0,
             history_limit: 200,
             clipboard: Clipboard::default(),
             clipboard_before: None,
@@ -650,8 +653,15 @@ impl Engine {
         &mut Arc::make_mut(&mut self.doc).edit.zoom
     }
 
+    /// Which document this is, counted since the engine began: a track number of another one names
+    /// nothing here.
+    pub fn document_number(&self) -> u64 {
+        self.documents
+    }
+
     /// Replace the whole document (open / new); clears history.
     pub fn replace_session(&mut self, s: Session) {
+        self.documents += 1;
         self.transient_cache = cmd::TransientCache::default();
         self.acid_cache = cmd::AcidCache::default();
         log_route_loops(&s);

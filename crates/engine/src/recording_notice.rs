@@ -26,6 +26,9 @@ pub enum Reason {
     ShortenedBy { frames: u64, rate: u32, estimated: bool },
     /// No press lead survived: the take starts at the latch.
     Lost,
+    /// The take starts at the latch, and audio from before it is in the file at the path, beside the
+    /// take: where in it Record was pressed is not known (#846). The same class as [`Reason::Lost`].
+    EarlierKept(PathBuf),
     /// Its original start could not be verified.
     Unverified,
     /// Kept, not placed; its file is at the path.
@@ -118,7 +121,7 @@ impl Reason {
             Reason::Estimated => ESTIMATED,
             Reason::Shortened | Reason::ShortenedBy { estimated: false, .. } => SHORTENED,
             Reason::ShortenedEstimated | Reason::ShortenedBy { estimated: true, .. } => SHORTENED_ESTIMATED,
-            Reason::Lost => LOST,
+            Reason::Lost | Reason::EarlierKept(_) => LOST,
             Reason::Unverified => UNVERIFIED,
             Reason::Unplaced(_) | Reason::UnplacedIncomplete(_) | Reason::UnplacedCapture(..) => UNPLACED,
             Reason::Apart(_) => APART,
@@ -143,6 +146,7 @@ impl Reason {
             Reason::ShortenedEstimated => o::SHORTENED_ESTIMATED.to_string(),
             Reason::ShortenedBy { frames, rate, estimated } => o::shortened_text(*frames, *rate, *estimated),
             Reason::Lost => o::LOST.to_string(),
+            Reason::EarlierKept(path) => o::earlier_kept_text(path),
             Reason::Unverified => o::UNVERIFIED.to_string(),
             Reason::Unplaced(path) => o::unplaced_text(path),
             Reason::UnplacedIncomplete(path) => o::unplaced_incomplete_text(path),
@@ -188,17 +192,25 @@ pub struct Said {
     pub track: TrackId,
     pub reason: Reason,
     pub file: Option<PathBuf>,
+    /// The track's name when it was recorded, for an outcome of a session that is not open any more:
+    /// `track` then names nothing here.
+    pub recorded_on: Option<String>,
 }
 
 impl Said {
     /// The outcome `reason` of the take on `track`.
     pub fn new(track: TrackId, reason: Reason) -> Said {
-        Said { track, reason, file: None }
+        Said { track, reason, file: None, recorded_on: None }
     }
 
     /// The same, of the take whose file is at `path`.
     pub fn of_file(self, path: &std::path::Path) -> Said {
         Said { file: Some(path.to_path_buf()), ..self }
+    }
+
+    /// The same, recorded on the track `name` of a session that was replaced since.
+    pub fn recorded_on(self, name: impl Into<String>) -> Said {
+        Said { recorded_on: Some(name.into()), ..self }
     }
 }
 
@@ -232,7 +244,8 @@ impl Engine {
 
     /// Say each outcome of one pass as its own event: the track (by the name it has now) is the
     /// subject, or, when the track no longer exists, the recording by its file name (review
-    /// finding 8: never an empty subject), the pass `pass` the occurrence (a pass without an identity gets an ordinal of its
+    /// finding 8: never an empty subject), or, for a session replaced since, both by the names they
+    /// had; the pass `pass` the occurrence (a pass without an identity gets an ordinal of its
     /// own). Nothing is merged; the engine's message list is not touched here.
     pub fn say_recording_outcomes(&mut self, pass: Option<PassId>, said: &[Said]) {
         if said.is_empty() {
@@ -247,11 +260,16 @@ impl Engine {
         };
         let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
         for s in said {
-            let subject = match (self.session().track(s.track), &s.file) {
+            let named = |file: &PathBuf| file.file_name().map_or_else(|| file.display().to_string(), |n| n.to_string_lossy().into_owned());
+            // Another session's track: its number may name an unrelated track of this one.
+            let here = self.session().track(s.track).filter(|_| s.recorded_on.is_none());
+            let subject = match (here, &s.file) {
                 (Some(t), _) => Subject::Track { id: s.track, name: t.name.clone() },
-                (None, Some(file)) => {
-                    Subject::File(file.file_name().map_or_else(|| file.display().to_string(), |n| n.to_string_lossy().into_owned()))
+                (None, file) if s.recorded_on.is_some() => {
+                    let track = s.recorded_on.as_deref().unwrap_or_default();
+                    Subject::File(file.as_ref().map_or_else(|| track.to_string(), |file| format!("{track} ({})", named(file))))
                 }
+                (None, Some(file)) => Subject::File(named(file)),
                 (None, None) => Subject::Track { id: s.track, name: DELETED_TRACK.to_string() },
             };
             self.notices.say(s.reason.class(), occurrence, subject, s.reason.text(), at);

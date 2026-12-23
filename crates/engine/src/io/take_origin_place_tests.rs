@@ -221,3 +221,19 @@ fn a_lost_press_says_that_the_earlier_audio_was_kept_only_when_it_was() {
         assert_eq!(said.contains(&format!("Earlier audio was kept in a separate file at {}", before.display())), kept, "{said}");
     }
 }
+
+/// Recovery says of a take it could not place that its completeness is not known: the notice that
+/// placing it gave, said again with that, not a second one.
+#[test]
+fn a_recovered_unplaced_take_says_that_its_completeness_is_not_known() {
+    let dir = transit_test_support::TestDir::new("origin-not-known");
+    let path = dir.join("Audio Files/Vox_01.wav");
+    let mut e = Engine::default();
+    let vox = armed(&mut e);
+    write_take(&path, 3_000, &TakeOrigin { pass: (PASS + 1).to_le_bytes(), ..origin(vox) });
+    let p = plan(vox, &path, 48_000, Vec::new());
+    let _ = place_recovered_pass(&mut e, &p, vec![(vox, path.clone())], None);
+    crate::io::describe_recovered(&mut e, p.pass_id.unwrap());
+    let said: Vec<String> = e.notices().events().map(|ev| ev.reason.clone()).collect();
+    assert_eq!(said, [format!("{} Whether it is complete is not known.", crate::take_origin::unplaced_text(&path))]);
+}

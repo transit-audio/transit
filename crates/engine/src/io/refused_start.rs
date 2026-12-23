@@ -6,7 +6,7 @@
 //! placed from the plan). The musician can import the file by hand.
 use crate::Engine;
 use std::path::{Path, PathBuf};
-use transit_model::{Capture, KeptAudio, KeptFor, Session, TrackId, UnplacedTake};
+use transit_model::{Capture, KeptAudio, KeptFor, Session, TakePart, TrackId, UnplacedTake};
 use transit_time::Samples;
 
 /// What an entry says of a refused start's kept file: `why` is the refusal's own text.
@@ -16,6 +16,9 @@ pub fn refused_start_reason(why: &str) -> String {
 
 /// What an entry says of a kept file crash recovery found (the refusal's reason was not saved).
 const FOUND_AFTER_A_CRASH: &str = "recording start not placed; found after the app closed unexpectedly";
+
+/// What an entry says of the file with the audio from before a take, found by crash recovery.
+const EARLIER_AFTER_A_CRASH: &str = "audio from before a recorded take, kept beside it; found after the app closed unexpectedly";
 
 /// The most of a kept file that may be from before its press, in seconds of its rate: what an input
 /// keeps of the time before Record. How much of a file is, is known only while the app that wrote it
@@ -75,7 +78,14 @@ pub(crate) fn recovered_facts(path: &Path, track: Option<TrackId>) -> KeptAudio 
     KeptAudio { cause: Some(KeptFor::RecoveredAfterCrash), track, rate, channels, frames, ..KeptAudio::default() }
 }
 
-/// Crash recovery: the facts of every take the document lists for the pass `pass` as kept.
+/// `audio` with its track's name and the rate of `s`, the session it was recorded in.
+fn recorded_in(s: &Session, audio: KeptAudio) -> KeptAudio {
+    let track_name = audio.track.and_then(|track| s.track(track)).map(|track| track.name.clone());
+    KeptAudio { track_name, session_rate: s.sample_rate.hz(), ..audio }
+}
+
+/// Crash recovery: the facts of every take the document lists for the pass `pass` as kept. What was
+/// said of one that could not be placed says from here on that its completeness is not known.
 pub(crate) fn describe_recovered(e: &mut Engine, pass: transit_model::PassId) {
     let facts: Vec<KeptFacts> = e
         .session()
@@ -86,10 +96,25 @@ pub(crate) fn describe_recovered(e: &mut Engine, pass: transit_model::PassId) {
             let (_, track) = u.member()?;
             let UnplacedTake::File { path, .. } = u else { return None };
             let path = PathBuf::from(path);
-            let audio = recovered_facts(&path, track);
+            let audio = recorded_in(e.session(), recovered_facts(&path, track));
             Some(KeptFacts { path, capture: None, audio })
         })
         .collect();
+    use crate::recording_notice::{Reason, Said, UNPLACED};
+    let said: Vec<Said> = facts
+        .iter()
+        .filter_map(|f| {
+            let bare = Reason::Unplaced(f.path.clone()).text();
+            let same = |ev: &&crate::notice::Event| {
+                ev.class.id == UNPLACED.id && ev.occurrence == crate::notice::Occurrence::Pass(pass) && ev.reason == bare
+            };
+            e.notices().events().find(same)?;
+            let held = Capture { rate: f.audio.rate, ..Capture::default() };
+            Some(Said::new(f.audio.track?, Reason::UnplacedCapture(f.path.clone(), held)).of_file(&f.path))
+        })
+        .collect();
+    // The same event said again, with what is known now: never a second one.
+    e.say_recording_outcomes(Some(pass), &said);
     e.describe_unplaced_takes(&facts);
 }
 
@@ -115,7 +140,18 @@ pub(crate) fn list_left_refused(s: &mut Session, plan: &crate::io::Recording) {
         if kept.is_file() {
             // A pass with a press kept what came before it too.
             let pressed = plan.press_format || crate::take_origin::origin_of(&take.path) != transit_audio_io::take_origin::Origin::Absent;
-            list_found(s, &kept, take.track, pressed);
+            list_found(s, &kept, take.track, pressed, None);
+        }
+    }
+}
+
+/// Crash recovery: list the audio from before each take of `plan` that was kept beside it. The take
+/// itself is placed or refused without it.
+pub(crate) fn list_left_earlier(s: &mut Session, plan: &crate::io::Recording) {
+    for take in &plan.takes {
+        let before = transit_model::earlier_audio_file(&take.path);
+        if before.is_file() {
+            list_found(s, &before, take.track, true, Some(TakePart::Before));
         }
     }
 }
@@ -123,18 +159,19 @@ pub(crate) fn list_left_refused(s: &mut Session, plan: &crate::io::Recording) {
 /// Crash recovery: list `take`, which holds audio beside its kept file (the beginning it lacks is in
 /// that one), as kept and not placed, unless `s` lists it already.
 pub(crate) fn list_left_beside(s: &mut Session, take: &crate::io::Take) {
-    list_found(s, &take.path, take.track, false);
+    list_found(s, &take.path, take.track, false, None);
 }
 
-fn list_found(s: &mut Session, path: &Path, track: TrackId, pressed: bool) {
+fn list_found(s: &mut Session, path: &Path, track: TrackId, pressed: bool, part: Option<TakePart>) {
     let shown = path.display().to_string();
     if s.unplaced_takes.iter().any(|u| matches!(u, UnplacedTake::File { path, .. } if *path == shown)) {
         return;
     }
-    let audio = recovered_facts(path, Some(track));
+    let audio = recorded_in(s, recovered_facts(path, Some(track)));
     let before_press = if pressed { audio.frames.min(BEFORE_PRESS_SECONDS * u64::from(audio.rate)) } else { 0 };
-    let capture = Capture { rate: audio.rate, before_press, ..Capture::default() };
-    s.unplaced_takes.push(entry(path, FOUND_AFTER_A_CRASH.into()).captured(Some(capture)).described(audio));
+    let capture = Capture { rate: audio.rate, before_press, part, ..Capture::default() };
+    let why = if part.is_some() { EARLIER_AFTER_A_CRASH } else { FOUND_AFTER_A_CRASH };
+    s.unplaced_takes.push(entry(path, why.into()).captured(Some(capture)).described(audio));
 }
 
 #[cfg(test)]

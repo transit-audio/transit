@@ -575,6 +575,13 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
             repaired(&transit_model::refused_start_file(&t.path), t);
         }
         crate::io::list_left_refused(&mut s, p);
+        for t in &p.takes {
+            let before = transit_model::earlier_audio_file(&t.path);
+            if before.is_file() {
+                repaired(&before, t);
+            }
+        }
+        crate::io::list_left_earlier(&mut s, p);
         for t in refused {
             if t.path.is_file() && repaired(&t.path, t) > 0 {
                 crate::io::list_left_beside(&mut s, t);

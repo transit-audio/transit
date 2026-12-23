@@ -25,6 +25,17 @@ pub(crate) const SHORTENED: &str = "The beginning of this recording was unavaila
 pub(crate) const SHORTENED_ESTIMATED: &str = "The beginning of this recording was unavailable. Everything from the earliest available audio was kept. \
      Its timing was estimated. Check the start and any loop crossings.";
 pub(crate) const LOST: &str = "Recording starts slightly after you pressed Record. The earlier audio was unavailable.";
+/// [`LOST`] when audio from before the take is in a file beside it: where that is, and nothing of how
+/// much of it the recording had.
+pub(crate) fn earlier_kept_text(file: &Path) -> String {
+    format!("Recording starts slightly after you pressed Record. Earlier audio was kept in a separate file at {}.", file.display())
+}
+
+/// The file beside the take at `path` with audio from before it, when there is one.
+fn earlier_kept(path: &Path) -> Option<PathBuf> {
+    [transit_model::earlier_audio_file(path), transit_model::refused_start_file(path)].into_iter().find(|file| file.is_file())
+}
+
 /// A pass's MIDI press whose replay ring lost an event (part 7.7; N7 judgment section 3).
 pub(crate) const PRESS_LOST: &str = crate::take_placement::PRESS_LOST_NOTE;
 pub(crate) const UNVERIFIED: &str = "The recording was kept, but its original start could not be verified. Check its position.";
@@ -101,6 +112,12 @@ pub(crate) fn shortened_text(frames: u64, rate: u32, estimated: bool) -> String 
 /// What the session's list says of [`Apart`]'s file: a part of a take, never a recording of its own
 /// that could not be placed.
 pub(crate) fn apart_reason(a: &Apart) -> String {
+    if a.placed && a.beginning && !a.known {
+        // The take begins at its start, and the press lies somewhere before it.
+        let holds = if a.held >= a.frames { "the".to_string() } else { format!("{} of the", a.held) };
+        let before = span(a.frames, a.rate);
+        return format!("audio from before a recorded take: holds {holds} {before} before it; where in them Record was pressed is not known");
+    }
     let part = if a.beginning { "first" } else { "last" };
     let holds = if a.held >= a.frames { "the".to_string() } else { format!("{} of the", a.held) };
     format!("part of a recorded take: holds {holds} {part} {}, which are not in the take's own file", span(a.frames, a.rate))
@@ -302,7 +319,10 @@ pub(crate) fn reconciled<T>(
                 if let Some(n) = p.note {
                     match Reason::of_note(n) {
                         Some(reason) => {
-                            let reason = reason.counted(plan.takes[member].press_missing, plan.rate);
+                            let reason = match earlier_kept(&path) {
+                                Some(file) if reason == Reason::Lost => Reason::EarlierKept(file),
+                                _ => reason.counted(plan.takes[member].press_missing, plan.rate),
+                            };
                             said.push(Said::new(track, reason).of_file(&path));
                         }
                         None => log::error!("recording: take {member}'s note has no recording reason: {n}"),
