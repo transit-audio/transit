@@ -229,11 +229,6 @@ impl Spill {
         self.first
     }
 
-    /// The input frame after the last one every file holds.
-    pub(super) fn end(&self) -> u64 {
-        self.head().saturating_add(self.len)
-    }
-
     /// The disk refused a part: what the files hold ends before what the writer's buffer holds.
     pub(super) fn error(&self) -> Option<String> {
         self.files.error()
