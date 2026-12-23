@@ -7,7 +7,7 @@ use super::unmute_tests::*;
 use super::*;
 use crate::player::midi_out::Destination;
 use transit_midi::CtrlKind;
-use transit_model::MidiOutChannel;
+use transit_model::{MidiOutChannel, TrackId};
 
 /// Stopped, moved to another channel, played, a knob turned by hand, then an edit of nothing: the
 /// start chased the new channel, so the edit is no move and the knob keeps its place.
@@ -110,4 +110,32 @@ fn a_track_silenced_after_the_last_cut_ends_its_chase() {
     rig.play(BAR + 2048);
     assert!(!rig.external.chase.pending(), "nothing left to read for");
     assert_eq!(rig.received(), before);
+}
+
+/// Ten tracks whose lanes each open once in one block, at ticks of their own: the block is cut seven
+/// times, for all tracks together. The tracks that open past the last cut have changed once, and their
+/// notes in the block are withheld for the changes of all of them; the next block has them.
+#[test]
+fn the_cuts_of_a_block_are_shared_by_every_track() {
+    let mut s = Session::default();
+    let opens = |k: i64| 2 + 2 * k;
+    let tracks: Vec<TrackId> = (0..10i64)
+        .map(|k| {
+            let channel = k as u8;
+            let notes = vec![note(60, 0, opens(k) + 1, 1), note(61, 0, 50, 1)];
+            let t = add_track(&mut s, &port("Synth"), MidiOutChannel::Channel(channel), vec![ctrl(0, 0, CtrlKind::Program, 7)], notes);
+            mute_lane(&mut s, t, &[(0, opens(k) * TICK)]);
+            t
+        })
+        .collect();
+    let mut rig = Rig::new(s, 1024);
+    rig.play(4 * 1024);
+    let received = rig.received();
+    for channel in 0..10u8 {
+        let keys: Vec<u8> = attacks(&received, channel).into_iter().map(|a| a.0).collect();
+        assert_eq!(keys, if channel < 7 { vec![60, 61] } else { vec![61] }, "the track opened at {channel}");
+    }
+    let mut reported: Vec<_> = rig.wire.withheld_on().into_iter().map(|w| (w.track, w.why)).collect();
+    reported.sort_by_key(|w| w.0.0);
+    assert_eq!(reported, tracks[7..].iter().map(|&t| (t, WithheldWhy::Toggled)).collect::<Vec<_>>());
 }

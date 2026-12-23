@@ -141,6 +141,16 @@ mod tests {
         assert!(said.iter().all(|t| t.starts_with("Some notes were not sent to Synth: ") && !t.contains("start")), "{said:?}");
     }
 
+    /// The limit is one for every track in an audio buffer, so the sentence blames no single track: the
+    /// one named may have changed once.
+    #[test]
+    fn too_many_mute_changes_in_a_buffer_are_said_of_the_tracks_together() {
+        assert_eq!(
+            withheld_text("Synth", 6, WithheldWhy::Toggled),
+            "Some notes were not sent to Synth: Mute automation changed too many times across the tracks in one audio buffer"
+        );
+    }
+
     /// A track past those the output serves has no port to name.
     #[test]
     fn a_track_past_those_served_is_said_without_a_port() {
