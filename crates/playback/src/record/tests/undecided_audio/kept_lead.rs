@@ -403,3 +403,36 @@ fn an_opened_input_knows_the_latency_it_reports_in_frames() {
         assert_eq!(recorder.shared.latency_frames.load(Ordering::Relaxed), frames, "{reported:?}");
     }
 }
+
+/// The silence rule on a take as it is recorded: the capture callback counts its blocks, the take
+/// writer hears them, and Stop is read at a given time after the last one heard. Up to 100 ms later the
+/// take is known to be complete, and past that it is not.
+#[test]
+fn a_recorded_take_is_known_to_be_complete_only_when_the_input_was_heard_right_before_stop() {
+    use std::time::Duration;
+    use transit_audio_backend as ab;
+    for (silent_ms, known) in [(0, true), (100, true), (101, false), (1_900, false)] {
+        let format = ab::Format::new(RATE as u32, 1, ab::SampleFormat::F32);
+        let fake = ab::fake::FakeBackend::new(format).named("ASIO", "duplex").with_capture(1, false);
+        let mut recorder = Recorder::open_through(&crate::AudioConfig::default(), &fake).unwrap();
+        let path = transit_test_support::TestDir::file(&format!("heard-before-stop-{silent_ms}"), "wav").to_path_buf();
+        recorder.arm_with(vec![(TrackId(1), vec![0], path.clone())], None, None).unwrap();
+        for k in 0..4 {
+            let data = frames(k * BLOCK..(k + 1) * BLOCK);
+            assert!(fake.pump_capture(BLOCK as usize, ab::Stamp::INVALID, format, &mut ab::fake::SliceSource { data: &data, channels: 1 }));
+        }
+        transit_mix::unmark_audio_thread();
+        // Until the writer heard the last block: only then does the time it was heard count.
+        let blocks = recorder.shared.beats.load(Ordering::Relaxed);
+        let heard = loop {
+            match *recorder.shared.heard.lock().unwrap() {
+                Some((seen, at)) if seen == blocks => break at,
+                _ => std::thread::yield_now(),
+            }
+        };
+        recorder.finish_at(heard + Duration::from_millis(silent_ms));
+        let _ = std::fs::remove_file(&path);
+        let [file] = recorder.files() else { panic!("one take: {:?}", recorder.files()) };
+        assert_eq!((file.frames, file.capture.known), (4 * BLOCK, known), "{silent_ms} ms");
+    }
+}
