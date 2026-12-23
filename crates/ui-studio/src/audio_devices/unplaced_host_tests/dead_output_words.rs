@@ -82,11 +82,11 @@ fn what_needs_the_device_for_itself_names_a_dead_output() {
         said("bounce line", Some(r.t.app.status.shown().to_string()));
         assert!(!path.exists());
         said("bounce dialog", crate::finish::realtime_device_blocker(&r.t.app.realtime_conditions()));
-        said("insert measure", r.t.app.measure_blocker().map(Into::into));
+        said("insert measure", r.t.app.measure_blocker());
         said("insert measure started", r.t.app.start_measure("Out 1-2", "In 1-2").err());
         said("external measure", r.t.app.external_measure_blocker(r.take));
         let draft = r.t.app.ui.audio.clone();
-        said("calibration", r.t.app.calibration_blocker(&draft).map(Into::into));
+        said("calibration", r.t.app.calibration_blocker(&draft));
         said("sync settings", r.t.app.sync_not_exclusive());
     }
 }
