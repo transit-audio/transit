@@ -668,6 +668,34 @@ fn a_refused_punch_whose_press_has_no_input_frame_is_not_known_to_be_complete() 
     }
 }
 
+/// Record is refused when it is submitted, a block already captured since the take was armed: that
+/// block and what follows until the pass is cleaned up are kept, with that reason and kind. With a
+/// count-in asked for too: refused is not cancelled by the musician. Nothing captured: nothing said.
+#[test]
+fn a_record_refused_at_submission_keeps_what_was_captured() {
+    for (count_in, blocks) in [(false, 1), (true, 1), (false, 0)] {
+        let mut pass = Pass::new(&format!("undecided-refused-submission-{count_in}-{blocks}"));
+        if count_in {
+            pass.control.plan_count_in(pass.reader.ticket());
+        }
+        pass.deliver(blocks * BLOCK);
+        assert!(pass.control.refuse());
+        assert!(!pass.control.refuse() && !pass.control.cancel_count_in_by_user(), "the refusal came first");
+        assert_eq!((pass.reader.status(), pass.reader.start_refused()), (start::Status::Cancelled, true));
+        let end = pass.next;
+        let (((takes, problem), unplaced), _, kept) = pass.close();
+        assert!(takes.is_empty() && problem.is_none());
+        if blocks == 0 {
+            assert!(unplaced.is_none() && kept.is_none(), "{unplaced:?}");
+            continue;
+        }
+        let unplaced = unplaced.expect("kept");
+        assert_eq!((unplaced.reason.as_str(), unplaced.cause), (start::START_REFUSED, Some(transit_model::KeptFor::StartRefused)));
+        assert!(unplaced.files[0].capture.is_complete());
+        assert!(kept.expect("a file") == frames(ARM..end));
+    }
+}
+
 /// Where the press of a refused punch lies among the frames from before the arm is not known, so all
 /// of them are kept, and how many they are is in the file's record. A start without a press has none.
 #[test]

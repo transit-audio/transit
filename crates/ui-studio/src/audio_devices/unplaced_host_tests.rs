@@ -303,3 +303,34 @@ fn a_kept_take_of_a_real_pass_has_every_fact_a_list_shows() {
     let read: UnplacedTake = serde_json::from_str(&serde_json::to_string(&entry).unwrap()).unwrap();
     assert_eq!(read, entry);
 }
+
+/// Record is refused by the Player when it is submitted, one block having arrived since the take was
+/// armed: the block is kept, listed with that reason and kind, and said with its file.
+#[test]
+fn a_record_refused_at_submission_keeps_and_lists_what_was_captured() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "refused-submission");
+    pump(&mut r, 10);
+    r.t.app.player.as_ref().unwrap().refuse_for_test(transit_playback::player::TestRefusal::Record, true);
+    let (driver, block) = (r.driver.clone(), r.block);
+    // The input's next block arrives before the refused pass is cleaned up.
+    r.t.app.test_at_writer_join = Some(Box::new(move |_| {
+        std::thread::spawn(move || {
+            let data = [signal(block); 512];
+            let format = ab::Format::new(48_000, 2, ab::SampleFormat::F32);
+            assert!(driver.pump_capture(256, stamp(Clock::Degraded, block, false), format, &mut ab::fake::SliceSource { data: &data, channels: 2 }));
+        })
+        .join()
+        .unwrap();
+    }));
+    assert!(r.t.app.run("transport.record", json!({})).is_err(), "refused");
+    r.block += 1;
+    pump(&mut r, 4);
+    assert!(r.t.app.take_plan.is_none(), "nothing records");
+    let (kept, entry) = listed(&r);
+    assert!(entry.contains(transit_playback::record::start::START_REFUSED), "{entry}");
+    let facts = r.t.app.engine.session().unplaced_takes[0].audio().expect("stored").clone();
+    assert_eq!(facts.cause, Some(transit_model::KeptFor::StartRefused));
+    assert!(decoded(&kept).ends_with(&[signal(block); 256]), "the block captured after the arm");
+    let events: Vec<String> = r.t.app.engine.notices().events().map(|event| event.reason.clone()).collect();
+    assert!(events.iter().any(|said| said.contains(&kept.display().to_string())), "noticed: {events:?}");
+}

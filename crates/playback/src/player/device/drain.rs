@@ -64,11 +64,13 @@ pub enum TestRefusal {
     SetIo,
     /// `update_session` and `replace_session`: the session's publication.
     UpdateSession,
+    /// A Record's submission, its take armed.
+    Record,
 }
 
 #[cfg(feature = "test-hooks")]
 impl TestRefusal {
-    const COUNT: usize = 9;
+    const COUNT: usize = 10;
 }
 
 #[cfg(feature = "test-hooks")]
