@@ -174,3 +174,41 @@ fn saying_the_same_identity_again_is_not_a_second_event() {
     assert_eq!(events.len(), 2, "another pass is another event");
     assert_eq!(summary(&grouped(events.iter().copied())[0]), "Recording start shortened (2): Track 0 (2 takes)");
 }
+
+/// Audio from before a placed take was kept beside it, the press in it not being located: the notice
+/// says where it is, never that it was unavailable.
+#[test]
+fn earlier_audio_kept_beside_a_take_is_never_said_to_be_unavailable() {
+    let kept = Reason::EarlierKept(PathBuf::from("Audio Files/Vox_01 before.wav"));
+    let said = "Recording starts slightly after you pressed Record. Earlier audio was kept in a separate file at Audio Files/Vox_01 before.wav.";
+    assert_eq!((kept.text().as_str(), kept.class()), (said, LOST));
+    let apart = Apart {
+        placed: true,
+        beginning: true,
+        frames: 10_344,
+        rate: 48_000,
+        file: Some(PathBuf::from("Audio Files/Vox_01 before.wav")),
+        held: 10_344,
+        known: false,
+    };
+    let listed = "audio from before a recorded take: holds the 10344 frames (216 ms) before it; where in them Record was pressed is not known";
+    assert_eq!(crate::take_origin::apart_reason(&apart), listed);
+}
+
+/// An outcome of a session that was replaced since: its track number names another track in the new
+/// one, so it is said of the track it was recorded on, by the name it had, and of its file.
+#[test]
+fn an_outcome_of_a_replaced_session_never_names_the_new_sessions_track() {
+    let mut e = Engine::default();
+    let track = tracks(&mut e, 1)[0];
+    let before = e.document_number();
+    let mut other = transit_model::Session::default();
+    let same = other.add_track(transit_model::TrackKind::Audio, transit_model::ChannelFormat::Mono, Some("Unrelated"));
+    e.replace_session(other);
+    assert_ne!(e.document_number(), before, "another document");
+    assert_eq!(same, track, "the number is used again");
+    let file = PathBuf::from("Audio Files/Vox_01 unplaced.wav");
+    e.say_recording_outcomes(None, &[Said::new(track, Reason::Unplaced(file.clone())).of_file(&file).recorded_on("Vox")]);
+    let names: Vec<&str> = e.notices().events().map(|event| event.subject.name()).collect();
+    assert_eq!(names, ["Vox (Vox_01 unplaced.wav)"]);
+}

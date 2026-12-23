@@ -63,6 +63,8 @@ fn a_kept_files_facts_are_stored_in_every_history_step_and_survive_save_and_reop
         cause: Some(KeptFor::StartFailed),
         placement: TakePlacement::NotPlaced,
         track: Some(t),
+        track_name: Some("Vox".into()),
+        session_rate: 48_000,
         rate: 48_000,
         channels: 1,
         frames: 480,
@@ -228,4 +230,39 @@ fn a_part_of_a_take_is_listed_as_a_part_of_a_take() {
     let listed: Vec<String> = e.session().unplaced_takes.iter().map(ToString::to_string).collect();
     let why = "part of a recorded take: holds 960 of the first 3840 frames (80 ms), which are not in the take's own file";
     assert_eq!(listed, [format!("{} ({why})", file.display())]);
+}
+
+/// A crash after a punch was placed whose press could not be located: the take is placed, and the file
+/// with the audio from before it is made readable and listed for what it is. It does not make the
+/// take an unplaced one, and no later take gets its name.
+#[test]
+fn a_crash_beside_kept_earlier_audio_places_the_take_and_lists_the_file() {
+    use crate::autosave::{Autosaver, discard, leftovers, recover};
+    use crate::io::{Recording, Take};
+    let dir = transit_test_support::TestDir::created("earlier-audio-crash");
+    let root = dir.join("Autosave");
+    let mut e = Engine::default();
+    let track = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Vox"));
+    e.session_mut().track_mut(track).unwrap().mixer.record_arm = true;
+    let folder = root.join(crate::io::sanitize_name(&e.session().name));
+    let take = plan_takes(&e, &folder, 1)[0].2.clone();
+    let before = transit_model::earlier_audio_file(&take);
+    write_wav(&before, 480);
+    assert_ne!(plan_takes(&e, &folder, 1)[0].2, take, "its name is taken");
+    write_wav(&take, 960);
+    let plan = Recording { rate: 48_000, takes: vec![Take::new(track, take.clone(), 1)], ..Recording::new(48_000) };
+    let w = Autosaver::new(root.clone());
+    w.write(e.session_arc(), None, Some(plan));
+    drop(w);
+    let left = leftovers(&root);
+    let mut r = Engine::default();
+    recover(&mut r, &left[0]).unwrap();
+    assert_eq!(r.session().track(track).unwrap().clips().len(), 1, "the take is placed");
+    let [entry] = r.session().unplaced_takes.as_slice() else { panic!("one file listed: {:?}", r.session().unplaced_takes) };
+    assert!(entry.to_string().starts_with(&before.display().to_string()), "{entry}");
+    let capture = entry.capture().expect("said");
+    assert_eq!((capture.part, capture.known), (Some(transit_model::TakePart::Before), false));
+    let facts = entry.audio().expect("described");
+    assert_eq!((facts.track_name.as_deref(), facts.session_rate, facts.frames), (Some("Vox"), r.session().sample_rate.hz(), 480));
+    discard(&left[0]);
 }

@@ -195,3 +195,29 @@ fn a_shortened_beginning_says_the_frames_its_plan_counted() {
     let said: Vec<String> = e.notices().since(from).map(|ev| ev.reason.clone()).collect();
     assert!(said.iter().any(|s| s.contains("480 frames (10 ms) from the Record press on are missing")), "{said:?}");
 }
+
+/// The press of a punch could not be located, and the audio from before its take was kept beside it:
+/// the take is placed as before and the notice says where that audio is. Without such a file it was
+/// unavailable, and the notice says that.
+#[test]
+fn a_lost_press_says_that_the_earlier_audio_was_kept_only_when_it_was() {
+    for kept in [true, false] {
+        let dir = transit_test_support::TestDir::new(&format!("origin-earlier-{kept}"));
+        let path = dir.join("Audio Files/Vox_01.wav");
+        let mut e = Engine::default();
+        let vox = armed(&mut e);
+        let lost = TakeOrigin { flags: flags::FINALIZED | flags::PRESS_LOST, lead_frames: 0, ..origin(vox) };
+        write_take(&path, 3_000, &lost);
+        let before = transit_model::earlier_audio_file(&path);
+        if kept {
+            std::fs::copy(&path, &before).unwrap();
+        }
+        let p = plan(vox, &path, 48_000, Vec::new());
+        let mark = e.message_pushes();
+        let _ = place_pass(&mut e, &p, vec![(vox, path.clone())], true, None);
+        assert_eq!(clips(&e, vox).len(), 1, "{kept}: placed either way");
+        let said = e.messages_since(mark).join("; ");
+        assert_eq!(said.contains("The earlier audio was unavailable"), !kept, "{said}");
+        assert_eq!(said.contains(&format!("Earlier audio was kept in a separate file at {}", before.display())), kept, "{said}");
+    }
+}
