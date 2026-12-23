@@ -75,10 +75,10 @@ that ADR 0038's #332 amendment makes the contract (see item 6).
      engine's first block as the live reference now play live from a stop or expect the settled
      value:
      - `time_zero_points_and_ramps_are_applied_after_preparation`
-       (`crates/mix/tests/prepared_params.rs`)
+       (`crates/mix/tests/render_equivalence/prepared_params.rs`)
      - `changing_latency_keeps_both_impulse_tracks_on_the_timeline` and
        `every_retained_sample_equals_live_with_exactly_the_documented_splice`
-       (`crates/mix/tests/offline_latency.rs`)
+       (`crates/mix/tests/delay_compensation/offline_latency.rs`)
      - `the_live_path_at_64_and_512_frames_puts_out_the_bounce`
        (`crates/engine/tests/devices_in_session/time_stretcher_insert.rs`)
      - `a_learned_controller_moves_a_hosted_instruments_parameter_in_the_plug_in_and_its_editor`

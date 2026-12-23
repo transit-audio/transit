@@ -311,7 +311,7 @@ identity, Stop, wrap, destination change, loss and reconnect, missing at load, e
 `crates/playback/src/player/device/external_tests.rs` (through the Player: a looped clip to the
 port, no allocation in the callback, live echo without an instrument), `crates/mix/src/external_midi.rs`,
 `crates/engine/tests/routing/midi_output.rs`, `crates/model/src/midi_output.rs`, `crates/ui-studio/src/midi_output.rs`.
-External Instrument: `crates/mix/tests/external_instrument.rs` (alignment at Main, bit exact; the
+External Instrument: `crates/mix/tests/delay_compensation/external_instrument.rs` (alignment at Main, bit exact; the
 missing states), `crates/mix/src/external.rs`, `crates/playback/src/player/audio/external.rs`
 (the send chained to the plan: the stamp External pushes, read back as a frame, feeds the fake
 return, so the onset lands on the click; a bare track behind a latent master insert),

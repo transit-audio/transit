@@ -89,8 +89,8 @@ OS library (known issue K4); our code on that path may not.
 
 Tests: `crates/midi-io/src/tests.rs`, `crates/playback/src/player/ingress/tests.rs`,
 `crates/playback/src/player/audio/midi/tests.rs`, `crates/engine/tests/routing/midi_input.rs`; the MIDI
-effect slot in `crates/mix/src/midi_fx/tests.rs`, `crates/mix/tests/midi_effects.rs` and
-`crates/engine/tests/devices_in_session/midi_effects.rs`; inserts reading notes in `crates/mix/tests/insert_notes.rs`.
+effect slot in `crates/mix/src/midi_fx/tests.rs`, `crates/mix/tests/note_delivery/midi_effects.rs` and
+`crates/engine/tests/devices_in_session/midi_effects.rs`; inserts reading notes in `crates/mix/tests/note_delivery/insert_notes.rs`.
 
 ## Step entry controls (#92)
 

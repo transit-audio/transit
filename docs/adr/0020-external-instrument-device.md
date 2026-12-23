@@ -80,7 +80,7 @@ What exists:
       - a bare #61 track's stamp is P(R(S)) + A / r;
       - the lookup chain gives manual 20.0 ms → 960 at 48 kHz and 882 at 44.1 kHz, rescaled 1061 → 975, the clamp holds at 500 ms, and a buffer mismatch is labeled;
       - a printed frame maps to R - C - I.
-    - **Plan:** `mix/tests/external_instrument.rs`. A fake return that echoes a note C frames after its render frame lands on Main at the same frame as a software click at S (bit exact). A missing return reports latency 0.
+    - **Plan:** `mix/tests/delay_compensation/external_instrument.rs`. A fake return that echoes a note C frames after its render frame lands on Main at the same frame as a software click at S (bit exact). A missing return reports latency 0.
     - **Fake-backend Measure:** a fake MIDI port and a fake duplex input whose "synth" renders an attack D frames after the stamped note-on, with jitter. Check that:
       - the median is D ± 1 frame;
       - a spread above 1 ms needs Keep;
