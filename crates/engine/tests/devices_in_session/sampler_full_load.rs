@@ -1,7 +1,7 @@
 //! Clamp-on-use state and audible load for the complete sampler fixture.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "../../mix/tests/support/sampler_full_load.rs"]
+#[path = "../../../mix/tests/support/sampler_full_load.rs"]
 mod fixture;
 use fixture::*;
 use serde_json::json;
