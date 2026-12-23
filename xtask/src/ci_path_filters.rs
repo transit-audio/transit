@@ -21,7 +21,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use workflow::Triggers;
 
-/// Who may name a skipped path: the file, the path (or a folder above it) and why that is no reader `ci.yml` misses.
+/// Who may name a skipped path: the file, exactly that path and why it is no reader `ci.yml` misses. A path below a
+/// listed folder needs its own row, so a new read in a listed file is found.
 const ALLOWED: &[(&str, &str, &str)] = &[
     (".github/workflows/indexes.yml", "docs/known-issues/README.md", "the index workflow itself: it runs on this path"),
     (".github/workflows/indexes.yml", "docs/adr/README.md", "the index workflow itself: it runs on this path"),
@@ -31,13 +32,19 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("apps/transit/src/cli.rs", "docs", "the folder of building.md and releasing.md, which its test joins by name"),
     ("xtask/src/help.rs", "docs", "the folder of the pages that help entries name, which have their own test here"),
     ("xtask/src/indexes.rs", "docs/known-issues", "the index tool, which indexes.yml runs"),
+    ("xtask/src/indexes.rs", "docs/known-issues/README.md", "the index tool, which indexes.yml runs"),
+    ("xtask/src/indexes.rs", "docs/known-issues/entries", "the index tool, which indexes.yml runs"),
     ("xtask/src/indexes.rs", "docs/adr", "the index tool, which indexes.yml runs"),
     ("xtask/src/indexes.rs", "docs/escapes", "the index tool, which indexes.yml runs"),
-    ("xtask/src/indexes_tests.rs", "docs", "paths in a scratch repository"),
-    ("xtask/src/ci_path_filters.rs", "docs", "the list you are reading, and the pages of the website"),
-    ("xtask/src/ci_path_filters/glob.rs", "docs", "patterns and paths of the matcher's own tests"),
-    ("xtask/src/ci_path_filters/named_paths.rs", "docs", "source text of the scanner's own tests"),
 ];
+
+/// Tests of the index tool and of these filters, whose paths are examples and lists: they may name any path.
+const EXAMPLES: &[&str] =
+    &["xtask/src/indexes_tests.rs", "xtask/src/ci_path_filters.rs", "xtask/src/ci_path_filters/glob.rs", "xtask/src/ci_path_filters/named_paths.rs"];
+
+fn may_name(file: &str, path: &str) -> bool {
+    EXAMPLES.contains(&file) || ALLOWED.iter().any(|(f, p, _)| *f == file && *p == path)
+}
 
 /// The files read as scripts, by extension. The Markdown is prose, and `docs/` and `site/` hold no program that
 /// `ci.yml` runs (what the website reads has its own test here).
@@ -236,7 +243,7 @@ fn readers<'a>(named: &'a [(String, Named)], skipped: &[&str]) -> Vec<&'a (Strin
 fn reader_problems(c: &Checkout) -> Vec<String> {
     let skipped = c.skipped();
     let named = named_paths(c, &skipped);
-    let problems = readers(&named, &skipped).into_iter().filter(|(file, n)| !ALLOWED.iter().any(|(f, p, _)| f == file && is_at_or_under(&n.path, p)));
+    let problems = readers(&named, &skipped).into_iter().filter(|(file, n)| !may_name(file, &n.path));
     problems.map(|(file, n)| format!("{file}:{} names {}, which ci.yml skips (a reader the skip list misses?)", n.line, n.path)).collect()
 }
 
@@ -251,8 +258,19 @@ fn every_allowed_name_of_a_skipped_file_is_still_there() {
     let skipped = c.skipped();
     let named = named_paths(&c, &skipped);
     let found = readers(&named, &skipped);
-    let stale = ALLOWED.iter().filter(|(f, p, _)| !found.iter().any(|(file, n)| file == f && is_at_or_under(&n.path, p)));
-    assert_none(stale.map(|(f, p, _)| format!("ALLOWED lists {p} in {f}, which no longer names it: remove the row")).collect());
+    let rows = ALLOWED.iter().filter(|(f, p, _)| !found.iter().any(|(file, n)| file == f && n.path == *p));
+    let stale = rows.map(|(f, p, _)| format!("ALLOWED lists {p} in {f}, which no longer names it: remove the row"));
+    let files = EXAMPLES.iter().filter(|f| !found.iter().any(|(file, _)| file == *f));
+    assert_none(stale.chain(files.map(|f| format!("EXAMPLES lists {f}, which names no skipped path: remove it"))).collect());
+}
+
+/// A row for a folder does not cover a file in it: the help tool may join `docs`, not read a record.
+#[test]
+fn an_allowed_folder_does_not_cover_what_is_in_it() {
+    for file in ["apps/transit/src/cli.rs", "xtask/src/help.rs"] {
+        assert!(may_name(file, "docs"));
+        assert!(!may_name(file, "docs/adr") && !may_name(file, "docs/adr/0050-generated-indexes.md"), "{file}");
+    }
 }
 
 /// `page = "x.md"` in a help catalog names `docs/x.md`, which `cargo xtask help` reads.
