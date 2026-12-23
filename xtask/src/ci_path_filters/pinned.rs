@@ -113,3 +113,4 @@ pub const EVENTS: &[(&str, Events)] = &[
     // The website is built after the merge only.
     ("pages.yml", &[("push", &[("branches", Text("[main]")), ("paths", Paths(PAGES_RUNS_ON))]), ("workflow_dispatch", &[])]),
 ];
+// Infrastructure qualification of the path filters.
