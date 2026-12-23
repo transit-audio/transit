@@ -20,10 +20,10 @@ const FOUND_AFTER_A_CRASH: &str = "recording start not placed; found after the a
 /// What an entry says of the file with the audio from before a take, found by crash recovery.
 const EARLIER_AFTER_A_CRASH: &str = "audio from before a recorded take, kept beside it; found after the app closed unexpectedly";
 
-/// The most of a kept file that may be from before its press, in seconds of its rate: what an input
-/// keeps of the time before Record. How much of a file is, is known only while the app that wrote it
-/// runs.
-const BEFORE_PRESS_SECONDS: u64 = 4;
+/// The most of a kept file that may be from before its press, in seconds of its rate: the four that an
+/// input keeps of the time before Record, and one more for its block and its latency, which the press
+/// may lie in. How much of a file is, is known only while the app that wrote it runs.
+const BEFORE_PRESS_SECONDS: u64 = 5;
 
 /// The entry for the kept file `path`: no source, never retried on open, in no pass.
 fn entry(path: &Path, reason: String) -> UnplacedTake {
