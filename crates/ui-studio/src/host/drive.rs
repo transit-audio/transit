@@ -546,7 +546,8 @@ impl StudioApp {
             self.refresh_heard();
             return false;
         };
-        let (playing, (position, map)) = (p.is_playing(), p.position_and_map());
+        // A dead output never says that it stopped: once its fault is taken up nothing plays.
+        let (playing, (position, map)) = (p.is_playing() && !self.lifecycle.faulted, p.position_and_map());
         let ended = self.engine.transport.playing && !playing;
         if ended {
             p.set_speed(1.0);

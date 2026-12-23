@@ -76,9 +76,9 @@ impl StudioApp {
             self.device_event(lifecycle::Event::OutputTrouble);
             // The dead runtime refuses that Stop, and the fault's own row then finalizes the pass:
             // now, so that the line below says what became of the take, and nothing follows it.
-            // The same for a Stop it had not taken, which it never will.
+            // The same for a Stop it had not taken, which it never will, and for playback, which is over.
             self.player_requests.faulted |= stopping;
-            if recording || stopping {
+            if recording || stopping || playing {
                 self.lifecycle_fault_boundary();
             }
         } else if recording || playing {
