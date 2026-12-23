@@ -455,7 +455,7 @@ impl Worker {
                     self.stopped = true;
                     self.dirty = true;
                     // Nothing plays, so nothing depends on the plan: what control asked for holds.
-                    if let Some(requested) = self.requested.clone().filter(|_| self.plan.is_some()) {
+                    if let Some(requested) = self.requested.clone().filter(|_| self.plan.take().is_some()) {
                         self.set_destinations(requested);
                     }
                 }

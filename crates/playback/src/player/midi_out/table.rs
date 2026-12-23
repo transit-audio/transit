@@ -41,7 +41,7 @@ impl Worker {
     /// Control asks for these destinations, those of the session it requested last.
     pub(super) fn request(&mut self, destinations: Vec<Destination>) {
         self.requested = Some(destinations.clone());
-        if self.stopped || self.plan.is_none() {
+        if self.plan.is_none() {
             self.set_destinations(destinations);
             return;
         }
@@ -71,7 +71,8 @@ impl Worker {
 
     /// The audio side plays `plan` from the instant of `event` on.
     pub(super) fn adopt(&mut self, plan: transit_mix::PlanGeneration, event: &OutEvent) {
-        let starts = self.stopped;
+        // Also after a measurement made while stopped, whose notes begin a run of their own.
+        let starts = self.plan.is_none();
         self.next_run();
         let Some(book) = self.sync.book() else { return };
         let Some(table) = book.destinations(plan) else {
@@ -89,7 +90,7 @@ impl Worker {
             }
         }
         if starts {
-            // Nothing sounds and nothing is scheduled: at once.
+            // Nothing of a plan sounds or is scheduled: at once.
             if !self.tracks.iter().map(|t| &t.destination).eq(&table) {
                 self.set_destinations(table);
             }
