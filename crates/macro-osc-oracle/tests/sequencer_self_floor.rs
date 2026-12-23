@@ -8,6 +8,9 @@
 
 #![forbid(unsafe_code)]
 
+mod child;
+
+use child::beside_the_child;
 use transit_macro_osc_oracle::sequencer::{Controls, RecorderEvent, SEQUENCER_BLOCK_SIZE, SEQUENCER_SAMPLE_RATE};
 use transit_macro_osc_oracle::sequencer_sweep::{self, Point, SEED, center, points, render_point, render_point_with};
 use transit_macro_osc_oracle::{Session, subset};
@@ -95,16 +98,10 @@ fn same_seed_twice_is_bit_identical() {
 
 #[test]
 fn a_second_process_renders_the_same_bits() {
-    let here = {
+    let (here, output) = beside_the_child(CHILD_ENV, || {
         let session = Session::lock();
         sequencer_sweep::digest_lines(&session).unwrap()
-    };
-    let exe = std::env::current_exe().unwrap();
-    let output = std::process::Command::new(exe)
-        .args(["child_prints_the_sweep_digests", "--exact", "--ignored", "--nocapture", "--test-threads=1"])
-        .env(CHILD_ENV, "1")
-        .output()
-        .unwrap();
+    });
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "child failed ({}):\n{stdout}\n{}", output.status, String::from_utf8_lossy(&output.stderr));
     let there: Vec<&str> = stdout.lines().filter_map(|l| l.find(LINE_PREFIX).map(|i| &l[i + LINE_PREFIX.len()..])).collect();
