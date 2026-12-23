@@ -12,7 +12,7 @@
 //! thread only; nothing here runs on the audio thread.
 use super::TakeWriter;
 use std::path::PathBuf;
-use transit_model::TrackId;
+use transit_model::{Capture, KeptFor, TrackId};
 
 /// What became of the audio captured for a recording start that was refused (not placed).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -27,14 +27,74 @@ pub struct Unplaced {
     /// Each kept file (in `kept`) whose last part could not be written (the disk failed after it
     /// began): it holds what was written before the failure. Said once, as kept but incomplete.
     pub incomplete: Vec<PathBuf>,
-    /// What each kept file (in `kept`) holds of the recording, from its first captured frame to
-    /// Stop: complete, or how much is missing. Apart from why it is not placed.
-    pub captures: Vec<(PathBuf, transit_model::Capture)>,
+    /// Why it is kept, as a kind ([`Self::reason`] says it in words). None when no writer said.
+    pub cause: Option<KeptFor>,
+    /// What each file named here (in `kept`, or beside a take in `apart`) holds: its facts, and
+    /// what of the recording is in it. Apart from why it is not placed.
+    pub files: Vec<RecordedFile>,
     /// Refused while Stop finalized the take, not while recording.
     pub at_stop: bool,
     /// Takes that have audio in their own files, but not all of it (#846). Nothing to do with a
     /// refused start: [`super::Recorder::take_apart`] hands them out on their own.
     pub apart: Vec<Apart>,
+}
+
+/// A file a pass left, a take's own or a kept one, as its writer closed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedFile {
+    pub path: PathBuf,
+    pub track: TrackId,
+    /// Its length, and how it is stored.
+    pub frames: u64,
+    pub channels: u16,
+    pub rate: u32,
+    /// Where its first frame lies from the frame the start was applied at, in its own frames
+    /// (negative: before it). None when no start was placed on the input.
+    pub from_latch: Option<i64>,
+    /// What of the recording it holds. The writer knows what it did not write; what the input lost
+    /// is known once the input is closed ([`super::Recorder::finish`] adds it).
+    pub capture: Capture,
+}
+
+impl RecordedFile {
+    fn of(file: &TakeWriter, head: Option<(u64, u64)>, capture: Capture) -> RecordedFile {
+        RecordedFile {
+            path: file.path.clone(),
+            track: file.id,
+            frames: file.frames,
+            channels: u16::try_from(file.inputs.len()).unwrap_or(u16::MAX),
+            rate: file.rate,
+            from_latch: head.map(|(head, latch)| signed(head) - signed(latch)),
+            capture: Capture { rate: file.rate, ..capture },
+        }
+    }
+}
+
+fn signed(frame: u64) -> i64 {
+    i64::try_from(frame).unwrap_or(i64::MAX)
+}
+
+/// The takes' own files, as the writer closed them, those without a frame excepted. `beginning`:
+/// how much of the recording precedes them (None: not known).
+/// `unplaced`: what is said of the takes already; a take that failed on its own, with nothing kept
+/// beside it, joins it, so what the disk cost a take that stays on the timeline is counted too.
+pub(super) fn takes_left(takes: &[TakeWriter], beginning: Option<u64>, unplaced: &mut Option<Unplaced>) -> Vec<RecordedFile> {
+    let mut left = Vec::new();
+    for take in takes.iter().filter(|take| take.frames > 0) {
+        let apart = unplaced.iter().flat_map(|unplaced| &unplaced.apart).find(|apart| apart.track == take.id);
+        let (before, after) = match apart {
+            Some(apart) if apart.part == Part::Beginning => (apart.known.then_some(apart.frames), take.missed),
+            Some(apart) => (beginning, apart.frames),
+            None => (beginning, take.missed),
+        };
+        if apart.is_none() && take.missed > 0 {
+            let apart = Apart { track: take.id, part: Part::Rest, frames: take.missed, held: 0, file: None, rate: take.rate, known: true };
+            unplaced.get_or_insert_with(|| Unplaced { at_stop: true, ..Unplaced::default() }).apart.push(apart);
+        }
+        let capture = Capture { known: before.is_some(), beginning: before.unwrap_or_default(), end: after, ..Capture::default() };
+        left.push(RecordedFile::of(take, None, capture));
+    }
+    left
 }
 
 /// Which part of a take is not in its file.
@@ -60,6 +120,9 @@ pub struct Apart {
     pub file: Option<PathBuf>,
     /// Frames a second, of both files.
     pub rate: u32,
+    /// `frames` is everything of the take that is not in its file. False: where the recording
+    /// began is not known, so more of it may be missing.
+    pub known: bool,
 }
 
 /// One take's kept file while the writer runs.
@@ -271,13 +334,14 @@ impl Spill {
     pub(super) fn rest(mut self, takes: &[TakeWriter], begins: u64) -> Option<Beside> {
         let head = self.head();
         let stays = self.files.remove(takes, |take| take.error.is_some());
-        stays.then_some(Beside { files: self.files, head, wants: begins, begins, part: Part::Rest })
+        stays.then_some(Beside { files: self.files, head, wants: begins, begins, part: Part::Rest, known: true, lead: self.lead > 0 })
     }
 
     /// The takes begin at input frame `begins`, in what the buffer held: of what the recording has
-    /// from input frame `wants` on, these files hold a part (the disk refused what follows it).
-    pub(super) fn beginning(self, wants: u64, begins: u64) -> Beside {
-        Beside { head: self.head(), files: self.files, wants, begins, part: Part::Beginning }
+    /// from input frame `wants` on (`known`: that is where it begins), these files hold a part (the
+    /// disk refused what follows it).
+    pub(super) fn beginning(self, wants: u64, begins: u64, known: bool) -> Beside {
+        Beside { head: self.head(), lead: self.lead > 0, files: self.files, wants, begins, part: Part::Beginning, known }
     }
 
     #[cfg(any(test, feature = "test-hooks"))]
@@ -303,6 +367,10 @@ pub(super) struct Beside {
     wants: u64,
     begins: u64,
     part: Part,
+    /// `wants` is where the recording begins: known for a press that could be placed.
+    known: bool,
+    /// The files begin with frames from before the arm (a punch's): some may be from before the press.
+    lead: bool,
 }
 
 impl Beside {
@@ -337,10 +405,10 @@ impl Beside {
         to.min(self.head.saturating_add(frames)).saturating_sub(from.max(self.head))
     }
 
-    /// Close the files, the input having ended at input frame `end`: each take's part that is not
-    /// in its file, counted. A take whose file got no frame at all has nothing on the timeline: its
-    /// audio is kept, not placed.
-    pub(super) fn finish(mut self, takes: &[TakeWriter], end: u64) -> Unplaced {
+    /// Close the files, the input having ended at input frame `end`, and the start having been placed
+    /// at `latch`: each take's part that is not in its file, counted. A take whose file got no frame
+    /// at all has nothing on the timeline: its audio is kept, not placed.
+    pub(super) fn finish(mut self, takes: &[TakeWriter], end: u64, latch: Option<u64>) -> Unplaced {
         let mut unplaced = Unplaced { at_stop: true, ..Unplaced::default() };
         let slots = std::mem::take(&mut self.files.slots);
         for (mut slot, take) in slots.into_iter().zip(takes) {
@@ -366,20 +434,24 @@ impl Beside {
             if let Some(error) = slot.error() {
                 log::warn!("recording: {error}; the kept file holds what was written before it");
             }
+            if let (Slot::Open(kept), Some(_)) = (&slot, &file) {
+                let beginning = self.head.saturating_sub(from).min(frames);
+                let before_press = if self.lead { self.wants.saturating_sub(self.head).min(kept.frames) } else { 0 };
+                let capture = Capture { known: self.known, beginning, end: frames - held - beginning, before_press, ..Capture::default() };
+                unplaced.files.push(RecordedFile::of(kept, latch.map(|latch| (self.head, latch)), capture));
+            }
             log::warn!("recording: {}: {frames} frames are not in the take file, {held} of them are kept beside it", take.path.display());
             match file {
                 _ if frames == 0 => slot.remove(),
                 Some(file) if take.frames == 0 => {
-                    let missing = frames - held;
-                    unplaced.reason = super::start::TAKE_FAILED.to_string();
-                    unplaced.captures.push((file.clone(), transit_model::Capture { rate: take.rate, end: missing, ..Default::default() }));
-                    if missing > 0 {
+                    (unplaced.reason, unplaced.cause) = (super::start::TAKE_FAILED.to_string(), Some(KeptFor::DiskError));
+                    if frames > held {
                         unplaced.incomplete.push(file.clone());
                     }
                     unplaced.kept.push((take.id, file));
                 }
                 None if take.frames == 0 => {
-                    unplaced.reason = super::start::TAKE_FAILED.to_string();
+                    (unplaced.reason, unplaced.cause) = (super::start::TAKE_FAILED.to_string(), Some(KeptFor::DiskError));
                     unplaced.lost.push((take.id, slot.error().or(take.error.as_deref()).unwrap_or(super::start::TAKE_FAILED).to_string()));
                     slot.remove();
                 }
@@ -387,7 +459,7 @@ impl Beside {
                     if file.is_none() {
                         slot.remove();
                     }
-                    unplaced.apart.push(Apart { track: take.id, part: self.part, frames, held, file, rate: take.rate });
+                    unplaced.apart.push(Apart { track: take.id, part: self.part, frames, held, file, rate: take.rate, known: self.known });
                 }
             }
         }
@@ -400,23 +472,33 @@ pub(super) struct Refused {
     reason: &'static str,
     at_stop: bool,
     files: Files,
-    /// Frames of the recording before the files' first one that nothing holds.
-    beginning: u64,
+    /// Frames of the recording before the files' first one that nothing holds; None: not known.
+    beginning: Option<u64>,
+    /// Frames the input delivered before the arm, at the files' head: a punch's press lies among
+    /// them or after them, where is not known without a placed start.
+    before_press: u64,
 }
 
 impl Refused {
     pub(super) fn new(reason: &'static str, at_stop: bool, takes: usize) -> Self {
-        Refused { reason, at_stop, files: Files::new(takes), beginning: 0 }
+        Refused { reason, at_stop, files: Files::new(takes), beginning: None, before_press: 0 }
     }
 
-    /// `frames` of the recording lie before everything kept, and are gone.
-    pub(super) fn missing_before(&mut self, frames: u64) {
+    /// `frames` of the recording lie before everything kept, and are gone; None: how many is not
+    /// known.
+    pub(super) fn missing_before(&mut self, frames: Option<u64>) {
         self.beginning = frames;
+    }
+
+    /// Before anything else: a punch's frames from before the arm ([`super::press::Lead::before_arm`]).
+    pub(super) fn write_lead(&mut self, takes: &[TakeWriter], lead: &[f32], channels: usize) {
+        self.before_press = (lead.len() / channels.max(1)) as u64;
+        self.write(takes, lead, channels);
     }
 
     /// The files `spill` began are the kept files.
     pub(super) fn of_spill(reason: &'static str, at_stop: bool, spill: Spill) -> Self {
-        Refused { reason, at_stop, files: spill.files, beginning: 0 }
+        Refused { reason, at_stop, before_press: spill.lead, files: spill.files, beginning: None }
     }
 
     /// Append `block` to each take's kept file ([`Files::write`]).
@@ -436,7 +518,8 @@ impl Refused {
     /// Close every kept file: its header covers what it holds; a file that holds no frame is
     /// removed (nothing was kept in it).
     pub(super) fn finish(self, takes: &[TakeWriter]) -> Unplaced {
-        let mut unplaced = Unplaced { reason: self.reason.to_string(), at_stop: self.at_stop, ..Unplaced::default() };
+        let cause = Some(super::start::kept_for(self.reason));
+        let mut unplaced = Unplaced { reason: self.reason.to_string(), cause, at_stop: self.at_stop, ..Unplaced::default() };
         for ((slot, end), take) in self.files.slots.into_iter().zip(self.files.lost).zip(takes) {
             match slot {
                 Slot::Waiting | Slot::Taken => {}
@@ -455,8 +538,15 @@ impl Refused {
                             log::warn!("recording: {error}; the kept file holds what was written before it");
                             unplaced.incomplete.push(file.path.clone());
                         }
-                        let held = transit_model::Capture { rate: file.rate, beginning: self.beginning, end, ..transit_model::Capture::default() };
-                        unplaced.captures.push((file.path.clone(), held));
+                        // Complete needs both counts: what precedes the file, and what the disk refused.
+                        let capture = Capture {
+                            known: self.beginning.is_some(),
+                            beginning: self.beginning.unwrap_or_default(),
+                            end,
+                            before_press: self.before_press.min(file.frames),
+                            ..Capture::default()
+                        };
+                        unplaced.files.push(RecordedFile::of(&file, None, capture));
                         unplaced.kept.push((take.id, file.path.clone()));
                     }
                 }

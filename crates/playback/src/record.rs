@@ -149,6 +149,8 @@ struct Shared {
     fifo_before_history: AtomicU64,
     /// Why the takes of this pass hold their audio but cannot be placed (#846), until the next arm.
     unplaced: Mutex<Option<String>>,
+    /// The files the pass left, as its writer closed them, until [`Recorder::finish`] collects them.
+    files: Mutex<Vec<RecordedFile>>,
 }
 
 /// Openings of an input so far in the process.
@@ -187,6 +189,7 @@ impl Shared {
             #[cfg(test)]
             fifo_before_history: AtomicU64::new(0),
             unplaced: Mutex::new(None),
+            files: Mutex::new(Vec::new()),
         }
     }
 
@@ -345,6 +348,11 @@ pub struct Recorder {
     unplaced: Option<Unplaced>,
     /// What of the last pass's takes is not in their files ([`Recorder::take_apart`]).
     apart: Vec<Apart>,
+    /// Every file the last pass left ([`Recorder::files`]).
+    files: Vec<RecordedFile>,
+    /// The input stopped delivering while it was to ([`Recorder::trouble_at`]): how much is missing
+    /// since then is not known.
+    silent: bool,
     /// The callback count last seen, and since when.
     seen: (u64, Instant),
 }
@@ -621,6 +629,8 @@ impl Recorder {
             writer: None,
             unplaced: None,
             apart: Vec::new(),
+            files: Vec::new(),
+            silent: false,
             seen,
         })
     }
@@ -684,6 +694,8 @@ impl Recorder {
             writer: None,
             unplaced: None,
             apart: Vec::new(),
+            files: Vec::new(),
+            silent: false,
             seen: (0, Instant::now()),
         }
     }
@@ -819,7 +831,8 @@ impl Recorder {
         *self.shared.failed.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self.shared.refused.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.unplaced = None;
-        self.apart = Vec::new();
+        (self.apart, self.files, self.silent) = (Vec::new(), Vec::new(), false);
+        self.shared.files.lock().unwrap_or_else(PoisonError::into_inner).clear();
         *self.shared.unplaced.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.shared.first_frame.store(u64::MAX, Ordering::Relaxed);
         self.shared.lead.reset();
@@ -874,7 +887,11 @@ impl Recorder {
         if beats != self.seen.0 || !self.shared.armed() {
             self.seen = (beats, now);
         }
-        (now.saturating_duration_since(self.seen.1) >= STALL).then(|| Trouble::Device(format!("“{name}” stopped sending audio")))
+        if now.saturating_duration_since(self.seen.1) < STALL {
+            return None;
+        }
+        self.silent = true;
+        Some(Trouble::Device(format!("“{name}” stopped sending audio")))
     }
 
     /// Input the current take has lost so far (the full ring refused it, or the backend lost it
@@ -978,8 +995,16 @@ impl Recorder {
         let lost = self.shared.dropped.swap(0, Ordering::Relaxed) / self.channels.max(1);
         // Lost input is silence in every kept file, as in a take.
         let gaps = lost.saturating_add(self.shared.losses.substituted_frames()) as u64;
-        for (_, held) in self.unplaced.iter_mut().flat_map(|unplaced| &mut unplaced.captures) {
-            held.gaps = gaps;
+        // An input that went away, asked for a reset or fell silent stopped counting: what is
+        // missing up to Stop is then not known, whatever the counters say.
+        let counted = self.shared.fault.load(Ordering::Relaxed) == 0 && !self.silent;
+        self.files = std::mem::take(&mut *self.shared.files.lock().unwrap_or_else(PoisonError::into_inner));
+        for file in &mut self.files {
+            file.capture.gaps = gaps;
+            file.capture.known &= counted;
+        }
+        if let Some(unplaced) = &mut self.unplaced {
+            unplaced.files.clone_from(&self.files);
         }
         // Never one in place of the other: a failed write must not hide lost input (#184).
         (takes, loss::join(problem, self.shared.losses.report(lost, self.sample_rate)))
@@ -1021,6 +1046,19 @@ impl Recorder {
     /// refused (none when its start was placed, or it had none); taken once.
     pub fn take_unplaced(&mut self) -> Option<Unplaced> {
         self.unplaced.take()
+    }
+
+    /// Every file the last finished pass left, the takes' own and the kept ones, each with what it
+    /// holds of the recording (#846).
+    pub fn files(&self) -> &[RecordedFile] {
+        &self.files
+    }
+
+    /// How many frames after its press the placed take begins: its lead is that much shorter than
+    /// the press asked for. 0 before the writer decided, and for a take without a press. How the take
+    /// is placed does not depend on it.
+    pub fn press_missing(&self) -> u64 {
+        self.shared.lead.short()
     }
 
     /// The takes of the last finished pass whose files hold audio, but not all of it: which part,
@@ -1138,13 +1176,21 @@ fn write_pass(shared: &Shared, mut takes: Vec<TakeWriter>, channels: usize, mut 
     if shared.killed.load(Ordering::Acquire) {
         return Written::default();
     }
-    close_pass(takes, gate)
+    let mut files = Vec::new();
+    let written = close_into(takes, gate, &mut files);
+    *shared.files.lock().unwrap_or_else(PoisonError::into_inner) = files;
+    written
 }
 
 /// The pass's files once the writer is done: each take's header, an empty take's file removed, a
 /// refused start's kept files closed ([`unplaced::Refused::finish`]).
-fn close_pass(mut takes: Vec<TakeWriter>, gate: Option<WriterStart>) -> Written {
-    let unplaced = gate.and_then(|gate| gate.close(&mut takes));
+/// `files`: every file that is left, with what it holds of the recording.
+fn close_into(mut takes: Vec<TakeWriter>, gate: Option<WriterStart>, files: &mut Vec<RecordedFile>) -> Written {
+    // Without a start gate the takes begin at the first captured frame.
+    let beginning = gate.as_ref().map_or(Some(0), WriterStart::beginning);
+    let mut unplaced = gate.and_then(|gate| gate.close(&mut takes));
+    let own = unplaced::takes_left(&takes, beginning, &mut unplaced);
+    files.extend(unplaced.iter().flat_map(|unplaced| unplaced.files.iter().cloned()).chain(own));
     let (mut done, mut problem) = (Vec::new(), None);
     for mut t in takes {
         t.write_header();
@@ -1162,6 +1208,12 @@ fn close_pass(mut takes: Vec<TakeWriter>, gate: Option<WriterStart>) -> Written 
     ((done, problem), unplaced)
 }
 
+/// [`close_into`] for a pass whose files nobody asks for.
+#[cfg(test)]
+fn close_pass(takes: Vec<TakeWriter>, gate: Option<WriterStart>) -> Written {
+    close_into(takes, gate, &mut Vec::new())
+}
+
 #[cfg(test)]
 mod history_capture_tests;
 mod loss;
@@ -1175,7 +1227,7 @@ mod unplaced;
 #[cfg(any(test, feature = "test-hooks"))]
 #[doc(hidden)]
 pub use unplaced::partially_kept_for_test;
-pub use unplaced::{Apart, Part, Unplaced};
+pub use unplaced::{Apart, Part, RecordedFile, Unplaced};
 
 mod monitor;
 pub use monitor::{ALIGNED_BACKLOG_BLOCKS_PAIRED, ALIGNED_BACKLOG_BLOCKS_UNPAIRED, Coordinates, InputRing, MonitorTelemetry};

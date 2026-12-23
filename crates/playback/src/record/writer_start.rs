@@ -45,6 +45,11 @@ pub(super) struct WriterStart {
     moving: bool,
     /// The input frame the takes' files begin at, once a late start moves into them.
     begins: u64,
+    /// The input frame the start was placed at.
+    latch: Option<u64>,
+    /// How many frames of the recording precede the takes' first one, once the start is placed. None:
+    /// not known.
+    beginning: Option<u64>,
     /// Kept beside takes that have audio of their own: what of theirs is not in them.
     beside: Option<Beside>,
     /// Say nothing of `refused` when no file came of it.
@@ -70,6 +75,8 @@ impl WriterStart {
             spill: None,
             moving: false,
             begins: 0,
+            latch: None,
+            beginning: None,
             beside: None,
             quiet_if_empty: false,
             stop_passes: 0,
@@ -155,7 +162,7 @@ impl WriterStart {
             Some(spill) => Refused::of_spill(reason, at_stop, spill),
             None => {
                 let mut refused = Refused::new(reason, at_stop, takes.len());
-                refused.write(takes, &self.lead.before_arm(), channels);
+                refused.write_lead(takes, &self.lead.before_arm(), channels);
                 refused
             }
         };
@@ -227,12 +234,15 @@ impl WriterStart {
         if !self.placed {
             self.keep_evicted(shared, takes, first, block, channels);
         }
+        let moved = self.history.moved();
         match self.history.push(first, block, |data| takes.iter_mut().for_each(|take| take.write(data, channels))) {
             // The start lies before the audio by more than the writer may move it (#846): it cannot
             // be placed on it, so the takes keep every captured frame, not placed, with the reason.
             // Captured audio is never discarded because its placement failed.
             Err(start::OUTSIDE_HISTORY) => {
+                let oldest = self.history.oldest().unwrap_or(first);
                 let missing = self.history.let_go();
+                self.beginning = self.lead.missing_from_unplaced(oldest, missing);
                 self.history.keep_unplaced(block, |data| takes.iter_mut().for_each(|take| take.write(data, channels)));
                 not_placed(shared, takes, missing, self.beside.is_some());
             }
@@ -240,6 +250,9 @@ impl WriterStart {
         }
         if let Some(beside) = &mut self.beside {
             beside.write(takes, block, channels);
+        }
+        if self.history.moved() && !moved {
+            self.beginning = self.beginning.map(|missing| missing + self.history.moved_by());
         }
         if self.history.moved() {
             self.reader.mark_approximate();
@@ -281,6 +294,7 @@ impl WriterStart {
         let begun = self.lead.begin(shared, &self.reader, &self.input_start, latch, oldest, &self.history, channels, takes);
         let press::Decision::Start(start) = begun else { return };
         self.placed = true;
+        (self.latch, self.beginning) = (Some(latch), self.lead.missing_from_take());
         let Some(spill) = self.spill.take() else {
             self.history.set_start(start);
             return;
@@ -310,7 +324,7 @@ impl WriterStart {
                 };
                 let wants = press.unwrap_or(if outside { spill.head() } else { latch }).min(latch);
                 let begins = if lead > 0 { latch.saturating_sub(lead) } else { start.max(first) };
-                let beside = spill.beginning(wants, begins);
+                let beside = spill.beginning(wants, begins, self.lead.missing_from_take().is_some());
                 // A take not placed says itself what is missing, when no file holds any of it.
                 if wants < begins && (!outside || beside.holds_any()) {
                     self.beside = Some(beside);
@@ -333,10 +347,12 @@ impl WriterStart {
                     first - start
                 );
                 self.reader.mark_approximate();
+                self.beginning = self.beginning.map(|missing| missing + (first - start));
                 first
             }
             Reach::Outside => {
                 log::warn!("recording start at input frame {start} is {} frames before the first retained frame {first}", first - start);
+                self.beginning = self.lead.missing_from_unplaced(first, 0);
                 not_placed(shared, takes, 0, false);
                 first
             }
@@ -407,6 +423,11 @@ impl WriterStart {
         self.reader.count_in_cancelled_by_user() && self.error().is_none() && takes.iter().all(|take| take.error.is_none())
     }
 
+    /// How many frames of the recording precede the first one of the takes' own files. None: not known.
+    pub(super) fn beginning(&self) -> Option<u64> {
+        self.beginning
+    }
+
     /// The writer is done: finish moving a late take's beginning, and close the kept files. A start
     /// that ended since the last write, or is still undecided here (every take failed first), keeps
     /// what is on disk and in memory, unless the musician cancelled its count-in.
@@ -433,7 +454,7 @@ impl WriterStart {
         }
         if let Some(beside) = self.beside {
             // `next`: the input frame after the last one received.
-            let unplaced = beside.finish(takes, self.next.unwrap_or_default());
+            let unplaced = beside.finish(takes, self.next.unwrap_or_default(), self.latch);
             return (unplaced != Unplaced { at_stop: true, ..Unplaced::default() }).then_some(unplaced);
         }
         let quiet = self.quiet_if_empty;
@@ -448,7 +469,8 @@ fn lead_frames(shared: &Shared) -> u64 {
 }
 
 /// The takes keep their captured audio, not placed (#846): the reason, with how much of the
-/// beginning is not in it (`missing` frames; 0 while the disk took what the buffer let go of).
+/// beginning is not in it (`missing` frames; 0 while the disk took what the buffer let go of; the
+/// file's own record counts it too, [`WriterStart::beginning`]).
 /// `apart`: a kept file holds a part of that, which is said take by take.
 fn not_placed(shared: &Shared, takes: &[TakeWriter], missing: u64, apart: bool) {
     let mut reason = start::OUTSIDE_HISTORY.to_string();

@@ -977,11 +977,26 @@ impl Reader {
 /// waited for the device clock, or the output took it up in none of its callbacks.
 pub const STOPPED_WAITING: &str = "recording stopped before the audio output had started it";
 
+/// Why the audio captured by then is kept not placed when Record was refused: the start never reached
+/// the audio output, or could not be prepared.
+pub const START_REFUSED: &str = "the recording start was refused";
+
 /// Why a take is kept not placed when Stop gave up waiting for the input clock's worker.
 pub const UNANSWERED: &str = "the audio input's clock did not answer before Stop";
 
 /// Why the audio of a take whose own file could not be written is kept in the file beside it.
 pub const TAKE_FAILED: &str = "the take file could not be written";
+
+/// What kind of reason `reason` is, for the kept file's record.
+pub(crate) fn kept_for(reason: &str) -> transit_model::KeptFor {
+    use transit_model::KeptFor;
+    match reason {
+        START_REFUSED => KeptFor::StartRefused,
+        STOPPED_WAITING => KeptFor::StoppedWaiting,
+        TAKE_FAILED => KeptFor::DiskError,
+        _ => KeptFor::StartFailed,
+    }
+}
 
 /// The take writer's refusal of a start before the first retained input frame.
 pub const OUTSIDE_HISTORY: &str = "recording start fell outside retained input history";
@@ -1016,7 +1031,7 @@ pub(super) struct History {
     /// The cap on that tolerance (100 ms in a recorder; 0, no move, until set).
     max_early: u64,
     /// The start was moved to the first retained frame: the take is approximate.
-    moved: bool,
+    moved: Option<u64>,
 }
 
 impl History {
@@ -1033,7 +1048,7 @@ impl History {
             arm_first: None,
             early: 0,
             max_early: 0,
-            moved: false,
+            moved: None,
         }
     }
 
@@ -1075,7 +1090,12 @@ impl History {
 
     /// Was the start moved to the first retained frame (see [`History::set_block`])?
     pub(super) fn moved(&self) -> bool {
-        self.moved
+        self.moved.is_some()
+    }
+
+    /// By how many frames: that much of the take's beginning was never captured.
+    pub(super) fn moved_by(&self) -> u64 {
+        self.moved.unwrap_or_default()
     }
 
     /// The frames held for a start not placed yet, interleaved, oldest first: what a refused
@@ -1146,7 +1166,7 @@ impl History {
                     "recording start at input frame {start} is {} frames before the first retained frame {oldest}; the take starts there and is approximate",
                     oldest - start
                 );
-                self.moved = true;
+                self.moved = Some(oldest - start);
                 start = oldest;
             }
             if start < oldest {

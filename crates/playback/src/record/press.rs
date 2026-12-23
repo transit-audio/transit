@@ -71,6 +71,8 @@ pub(super) struct LeadShared {
     /// The writer's finalized decision ([`PressDecision`]): its fields, then `decided` (Release).
     decided: AtomicBool,
     decision: [AtomicU64; 5],
+    /// Frames between the press and the lead's first one, stored before `decided`.
+    short: AtomicU64,
 }
 
 impl LeadShared {
@@ -80,12 +82,14 @@ impl LeadShared {
             frames: AtomicU64::new(0),
             decided: AtomicBool::new(false),
             decision: std::array::from_fn(|_| AtomicU64::new(0)),
+            short: AtomicU64::new(0),
         }
     }
 
     /// Control thread, at arm, before the writer starts.
     pub(super) fn reset(&self) {
         self.frames.store(0, Ordering::Relaxed);
+        self.short.store(0, Ordering::Relaxed);
         self.decided.store(false, Ordering::Relaxed);
         self.state.store(NONE, Ordering::Release);
     }
@@ -119,6 +123,15 @@ impl LeadShared {
         }
     }
 
+    fn shortened(&self, frames: u64) {
+        self.short.store(frames, Ordering::Relaxed);
+    }
+
+    /// Frames between the press and the lead's first one (see [`super::Recorder::press_missing`]).
+    pub(super) fn short(&self) -> u64 {
+        if self.decided.load(Ordering::Acquire) { self.short.load(Ordering::Relaxed) } else { 0 }
+    }
+
     fn written(&self, frames: u64) {
         self.frames.store(frames, Ordering::Relaxed);
         self.state.store(WRITTEN, Ordering::Release);
@@ -141,8 +154,13 @@ pub(super) struct Lead {
     looked: bool,
     secured: Option<Secured>,
     /// Frames between the press, as the host took it on, and the first one kept: neither the
-    /// history nor the capture has them.
-    missing: u64,
+    /// history nor the capture has them. None, not known: the press has no input frame of this
+    /// opening of the input to count from, or nothing was looked at yet. 0 without a press.
+    missing: Option<u64>,
+    /// Once the start is placed: frames between the press and the take's first one, and where the
+    /// press lies. The same None.
+    short: Option<u64>,
+    press: Option<u64>,
 }
 
 /// Input frames from `from` to the arm, interleaved, copied out of the input's history.
@@ -157,7 +175,11 @@ impl Lead {
     /// lies in it, at a frame known only when the start is placed, and by then the history may have
     /// let go of it (#846). Writer thread; the callback's copy into the history does not wait.
     pub(super) fn secure(&mut self, shared: &Shared, reader: &start::Reader, channels: usize) {
-        if self.looked || reader.press().is_none() {
+        if self.looked {
+            return;
+        }
+        if reader.press().is_none() {
+            self.missing = Some(0);
             return;
         }
         let arm = shared.first_frame.load(Ordering::Acquire);
@@ -176,7 +198,7 @@ impl Lead {
         }
         let first = self.secured.as_ref().map_or(arm, |secured| secured.from);
         let press = reader.press().and_then(|press| press.fallback).filter(|f| f.generation == shared.history.generation());
-        self.missing = press.map_or(0, |press| first.saturating_sub(press.frame));
+        self.missing = press.map(|press| first.saturating_sub(press.frame));
     }
 
     /// The frames before the arm, for a file that keeps the audio of a start that is not placed
@@ -187,9 +209,24 @@ impl Lead {
         data.map(|x| if x.is_finite() { *x } else { 0.0 }).collect()
     }
 
-    /// How many frames after the press are missing before [`Self::before_arm`]'s first.
-    pub(super) fn missing(&self) -> u64 {
+    /// How many frames after the press are missing before [`Self::before_arm`]'s first. None: not
+    /// known.
+    pub(super) fn missing(&self) -> Option<u64> {
         self.missing
+    }
+
+    /// How many frames of the recording precede the placed take's first one. None: not known.
+    pub(super) fn missing_from_take(&self) -> Option<u64> {
+        self.short
+    }
+
+    /// The same for takes kept not placed from input frame `first` on, of which `let_go` frames since
+    /// the arm are gone: from the press where one is known, else from the first frame captured.
+    pub(super) fn missing_from_unplaced(&self, first: u64, let_go: u64) -> Option<u64> {
+        match self.press {
+            Some(press) => Some(first.saturating_sub(press)),
+            None => self.short.map(|_| let_go),
+        }
     }
 
     /// The latch is placed at input frame `latch`: decide where the take starts. A punch take's
@@ -219,6 +256,7 @@ impl Lead {
         }
         let Some(_) = reader.press() else {
             self.decided = true;
+            self.short = Some(0);
             return Decision::Start(latch);
         };
         // A cancelled or superseded start is not placed: the writer's next pass stops.
@@ -269,7 +307,9 @@ impl Lead {
             publish(shared, reader, takes, &at_latch(flags::PRESS_LOST));
             return Decision::Start(latch);
         };
+        self.press = (press <= latch).then_some(press);
         if press >= latch {
+            self.short = (press == latch).then_some(0);
             let mut flag = flags::ZERO_LEAD;
             if press > latch {
                 log::warn!("recording: the press placed {} frames after its latch; the take starts at the latch and is approximate", press - latch);
@@ -319,6 +359,8 @@ impl Lead {
             (from, fifo_start) = (oldest, oldest);
             history.clear();
         }
+        self.short = Some(from.min(latch) - press);
+        shared.lead.shortened(from.min(latch) - press);
         if from >= latch {
             // Shortened past the latch: nothing of the press is kept.
             publish(shared, reader, takes, &at_latch(flags::PRESS_LOST));

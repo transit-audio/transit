@@ -22,6 +22,8 @@ pub(super) struct TakeWriter {
     pub(super) rate: u32,
     pub(super) frames: u64,
     pub(super) error: Option<String>,
+    /// Frames this file was to hold after its last one: the write that failed, and every later one.
+    pub(super) missed: u64,
     pub(super) live: Arc<Mutex<LiveTake>>,
     /// The longest exact-zero stretch between signal so far (#184).
     pub(super) zeros: loss::ZeroRun,
@@ -95,7 +97,7 @@ impl TakeWriter {
             }
         };
         let live = Arc::new(Mutex::new(vec![Vec::new(); inputs.len()]));
-        let mut take = TakeWriter { id, inputs, path, file, rate, frames: 0, error: None, live, zeros: loss::ZeroRun::default(), origin };
+        let mut take = TakeWriter { id, inputs, path, file, rate, frames: 0, error: None, missed: 0, live, zeros: loss::ZeroRun::default(), origin };
         take.write_header();
         if let Some(d) = take.origin.as_mut() {
             d.state = Published::Pending;
@@ -107,11 +109,13 @@ impl TakeWriter {
     pub(super) fn write(&mut self, block: &[f32], channels: usize) {
         let channels = channels.max(1);
         if self.error.is_some() {
+            self.missed += (block.len() / channels) as u64;
             return;
         }
         if self.origin.as_ref().is_some_and(|d| d.state != Published::Final) {
             // Never an audio byte before the finalized descriptor (part 2.6): a writer defect,
             // reported; nothing is appended that recovery could place from a pending origin.
+            self.missed += (block.len() / channels) as u64;
             return self.fail("audio arrived before the take's origin was written");
         }
         let bytes: Vec<u8> = block
@@ -126,7 +130,10 @@ impl TakeWriter {
                 }
                 self.frames += (block.len() / channels) as u64;
             }
-            Err(e) => self.fail(e),
+            Err(e) => {
+                self.missed += (block.len() / channels) as u64;
+                self.fail(e);
+            }
         }
     }
 
