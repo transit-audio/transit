@@ -13,12 +13,14 @@
 
 mod glob;
 mod named_paths;
+mod pinned;
 #[cfg(test)]
 mod tests;
 mod workflow;
 
 use crate::doc_links::{self, Link, NOT_VENDORED};
 use named_paths::Named;
+use pinned::{EVENTS, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use workflow::Triggers;
@@ -31,6 +33,7 @@ const CHECKS: &[(&str, fn(&Checkout) -> Found)] = &[
     ("lists", list_problems),
     ("events", event_problems),
     ("guard", guard_problems),
+    ("own inputs", own_input_problems),
     ("realtime", realtime_problems),
     ("readers", reader_problems),
     ("stale rows", stale_row_problems),
@@ -84,6 +87,7 @@ const EXAMPLES: &[&str] = &[
     "xtask/src/ci_path_filters.rs",
     "xtask/src/ci_path_filters/glob.rs",
     "xtask/src/ci_path_filters/named_paths.rs",
+    "xtask/src/ci_path_filters/pinned.rs",
     "xtask/src/ci_path_filters/tests.rs",
 ];
 
@@ -178,21 +182,9 @@ fn list_problems(c: &Checkout) -> Found {
 
 // ---- what starts each workflow, and the index workflow runs these checks whatever the filters say ----
 
-/// What starts a workflow: each event with its keys and their values (none for a path list, which has its own check).
-type Events = &'static [(&'static str, &'static [(&'static str, &'static str)])];
-
-/// Exactly what starts the four workflows. An event less, or a key more (`types`, `branches`, another list), can keep
-/// a workflow from running, so a change is made here too, on purpose.
-const EVENTS: &[(&str, Events)] = &[
-    ("ci.yml", &[("push", &[("branches", "[main]"), ("paths-ignore", "")]), ("pull_request", &[("paths-ignore", "")]), ("workflow_dispatch", &[])]),
-    ("indexes.yml", &[("push", &[("branches", "[main]"), ("paths", "")]), ("pull_request", &[]), ("workflow_dispatch", &[])]),
-    (
-        "rt.yml",
-        &[("push", &[("branches", "[main]"), ("tags", "[\"v*\"]"), ("paths", "")]), ("pull_request", &[("paths", "")]), ("workflow_dispatch", &[])],
-    ),
-    // The website is built after the merge only.
-    ("pages.yml", &[("push", &[("branches", "[main]"), ("paths", "")]), ("workflow_dispatch", &[])]),
-];
+/// Ends every message about something `pinned.rs` holds.
+const POLICY: &str = "this is a change of qualification policy: if it is meant, make it in xtask/src/ci_path_filters/pinned.rs too and \
+    justify it in docs/contributing/evidence/ci-path-filters.md";
 
 fn event_problems(c: &Checkout) -> Found {
     let mut problems = Vec::new();
@@ -203,13 +195,61 @@ fn event_problems(c: &Checkout) -> Found {
             "rt.yml" => &c.rt,
             _ => &c.pages,
         };
-        let wanted: BTreeMap<String, BTreeMap<String, String>> =
-            events.iter().map(|(event, keys)| (event.to_string(), keys.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())).collect();
+        let mut wanted: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+        for (event, keys) in *events {
+            let values = wanted.entry(event.to_string()).or_default();
+            for (key, value) in *keys {
+                let (text, list) = match value {
+                    Value::Text(text) => (*text, None),
+                    Value::Paths(list) => ("", Some(*list)),
+                };
+                values.insert(key.to_string(), text.to_string());
+                let there = found.list(event, key);
+                if let (Some(list), Some(there)) = (list, there)
+                    && list != there
+                {
+                    let added: Vec<_> = there.iter().filter(|p| !list.contains(&p.as_str())).collect();
+                    let gone: Vec<_> = list.iter().filter(|p| !there.iter().any(|t| t == *p)).collect();
+                    problems.push(format!("{name}: the `{key}` list of {event} is not the pinned one (added {added:?}, gone {gone:?}): {POLICY}"));
+                }
+            }
+        }
         if found.events != wanted {
-            problems.push(format!("{name} starts on {:?}, not {wanted:?}: a change here is made in EVENTS too, on purpose", found.events));
+            problems.push(format!("{name} starts on {:?}, not {wanted:?}: {POLICY}", found.events));
         }
     }
     Ok(problems)
+}
+
+/// What decides how `ci.yml` builds and judges, so `ci.yml` may never skip it, whatever another workflow runs on. No
+/// source names most of these: cargo and its tools read them. The issue forms are the one part of `.github/` that
+/// nothing here reads.
+const NEVER_SKIPPED: &[&str] = &[
+    "**/.cargo/**",
+    "**/Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain*",
+    "**/clippy.toml",
+    "deny.toml",
+    "rustfmt.toml",
+    ".gitattributes",
+    ".github/**",
+    "xtask/**",
+];
+const ISSUE_FORMS: &str = ".github/ISSUE_TEMPLATE";
+
+fn is_own_input(path: &str) -> bool {
+    !is_at_or_under(path, ISSUE_FORMS) && NEVER_SKIPPED.iter().any(|pattern| glob::matches(pattern, path) == Ok(true))
+}
+
+/// Holds without the pinned lists: a second line of defense when those are changed too.
+fn own_input_problems(c: &Checkout) -> Found {
+    // Not in the repository today, and read by cargo or rustup as soon as they are.
+    let new = [".cargo/config", "rust-toolchain", "rust-toolchain.toml"].into_iter().filter(|f| c.ci_skips(f));
+    let own = c.skipped()?.into_iter().filter(|f| is_own_input(f)).chain(new);
+    Ok(own
+        .map(|f| format!("ci.yml skips {f}, which it may never skip: it decides how CI builds or judges. Take the pattern out of ci.yml"))
+        .collect())
 }
 
 /// The step of `indexes.yml` that runs these checks.
@@ -229,7 +269,7 @@ const XTASK: &str = "run --package xtask --";
 /// The index workflow is where a change that `ci.yml` skips meets these checks, so nothing may keep them from running
 /// there or hide their failure: each job has the step, plain, and no key that is not known here (a `strategy`,
 /// `defaults` or `continue-on-error` could turn it off), and a push that changes any workflow starts it. `EVENTS`
-/// holds its triggers. `ci.yml` runs them too and never skips a workflow or an xtask source, which are their inputs.
+/// holds its triggers. `ci.yml` runs them too.
 fn guard_problems(c: &Checkout) -> Found {
     let mut problems = Vec::new();
     let known = "a new one is added in xtask/src/ci_path_filters.rs too, on purpose";
@@ -269,8 +309,6 @@ fn guard_problems(c: &Checkout) -> Found {
     }
     let workflows = c.at(".github/workflows").filter(|f| !any(c.indexes.list("push", "paths"), f));
     problems.extend(workflows.map(|f| format!("indexes.yml does not run on a push that changes {f}, so a filter could skip its own check")));
-    let own = c.skipped()?.into_iter().filter(|f| f.starts_with(".github/workflows/") || f.starts_with("xtask/"));
-    problems.extend(own.map(|f| format!("ci.yml skips {f}, which can change these checks or what they judge")));
     Ok(problems)
 }
 
@@ -341,7 +379,7 @@ fn realtime_problems(c: &Checkout) -> Found {
         // One file per folder is enough to name it.
         problems.extend(folders.iter().filter_map(|folder| {
             let missed = c.at(folder).find(|f| !any(list, f))?;
-            Some(format!("rt.yml ({event}) does not run on {missed}, of a crate its jobs build: add '{folder}/**'"))
+            Some(format!("rt.yml ({event}) does not run on {missed}, of a crate its jobs build: add '{folder}/**' to its lists and the pinned one"))
         }));
         let manifests = c.files.iter().map(String::as_str).filter(|f| f.ends_with("/Cargo.toml"));
         let settings = REALTIME_SETTINGS.iter().copied().chain(manifests);
@@ -427,7 +465,13 @@ fn index_problems(c: &Checkout) -> Found {
     let mut problems: Vec<String> = skipped
         .iter()
         .filter(|f| !any(list, f))
-        .map(|f| format!("ci.yml skips {f} and indexes.yml does not run on a push that changes it"))
+        .map(|f| {
+            // Never "add it to indexes.yml": that would make a wrong skip look right.
+            format!(
+                "ci.yml skips {f} and no workflow checks a push that changes it: take the pattern out of ci.yml, unless \
+                 docs/contributing/evidence/ci-path-filters.md has a row that shows nothing builds or tests it"
+            )
+        })
         .collect();
     // The check resolves these, so deleting one must run the check in one of the two workflows.
     let links = doc_links::checked_links(&c.root)?.into_iter().filter_map(|l| Some((format!("{}:{}", l.file, l.link.line), l.resolved?)));

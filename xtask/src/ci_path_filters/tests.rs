@@ -30,8 +30,9 @@ macro_rules! each_check_passes {
 
 each_check_passes! {
     the_push_and_pull_request_lists_are_identical: "lists",
-    each_workflow_starts_on_exactly_the_known_events: "events",
+    each_workflow_starts_on_exactly_the_pinned_events_and_paths: "events",
     the_index_workflow_runs_the_checks_on_every_pull_request_and_workflow_change: "guard",
+    ci_never_skips_what_decides_how_it_builds_and_judges: "own inputs",
     the_realtime_workflow_runs_on_everything_its_jobs_build: "realtime",
     no_source_script_or_workflow_names_a_skipped_file: "readers",
     every_allowed_name_of_a_skipped_file_is_still_there: "stale rows",
@@ -141,6 +142,8 @@ fn each_check_fails_when_its_filter_is_wrong() {
     fails("new pictures", &Checkout { ci, ..c.clone() }, "ci.yml would skip docs/escapes/new.png");
     let ci = c.ci.with(&["pull_request"], "docs/releases/**");
     fails("release notes", &Checkout { ci, ..c.clone() }, "ci.yml would skip docs/releases/data.json");
+    let ci = c.ci.with(BOTH, "xtask/**");
+    fails("own inputs", &Checkout { ci, ..c.clone() }, "ci.yml skips xtask/Cargo.toml, which it may never skip");
     fails("events", &Checkout { pages: c.rt.clone(), ..c.clone() }, "pages.yml starts on");
 
     let checks: BTreeSet<&str> = CHECKS.iter().map(|(name, _)| *name).collect();
@@ -199,12 +202,26 @@ fn an_edit_that_narrows_or_disables_a_workflow_is_a_problem() {
     assert_none(accepted.map(|(workflow, (_, to))| format!("{workflow} may say:\n{to}")).collect());
 }
 
-/// Both workflows that run these tests would go with the folder, so the rule does not lean on another check.
+/// Each alone, with `ci.yml` changed only.
 #[test]
-fn a_workflow_or_a_source_of_these_tests_is_never_skipped() {
+fn nothing_that_decides_how_ci_builds_and_judges_is_skipped() {
     let c = checkout();
-    for (pattern, file) in [(".github/workflows/**", ".github/workflows/ci.yml"), ("xtask/**", "xtask/Cargo.toml")] {
-        let problems = problems("guard", &Checkout { ci: c.ci.with(&["push", "pull_request"], pattern), ..c.clone() });
+    let table = [
+        (".github/workflows/**", ".github/workflows/ci.yml"),
+        (".github/actions/**", ".github/actions/windows-sign/action.yml"),
+        ("xtask/**", "xtask/Cargo.toml"),
+        (".cargo/*", ".cargo/config.toml"),
+        ("Cargo.toml", "Cargo.toml"),
+        ("crates/*/Cargo.toml", "crates/au-host/Cargo.toml"),
+        ("*.lock", "Cargo.lock"),
+        ("clippy.toml", "clippy.toml"),
+        ("deny.toml", "deny.toml"),
+        ("rustfmt.toml", "rustfmt.toml"),
+        (".gitattributes", ".gitattributes"),
+        ("rust-toolchain*", "rust-toolchain.toml"),
+    ];
+    for (pattern, file) in table {
+        let problems = problems("own inputs", &Checkout { ci: c.ci.with(&["push", "pull_request"], pattern), ..c.clone() });
         assert!(problems.iter().any(|p| p.starts_with(&format!("ci.yml skips {file}"))), "{pattern}: {problems:?}");
     }
 }
