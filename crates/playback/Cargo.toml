@@ -72,8 +72,11 @@ transit-plugin-host = { workspace = true, features = ["testing"] }
 transit-rt = { workspace = true, features = ["testing"] }
 # The test-only MIDI effect fixtures (`midi_test_generator`, ADR 0057 slice P2).
 transit-dsp = { workspace = true, features = ["testing"] }
-# The mix as every other test build has it, so that they share one build of it.
-transit-mix = { workspace = true, features = ["testing", "oracle"] }
+# Not the mix's `testing` or `oracle`: these tests play through the mix as it ships, with its test seams
+# compiled out of the render path (xtask/src/feature_leaks.rs, ALLOWED). What its `testing` turns on in
+# other crates is named here, so that only the mix and this crate are built again after a workspace run.
+bytemuck = { version = "1", features = ["aarch64_simd", "derive", "extern_crate_alloc", "min_const_generics"] }
+either = { version = "1", features = ["use_std"] }
 serde_json.workspace = true
 transit-midi-io = { workspace = true, features = ["fake"] }
 # A test never scans the machine's plug-in folders (the hosts' test default, #365).

@@ -57,6 +57,14 @@ const fn proptest_alone(selection: &'static str) -> Allowed {
     Allowed { selection, package: "zerocopy", features: &["derive", "zerocopy-derive"], reason }
 }
 
+/// The mix as it ships, and transit-dsp's part of it, in the runs that render through them.
+const RENDER_AS_IT_SHIPS: &str = "tested as shipped: a workspace run compiles the test seams into the render path, and a defect that \
+    exists only without them would pass every other test";
+
+const fn shipped(selection: &'static str, package: &'static str, features: &'static [&'static str]) -> Allowed {
+    Allowed { selection, package, features, reason: RENDER_AS_IT_SHIPS }
+}
+
 /// A row that matches no difference on any platform fails the check until it is removed.
 pub const ALLOWED: &[Allowed] = &[
     own("transit-playback", &["test-hooks"]),
@@ -67,6 +75,29 @@ pub const ALLOWED: &[Allowed] = &[
     own("transit-sampler-core", &["testing"]),
     own("transit-parametric-eq", &["testing"]),
     own("transit-multiband-dynamics", &["testing"]),
+    shipped("transit-playback", "transit-mix", &["oracle", "testing"]),
+    shipped("transit-engine", "transit-mix", &["oracle", "testing"]),
+    shipped("transit-engine", "transit-dsp", &["testing"]),
+    shipped("transit-engine", "transit-granular", &["testing"]),
+    shipped("transit-engine", "transit-macro-osc", &["testing"]),
+    shipped("transit-engine", "transit-modal-voice", &["testing"]),
+    shipped("transit-engine", "transit-random-sequencer", &["testing"]),
+    shipped("transit-engine", "transit-resonator", &["testing"]),
+    shipped("transit-engine", "transit-instrument-core", &["default", "testing"]),
+    shipped("transit-engine", "transit-multiband-dynamics", &["default", "testing"]),
+    shipped("transit-engine", "transit-parametric-eq", &["default", "testing"]),
+    shipped("transit-engine", "transit-sampler-core", &["default", "testing"]),
+    shipped("audio-bench", "transit-mix", &["oracle", "testing"]),
+    shipped("audio-bench", "transit-dsp", &["testing"]),
+    shipped("audio-bench", "transit-granular", &["testing"]),
+    shipped("audio-bench", "transit-macro-osc", &["testing"]),
+    shipped("audio-bench", "transit-modal-voice", &["testing"]),
+    shipped("audio-bench", "transit-random-sequencer", &["testing"]),
+    shipped("audio-bench", "transit-resonator", &["testing"]),
+    shipped("audio-bench", "transit-instrument-core", &["default", "testing"]),
+    shipped("audio-bench", "transit-multiband-dynamics", &["default", "testing"]),
+    shipped("audio-bench", "transit-parametric-eq", &["default", "testing"]),
+    shipped("audio-bench", "transit-sampler-core", &["default", "testing"]),
     // Only the app's graphics library asks for `zerocopy/derive`. Named here, it would add a macro and syn 2
     // to the build of these three in an empty target directory, about a fifth of it for transit-dsp; not
     // named, five small crates (up to `proptest`) and the package's own tests are built again.

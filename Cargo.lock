@@ -421,8 +421,12 @@ dependencies = [
 name = "audio-bench"
 version = "0.8.0"
 dependencies = [
+ "bytemuck",
  "ctrlc",
+ "either",
  "nix",
+ "num-traits",
+ "serde",
  "serde_json",
  "smallvec",
  "transit-audio-asio",
@@ -430,7 +434,6 @@ dependencies = [
  "transit-audio-wasapi",
  "transit-clap-host",
  "transit-midi-io",
- "transit-mix",
  "transit-playback",
  "transit-plugin-host",
  "transit-resample",
@@ -4295,12 +4298,15 @@ dependencies = [
 name = "transit-engine"
 version = "0.8.0"
 dependencies = [
+ "bytemuck",
  "craft-docpath",
+ "either",
  "flate2",
  "getrandom 0.3.4",
  "hashbrown 0.17.1",
  "log",
  "nix",
+ "num-traits",
  "once_cell",
  "proptest",
  "roxmltree",
@@ -4507,7 +4513,9 @@ dependencies = [
 name = "transit-playback"
 version = "0.8.0"
 dependencies = [
+ "bytemuck",
  "cpal",
+ "either",
  "log",
  "rtrb",
  "serde",
