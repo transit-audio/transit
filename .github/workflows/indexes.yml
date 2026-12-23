@@ -14,6 +14,15 @@ on:
       - 'docs/adr/**'
       - 'docs/escapes/**'
       - 'xtask/**'
+      # What the links in the known-issue entries point at today outside those folders: the link check
+      # resolves them, so deleting one must run it (docs/contributing/evidence/ci-path-filters.md).
+      - 'docs/benchmarks/**'
+      - 'docs/contributing/knowledge/**'
+      - 'docs/user-guide.md'
+      # Everything else ci.yml skips: a link may point there too, and no other workflow would check it.
+      - 'docs/contributing/evidence/**'
+      - 'docs/design/**'
+      - '.github/ISSUE_TEMPLATE/**'
   # No path filter: this is a required check, and a required check that a path filter skips stays pending
   # forever. Validation takes seconds and passes when no entry changed.
   pull_request:
