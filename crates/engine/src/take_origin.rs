@@ -33,7 +33,7 @@ pub(crate) fn earlier_kept_text(file: &Path) -> String {
 
 /// The file beside the take at `path` with audio from before it, when there is one.
 fn earlier_kept(path: &Path) -> Option<PathBuf> {
-    [transit_model::earlier_audio_file(path), transit_model::refused_start_file(path)].into_iter().find(|file| file.is_file())
+    [transit_model::earlier_audio_file(path), transit_model::refused_start_file(path)].into_iter().find(|file| crate::io::disk::file_there(file))
 }
 
 /// A pass's MIDI press whose replay ring lost an event (part 7.7; N7 judgment section 3).
