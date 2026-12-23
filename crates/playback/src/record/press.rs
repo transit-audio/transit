@@ -165,8 +165,13 @@ pub(super) struct Lead {
     short: Option<u64>,
     press: Option<u64>,
     /// The start is placed and the press is not: it has no frame of this opening of the input, or
-    /// one after its own latch, which cannot be right.
+    /// one after its own latch.
     unlocated: bool,
+    /// The input frame the clock gave a press that it put after its latch. The host takes the press
+    /// on before it submits the start, and the start is presented later still, so that order cannot
+    /// be: the host time of one of them is wrong, by no known amount. The frame is no location to
+    /// count missing frames from; it only says that so much may be from before the press.
+    disputed: Option<u64>,
 }
 
 /// Input frames from `from` to the arm, interleaved, copied out of the input's history.
@@ -234,12 +239,13 @@ impl Lead {
     }
 
     /// Of a file that begins at input frame `head` with `lead` frames from before the arm, how many
-    /// may be from before the press: exactly those before it, else every one of the lead.
+    /// may be from before the press: exactly those before it. Where it lies is not known, every one
+    /// of the lead, and whatever else precedes the frame a clock gave it after its latch: never less
+    /// than may be there. More than the file holds is the caller's to cut.
     pub(super) fn before_press(&self, head: u64, lead: u64) -> u64 {
         match self.press {
-            _ if lead == 0 => 0,
             Some(press) => press.saturating_sub(head),
-            None => lead,
+            None => lead.max(self.disputed.map_or(0, |press| press.saturating_sub(head))),
         }
     }
 
@@ -342,7 +348,7 @@ impl Lead {
             if press > latch {
                 log::warn!("recording: the press placed {} frames after its latch; the take starts at the latch and is approximate", press - latch);
                 reader.mark_approximate();
-                self.unlocated = true;
+                (self.unlocated, self.disputed) = (true, Some(press));
                 flag = flags::PRESS_LOST;
             }
             publish(shared, reader, takes, &at_latch(flag));
