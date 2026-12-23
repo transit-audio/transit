@@ -496,6 +496,15 @@ mod capture_tests {
         assert!(entry(Capture { known: false, ..held }).ends_with("; whether more of it is missing is not known)"));
     }
 
+    /// A record that does not say its rate reads as one whose rate is not known: what is missing is
+    /// said in frames, with no duration made up for it.
+    #[test]
+    fn a_capture_without_its_rate_is_said_in_frames_only() {
+        let read: Capture = serde_json::from_str(r#"{"known":true,"beginning":480,"before_press":96}"#).unwrap();
+        assert_eq!((read.rate, read.beginning, read.known), (0, 480, true));
+        assert_eq!(read.to_string(), "its first 480 frames are missing; up to its first 96 frames may be from before Record was pressed");
+    }
+
     /// Complete needs evidence: a record nobody filled in, and one read from a file without that
     /// field, is not known, and says so. What is counted is said even when more may be missing.
     #[test]
