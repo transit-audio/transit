@@ -100,6 +100,25 @@ fn a_live_program_that_is_not_sent_gives_a_neighbors_note_no_turn_to_wait_for() 
     assert_eq!(received(true), alone);
 }
 
+/// Silenced while it waits for the group, it no longer holds the note behind it for that group.
+#[test]
+fn a_waiting_live_program_silenced_since_lets_the_note_behind_it_go() {
+    let mut s = port(&[]);
+    push(&mut s, opening(B, 1, Content::Full));
+    s.at(B);
+    live(&mut s, B + 1, BESIDE, &[0xC0, 40]);
+    push(&mut s, [note_on(BESIDE, B + 2, 0, 64)]);
+    s.at(B + 2);
+    let note = |m: &[u8]| m[..2] == [0x90, 64];
+    assert!(!sent(&s).iter().any(|m| note(m)), "behind the program");
+    silence(&mut s, &[BESIDE]);
+    run(&mut s, B + 3, B + 50 * MS);
+    let wire = sent(&s);
+    let place = |what: &dyn Fn(&[u8]) -> bool| wire.iter().position(|m| what(m)).unwrap_or_else(|| panic!("missing: {wire:x?}"));
+    assert!(place(&note) < place(&|m| m[..] == [0xC0, 5]), "{wire:x?}");
+    assert!(!wire.iter().any(|m| m[..] == [0xC0, 40]), "{wire:x?}");
+}
+
 /// A live return to rest is sent from a silent track too, so it does take an owed value's place.
 #[test]
 fn a_live_return_to_rest_of_a_silent_track_stands_for_the_owed_value() {
