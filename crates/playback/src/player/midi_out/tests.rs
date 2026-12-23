@@ -852,6 +852,8 @@ mod chase_wire_tests;
 #[path = "opening_tests.rs"]
 mod opening_tests;
 
+#[path = "leaving_tests.rs"]
+mod leaving_tests;
 #[path = "live_tests.rs"]
 mod live_tests;
 
