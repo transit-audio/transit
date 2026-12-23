@@ -129,10 +129,12 @@ fn paths_in(text: &str, tops: &BTreeSet<&str>) -> impl Iterator<Item = String> {
     path.into_iter()
 }
 
+#[cfg(test)]
 fn tops() -> BTreeSet<&'static str> {
     BTreeSet::from(["docs"])
 }
 
+#[cfg(test)]
 fn rust(text: &str) -> Vec<(usize, String)> {
     in_rust("crates/a/src/b.rs", text, &tops()).unwrap().into_iter().map(|n| (n.line, n.path)).collect()
 }

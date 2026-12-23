@@ -21,6 +21,7 @@ impl Triggers {
     }
 
     /// The same triggers with `pattern` taken out of the lists (a mutation for the negative controls).
+    #[cfg(test)]
     pub fn without(&self, pattern: &str) -> Triggers {
         let mut out = self.clone();
         for list in out.lists.values_mut() {
@@ -30,6 +31,7 @@ impl Triggers {
     }
 
     /// The same triggers with `pattern` added to the lists of `events`.
+    #[cfg(test)]
     pub fn with(&self, events: &[&str], pattern: &str) -> Triggers {
         let mut out = self.clone();
         for ((event, _), list) in &mut out.lists {
@@ -120,6 +122,7 @@ pub fn triggers(text: &str) -> Result<Triggers, String> {
                 if let Some(list) = out.lists.get_mut(&(event.clone(), key.clone())) {
                     let pattern = content.strip_prefix("- '").and_then(|rest| rest.strip_suffix('\'')).filter(|p| indent == 6 && !p.contains('\''));
                     let Some(pattern) = pattern else { return unknown("a pattern is written `      - 'pattern'`") };
+                    super::glob::matches(pattern, "").map_err(|e| format!("line {n}: {e}"))?;
                     list.push(pattern.to_string());
                     out.lines.insert(n);
                 } else if indent < 6 || key != "inputs" {
@@ -199,6 +202,7 @@ pub fn jobs(text: &str) -> Result<Vec<Job<'_>>, String> {
     Ok(out)
 }
 
+#[cfg(test)]
 const EXAMPLE: &str = "name: x\n\non:\n  push:\n    branches: [main]\n    # a note\n    paths:\n      - 'a/**'\n      # another\n      - 'b.md'\n  pull_request:\n  workflow_dispatch:\n\njobs:\n  a:\n    paths:\n      - 'not a trigger'\n";
 
 #[test]
@@ -219,6 +223,7 @@ fn a_list_in_another_form_is_refused() {
     for (from, to) in [
         ("- 'b.md'", "- \"b.md\""),
         ("- 'b.md'", "- b.md"),
+        ("- 'b.md'", "- '!b.md'"),
         ("      - 'b.md'", "    - 'b.md'"),
         ("    paths:\n      - 'a/**'", "    paths: ['a/**']"),
         ("  pull_request:\n", "  pull_request: { paths: ['a/**'] }\n"),
