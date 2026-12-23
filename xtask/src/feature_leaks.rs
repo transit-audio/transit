@@ -4,7 +4,7 @@
 //! Cargo unifies the features of a dependency over the packages it is asked for. When
 //! `cargo test -p transit-mix` resolves `serde` without a feature that `cargo test --workspace` turns
 //! on (another crate asks for it), Cargo builds `serde` again, and every crate above it. This check
-//! reads the test build's graph (`cargo tree`, normal, build and dev edges) of `--workspace`, of the
+//! reads the resolved packages and features (`cargo tree`, normal, build and dev edges) of `--workspace`, of the
 //! workspace without the app, and of each package alone, for the three desktop platforms, and refuses
 //! a dependency whose feature list in a smaller selection is not one the whole workspace builds.
 //!
@@ -22,6 +22,17 @@
 //! features of build scripts and procedural macros depend on it. Cargo asks `rustc` what it runs on, so
 //! the check names this program as Cargo's `rustc` and answers for the platform ([`answer_as_rustc`]).
 //! Nothing is compiled.
+//!
+//! The check models what Cargo builds; it does not read Cargo's own list of units (`--unit-graph`, which
+//! needs a nightly Cargo). A green check does not see:
+//!
+//! - Profiles. "A program and a macro share one build" also needs one optimization level for both, true
+//!   here only because `[profile.dev.package."*"]` in `Cargo.toml` gives build-time crates the level of
+//!   the others. Without it, or with a profile entry for one crate, [`Use::Shared`] is wrong.
+//! - `RUSTFLAGS`, Cargo configuration and any other environment that differs between two runs.
+//! - Build scripts that run again (a changed file or variable they watch), and what is above them.
+//! - Runs of several packages (`-p a -p b`, as in the native JACK step of ci.yml), whose features are
+//!   those of all of them together, and runs with `--features`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
@@ -343,15 +354,24 @@ fn with_host(version: &str, platform: &str) -> String {
     version.lines().map(|l| if l.starts_with("host: ") { format!("host: {platform}\n") } else { format!("{l}\n") }).collect()
 }
 
-/// `cargo tree` over the test build of `selection` on `platform`.
-fn tree(mut cargo: Command, selection: &[&str], platform: &str) -> Result<Graph, String> {
-    let this = std::env::current_exe().map_err(|e| e.to_string())?;
-    let out = cargo
+/// Makes `cargo` take `this` program for its `rustc`, on a machine of `platform`.
+fn resolve_on<'a>(cargo: &'a mut Command, this: &std::path::Path, platform: &str) -> &'a mut Command {
+    cargo
         .env(REAL_RUSTC, std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
         .env("RUSTC", this)
+        // A wrapper (a compiler cache) would be handed this program as the compiler. Empty means none, also
+        // where Cargo's configuration names one.
+        .env("RUSTC_WRAPPER", "")
+        .env("RUSTC_WORKSPACE_WRAPPER", "")
         .env(HOST, platform)
         // Cargo keeps `rustc`'s answers in the target directory; these are not for the next build.
         .env("CARGO_CACHE_RUSTC_INFO", "0")
+}
+
+/// `cargo tree` over the test build of `selection` on `platform`.
+fn tree(mut cargo: Command, selection: &[&str], platform: &str) -> Result<Graph, String> {
+    let this = std::env::current_exe().map_err(|e| e.to_string())?;
+    let out = resolve_on(&mut cargo, &this, platform)
         .args(["tree", "--locked", "-e", "normal,build,dev", "--charset", "ascii", "-f", "{p}|{f}", "--target", platform])
         .args(selection)
         .output()
@@ -502,6 +522,17 @@ lib v0.1.0 (E:\\w\\lib)| (*)
     fn the_version_names_the_platform_asked_for_as_the_host() {
         let version = "rustc 1.99.1\nhost: x86_64-pc-windows-msvc\nrelease: 1.99.1\n";
         assert_eq!(with_host(version, "aarch64-apple-darwin"), "rustc 1.99.1\nhost: aarch64-apple-darwin\nrelease: 1.99.1\n");
+    }
+
+    #[test]
+    fn a_compiler_wrapper_is_not_handed_this_program() {
+        let mut cargo = Command::new("cargo");
+        cargo.env("RUSTC_WRAPPER", "a-cache").env("RUSTC_WORKSPACE_WRAPPER", "another");
+        resolve_on(&mut cargo, std::path::Path::new("this"), "p");
+        let set = |name: &str| cargo.get_envs().find(|(key, _)| *key == name).and_then(|(_, value)| value).and_then(|v| v.to_str());
+        assert_eq!(set("RUSTC_WRAPPER"), Some(""));
+        assert_eq!(set("RUSTC_WORKSPACE_WRAPPER"), Some(""));
+        assert_eq!((set("RUSTC"), set(HOST)), (Some("this"), Some("p")));
     }
 
     #[test]
