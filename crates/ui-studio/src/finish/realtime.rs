@@ -282,7 +282,11 @@ impl StudioApp {
         let realtime =
             id == "file.bounce_mix" && transit_engine::cmd::realtime_plan_mode(p).is_ok_and(|m| m == transit_engine::cmd::RenderMode::Realtime);
         realtime.then(|| {
-            let r = self.admit(crate::host::Cause::RenderStart(p.clone())).map(|_| self.take_render_reply());
+            // Before the plan is checked: with the device gone nothing else about it matters.
+            let r = match self.dead_refusal() {
+                Some(dead) => Err(dead),
+                None => self.admit(crate::host::Cause::RenderStart(p.clone())).map(|_| self.take_render_reply()),
+            };
             if let Err(why) = &r {
                 self.status.set(why);
             }
