@@ -106,10 +106,15 @@ fn slow_frame(r: &mut Rig, ms: u64, stop: bool) {
     r.t.app.test_watch.as_ref().unwrap().advance(Duration::from_millis(ms));
     block(r, true, true);
     if stop {
-        let (key, modifiers) = (egui::Key::Space, egui::Modifiers::NONE);
-        r.t.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+        play_stop_key(r);
     }
     r.t.frames(1);
+}
+
+/// The Play/Stop key is pressed: the next frame handles it, after its look at the devices.
+fn play_stop_key(r: &mut Rig) {
+    let (key, modifiers) = (egui::Key::Space, egui::Modifiers::NONE);
+    r.t.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
 }
 
 /// Both devices are healthy, and the frame is slow: on a screen of five frames a second, in the one
@@ -129,6 +134,75 @@ fn a_cancel_on_a_slow_screen_still_keeps_nothing() {
         settle(&mut r);
         assert_eq!(r.t.app.engine.session().unplaced_takes, Vec::new(), "{tag}: {}", r.t.app.status.last_text());
         assert!(!transit_model::refused_start_file(&take).exists(), "{tag}: no file is left");
+    }
+}
+
+/// The application hangs for ten seconds in the count-in, and the musician's Stop is the first thing it
+/// handles after that. Whether the devices died meanwhile, a block after the last look at them, or run
+/// as before, it cannot tell: the audio is kept, and the line says that, not that a device sent nothing.
+/// By the key, which a frame handles after its look, and by a learned button, which it handles before.
+/// A dead output is then found, and said after it.
+#[test]
+fn a_stop_after_a_hang_keeps_the_count_in_and_says_that_nothing_is_known_of_the_devices() {
+    for (tag, dead, button) in [("dead", true, false), ("healthy", false, false), ("dead-button", true, true), ("healthy-button", false, true)] {
+        let mut r = rig(Reference::Heard, false, Clock::Degraded, &format!("count-in-hang-{tag}"));
+        count_in_stop::learn_stop(&mut r);
+        let armed = counting_in(&mut r, 20);
+        block(&mut r, true, true);
+        r.t.app.test_watch.as_ref().unwrap().advance(Duration::from_secs(10));
+        if !dead {
+            block(&mut r, true, true);
+        }
+        let end = r.block;
+        if button {
+            count_in_stop::learned_stop(&mut r);
+        } else {
+            play_stop_key(&mut r);
+        }
+        r.t.frames(1);
+        assert!(r.t.app.take_plan.is_none(), "{tag}: the pass ended");
+        r.t.frames(1);
+        holds(&r, armed, end);
+        let status = r.t.app.status.last_text();
+        assert!(status.starts_with("Recording kept: ") && status.contains("could not confirm that the audio device was running"), "{tag}: {status}");
+        assert!(!status.contains("sending no audio") && !status.contains("recording is complete"), "{tag}: {status}");
+        if dead {
+            r.t.frames(WATCHDOG);
+            let status = r.t.app.status.last_text();
+            assert!(status.starts_with("Recording kept: ") && status.contains("stopped asking for audio"), "{tag}: {status}");
+        } else {
+            settle(&mut r);
+            assert_eq!(r.t.app.status.last_text(), status, "{tag}: nothing is wrong");
+        }
+        holds(&r, armed, end);
+    }
+}
+
+/// After the hang the devices are seen to run, a block after the first look: a Stop from then on
+/// discards the count-in as ever. When no block follows, it does not, for as long as that lasts.
+#[test]
+fn a_hang_is_over_with_the_first_block_after_it() {
+    for (tag, runs) in [("runs", true), ("dead", false)] {
+        let mut r = rig(Reference::Heard, false, Clock::Degraded, &format!("count-in-hang-over-{tag}"));
+        let armed = counting_in(&mut r, 20);
+        block(&mut r, true, true);
+        let end = r.block;
+        r.t.app.test_watch.as_ref().unwrap().advance(Duration::from_secs(10));
+        r.t.frames(2);
+        if runs {
+            pump(&mut r, 1);
+        }
+        assert!(r.t.app.take_plan.is_some(), "{tag}: still counting in");
+        play_stop_key(&mut r);
+        r.t.frames(1);
+        assert!(r.t.app.take_plan.is_none(), "{tag}: the pass ended");
+        if runs {
+            settle(&mut r);
+            assert_eq!(r.t.app.engine.session().unplaced_takes, Vec::new(), "{}", r.t.app.status.last_text());
+        } else {
+            r.t.frames(1);
+            holds(&r, armed, end);
+        }
     }
 }
 

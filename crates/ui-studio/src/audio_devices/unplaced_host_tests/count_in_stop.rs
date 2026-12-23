@@ -115,18 +115,28 @@ fn a_stop_from_a_device_in_the_count_in_keeps_the_audio() {
     }
 }
 
+/// A note of the controller "Pads" is taught to be the application's Stop.
+pub(super) fn learn_stop(r: &mut Rig) {
+    let source = transit_model::MidiSource { port: "Pads".into(), channel: None, kind: transit_model::SourceKind::Note, number: 60 };
+    let mapping = transit_model::Mapping::new(source, transit_model::TransportControl::Stop.target());
+    let prefs = transit_model::TransportPrefs { mappings: vec![mapping], ..Default::default() };
+    r.t.app.ui.midi_transport.insert("Pads".into(), prefs);
+}
+
+/// That button is pressed: the next frame handles it, before its look at the devices.
+pub(super) fn learned_stop(r: &mut Rig) {
+    pads(r, &[0x90, 60, 100]);
+}
+
 /// A button the musician taught the application is pressed by hand: it cancels the count-in as the
 /// Stop on the screen does, and nothing is kept.
 #[test]
 fn a_learned_stop_button_cancels_the_count_in_and_keeps_nothing() {
     let mut r = rig(Reference::Heard, false, Clock::Degraded, "count-in-learned");
-    let source = transit_model::MidiSource { port: "Pads".into(), channel: None, kind: transit_model::SourceKind::Note, number: 60 };
-    let mapping = transit_model::Mapping::new(source, transit_model::TransportControl::Stop.target());
-    let prefs = transit_model::TransportPrefs { mappings: vec![mapping], ..Default::default() };
-    r.t.app.ui.midi_transport.insert("Pads".into(), prefs);
+    learn_stop(&mut r);
     counting_in(&mut r, 20);
     let take = r.t.app.take_plan.as_ref().unwrap().takes[0].path.clone();
-    pads(&mut r, &[0x90, 60, 100]);
+    learned_stop(&mut r);
     pump(&mut r, 1);
     assert!(r.t.app.take_plan.is_none(), "the pass ended");
     ended(&mut r);
