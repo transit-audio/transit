@@ -248,7 +248,7 @@ fn an_output_that_dies_in_plain_playback_is_named_and_stays_named() {
         }
         let status = r.t.app.status.last_text();
         assert!(status.starts_with(start) && status.ends_with(end), "{tag}: {status}");
-        assert!(!r.t.app.engine.transport.playing, "{tag}");
+        assert_eq!(r.t.app.lifecycle.phase, TransportPhase::Stopped, "{tag}: playing {}", r.t.app.engine.transport.playing);
     }
 }
 
