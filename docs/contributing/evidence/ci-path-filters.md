@@ -128,8 +128,12 @@ run in `ci.yml`: each runs one check of the command, and a control for each chec
 sees it fail. The command fails when:
 
 - the push and pull request lists of `ci.yml` or of `rt.yml` differ;
-- `ci.yml`, `indexes.yml`, `rt.yml` or `pages.yml` starts on another event than today, or an event has another
-  key or another value than today (`branches`, `types`, `tags`, a second list);
+- `ci.yml`, `indexes.yml`, `rt.yml` or `pages.yml` starts on another event than the pinned ones, or an event has
+  another key, value or path list than the pinned one (`xtask/src/ci_path_filters/pinned.rs`), so any pattern
+  added, removed or changed fails until it is made there too;
+- `ci.yml` skips something that decides how it builds or judges: `Cargo.toml` anywhere, `Cargo.lock`, `.cargo/`,
+  `rust-toolchain`, `clippy.toml`, `deny.toml`, `rustfmt.toml`, `.gitattributes`, `xtask/`, and `.github/` except
+  the issue forms. No source names most of these files, so the check for readers cannot find them;
 - `rt.yml` misses a path dependency of the crates it builds, a `Cargo.toml`, `.gitattributes` or a
   settings file;
 - Rust source, a script or a workflow names a file `ci.yml` skips, or a folder that holds one, and the
@@ -137,17 +141,22 @@ sees it fail. The command fails when:
   full of example paths may name any path, but not include a skipped file with `include_str!` or its siblings;
 - `ci.yml` skips a file that `indexes.yml` does not run on, or a link the index check follows has such a
   target;
-- `ci.yml` skips a workflow or any file of `xtask/`;
 - `pages.yml` misses a page of the website, or a file that a published page, README Features or
   `coming.toml` links to;
 - `ci.yml` skips a file of a type that `cargo xtask assets` lists;
 - a job of `indexes.yml` lacks the plain step `cargo xtask ci-filters`, or has another condition or key than
-  today; the workflow has another top-level key or variable than today; it does not run on a push that changes
+  today; the pull-request job gives its checkout inputs, which could make it judge `main` instead of the pull
+  request; the workflow has another top-level key or variable than today; it does not run on a push that changes
   a workflow; or `cargo xtask` stands for something else in `.cargo/config.toml`.
 
 It reads the workflow files in the one form they have now. Any other form, such as a list on one line or a
-quoted key, is an error, so it cannot pass over a filter. A deliberate change to an event, a key or a job is
-made in the lists of the module too.
+quoted key, is an error, so it cannot pass over a filter. A deliberate change to an event, a list, a key or a job is
+made in the pinned tables of the module too.
+
+The pinned lists say what the workflows run on. The other checks prove that those lists are right, and tell what a
+list should be when a crate, a page or a link moves. When `ci.yml` skips a file that no workflow checks, the remedy
+is to take the pattern out of `ci.yml`. Adding a build file to `indexes.yml` is never the remedy: that workflow does
+not build or test it.
 
 What it does not catch:
 
@@ -161,24 +170,39 @@ What it does not catch:
   rest, or any vendored code.
 - Whether GitHub matches a renamed file under its old name (see above).
 
-### What one pull request can still do
+### Changes that need independent review
 
-A pull request brings its own copy of the workflows and of the gate, so no check inside it can hold against
-every change to itself. Only its reviewer sees:
+The gate finds accidental configuration errors. It is not tamper-proof against changes to itself: a pull request
+brings its own copy of the workflows and of the gate. A change to one of these is a change of qualification policy,
+and an independent review qualifies it, not a green run:
 
-- **a weaker check**: an assertion loosened, a row added to the gate's own lists, or a check removed together
-  with its test and its control;
-- **a command that does nothing.** `ci.yml` still runs, because it never skips `xtask/`, and its tests fail when
-  the command's list of checks differs from the tested one. They call its function and do not start the
-  program, so they do not see a line of `xtask/src/main.rs` that no longer calls it and reports success;
-- **a change of both workflows at once**: the step taken out of `indexes.yml` and `ci.yml` widened to skip
-  itself or stopped from starting. Neither workflow then runs the checks. Either change alone is caught by the
-  other workflow;
-- **an earlier step of an `indexes.yml` job** that changes what the later ones run, and **the jobs of `ci.yml`**:
-  the gate holds what starts `ci.yml`, not what its jobs do.
+- the workflow definitions in `.github/workflows/`;
+- the gate's implementation, `xtask/src/ci_path_filters.rs` and its folder;
+- its allow-lists and its pinned tables (`ALLOWED`, `EXAMPLES`, `pinned.rs`): the reason for a changed list belongs
+  on this page;
+- how the command is started: the step in `indexes.yml`, the `xtask` alias in `.cargo/config.toml`, and
+  `xtask/Cargo.toml` and `xtask/src/main.rs`.
 
-The answer to these lies outside the pull request: a workflow that a repository ruleset requires, or a code
-owner's review of `.github/workflows/` and the gate's sources. Whether to add one is the maintainer's decision.
+`ci.yml` and `indexes.yml` cover each other only in part. The step taken out of `indexes.yml` fails the tests in
+`ci.yml`, and a trigger or path list changed in `ci.yml` fails the step in `indexes.yml`. A change that does both at
+once is judged by neither, and a `ci.yml` that GitHub refuses for an error outside its triggers does not start, with
+the gate still green.
+
+The gate does not look for these either; the reviewer does:
+
+- a check loosened, or removed together with its test and its control;
+- a `ci.yml` or `rt.yml` that is invalid outside its triggers, or whose jobs do less;
+- a cargo `runner` or compiler wrapper that hides an exit code, a `.cargo/config` beside `config.toml`, or another
+  `[[bin]]` path in `xtask/Cargo.toml`;
+- command text that is hidden or disabled: the step inside a quoted string of another step, a line that YAML and the
+  gate read differently, or an earlier step that changes what a later one runs;
+- swapped `name:` values of jobs, by which the required check is known;
+- `runs-on`, `timeout-minutes` or `concurrency` values that stall or cancel a run. They cannot turn it green, but on
+  `main` a shared concurrency group can cancel the check.
+
+`[skip ci]` in the message of the newest commit of a push skips both workflows. It is never used on `main`.
+
+Workflows required from outside the repository, and changes to the protection of the repository, are deferred.
 
 ## The website workflow
 
