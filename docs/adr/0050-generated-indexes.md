@@ -1,6 +1,6 @@
 # ADR 0050: Generated indexes: one file per entry, tables built by `cargo xtask indexes`
 
-- **Status:** proposed 2026-11-08 (the maintainer: "Do it. Needs to be low friction for contributors."); revised after a judging round; the pull-request and required-check decisions settled 2026-11-08
+- **Status:** proposed 2026-11-08 (the maintainer: "Do it. Needs to be low friction for contributors."); revised after a judging round; the pull-request and required-check decisions settled 2026-11-08; amended 2026-12-23, what ci.yml skips and which pushes regenerate the tables
 - **Date:** 2026-11-08
 - **Implementation:** landed: `xtask/src/indexes.rs` (the generator, the validator and the one-shot converter), the entry files, the three README tables between markers, `.github/workflows/indexes.yml`, the gates list and `CONTRIBUTING.md`.
 - **Reopen when:** an entry pull request is blocked in practice by something in the generated blocks (they are not committed by contributors, so this would mean the main workflow cannot push); GitHub changes how it renders a leading HTML comment in a markdown file; a known-issue entry needs a list-valued field; entries outgrow the one-paragraph body; or the site needs the data (then it reads the entry files, not a README).
@@ -47,6 +47,13 @@ Three indexes were hand-edited: `docs/known-issues/README.md` (a table), `docs/a
 - The 46 override blocks on converted ADRs repeat a short title that the record also carries; a title change must be made in both places, and `--check` guards the index against the files, not the files against each other. Status never repeats. New ADRs carry no block.
 - Rows keep the historical order for the converted entries forever; search, not order, is how a reader finds one.
 - The workflow's push to `main` needs the deploy key and its bypass; without them `regenerate` fails by design with a one-line message and the next landing brings the tables current.
+
+## Amendment 2026-12-23: the path filters around the index checks
+
+It changes two statements of fact in the Context and in decision 5; the decisions stand.
+
+- `ci.yml` no longer ignores docs-only pushes or pull requests as a whole. It skips only the paths listed in [what CI may skip](../contributing/evidence/ci-path-filters.md), which include the three index folders, so the regenerated-index commit still starts no CI run.
+- The `regenerate` job runs on a push to `main` that touches any path in the `paths` list of `indexes.yml`: the entry folders and `xtask/`, as decision 5 says, and also what the links of the known-issue entries point at and everything `ci.yml` skips, so that deleting a link target runs the link check.
 
 ## Related
 
