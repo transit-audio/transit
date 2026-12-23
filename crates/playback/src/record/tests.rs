@@ -416,6 +416,9 @@ fn recorder(shared: &Arc<Shared>) -> Recorder {
         sample_format: None,
         writer: None,
         unplaced: None,
+        apart: Vec::new(),
+        files: Vec::new(),
+        silent: false,
         seen: (0, Instant::now()),
     }
 }
