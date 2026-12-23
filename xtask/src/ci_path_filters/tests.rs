@@ -197,6 +197,11 @@ fn an_edit_that_narrows_or_disables_a_workflow_is_a_problem() {
         ("ci.yml", after(pull, "    branches: [none]\n")),
         ("ci.yml", ("branches: [main]".to_string(), "branches: [none]".to_string())),
         ("rt.yml", after(pull, "    types: [closed]\n")),
+        // Copied from the job below it: every pull request would have main judged.
+        (
+            "indexes.yml",
+            ("\n      - name: Install Rust\n".to_string(), "\n        with:\n          ref: main\n      - name: Install Rust\n".to_string()),
+        ),
     ];
     let accepted = edits.iter().filter(|(workflow, (from, to))| after_edit(&c, workflow, from, to).is_empty());
     assert_none(accepted.map(|(workflow, (_, to))| format!("{workflow} may say:\n{to}")).collect());
