@@ -13,9 +13,14 @@ repository.workspace = true
 force-fallback = []
 # Test support: `transit_rt::testing::promotion_calls()`. Off in release builds.
 # It also turns on what a workspace test run turns on in shared dependencies (the interface's
-# libraries `log/std`, `tempfile` the file system bindings), so that every test build shares one build
-# of them and of the crates above.
-testing = ["log/std", "windows-sys/Win32_Storage_FileSystem"]
+# libraries `log/std`, `tempfile` the file system bindings, the app's window and file dialogs the COM and
+# common Shell bindings), so that every test build shares one build of them and of the crates above.
+testing = [
+    "log/std",
+    "windows-sys/Win32_Storage_FileSystem",
+    "windows-sys/Win32_System_Com",
+    "windows-sys/Win32_UI_Shell_Common",
+]
 
 [dependencies]
 log.workspace = true
