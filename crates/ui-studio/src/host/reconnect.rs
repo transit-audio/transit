@@ -122,11 +122,7 @@ impl StudioApp {
             Trouble::Disk(what) => (what, "Check the disk, then record again."),
         };
         let kept = if recording { self.ended_take() } else { String::new() };
-        self.status.set(if recording {
-            format!("Recording stopped: {what}. {kept} {then}")
-        } else {
-            format!("Audio input: {what}. {then}")
-        });
+        self.status.set(if recording { format!("Recording stopped: {what}. {kept} {then}") } else { format!("Audio input: {what}. {then}") });
     }
 
     /// Say `why` (a sentence) of the start of the audio takes under way, which go on until Stop.
