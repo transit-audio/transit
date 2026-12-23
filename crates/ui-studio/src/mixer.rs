@@ -31,6 +31,7 @@ mod count_button_tests;
 #[cfg(test)]
 mod entry_tests;
 mod hue;
+mod input_levels;
 pub(crate) mod inserts;
 mod main_bus;
 mod menus;
@@ -54,10 +55,11 @@ pub(crate) use controls::begin_drag;
 use controls::{Exact, Readout, control, readout};
 pub use controls::{balance_of, db_to_k, k_to_db, pans_for, stored_balance};
 pub use hue::{CHROMA_FLOOR, chroma_hue, hues, nearest};
+pub use input_levels::{InputLevelsView, InputMeterLayout};
 #[cfg(test)]
 pub(crate) use inserts::not_responding_tip;
 use inserts::{MIN_FADER, inserts_block, midi_output_button};
-use menus::{choice_menu, dropdown, paint_dropdown};
+use menus::{choice_menu, choice_menu_with, dropdown, dropdown_face, menu_open, paint_dropdown};
 pub use meters::{CLIP_CAP, peak_text};
 use meters::{meter_bounds, strip_meter};
 pub use overflow::{OverflowLayout, Section as OverflowSection};
@@ -319,6 +321,10 @@ pub struct MixerLayout {
     pub lane_bar: Option<scrollbar::LaneBar>,
     /// The open dropdown's entries.
     pub menu: Vec<MenuItem>,
+    /// An open input menu's live meters, one per entry that reads input channels, and the input
+    /// device its heading names.
+    pub input_meters: Vec<InputMeterLayout>,
+    pub input_device: Option<String>,
     /// The bars above a group's strip and its members' strips (slice 2c).
     pub groups: Vec<GroupLink>,
 }
@@ -457,6 +463,8 @@ pub struct PluginEntry {
 #[derive(Debug, Default)]
 pub struct MixerState {
     pub gesture: Option<MixGesture>,
+    /// The open input's levels as an input menu shows them.
+    pub input_levels: InputLevelsView,
     /// The short strip whose FX or Snd list is open.
     pub short_list: Option<(TrackId, ShortList)>,
     /// Horizontal scroll of the strips (points).

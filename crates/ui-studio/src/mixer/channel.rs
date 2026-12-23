@@ -255,17 +255,27 @@ fn input_row(
         let tip = input_route_tip(s, t);
         let mut choices = input_choices_with(s, t, app.device_inputs(), app.engine.io_map(), app.system_audio_on());
         push_unused_entry(s, &mut choices);
-        if let Some(v) = dropdown(
-            ui,
-            clip,
-            in_r,
-            ui.id().with(("input", id.0)),
-            &cur,
-            tip.as_ref().map(|(text, alert)| (text.as_str(), *alert)),
-            &choices,
-            menu,
-            false,
-        ) {
+        let tip = tip.as_ref().map(|(text, alert)| (text.as_str(), *alert));
+        let resp = dropdown_face(ui, clip, in_r, ui.id().with(("input", id.0)), &cur, tip, false);
+        // The open input's levels beside each input while the menu is open (input_levels): read
+        // only then, so a closed menu leaves the audio side measuring nothing.
+        let open = menu_open(ui.ctx(), &resp);
+        let device = if open || resp.clicked() {
+            app.open_input_for_meters();
+            app.metered_input()
+        } else {
+            None
+        };
+        let now = ui.input(|i| i.time);
+        if open && device.is_some() {
+            app.step_input_levels(now);
+        }
+        let mut drawn = input_levels::DrawnMeters::default();
+        let meters =
+            device.as_deref().map(|device| input_levels::PickerMeters { view: &app.mixer.input_levels, io: app.engine.io_map(), device, now });
+        let picked = choice_menu_with(&resp, &cur, &choices, menu, meters.as_ref(), &mut drawn);
+        app.mixer.input_levels.drawn.absorb(drawn);
+        if let Some(v) = picked {
             if v == REMOVE_UNUSED {
                 let _ = app.remove_unused_busses();
             } else {

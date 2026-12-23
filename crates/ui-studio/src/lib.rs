@@ -1098,6 +1098,8 @@ mod fades_gesture_tests;
 #[cfg(test)]
 mod host_hang_tests;
 #[cfg(test)]
+mod input_meter_tests;
+#[cfg(test)]
 mod loopbar_gesture_tests;
 #[cfg(test)]
 mod mixer_controls_tests;

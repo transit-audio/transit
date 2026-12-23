@@ -578,11 +578,19 @@ pub struct MenuRow {
     shortcut: Option<String>,
     right: Option<egui::WidgetText>,
     checked: Option<bool>,
+    trailing: Option<(egui::Id, egui::Vec2)>,
 }
 
 impl MenuRow {
     pub fn new(text: impl Into<egui::WidgetText>) -> Self {
-        Self { text: text.into(), shortcut: None, right: None, checked: None }
+        Self { text: text.into(), shortcut: None, right: None, checked: None, trailing: None }
+    }
+
+    /// An empty slot of `size` in the shortcut's place (instead of it), for the caller to paint in:
+    /// an input's level meter. [`Self::show`] returns where it landed.
+    pub fn trailing(mut self, id: egui::Id, size: egui::Vec2) -> Self {
+        self.trailing = Some((id, size));
+        self
     }
 
     /// The row's keyboard shortcut, in the shortcut role ([`shortcut`]).
@@ -607,6 +615,13 @@ impl MenuRow {
 
 impl egui::Widget for MenuRow {
     fn ui(self, ui: &mut Ui) -> Response {
+        self.show(ui).0
+    }
+}
+
+impl MenuRow {
+    /// Adds the row; with the rect of its [`Self::trailing`] slot when it has one.
+    pub fn show(self, ui: &mut Ui) -> (Response, Option<egui::Rect>) {
         let right: Option<egui::WidgetText> = match (self.shortcut, self.right) {
             (Some(keys), _) => Some(shortcut(ui.ctx(), keys).into()),
             (None, other) => other,
@@ -618,9 +633,10 @@ impl egui::Widget for MenuRow {
         // The right inset is the style's left one, a gap and this spacer.
         let end = egui::Atom::custom(egui::Id::new("menu_row_end"), vec2(c::ROW_PADDING[1] - c::ROW_PADDING[0] - c::ROW_GAP, 0.0));
         let b = egui::Button::new(atoms).gap(c::ROW_GAP);
-        let b = match right {
-            Some(r) => b.shortcut_text((r, end)),
-            None => b.shortcut_text(end),
+        let b = match (self.trailing, right) {
+            (Some((id, size)), _) => b.shortcut_text((egui::Atom::custom(id, size), end)),
+            (None, Some(r)) => b.shortcut_text((r, end)),
+            (None, None) => b.shortcut_text(end),
         };
         let resp = b.atom_ui(ui);
         if self.checked == Some(true)
@@ -628,7 +644,8 @@ impl egui::Widget for MenuRow {
         {
             crate::icons::paint(ui.painter(), r.center(), crate::icons::Icon::Check, c::CHECK_GLYPH, TOKENS.text);
         }
-        resp.response
+        let slot = self.trailing.and_then(|(id, _)| resp.rect(id));
+        (resp.response, slot)
     }
 }
 
