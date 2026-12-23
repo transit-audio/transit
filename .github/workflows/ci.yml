@@ -38,6 +38,8 @@ on:
       - '.github/ISSUE_TEMPLATE/**.yml'
   workflow_dispatch:
 
+filter-qualification: invalid
+
 permissions:
   contents: read
 
