@@ -128,6 +128,9 @@ struct Shared {
     /// The longest input block delivered so far, in frames (#587: how far a start may precede
     /// the retained history and still be placed at its first frame).
     block_frames: AtomicU64,
+    /// The latency the input reported when it was opened, in frames: what it delivers was heard that
+    /// long before. 0: none reported. Never touched by the callback.
+    latency_frames: AtomicU64,
     /// Set from the input stream when it can't go on: `GONE` or `BROKEN`.
     fault: AtomicU8,
     /// The first failure writing a take, until it's reported.
@@ -184,6 +187,7 @@ impl Shared {
             beats,
             heard: Mutex::new(None),
             block_frames: AtomicU64::new(0),
+            latency_frames: AtomicU64::new(0),
             fault,
             failed,
             refused: Mutex::new(None),
@@ -633,6 +637,8 @@ impl Recorder {
                 log::warn!("input clock maintenance unavailable: {error}");
             })
             .ok();
+        let latency = achieved.latency.map_or(0, |latency| (latency.as_nanos() * u128::from(format.rate)).div_ceil(1_000_000_000));
+        shared.latency_frames.store(u64::try_from(latency).unwrap_or(u64::MAX), Ordering::Relaxed);
         let seen = (0, Instant::now());
         Ok(Recorder {
             monitor,

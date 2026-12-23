@@ -344,3 +344,60 @@ fn frames_captured_before_a_press_after_the_arm_are_said_too() {
     let _ = (std::fs::remove_file(&path), std::fs::remove_file(&kept));
     assert_eq!((capture.part, capture.before_press), (Some(TakePart::Beginning), 104));
 }
+
+/// What came before the press is never understated: the press may lie in audio the input had not
+/// delivered yet, by its longest block and the latency it reports. Both are added wherever the press
+/// is not located, and a file whose history held nothing says them too; never more than the file
+/// holds, and nothing is added to a press that is located.
+#[test]
+fn what_may_be_from_before_the_press_counts_the_block_and_the_latency_it_may_lie_in() {
+    let (longest, latency) = (1_024, 500);
+    let late = |punch: &Punch| {
+        punch.recorder.shared.block_frames.store(longest, Ordering::Relaxed);
+        punch.recorder.shared.latency_frames.store(latency, Ordering::Relaxed);
+    };
+    // Refused before it was placed: from memory, and from what had gone to disk.
+    for (tag, n) in [("soon", 40 * BLOCK), ("late", 800 * BLOCK)] {
+        let punch = Punch::new(&format!("kept-lead-slack-{tag}"), ARM);
+        late(&punch);
+        let (_, unplaced, _) = punch.refused_after(n);
+        assert_eq!(unplaced.unwrap().files[0].capture.before_press, ARM + longest + latency, "{tag}");
+    }
+    // The input had just been opened: its history held nothing before the arm.
+    let mut punch = Punch::new("kept-lead-slack-empty", ARM);
+    late(&punch);
+    punch.recorder.shared.history.cut();
+    let (_, unplaced, _) = punch.refused_after(40 * BLOCK);
+    assert_eq!(unplaced.unwrap().files[0].capture.before_press, longest + latency, "nothing held");
+    punch = Punch::new("kept-lead-slack-short", ARM);
+    punch.recorder.shared.latency_frames.store(10 * RATE as u64, Ordering::Relaxed);
+    let (end, unplaced, _) = punch.refused_after(BLOCK);
+    assert_eq!(unplaced.unwrap().files[0].capture.before_press, end, "never more than the file");
+    // Placed, and the press is not: beside the take, and in its own file when it is outside.
+    for (tag, latch) in [("beside", ARM + 4_096), ("outside", OUTSIDE)] {
+        let mut case = Case::new(&format!("kept-lead-slack-{tag}"), latch, None);
+        late(&case.punch);
+        case.deliver(20 * BLOCK);
+        case.place();
+        case.deliver(4 * BLOCK);
+        let left = case.close();
+        let path = if latch == OUTSIDE { &left.own } else { &left.before };
+        assert_eq!(left.capture(path).before_press, ARM + longest + latency, "{tag}");
+    }
+}
+
+/// The latency an input reports when it is opened, in its frames, never rounded down.
+#[test]
+fn an_opened_input_knows_the_latency_it_reports_in_frames() {
+    use std::time::Duration;
+    use transit_audio_backend as ab;
+    for (reported, frames) in [(None, 0), (Some(Duration::from_millis(5)), 240), (Some(Duration::from_nanos(1)), 1)] {
+        let mut fake =
+            ab::fake::FakeBackend::new(ab::Format::new(RATE as u32, 1, ab::SampleFormat::F32)).named("ASIO", "duplex").with_capture(1, false);
+        if let Some(reported) = reported {
+            fake = fake.with_latency(reported);
+        }
+        let recorder = Recorder::open_through(&crate::AudioConfig::default(), &fake).unwrap();
+        assert_eq!(recorder.shared.latency_frames.load(Ordering::Relaxed), frames, "{reported:?}");
+    }
+}
