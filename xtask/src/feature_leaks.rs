@@ -44,83 +44,76 @@ pub const PLATFORMS: &[&str] = &["x86_64-pc-windows-msvc", "x86_64-unknown-linux
 /// The app: gates also run over the workspace without it.
 const APP: &str = "transit";
 
-/// A difference that must stay: `package`, in the test build of `selection`, may differ from the
-/// workspace build in `features` and in nothing else.
+/// A crate, and the features a selection may have it with or without.
+type Seams = (&'static str, &'static [&'static str]);
+
+/// Differences that must stay: each of `crates`, in the test build of `selection`, may differ from the
+/// workspace build in the features named with it and in nothing else.
 pub struct Allowed {
     pub selection: &'static str,
-    pub package: &'static str,
-    pub features: &'static [&'static str],
+    pub crates: &'static [Seams],
     /// Why; for the reader of the table.
     #[allow(dead_code)]
     pub reason: &'static str,
 }
 
-/// A package's own test-only feature: a workspace run turns it on for the packages that depend on it,
-/// and the package's own run is the one that tests its library as it ships.
-const AS_IT_SHIPS: &str = "the package's own test run has its library as it ships; nothing else is built again";
+/// A workspace run turns the test-only features of every crate on. Each package's own run has the crates
+/// below it without, unless its tests need one: only there does a test see a defect that exists only in
+/// the code as it ships. That run builds those crates of ours again, and no one else's.
+const AS_SHIPPED: &str = "tested as shipped: a workspace run compiles the test seams into the crate, and a defect that exists only \
+    without them would pass every other test";
 
-const fn own(package: &'static str, features: &'static [&'static str]) -> Allowed {
-    Allowed { selection: package, package, features, reason: AS_IT_SHIPS }
+const fn shipped(selection: &'static str, crates: &'static [Seams]) -> Allowed {
+    Allowed { selection, crates, reason: AS_SHIPPED }
 }
 
 const fn proptest_alone(selection: &'static str) -> Allowed {
     let reason = "the macro and syn 2 would cost the package tested alone more than the few crates built again";
-    Allowed { selection, package: "zerocopy", features: &["derive", "zerocopy-derive"], reason }
+    Allowed { selection, crates: &[("zerocopy", &["derive", "zerocopy-derive"])], reason }
 }
 
-/// The mix as it ships, and transit-dsp's part of it, in the runs that render through them.
-const RENDER_AS_IT_SHIPS: &str = "tested as shipped: a workspace run compiles the test seams into the render path, and a defect that \
-    exists only without them would pass every other test";
+const DSP: &[Seams] = &[
+    ("transit-dsp", &["testing"]),
+    ("transit-granular", &["testing"]),
+    ("transit-macro-osc", &["testing"]),
+    ("transit-modal-voice", &["testing"]),
+    ("transit-random-sequencer", &["testing"]),
+    ("transit-resonator", &["testing"]),
+    // `default` is `std`, which transit-dsp asks for by name.
+    ("transit-instrument-core", &["default", "testing"]),
+    ("transit-multiband-dynamics", &["default", "testing"]),
+    ("transit-parametric-eq", &["default", "testing"]),
+    ("transit-sampler-core", &["default", "testing"]),
+];
+const RT: &[Seams] = &[("transit-rt", &["testing"])];
+const HOST_COMMON: &[Seams] = &[("transit-host-common", &["test-hooks"])];
+const MIX: &[Seams] = &[("transit-mix", &["oracle", "testing"])];
+const MIDI_IO: &[Seams] = &[("transit-midi-io", &["fake"])];
+const PLAYBACK: &[Seams] = &[("transit-playback", &["test-hooks"])];
 
-const fn shipped(selection: &'static str, package: &'static str, features: &'static [&'static str]) -> Allowed {
-    Allowed { selection, package, features, reason: RENDER_AS_IT_SHIPS }
-}
-
-/// A row that matches no difference on any platform fails the check until it is removed.
+/// A row with a crate that matches no difference on any platform fails the check until it is corrected:
+/// so does a change that gives one of these runs a test feature it was without.
 pub const ALLOWED: &[Allowed] = &[
-    own("transit-playback", &["test-hooks"]),
-    own("transit-host-common", &["test-hooks"]),
-    own("transit-midi-io", &["fake"]),
-    own("transit-rt", &["testing"]),
-    own("transit-instrument-core", &["testing"]),
-    own("transit-sampler-core", &["testing"]),
-    own("transit-parametric-eq", &["testing"]),
-    own("transit-multiband-dynamics", &["testing"]),
-    shipped("transit-playback", "transit-mix", &["oracle", "testing"]),
-    shipped("transit-engine", "transit-mix", &["oracle", "testing"]),
-    shipped("transit-engine", "transit-dsp", &["testing"]),
-    shipped("transit-engine", "transit-granular", &["testing"]),
-    shipped("transit-engine", "transit-macro-osc", &["testing"]),
-    shipped("transit-engine", "transit-modal-voice", &["testing"]),
-    shipped("transit-engine", "transit-random-sequencer", &["testing"]),
-    shipped("transit-engine", "transit-resonator", &["testing"]),
-    shipped("transit-engine", "transit-instrument-core", &["default", "testing"]),
-    shipped("transit-engine", "transit-multiband-dynamics", &["default", "testing"]),
-    shipped("transit-engine", "transit-parametric-eq", &["default", "testing"]),
-    shipped("transit-engine", "transit-sampler-core", &["default", "testing"]),
-    shipped("audio-bench", "transit-mix", &["oracle", "testing"]),
-    shipped("audio-bench", "transit-dsp", &["testing"]),
-    shipped("audio-bench", "transit-granular", &["testing"]),
-    shipped("audio-bench", "transit-macro-osc", &["testing"]),
-    shipped("audio-bench", "transit-modal-voice", &["testing"]),
-    shipped("audio-bench", "transit-random-sequencer", &["testing"]),
-    shipped("audio-bench", "transit-resonator", &["testing"]),
-    shipped("audio-bench", "transit-instrument-core", &["default", "testing"]),
-    shipped("audio-bench", "transit-multiband-dynamics", &["default", "testing"]),
-    shipped("audio-bench", "transit-parametric-eq", &["default", "testing"]),
-    shipped("audio-bench", "transit-sampler-core", &["default", "testing"]),
+    shipped("transit-instrument-core", &[("transit-instrument-core", &["testing"])]),
+    shipped("transit-multiband-dynamics", &[("transit-multiband-dynamics", &["testing"])]),
+    shipped("transit-parametric-eq", &[("transit-parametric-eq", &["testing"])]),
+    shipped("transit-sampler-core", &[("transit-sampler-core", &["testing"])]),
+    shipped("transit-rt", RT),
+    shipped("transit-midi-io", MIDI_IO),
+    shipped("transit-host-common", HOST_COMMON),
+    shipped("transit-engine", DSP),
+    shipped("transit-engine", MIX),
+    shipped("transit-playback", MIX),
+    shipped("transit-playback", PLAYBACK),
+    shipped("audio-bench", DSP),
+    shipped("audio-bench", MIX),
+    shipped("audio-bench", PLAYBACK),
     // Only the app's graphics library asks for `zerocopy/derive`. Named here, it would add a macro and syn 2
     // to the build of these three in an empty target directory, about a fifth of it for transit-dsp; not
     // named, five small crates (up to `proptest`) and the package's own tests are built again.
     proptest_alone("transit-dsp"),
     proptest_alone("transit-midi"),
     proptest_alone("transit-audio-io"),
-    Allowed {
-        selection: "audio-bench",
-        package: "transit-playback",
-        features: &["test-hooks"],
-        reason: "the native JACK step of ci.yml tests audio-bench and playback in one run, the one that has playback as it ships on Linux",
-    },
 ];
 
 /// What a build makes a crate for. Cargo resolves the features of the two kinds apart.
@@ -283,14 +276,14 @@ pub fn rebuilt(workspace: &Graph, selection: &Graph) -> usize {
     }
 }
 
-/// The row of `allowed` that covers `leak` in `selection`.
-fn covering(allowed: &[Allowed], selection: &str, leak: &Leak) -> Option<usize> {
-    allowed.iter().position(|a| {
-        a.selection == selection
-            && !leak.shared
-            && leak.krate.0.split(' ').next() == Some(a.package)
-            && leak.missing.iter().chain(&leak.extra).all(|f| a.features.contains(&f.as_str()))
-    })
+/// Where `allowed` covers `leak` in `selection`: the row, and the crate in it.
+fn covering(allowed: &[Allowed], selection: &str, leak: &Leak) -> Option<(usize, usize)> {
+    let name = leak.krate.0.split(' ').next()?;
+    let covers = |(krate, features): &Seams| *krate == name && leak.missing.iter().chain(&leak.extra).all(|f| features.contains(&f.as_str()));
+    if leak.shared {
+        return None;
+    }
+    allowed.iter().enumerate().filter(|(_, a)| a.selection == selection).find_map(|(row, a)| Some((row, a.crates.iter().position(covers)?)))
 }
 
 /// Checks every selection's graph (named, with its platform) against its platform's workspace graph.
@@ -313,8 +306,13 @@ pub fn check(workspaces: &BTreeMap<&str, Graph>, selections: &[(&str, String, Gr
             problems.push(format!("  {platform}, {selection}: {} leak, {count} crates built again\n{}", leaking.len(), leaking.join("\n")));
         }
     }
-    for (row, a) in allowed.iter().enumerate().filter(|(row, _)| !used.contains(row)) {
-        problems.push(format!("  ALLOWED row {row} ({} in {}) matches no difference: remove it", a.package, a.selection));
+    for (row, a) in allowed.iter().enumerate() {
+        for (_, (krate, _)) in a.crates.iter().enumerate().filter(|(at, _)| !used.contains(&(row, *at))) {
+            problems.push(format!(
+                "  ALLOWED row {row} ({krate} in {}) matches no difference: remove it, or the test feature that run has now",
+                a.selection
+            ));
+        }
     }
     if problems.is_empty() {
         Ok(())
@@ -453,8 +451,8 @@ lib v0.1.0 (E:\\w\\lib)| (*)
         check(&workspaces, &[("p", "lib".to_string(), parse(listing)?)], allowed)
     }
 
-    fn row(features: &'static [&'static str]) -> Allowed {
-        Allowed { selection: "lib", package: "serde", features, reason: "a fixture" }
+    fn row(crates: &'static [Seams]) -> Allowed {
+        Allowed { selection: "lib", crates, reason: "a fixture" }
     }
 
     #[test]
@@ -508,14 +506,21 @@ lib v0.1.0 (E:\\w\\lib)| (*)
 
     #[test]
     fn an_allowed_difference_passes_and_covers_its_own_features_only() {
-        assert_eq!(run_check(&alone("std", "full"), &[row(&["alloc"])]), Ok(()));
-        assert!(run_check(&alone("", "full"), &[row(&["alloc"])]).is_err(), "`std` is missing too");
+        assert_eq!(run_check(&alone("std", "full"), &[row(&[("serde", &["alloc"])])]), Ok(()));
+        assert!(run_check(&alone("", "full"), &[row(&[("serde", &["alloc"])])]).is_err(), "`std` is missing too");
     }
 
     #[test]
     fn a_row_that_matches_nothing_is_refused() {
-        let error = run_check(&alone("alloc,std", "full"), &[row(&["alloc"])]).unwrap_err();
+        let error = run_check(&alone("alloc,std", "full"), &[row(&[("serde", &["alloc"])])]).unwrap_err();
         assert!(error.contains("matches no difference"), "{error}");
+    }
+
+    /// A run that got a test feature back, in a row where other crates still differ.
+    #[test]
+    fn one_crate_of_a_row_that_matches_nothing_is_refused_and_named() {
+        let error = run_check(&alone("std", "full"), &[row(&[("serde", &["alloc"]), ("syn", &["full"])])]).unwrap_err();
+        assert!(error.contains("ALLOWED row 0 (syn in lib) matches no difference") && !error.contains("(serde in"), "{error}");
     }
 
     #[test]
