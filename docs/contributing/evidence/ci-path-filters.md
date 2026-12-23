@@ -200,9 +200,80 @@ The gate does not look for these either; the reviewer does:
 - `runs-on`, `timeout-minutes` or `concurrency` values that stall or cancel a run. They cannot turn it green, but on
   `main` a shared concurrency group can cancel the check.
 
-`[skip ci]` in the message of the newest commit of a push skips both workflows. It is never used on `main`.
+`[skip ci]` in the message of the newest commit of a push, or of a pull request's head commit, skips both
+workflows. It is never used on `main`.
 
 Workflows required from outside the repository, and changes to the protection of the repository, are deferred.
+
+## Enforcement boundaries
+
+What the checks on this page enforce, and what they do not, as observed on 2026-12-23 in a trial that made
+each accident on a draft pull request.
+
+**No status check is required.** The ruleset of `main` blocks deletion and force pushes, and there is no
+branch protection. A red or missing check blocks nothing by itself: whoever merges, or the landing procedure,
+reads the results. [ADR 0050](../../adr/0050-generated-indexes.md) and its
+[setup steps](gates.md#generated-indexes-adr-0050) describe a required `indexes entries are valid` check;
+the repository settings do not have it. The trial therefore could not show a check blocking a merge.
+
+### Which workflow catches which accident
+
+"indexes" is the pull-request job of `indexes.yml`. "Result not awaited" means that the `ci.yml` run started
+and was canceled, so the trial says nothing about its outcome.
+
+| Accident in a pull request | indexes | `ci.yml` |
+|---|---|---|
+| A pattern added to the skip list of `ci.yml` (`docs/roadmap.md`) | red | starts; the guard's tests failed in the run that was let reach them |
+| `ci.yml` made to skip the workflow files, which it builds with | red | does not start |
+| `Cargo.lock` skipped in all three places: both lists of `ci.yml` and the pinned table | red, by the rule on what may never be skipped | starts; result not awaited |
+| A release note that links to a file `pages.yml` does not run on | red | does not start |
+| A link written in the wrong case (in `README.md`) | red, by the link check | starts; result not awaited |
+| An ADR deleted while a link to it remains | red, by the link check | does not start |
+| The pull-request job made to check out a fixed branch, with `docs/roadmap.md` skipped in the same change | **green: misses both** | **red, by the guard's tests: the only catch** |
+| A page moved so that its own relative links to ADRs break | **green: not followed** | starts; result not awaited. It runs the same link check |
+
+The pinned table changed to match a wrong list was tried only with `Cargo.lock`. A change to it that no other
+rule objects to is for [review](#changes-that-need-independent-review).
+
+**The fixed checkout.** A job that checks out a fixed branch judges that branch, so it misses any defect of
+the pull request, not only a filter edit. The guard's refusal of checkout inputs does not help there, because
+the guard that runs is the branch's and reads the branch's `indexes.yml`. The trial used a temporary base
+branch that held the guard. That `ref: main` behaves the same once `main` holds it is inferred; with a `main`
+that had no `ci-filters` command, the job was red only because the command was missing. The tests in `ci.yml`
+catch it late and not certainly: they are part of `cargo test --locked --workspace`, where the `xtask` tests
+come at the end of a long run (red 51 minutes after the job started, against a green indexes job after
+45 seconds), and the command stops at the first test binary that fails. A failure in an earlier step or test
+binary keeps them from running. The red result was seen on Linux; the Windows and macOS jobs were canceled
+before they reported those tests.
+
+### Caught by neither workflow
+
+- **An invalid `ci.yml`** (tried: an unknown top-level key). No `pull_request` run starts. GitHub records a
+  failed run of event `push` with no jobs, which the pull request's check list does not show. indexes is green.
+- **A skip marker** (`[skip ci]`) in the head commit message. No workflow starts, indexes included, and the
+  check list is empty.
+
+In both, the pull request shows as mergeable and the only sign is a short or empty check list.
+
+### Further limits
+
+- **Moved pages.** A link in a page outside `docs/adr/`, `docs/escapes/` and `docs/known-issues/` is followed
+  only while it still resolves into one of them. Move such a page and its own relative links into those folders
+  can break without either check noticing. The website build catches this only for the pages it publishes.
+- **Step order.** When `indexes --validate` fails, the later `cargo xtask ci-filters` step of the same job is
+  skipped. The job is red, and filter problems show only after the links are fixed.
+- **Renames.** A path filter counts the old name of a renamed file as well as the new one: moving a file into
+  or out of a skipped folder starts CI, and a rename within a skipped folder does not. Seen on pull requests
+  with pure renames.
+
+### Cost, and what was not tried
+
+In 22 green runs the guard step took a median of 0.86 seconds (it uses the binary that the step before it
+built), and the whole indexes job a median of 56 seconds.
+
+The trial did not cover push events on `main` (the guard holds the push lists equal to the pull request lists,
+but no push was observed), the pass or fail of the canceled `ci.yml` and `rt.yml` runs, or a change of more
+than 3,000 files.
 
 ## The website workflow
 
