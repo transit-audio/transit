@@ -105,6 +105,13 @@ On a locate, a loop wrap and a start of playback (including a render's start), f
 - **The place changes with the plan.** Control writes each plan's destinations down before it publishes the plan, and the audio side announces the plan it plays in the ring its events use. The output changes a track's port or channel there and nowhere else while playing: what was pushed before the announcement plays at the old place, what follows it at the new one, and control being early or late changes nothing. The old place gets the note-offs and pedals it is owed at the instant of the change, and no All Notes Off, since another track may play the channel. While stopped, what control asks for holds at once. Rejected: naming the intended port in every event (the output would still hold two truths and lose the old plan's notes while they disagree), and the audio side as the only source of the destination (a port is a name, and live echo needs one with no plan playing).
 - **More ports than are chased at once** (64): the tracks on a port that found no room stay silent, their notes withheld and reported, until another port's chase ends and theirs begins, whichever of its tracks asks, one with no controllers of its own included. This holds for a locate, a loop wrap and a start too.
 - **More hardware tracks than the output serves** (256): a track past them sends nothing, its notes are reported, and what it wrote is not counted as any channel's state.
+- **Live input that is not sent changes nothing.** What is played on a silent track (but for the end of a key or pedal that was sent, and a controller's return to rest) neither replaces a value owed nor waits nor holds a note back. The key-up of a key pressed in the silence is not sent either, so it does not end a clip's note of that pitch.
+
+Known limits of this amendment:
+
+- **Live notes do not wait for the state.** Only the notes of clips wait for what an opening restores. A key played within the few milliseconds after an unmute can sound on the state the channel had before. Live playing is never held for alignment.
+- **A live bank select on either side of a group.** A bank select played live that has already gone out when an opening's group leaves is replaced by the group's: a live program that follows it selects from the group's bank. A bank select that arrives while the group is owed waits for it and is safe.
+
 
 ### C3. Nothing else changes
 
