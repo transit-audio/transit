@@ -1,5 +1,5 @@
-# The generated-index checks (ADR 0050). ci.yml skips pull requests that touch only markdown or docs/, which is
-# what an entry-only pull request is, so this small workflow carries the checks for them.
+# The generated-index checks (ADR 0050): a small workflow that validates the entry files of every pull
+# request in seconds and regenerates the tables on main.
 #
 # - Pull requests (all of them): validate the entry files only. A pull request never touches the generated README blocks,
 #   so it can never conflict in them and never fails because the base moved.
