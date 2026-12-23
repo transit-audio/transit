@@ -505,6 +505,7 @@ impl StudioApp {
             if self.follow_local_request(&r) {
                 continue;
             }
+            self.cancel_count_in_by_user(&r);
             match r {
                 TransportRequest::ResetSession => self.reset_session(),
                 TransportRequest::Record => {
@@ -530,6 +531,18 @@ impl StudioApp {
                 }
                 r => self.transport_event(Self::request_event(&r), Some(r)),
             }
+        }
+    }
+
+    /// The musician's own cancel of a count-in: Stop, Pause, the Play/Stop key, or Record again
+    /// (which cancels a pending Record). Only here, where a command's request is applied: a stop the
+    /// host requires, a source's, a session reset, a device event and a Locate end a count-in too,
+    /// and the audio captured since the press is then kept (#846). The Player finds nothing to
+    /// cancel when the start already failed or its count-in is over.
+    fn cancel_count_in_by_user(&self, r: &TransportRequest) {
+        let cancels = matches!(r, TransportRequest::Stop | TransportRequest::Pause | TransportRequest::TogglePlay | TransportRequest::Record);
+        if let Some(player) = self.player.as_ref().filter(|_| cancels) {
+            player.cancel_count_in_by_user();
         }
     }
 
