@@ -36,7 +36,7 @@ pub(crate) fn beside_placed(u: &transit_playback::record::Unplaced, placed: &[tr
 pub(crate) fn apart_notice(a: &transit_playback::record::Apart, placed: bool) -> transit_engine::recording_notice::Apart {
     transit_engine::recording_notice::Apart {
         placed,
-        beginning: a.part == transit_playback::record::Part::Beginning,
+        beginning: a.part != transit_playback::record::Part::Rest,
         frames: a.frames,
         rate: a.rate,
         file: a.file.clone(),

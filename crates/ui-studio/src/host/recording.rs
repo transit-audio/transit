@@ -7,6 +7,7 @@ mod kept;
 /// The status line's sentences of a recording pass.
 mod sentences;
 use journal::held_of;
+pub(crate) use kept::PassDocument;
 pub(crate) use sentences::still_recording_note;
 pub(crate) use sentences::{
     HALF_SPEED_WHILE_RECORDING, PLACEMENT_PENDING, PLACEMENT_PENDING_AFTER, append_note, before_count_in_note, counted, events_lost,
@@ -234,6 +235,7 @@ impl StudioApp {
     ) {
         let rate = self.recorder.as_ref().map_or(0, |r| r.sample_rate);
         self.admission.pass_reader = None;
+        self.note_pass_document();
         self.record_clock = None;
         self.sim_laps = 0;
         // The loop this pass records under; Cycle edits made while it runs wait for its end (#81).
@@ -585,6 +587,7 @@ impl StudioApp {
         let watched = self.player.as_ref().and_then(Player::midi_recording_reader);
         let plan = self.take_plan.take();
         let pass_id = self.pass_id.take();
+        let replaced = self.take_replaced_document();
         // What the engine says while this pass is placed; the lap notes among it end the status line.
         let said = self.lap_mark();
         // The MIDI pass is collected and its journal flushed before the audio take writer is
@@ -832,7 +835,7 @@ impl StudioApp {
             if let Some(midi) = &midi {
                 warnings.extend(self.midi_warnings(&plan, midi, &events));
             }
-            warnings.extend(kept::not_known_notes(self.engine.session(), &plan, &files, why));
+            warnings.extend(kept::not_known_notes(self.engine.session(), replaced.as_ref(), &plan, &files, why));
             report = refused_report(why, &warnings);
             if let Err(not_stored) = self.retain_refused(journal, &plan) {
                 log::warn!("recording: {not_stored}");
@@ -922,12 +925,26 @@ impl StudioApp {
         }
         let on_timeline = self.clip_tracks(&pass.audio);
         for part in &apart {
-            let part = (part.track, apart_notice(part, on_timeline.contains(&part.track)));
-            transit_engine::io::list_apart(&mut self.engine, &part.1);
-            outcomes.push(Said::new(part.0, Reason::Apart(part.1)));
+            let notice = apart_notice(part, on_timeline.contains(&part.track));
+            transit_engine::io::list_apart(&mut self.engine, &notice);
+            if !self.earlier_audio_said(part, said) {
+                outcomes.push(Said::new(part.track, Reason::Apart(notice)));
+            }
+        }
+        if let Some(document) = &replaced {
+            document.say_by_name(&mut outcomes);
         }
         self.engine.say_recording_outcomes(plan.pass_id, &outcomes);
-        let ended = kept::Ended { plan: &plan, files: &files, refused: refused.as_ref(), apart: &apart, on_timeline: &on_timeline, approximate };
+        let ended = kept::Ended {
+            plan: &plan,
+            files: &files,
+            refused: refused.as_ref(),
+            apart: &apart,
+            on_timeline: &on_timeline,
+            approximate,
+            pass_refused: pass.refused.is_some(),
+            replaced: replaced.as_ref(),
+        };
         self.describe_kept(&ended, said);
         self.show_pickups(&placed, plan.start);
         self.report_lap_notes(&mut report, said);

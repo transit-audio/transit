@@ -78,6 +78,8 @@ pub(crate) struct Admission {
     pub(crate) record_from_stopped: bool,
     /// The record start of the pass under way: its ticket-owned reader, for the stage read.
     pub(crate) pass_reader: Option<transit_playback::record::start::Reader>,
+    /// The document the take under way records into; the placement takes it.
+    pub(crate) pass_document: Option<super::recording::PassDocument>,
     /// The start whose failure was said while its audio goes on being recorded until Stop (#846).
     pub(crate) failure_said: Option<transit_playback::record::start::Ticket>,
     /// The pass's end, in session samples since its latch, from the receipt of the record-off that
