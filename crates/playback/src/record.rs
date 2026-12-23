@@ -43,6 +43,8 @@ const STALL: Duration = Duration::from_secs(2);
 /// How long before Stop an input's last callback may lie for its count of delivered and lost input
 /// to run up to Stop; four of its longest blocks when that is longer.
 const HEARD: Duration = Duration::from_millis(100);
+/// The input reported no latency ([`Shared::latency_frames`]): it has one, and how much is not known.
+const NO_LATENCY: u64 = u64::MAX;
 const GONE: u8 = 1;
 const BROKEN: u8 = 2;
 /// The driver asked for a reset (ASIO): the input is reopened with the device.
@@ -130,7 +132,7 @@ struct Shared {
     /// the retained history and still be placed at its first frame).
     block_frames: AtomicU64,
     /// The latency the input reported when it was opened, in frames: what it delivers was heard that
-    /// long before. 0: none reported. Never touched by the callback.
+    /// long before. [`NO_LATENCY`]: none was reported. Never touched by the callback.
     latency_frames: AtomicU64,
     /// Set from the input stream when it can't go on: `GONE` or `BROKEN`.
     fault: AtomicU8,
@@ -188,7 +190,7 @@ impl Shared {
             beats,
             heard: Mutex::new(None),
             block_frames: AtomicU64::new(0),
-            latency_frames: AtomicU64::new(0),
+            latency_frames: AtomicU64::new(NO_LATENCY),
             fault,
             failed,
             refused: Mutex::new(None),
@@ -640,8 +642,10 @@ impl Recorder {
                 log::warn!("input clock maintenance unavailable: {error}");
             })
             .ok();
-        let latency = achieved.latency.map_or(0, |latency| (latency.as_nanos() * u128::from(format.rate)).div_ceil(1_000_000_000));
-        shared.latency_frames.store(u64::try_from(latency).unwrap_or(u64::MAX), Ordering::Relaxed);
+        if let Some(latency) = achieved.latency {
+            let frames = (latency.as_nanos() * u128::from(format.rate)).div_ceil(1_000_000_000);
+            shared.latency_frames.store(u64::try_from(frames).unwrap_or(NO_LATENCY - 1), Ordering::Relaxed);
+        }
         let seen = (0, Instant::now());
         Ok(Recorder {
             monitor,

@@ -94,7 +94,7 @@ impl Left {
 /// The two ways a press cannot be located, each with how many frames at the head of a file that
 /// begins with the lead may be from before it. The host takes the press on before it arms the take,
 /// so all of the lead may be, and one block more: what sounded at the press comes with the next one
-/// (this input reports no latency). A press is taken on before its own start is applied, too: a clock that
+/// (this input reports a latency of zero). A press is taken on before its own start is applied, too: a clock that
 /// puts it after the latch has one of the two wrong, so it does not locate it. That clock may still
 /// be right about the press, so what it puts before it counts where that is more than the lead.
 fn presses(latch: u64) -> [(&'static str, Option<u64>, u64); 2] {
@@ -389,12 +389,43 @@ fn what_may_be_from_before_the_press_counts_the_block_and_the_latency_it_may_lie
     }
 }
 
+/// An input that reports no latency has one all the same: a second is allowed for it, as recovery does,
+/// and the file's record says that it was not reported. Never for a press that is located, nor for a
+/// latency that is reported as zero.
+#[test]
+fn an_input_that_reports_no_latency_is_allowed_a_second_and_the_record_says_so() {
+    let unreported = |punch: &Punch| punch.recorder.shared.latency_frames.store(crate::record::NO_LATENCY, Ordering::Relaxed);
+    for (tag, n) in [("soon", 200 * BLOCK), ("late", 800 * BLOCK)] {
+        let punch = Punch::new(&format!("kept-lead-unreported-{tag}"), ARM);
+        unreported(&punch);
+        let (_, unplaced, _) = punch.refused_after(n);
+        let capture = unplaced.unwrap().files[0].capture;
+        assert_eq!((capture.before_press, capture.latency_unreported), (ARM + BLOCK + RATE, true), "{tag}");
+        assert!(capture.to_string().ends_with("(the input reported no latency; one second is allowed for it)"), "{capture}");
+        let (_, unplaced, _) = Punch::new(&format!("kept-lead-reported-{tag}"), ARM).refused_after(n);
+        assert!(!unplaced.unwrap().files[0].capture.latency_unreported, "{tag}: zero is a report");
+    }
+    for (tag, latch, press) in [("beside", ARM + 200 * BLOCK, None), ("outside", OUTSIDE, None), ("located", OUTSIDE, Some(OUTSIDE - 500))] {
+        let mut case = Case::new(&format!("kept-lead-unreported-{tag}"), latch, press);
+        unreported(&case.punch);
+        case.deliver(300 * BLOCK);
+        case.place();
+        case.deliver(4 * BLOCK);
+        let left = case.close();
+        let capture = left.capture(if latch == OUTSIDE { &left.own } else { &left.before });
+        let expected = press.map_or((ARM + BLOCK + RATE, true), |press| (press, false));
+        assert_eq!((capture.before_press, capture.latency_unreported), expected, "{tag}");
+    }
+}
+
 /// The latency an input reports when it is opened, in its frames, never rounded down.
 #[test]
 fn an_opened_input_knows_the_latency_it_reports_in_frames() {
     use std::time::Duration;
     use transit_audio_backend as ab;
-    for (reported, frames) in [(None, 0), (Some(Duration::from_millis(5)), 240), (Some(Duration::from_nanos(1)), 1)] {
+    for (reported, frames) in
+        [(None, crate::record::NO_LATENCY), (Some(Duration::ZERO), 0), (Some(Duration::from_millis(5)), 240), (Some(Duration::from_nanos(1)), 1)]
+    {
         let mut fake =
             ab::fake::FakeBackend::new(ab::Format::new(RATE as u32, 1, ab::SampleFormat::F32)).named("ASIO", "duplex").with_capture(1, false);
         if let Some(reported) = reported {
@@ -425,13 +456,12 @@ fn a_recorded_take_is_known_to_be_complete_only_when_the_input_was_heard_right_b
         transit_mix::unmark_audio_thread();
         // Until the writer heard the last block: only then does the time it was heard count.
         let blocks = recorder.shared.beats.load(Ordering::Relaxed);
-        let heard = loop {
-            match *recorder.shared.heard.lock().unwrap() {
-                Some((seen, at)) if seen == blocks => break at,
-                _ => std::thread::yield_now(),
-            }
-        };
-        recorder.finish_at(heard + Duration::from_millis(silent_ms));
+        let mut heard = None;
+        transit_rt::testing::stall::until("the take writer heard the last block", || {
+            heard = recorder.shared.heard.lock().unwrap().filter(|(seen, _)| *seen == blocks).map(|(_, at)| at);
+            heard.is_some()
+        });
+        recorder.finish_at(heard.unwrap() + Duration::from_millis(silent_ms));
         let _ = std::fs::remove_file(&path);
         let [file] = recorder.files() else { panic!("one take: {:?}", recorder.files()) };
         assert_eq!((file.frames, file.capture.known), (4 * BLOCK, known), "{silent_ms} ms");

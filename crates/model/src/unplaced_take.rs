@@ -77,6 +77,9 @@ pub struct Capture {
     /// was asked for.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub before_press: u64,
+    /// The input reported no latency, so one second is allowed for it in [`Self::before_press`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub latency_unreported: bool,
     /// The file is no recording of its own but this part of a take, and everything above is said of
     /// that part. None: it is a take's file, or holds everything a take would have.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -580,7 +583,7 @@ mod capture_tests {
             frames: 96_000,
             position: Some(-480),
         };
-        let capture = Capture { rate: 48_000, known: true, before_press: 1, beginning: 2, gaps: 3, end: 4, part: None };
+        let capture = Capture { rate: 48_000, known: true, before_press: 1, latency_unreported: true, beginning: 2, gaps: 3, end: 4, part: None };
         let entry = UnplacedTake::new("Vox unplaced.wav".into(), "why".into(), None, false).captured(Some(capture)).described(audio.clone());
         let entry = entry.member_of(PassId::from_bits(7), 1, TrackId(4));
         let mut read: UnplacedTake = serde_json::from_str(&serde_json::to_string(&entry).unwrap()).unwrap();

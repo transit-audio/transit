@@ -35,10 +35,13 @@ pub(in crate::record) fn input_key() -> device_clock::ClockKey {
     clock.key()
 }
 
-/// A recorder on the scripted fake, its real capture callback fed `armed_at` blocks with nothing
+/// A recorder on the scripted fake, which reports a latency of zero, its real capture callback fed `armed_at` blocks with nothing
 /// armed, then `after` blocks armed: the history holds every block, the FIFO those after the arm.
 pub(in crate::record) fn pumped(armed_at: u64, after: u64) -> (ab::fake::FakeBackend, Recorder) {
-    let fake = ab::fake::FakeBackend::new(ab::Format::new(RATE as u32, 1, ab::SampleFormat::F32)).named("ASIO", "duplex").with_capture(1, false);
+    let fake = ab::fake::FakeBackend::new(ab::Format::new(RATE as u32, 1, ab::SampleFormat::F32))
+        .named("ASIO", "duplex")
+        .with_capture(1, false)
+        .with_latency(std::time::Duration::ZERO);
     let recorder = Recorder::open_through(&crate::AudioConfig::default(), &fake).expect("the fake opens");
     let format = ab::Format::new(RATE as u32, 1, ab::SampleFormat::F32);
     let pump = |k: u64| {
