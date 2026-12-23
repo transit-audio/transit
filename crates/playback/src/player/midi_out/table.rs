@@ -126,7 +126,9 @@ impl Worker {
         let key = u64::MAX - self.left;
         let now = self.now();
         let Some(mut track) = self.take_track(i) else { return };
+        // The live route moves with the track at once, whatever its output offset: what it holds ends now.
         self.end_echo(&track);
+        self.release_track(&mut track, Some(Origin::Echo), false);
         let id = std::mem::replace(&mut track.key, key);
         let delay = if track.destination.device { 0 } else { event.delay_ns };
         let at = if event.at_ns == 0 { now } else { event.at_ns.saturating_add(delay) };
