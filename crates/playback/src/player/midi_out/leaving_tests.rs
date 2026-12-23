@@ -194,6 +194,25 @@ fn a_live_pedal_goes_up_as_its_track_leaves_and_not_an_offset_later() {
     }
 }
 
+/// An all sound off, reset of the controllers or all notes off played live on a silenced track, which
+/// waits when the live route ends, still goes: it only ends things.
+#[test]
+fn a_waiting_all_notes_off_is_sent_from_a_silent_track_whose_live_route_ends() {
+    for number in [120, 121, 123] {
+        let mut s = port();
+        push(&mut s, opening(B, 1, Content::Full));
+        push(&mut s, [program(BESIDE, B)]);
+        s.at(B);
+        let now = asked(&s, BESIDE, |d| Destination { silent: true, ..d });
+        s.worker.request(now);
+        live(&mut s, B + 1, BESIDE, [0xB0, number, 0]);
+        assert_eq!(values(&s, number), [0u8; 0], "it waits");
+        s.worker.release_echo(BESIDE, 1);
+        run(&mut s, B + 2, B + 50 * MS);
+        assert_eq!(values(&s, number), [0], "CC {number}: {:x?}", sent(&s));
+    }
+}
+
 /// What ends what a track holds.
 #[derive(Clone, Copy, Debug)]
 enum Ends {
