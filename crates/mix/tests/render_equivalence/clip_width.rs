@@ -9,11 +9,8 @@ use transit_mix::{
     render_clips,
 };
 use transit_model::{ChannelFormat, Clip, ClipId, Session, SourceAudio, SourceId, TrackId, TrackKind};
-use transit_rt::testing::{CountingAlloc, measure};
+use transit_rt::testing::measure;
 use transit_time::Range;
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
 
 const BLOCK: usize = 128;
 

@@ -6,11 +6,8 @@ use std::sync::Arc;
 use transit_audio_io::AudioBuffer;
 use transit_mix::{Adoption, DeviceGeneration, InstanceSpec, MixEngine, PlanCompiler, PlanLimits, RUN_IN_SECONDS, RenderTarget};
 use transit_model::{AutoParam, ChannelFormat, Clip, Insert, Session, SourceAudio, SourceId, TrackKind};
-use transit_rt::testing::{AllocStats, CountingAlloc, measure};
+use transit_rt::testing::{AllocStats, measure};
 use transit_time::Range;
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
 
 const BLOCK: usize = 64;
 

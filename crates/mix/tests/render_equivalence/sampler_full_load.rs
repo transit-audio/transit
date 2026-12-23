@@ -1,7 +1,7 @@
 //! Full-load compatibility through session persistence, the plan renderer and export.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "support/sampler_full_load.rs"]
+#[path = "../support/sampler_full_load.rs"]
 mod fixture;
 use fixture::*;
 use std::sync::Arc;

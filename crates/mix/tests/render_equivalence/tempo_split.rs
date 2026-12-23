@@ -1,15 +1,11 @@
 //! Tempo-map host boundaries: audio parity, live inputs, event offsets and bounded work.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#[path = "common/tempo_scene.rs"]
-mod tempo_scene;
+use crate::tempo_scene;
 use std::sync::Arc;
 use transit_mix::*;
 use transit_model::{ChannelFormat, Session, TrackKind};
-use transit_rt::testing::{CountingAlloc, measure};
+use transit_rt::testing::measure;
 use transit_time::{Range, SampleRate, TempoMap};
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
 
 fn engine(s: &Session, block: usize) -> MixEngine {
     let target = RenderTarget { device: DeviceGeneration(1), sample_rate: 48000, max_block: block as u32, out_channels: 2, in_channels: 2 };

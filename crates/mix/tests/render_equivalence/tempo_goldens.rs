@@ -5,8 +5,7 @@
 //! each tempo became bit-identical, so the fixture is replaced by this in-process equality, which
 //! holds on every platform (the record's instruction for this case).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#[path = "common/tempo_scene.rs"]
-mod tempo_scene;
+use crate::tempo_scene;
 use transit_mix::{MixEngine, render_range};
 use transit_model::AutoParam;
 use transit_time::Range;
