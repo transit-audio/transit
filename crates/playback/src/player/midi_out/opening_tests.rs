@@ -233,6 +233,29 @@ fn two_neighbors_banks_and_programs_never_mix_behind_an_openings_group() {
     }
 }
 
+/// The opened track's note waits for its controllers when its program has gone and a neighbor's comes,
+/// at every tenth of a millisecond: the note plays on its own program or is withheld, never on the
+/// neighbor's.
+#[test]
+fn a_neighbors_program_does_not_pass_a_note_that_waits_for_the_rest_of_its_state() {
+    let mut plays = 0;
+    for (content, tenth) in [Content::Small, Content::Full].into_iter().flat_map(|c| (1..80u64).map(move |t| (c, t))) {
+        let mut s = port();
+        push(&mut s, opening(B, 1, content));
+        push(&mut s, [note_on(OPENED, B, 0, 60)]);
+        push(&mut s, [program(B + tenth * MS / 10, 0), note_on(BESIDE, B + tenth * MS / 10, 0, 70)]);
+        run(&mut s, B, B + 50 * MS);
+        let wire = on_wire(&s);
+        let notes = patches(&wire, 0);
+        let own: Vec<_> = notes.iter().filter(|n| n.0 == 60).collect();
+        assert!(own.iter().all(|n| n.1 == Some(5)), "the program {tenth} after the note: {wire:x?}");
+        assert_eq!(own.len() as u64 + withheld(&s), 1, "played or reported: {wire:x?}");
+        assert!(notes.iter().any(|n| (n.0, n.1) == (70, Some(40))), "the neighbor's on its own: {wire:x?}");
+        plays += own.len();
+    }
+    assert!(plays > 0, "the note plays somewhere");
+}
+
 /// A group of five messages (the bank latched since the program is another): 14 bytes.
 const FULL_GROUP: transit_mix::BankProgram = transit_mix::BankProgram { selecting: [Some(1), Some(2)], program: Some(5), latch: [Some(3), Some(4)] };
 
