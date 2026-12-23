@@ -7,8 +7,7 @@
 //! wrap and reuse; at rest after a rebuild.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "support/latent_automation.rs"]
-mod fixture;
+use crate::fixture;
 
 use fixture::*;
 use std::sync::Arc;

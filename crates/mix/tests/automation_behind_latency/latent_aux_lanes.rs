@@ -9,11 +9,7 @@
 //! with `in` read as 0, every aux and group step lands `in` samples early on the audio before it.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "support/latent_automation.rs"]
-mod fixture;
-
-#[path = "support/aux_lanes.rs"]
-mod aux;
+use crate::aux;
 
 use aux::{Kind, played, scene};
 
