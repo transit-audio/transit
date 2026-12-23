@@ -15,7 +15,7 @@ fn label(port: &MidiOutPort) -> String {
 /// A controller coming back to rest: pitch bend at center, mod wheel (CC 1), channel pressure or
 /// poly pressure at 0. A silenced track may send these, as it may a pedal-up, so a device is not left
 /// bent or modulated by what was played before the track went silent.
-fn returns_to_rest(message: &[u8]) -> bool {
+pub(super) fn returns_to_rest(message: &[u8]) -> bool {
     match *message {
         [status, 0, 64] if status & 0xF0 == 0xE0 => true,
         [status, 1, 0] if status & 0xF0 == 0xB0 => true,
@@ -627,22 +627,26 @@ impl Worker {
         self.tracks.swap(i, last);
     }
 
+    /// Whether live input `message` of track `i` is sent, its channel as it came. The one answer to it:
+    /// what is not sent may not wait, hold anything back or stand for a value owed ([`opening`]).
+    pub(super) fn echoes(&self, i: usize, message: &[u8]) -> bool {
+        let Some(track) = self.tracks.get(i) else { return false };
+        // A late echo for a track no longer armed or monitored may only end things; live input on a
+        // track the mix silences may also bring a controller back to rest.
+        let d = &track.destination;
+        transit_midi_io::is_release(message) || (d.echo && (!d.silent || returns_to_rest(message)))
+    }
+
     /// One message for track `i`: channel resolved (echo keeps or rewrites the input channel as
     /// the destination says; playback arrives resolved), held state tracked, then sent.
     pub(super) fn deliver(&mut self, i: usize, origin: Origin, event: OutEvent) {
-        let Some(track) = self.tracks.get_mut(i) else { return };
         let mut bytes = event.bytes;
         let status = bytes[0];
-        if !(0x80..0xF0).contains(&status) {
+        if !(0x80..0xF0).contains(&status) || (origin == Origin::Echo && !self.echoes(i, event.message())) {
             return;
         }
+        let Some(track) = self.tracks.get_mut(i) else { return };
         if origin == Origin::Echo {
-            // A late echo for a track no longer armed or monitored may only end things; live input on
-            // a track the mix silences may also bring a controller back to rest.
-            let ends = transit_midi_io::is_release(event.message());
-            if !ends && (!track.destination.echo || (track.destination.silent && !returns_to_rest(event.message()))) {
-                return;
-            }
             bytes[0] = (status & 0xF0) | track.destination.channel.resolve(status & 0x0F);
         }
         let message = bytes.get(..usize::from(event.len).min(3)).unwrap_or(&[]);

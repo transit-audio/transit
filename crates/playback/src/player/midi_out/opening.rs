@@ -253,8 +253,8 @@ impl Worker {
     /// behind such a message.
     pub(super) fn queues(&self, i: usize, p: &Pending) -> bool {
         let Some(t) = self.tracks.get(i) else { return false };
-        if p.origin == Origin::Echo && !t.destination.echo && !transit_midi_io::is_release(p.event.message()) {
-            return false; // Not sent at all.
+        if p.origin == Origin::Echo && !self.echoes(i, p.event.message()) {
+            return false;
         }
         let channel = self.channel_of(i, p);
         let line = (p.event.track, p.origin == Origin::Echo, channel);
@@ -278,9 +278,10 @@ impl Worker {
     /// Whether `p` is a bank select or a program on a channel whose bank and program group of an
     /// earlier arrival is owed.
     fn meets_group(&self, i: usize, p: &Pending) -> bool {
-        let Some(port) = self.tracks.get(i).filter(|t| p.origin == Origin::Playback || t.destination.echo).map(|t| t.port) else {
+        if p.origin == Origin::Echo && !self.echoes(i, p.event.message()) {
             return false;
-        };
+        }
+        let Some(port) = self.tracks.get(i).map(|t| t.port) else { return false };
         let channel = self.channel_of(i, p);
         changes_patch(p)
             && self
@@ -371,14 +372,16 @@ impl Worker {
     }
 
     /// The live route to `track` ends: of its input that waits, the notes and held pedals go nowhere (its
-    /// release has ended them) and the rest keeps its turn, as playback, which no route stops.
+    /// release has ended them), nor what a silent track does not send, and the rest keeps its turn, as
+    /// playback, which no route stops.
     pub(super) fn end_echo(&mut self, track: u64) {
+        let silent = self.place_of(track).and_then(|i| self.tracks.get(i)).is_some_and(|t| t.destination.silent);
         self.waiting.retain_mut(|w| {
             if !w.is_of(track) || w.item.origin != Origin::Echo {
                 return true;
             }
             let status = w.item.event.bytes[0] & 0xF0;
-            if status < 0xB0 || holds(w.item.event.message()) {
+            if status < 0xB0 || holds(w.item.event.message()) || (silent && !worker::returns_to_rest(w.item.event.message())) {
                 return false;
             }
             w.item.origin = Origin::Playback;
@@ -519,6 +522,10 @@ impl Worker {
                 self.keep_back(i, w.item.event.message(), WithheldWhy::Restoring);
                 continue;
             }
+            // Its track was silenced while it waited: it is not sent, so it overtakes nothing.
+            if w.item.origin == Origin::Echo && !self.echoes(i, w.item.event.message()) {
+                continue;
+            }
             if w.item.event.bytes[0] & 0xF0 == 0xC0 {
                 self.overtake(w.port, w.channel, k, u64::MAX);
             }
@@ -563,9 +570,10 @@ impl Worker {
     /// Message `p` of track `i` goes out, unless its note is held back ([`Self::held_back`]).
     pub(super) fn play(&mut self, i: usize, p: &Pending) {
         let echo = p.origin == Origin::Echo;
-        if !echo || self.tracks.get(i).is_some_and(|t| t.destination.echo) || transit_midi_io::is_release(p.event.message()) {
-            self.meet_owed(i, self.channel_of(i, p), p.event.message(), p.arrival);
+        if echo && !self.echoes(i, p.event.message()) {
+            return;
         }
+        self.meet_owed(i, self.channel_of(i, p), p.event.message(), p.arrival);
         if echo || !self.held_back(i, p.due, p.event.message()) {
             self.deliver(i, p.origin, p.event);
         }
