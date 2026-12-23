@@ -92,11 +92,13 @@ impl Left {
 }
 
 /// The two ways a press cannot be located, each with how many frames at the head of a file that
-/// begins with the lead may be from before it: all of the lead, or, for a press its clock put after
-/// the latch, those before it.
+/// begins with the lead may be from before it. The host takes the press on before it arms the take,
+/// so all of the lead may be. A press is taken on before its own start is applied, too: a clock that
+/// puts it after the latch has one of the two wrong, so it does not locate it. That clock may still
+/// be right about the press, so what it puts before it counts where that is more than the lead.
 fn presses(latch: u64) -> [(&'static str, Option<u64>, u64); 2] {
     let after = latch + 96;
-    [("none", None, ARM), ("after", Some(after), after)]
+    [("none", None, ARM), ("after", Some(after), after.max(ARM))]
 }
 
 /// The start was decided, and lies before everything captured by more than a take may be moved: the
@@ -117,7 +119,11 @@ fn a_punch_whose_start_is_outside_what_is_held_keeps_its_lead_in_its_own_file() 
             assert!(own.as_ref().unwrap() == &frames(0..left.end), "{tag}: from the first frame held before the arm, each once");
             assert_eq!((kept, before), (&None, &None), "{tag}: nothing is beside it");
             let capture = left.capture(&left.own);
-            assert_eq!((capture.before_press, capture.beginning, capture.known), (before_press, 0, press.is_some()), "{tag}");
+            assert_eq!(
+                (capture.before_press, capture.beginning, capture.known),
+                (before_press, 0, false),
+                "{tag}: where the press lies is not known"
+            );
         }
     }
 }
@@ -305,4 +311,36 @@ fn an_input_silent_since_just_before_stop_leaves_nothing_known_to_be_complete() 
         r.finish_at(heard + Duration::from_millis(silent_ms));
         assert_eq!(r.files()[0].capture.known, known, "{tag}");
     }
+}
+
+/// The input had delivered nothing before the arm, and the press, located, lies after the first frame
+/// captured (it fell in that block): the frames before it at the head of the kept file are said,
+/// though none of them is from before the arm.
+#[test]
+fn frames_captured_before_a_press_after_the_arm_are_said_too() {
+    let path = transit_test_support::TestDir::file("kept-lead-none", "wav").to_path_buf();
+    let _ = (std::fs::remove_file(&path), std::fs::remove_file(refused_start_file(&path)));
+    let shared = Shared::new(CaptureRing::new(8));
+    shared.first_frame.store(ARM, Ordering::Release);
+    let (reader, input_start, mut mapping, observed, now) = late_clocked_start(ARM + 248, ARM + 104, 0);
+    let mut takes = vec![TakeWriter::create(TrackId(1), vec![0], path.clone(), RATE as u32).unwrap()];
+    let mut gate = Some(WriterStart::new(reader, start::History::new(1, HELD), input_start));
+    let mut next = ARM;
+    let mut deliver = |gate: &mut Option<WriterStart>, takes: &mut Vec<TakeWriter>, blocks: u64| {
+        for _ in 0..blocks {
+            write_block(&shared, gate, takes, &frames(next..next + BLOCK), 1);
+            next += BLOCK;
+        }
+    };
+    deliver(&mut gate, &mut takes, HELD as u64 / BLOCK + 2);
+    gate.as_mut().unwrap().fail_kept_file_for_test(0);
+    deliver(&mut gate, &mut takes, 2);
+    assert!(mapping.service(Some(&observed), Some(now)));
+    deliver(&mut gate, &mut takes, 1);
+    let mut files = Vec::new();
+    let _ = close_into(takes, gate, &mut files);
+    let kept = refused_start_file(&path);
+    let capture = files.iter().find(|file| file.path == kept).unwrap_or_else(|| panic!("the kept file: {files:?}")).capture;
+    let _ = (std::fs::remove_file(&path), std::fs::remove_file(&kept));
+    assert_eq!((capture.part, capture.before_press), (Some(TakePart::Beginning), 104));
 }

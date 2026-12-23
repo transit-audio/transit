@@ -502,14 +502,17 @@ fn a_take_that_fails_while_its_beginning_moves_leaves_the_kept_file_whole() {
 }
 
 /// Every take's file failed before the start was decided, and the pass ends while all of it is still
-/// in memory: the kept file takes it, also when the musician then cancels the count-in it was in (the
-/// failure came first).
+/// in memory: the kept file takes it, also when the musician then cancels the count-in it was in, or
+/// stops: the failure came first and is the reason said, whether the writer sees the stop at its end
+/// or in a pass before that.
 #[test]
 fn takes_that_all_failed_before_the_start_was_decided_keep_what_is_in_memory() {
-    for counting in [false, true] {
+    for (counting, stopped, seen) in [(false, false, false), (true, false, false), (true, false, true), (false, true, false), (false, true, true)] {
         let mut pass = Pass::new("undecided-all-failed");
         if counting {
             assert!(pass.publisher.counting_in(pass.reader.ticket()));
+        } else if stopped {
+            assert!(pass.publisher.waiting(pass.reader.ticket()));
         } else {
             pass.start(ARM + 104);
         }
@@ -518,11 +521,19 @@ fn takes_that_all_failed_before_the_start_was_decided_keep_what_is_in_memory() {
         if counting {
             assert!(pass.control.cancel_count_in_by_user());
         }
+        if stopped {
+            pass.reader.cancel();
+        }
+        if seen {
+            write_block(&pass.shared, &mut pass.gate, &mut pass.takes, &[], 1);
+        }
         let end = pass.next;
         let (((takes, problem), unplaced), _, kept) = pass.close();
         assert!(takes.is_empty() && problem.unwrap().contains("the disk is full"));
-        assert_eq!(unplaced.expect("said").reason, start::TAKE_FAILED);
-        assert!(kept.expect("kept") == frames(ARM..end));
+        let unplaced = unplaced.expect("said");
+        let what = format!("counting {counting}, stopped {stopped}, seen {seen}");
+        assert_eq!((unplaced.reason.as_str(), unplaced.cause), (start::TAKE_FAILED, Some(transit_model::KeptFor::DiskError)), "{what}");
+        assert!(kept.expect("kept") == frames(ARM..end), "{what}");
     }
 }
 
@@ -621,11 +632,16 @@ fn pressed(press: start::Press, at: u64) -> (start::mapping::Mapping, Option<Wri
 /// A refused punch keeps what was played from its press, though the press lies before the first
 /// frame its capture delivered: where in the input's history the press lies is not known without a
 /// placed start, so everything the history held is kept, bit for bit, once. Refused at once, and
-/// after the writer's buffer let go of its first frames.
+/// after the writer's buffer let go of its first frames. The host names the newest frame the input
+/// had delivered at the press, and that is held: nothing after the press is missing. (Without that
+/// frame it is not known: `a_refused_punch_whose_press_has_no_input_frame_is_not_known_to_be_complete`.)
 #[test]
 fn a_refused_punch_keeps_its_press_lead() {
     for (tag, n) in [("soon", 4 * BLOCK), ("late", 800 * BLOCK)] {
-        let punch = Punch::new(&format!("undecided-punch-lead-{tag}"), ARM);
+        let mut punch = Punch::new(&format!("undecided-punch-lead-{tag}"), ARM);
+        let generation = punch.recorder.input_history().generation();
+        let fallback = Some(start::PressFallback { generation, frame: ARM - 500 });
+        (punch.mapping, punch.gate) = pressed(start::Press { host_ns: host_of(ARM - 500), fallback }, ARM + 2_000);
         let (end, unplaced, kept) = punch.refused_after(n);
         let kept = kept.expect("kept");
         assert_eq!(kept.len() as u64, end, "{tag}: the {ARM} frames before the arm, then every one since");
