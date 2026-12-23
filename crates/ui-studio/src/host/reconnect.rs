@@ -148,6 +148,10 @@ impl StudioApp {
         let ended = self.player_requests.input_failed.take().is_some();
         let said = self.pass_not_placed.take().filter(|_| ended);
         let recording = (ended && beside.is_none()) || recording;
+        if recording {
+            // The line below says what became of the recording: the output's failure, found later, does not.
+            self.player_requests.unheard = false;
+        }
         if self.player.is_some() {
             // V2: a pass ends with its take kept (Stop first); otherwise the message only.
             self.device_event(lifecycle::Event::InputTrouble);
