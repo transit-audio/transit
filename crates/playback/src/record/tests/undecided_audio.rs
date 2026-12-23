@@ -220,11 +220,13 @@ fn a_wait_the_writer_never_saw_keeps_the_audio() {
     assert!(kept.unwrap() == frames(ARM..end));
 }
 
-/// The same in a count-in: whoever cancels it, and whether it was clicking yet or only asked for,
-/// nothing is kept, also when the writer never saw it. A count-in that ended (the start waits for
-/// the clock after it) is one no longer: the audio is kept.
+/// What discards a count-in's audio is the musician's own cancel of it, carried by the ticket, never
+/// that a count-in was planned or clicking: ended by anything else (the host's stop for a dead
+/// output or a device fault, a followed clock that is lost, a replaced session, all of which end
+/// the ticket through Main's or the audio thread's plain cancel) its audio is kept. A count-in that
+/// is over (the start waits for the clock after it) is one no longer: a cancel keeps the audio.
 #[test]
-fn a_cancelled_count_in_is_known_from_the_ticket_not_from_what_the_writer_saw() {
+fn only_the_musicians_own_cancel_of_a_count_in_discards_its_audio() {
     type Stage = fn(&mut Pass);
     let planned: Stage = |pass| pass.control.plan_count_in(pass.reader.ticket());
     let running: Stage = |pass| assert!(pass.publisher.counting_in(pass.reader.ticket()));
@@ -232,38 +234,105 @@ fn a_cancelled_count_in_is_known_from_the_ticket_not_from_what_the_writer_saw() 
         let ticket = pass.reader.ticket();
         assert!(pass.publisher.counting_in(ticket) && pass.publisher.waiting(ticket));
     };
+    // The host's order at Stop: the musician's cancel, then the plain one every stop makes.
+    let user: Stage = |pass| {
+        pass.control.cancel_count_in_by_user();
+        pass.reader.cancel();
+    };
     let main: Stage = |pass| pass.reader.cancel();
     let audio: Stage = |pass| pass.publisher.cancel(pass.reader.ticket());
-    let cases = [("planned", planned, false), ("running", running, false), ("ended", ended, true)];
-    for (stage, reach, keeps) in cases {
-        for (by, cancel) in [("main", main), ("audio", audio)] {
+    let refused: Stage = |pass| assert!(pass.publisher.fail(pass.reader.ticket(), None));
+    for (stage, reach) in [("planned", planned), ("running", running), ("ended", ended)] {
+        for (by, cancel) in [("user", user), ("main", main), ("audio", audio), ("refused", refused)] {
+            let keeps = by != "user" || stage == "ended";
             let mut pass = Pass::new(&format!("undecided-count-in-{stage}-{by}"));
             pass.deliver(BLOCK);
             reach(&mut pass);
             cancel(&mut pass);
             assert_eq!(pass.reader.status(), start::Status::Cancelled);
             pass.deliver(BLOCK);
+            let end = pass.next;
             let (((takes, problem), unplaced), _, kept) = pass.close();
             assert!(takes.is_empty() && problem.is_none(), "{stage} by {by}");
             assert_eq!((unplaced.is_some(), kept.is_some()), (keeps, keeps), "{stage} by {by}");
+            assert!(kept.is_none_or(|audio| audio == frames(ARM..end)), "{stage} by {by}: every frame since the press");
         }
     }
 }
 
-/// Control: Stop during a count-in keeps nothing, however long it was (the recording had not
-/// reached its start and the musician ended it), and leaves no file.
+/// The start fails during a count-in, for each reason it can: everything since the press is kept,
+/// also what a long count-in's buffer let go of, though the musician presses Stop afterwards in
+/// what is still that count-in. The failure came first.
 #[test]
-fn stop_during_a_count_in_keeps_nothing() {
+fn a_start_that_fails_in_its_count_in_keeps_everything_and_a_later_stop_changes_nothing() {
+    use start::StartFailure::{Clock, Position, Speed, Timeline};
+    for failure in [Clock, Timeline, Position, Speed] {
+        let mut pass = Pass::new(&format!("undecided-count-in-failed-{failure:?}"));
+        let ticket = pass.reader.ticket();
+        pass.control.plan_count_in(ticket);
+        assert!(pass.publisher.counting_in(ticket));
+        pass.deliver(8 * HELD as u64);
+        assert!(pass.publisher.fail(ticket, Some(failure)));
+        assert!(!pass.control.cancel_count_in_by_user(), "there is no count-in left to cancel");
+        pass.reader.cancel();
+        pass.deliver(BLOCK);
+        let end = pass.next;
+        let (((takes, problem), unplaced), _, kept) = pass.close();
+        assert!(takes.is_empty() && problem.is_none());
+        assert_eq!(unplaced.expect("said").reason, failure.reason());
+        assert!(kept.expect("kept") == frames(ARM..end), "{failure:?}: every frame since the press");
+    }
+}
+
+/// The input ends in a count-in that nothing ever decides (the output and its clock are dead): the
+/// writer's own deadline ends the wait, and the audio is kept.
+#[test]
+fn a_count_in_the_writer_gives_up_on_keeps_the_audio() {
+    let mut pass = Pass::new("undecided-count-in-deadline");
+    assert!(pass.publisher.counting_in(pass.reader.ticket()));
+    pass.deliver(8 * HELD as u64);
+    let end = pass.next;
+    pass.shared.stop_capture();
+    let kept = pass.kept();
+    let ((takes, problem), unplaced) = write_pass(&pass.shared, std::mem::take(&mut pass.takes), 1, pass.gate.take());
+    assert!(takes.is_empty() && problem.is_none(), "{problem:?}");
+    assert_eq!(unplaced.expect("said").reason, start::UNANSWERED);
+    assert!(decode(&kept).remove(0) == frames(ARM..end));
+    std::fs::remove_file(&kept).unwrap();
+}
+
+/// The one case that keeps nothing: the musician cancels during the count-in, however long it was,
+/// and nothing had failed. No file is left.
+#[test]
+fn the_musicians_cancel_of_a_count_in_keeps_nothing() {
     let mut pass = Pass::new("undecided-count-in");
     assert!(pass.publisher.counting_in(pass.reader.ticket()));
     pass.deliver(8 * HELD as u64);
-    assert!(!pass.kept().exists(), "audio before the count-in's end is not kept on disk");
-    pass.reader.cancel();
+    assert!(pass.kept().is_file(), "until then what the buffer let go of waits on disk");
+    assert!(pass.control.cancel_count_in_by_user());
     write_block(&pass.shared, &mut pass.gate, &mut pass.takes, &[], 1);
     assert!(!pass.shared.armed());
     let (((takes, problem), unplaced), take, kept) = pass.close();
     assert!(takes.is_empty() && problem.is_none());
     assert_eq!((unplaced, take, kept), (None, None, None));
+}
+
+/// A count-in that ends in a recording leaves none of what waited on disk during it: the take
+/// begins at its start.
+#[test]
+fn a_count_in_that_ends_in_a_recording_leaves_no_kept_file() {
+    let mut pass = Pass::new("undecided-count-in-starts");
+    assert!(pass.publisher.counting_in(pass.reader.ticket()));
+    pass.deliver(8 * HELD as u64);
+    let at = pass.next - 302;
+    pass.start(at);
+    pass.place(at);
+    pass.deliver(BLOCK);
+    assert!(!pass.kept().exists());
+    let end = pass.next;
+    let (((_, problem), unplaced), take, _) = pass.close();
+    assert_eq!((problem, unplaced), (None, None));
+    assert!(take.unwrap() == frames(at..end));
 }
 
 /// Stop behind a clock worker that never decides the start: the writer gives up after a bounded
@@ -431,7 +500,8 @@ fn a_take_that_fails_while_its_beginning_moves_leaves_the_kept_file_whole() {
 }
 
 /// Every take's file failed before the start was decided, and the pass ends while all of it is still
-/// in memory: the kept file takes it. In a count-in there is nothing to keep.
+/// in memory: the kept file takes it, also when the musician then cancels the count-in it was in (the
+/// failure came first).
 #[test]
 fn takes_that_all_failed_before_the_start_was_decided_keep_what_is_in_memory() {
     for counting in [false, true] {
@@ -444,17 +514,13 @@ fn takes_that_all_failed_before_the_start_was_decided_keep_what_is_in_memory() {
         pass.deliver(2 * BLOCK);
         pass.takes[0].fail("the disk is full (test)");
         if counting {
-            pass.reader.cancel();
+            assert!(pass.control.cancel_count_in_by_user());
         }
         let end = pass.next;
         let (((takes, problem), unplaced), _, kept) = pass.close();
         assert!(takes.is_empty() && problem.unwrap().contains("the disk is full"));
-        if counting {
-            assert_eq!((unplaced, kept), (None, None));
-        } else {
-            assert_eq!(unplaced.expect("said").reason, start::TAKE_FAILED);
-            assert!(kept.expect("kept") == frames(ARM..end));
-        }
+        assert_eq!(unplaced.expect("said").reason, start::TAKE_FAILED);
+        assert!(kept.expect("kept") == frames(ARM..end));
     }
 }
 
