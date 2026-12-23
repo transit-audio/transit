@@ -14,6 +14,8 @@ on:
       - 'docs/adr/**'
       - 'docs/escapes/**'
       - 'xtask/**'
+      # A change to a filter must not skip the tests that judge it.
+      - '.github/workflows/**'
       # What the links in the known-issue entries point at today outside those folders: the link check
       # resolves them, so deleting one must run it (docs/contributing/evidence/ci-path-filters.md).
       - 'docs/benchmarks/**'
@@ -57,6 +59,7 @@ jobs:
         with:
           key: indexes
       - run: cargo xtask indexes --validate
+      - run: cargo test --locked -p xtask ci_path_filters
 
   regenerate:
     name: indexes regenerate on main
@@ -95,3 +98,4 @@ jobs:
             fi
           fi
       - run: cargo xtask indexes --check
+      - run: cargo test --locked -p xtask ci_path_filters
