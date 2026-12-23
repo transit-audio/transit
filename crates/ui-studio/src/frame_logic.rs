@@ -171,6 +171,7 @@ impl StudioApp {
         // What a save says (a take that could not be moved onto its copy, a frozen recording's
         // report) is what the engine posts while it runs: told in the status line below.
         let save_mark = id.starts_with("session.save").then(|| self.engine.message_pushes());
+        let saving = save_mark.map(|_| self.engine.session_arc());
         let result = if id == "track.change_width" {
             self.change_track_width(&params)
         } else if automation::passing(self) {
@@ -201,6 +202,12 @@ impl StudioApp {
                     if matches!(self.dialog, Some(Dialog::BounceInPlace | Dialog::HiddenTracks)) {
                         self.dialog = None;
                     }
+                }
+                // The save may name the session anew; its plug-ins are the same.
+                if let (Some(saving), Some((stored, _))) = (&saving, &mut self.player_requests.captured)
+                    && std::sync::Arc::ptr_eq(saving, stored)
+                {
+                    *stored = self.engine.session_arc();
                 }
                 if let Some(mark) = save_mark {
                     self.say_save_notes(mark);

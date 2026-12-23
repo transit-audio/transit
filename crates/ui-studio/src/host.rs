@@ -377,6 +377,9 @@ pub(crate) struct PlayerRequests {
     /// the host made the call that is only logged; where the musician asked for something this is said
     /// ([`StudioApp::say_dead_output`], #846).
     pub(crate) dead_output: Option<String>,
+    /// The document that holds the plug-in states read on the dead output, and the one the audio side had,
+    /// whose plug-ins those are ([`StudioApp::preserve_audio_state`]).
+    pub(crate) captured: Option<(std::sync::Arc<transit_model::Session>, std::sync::Arc<transit_model::Session>)>,
     /// The line that says why a recording ended, and what became of it: what is said of the same
     /// interface next, while the line still shows it, is said after it ([`StudioApp::ended_line`]).
     ended: Option<String>,
@@ -398,6 +401,7 @@ impl Default for PlayerRequests {
             error: None,
             fault_said: false,
             dead_output: None,
+            captured: None,
             ended: None,
             unheard: false,
             input_failed: None,
@@ -454,7 +458,7 @@ impl PlayerRequests {
     /// Another Player is installed: nothing is known to be wrong with its output.
     pub(crate) fn player_replaced(&mut self) {
         (self.faulted, self.dead_output, self.unheard) = (false, None, false);
-        (self.input_failed, self.ended) = (None, None);
+        (self.input_failed, self.ended, self.captured) = (None, None, None);
     }
 
     /// Takes the errors met so far this frame, for a step whose own are not the musician's.

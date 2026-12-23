@@ -38,6 +38,10 @@ impl StudioApp {
             return Ok(false);
         }
         self.status = line;
+        // A session opened on the dead output never had a plug-in running that could have changed.
+        if self.restore_pending {
+            return Ok(false);
+        }
         let device = |i: &transit_model::Insert| {
             transit_mix::is_third_party(&i.plugin)
                 || matches!(i.plugin.as_str(), "texture" | "texture_synth") && i.params.get("freeze").is_some_and(|v| *v >= 0.5)

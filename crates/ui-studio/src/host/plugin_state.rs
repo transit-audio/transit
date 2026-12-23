@@ -227,13 +227,21 @@ impl StudioApp {
         }
     }
 
+    /// The live plug-in states, read when the audio side has, or had when it was lost, exactly this
+    /// document. Storing them makes a new one, with the same plug-ins in the same places: it is
+    /// remembered with the document the audio side had, so the next read finds them again (#846).
     pub(super) fn preserve_audio_state(&mut self) -> Result<bool, String> {
         let Some(player) = &self.player else { return Ok(true) };
-        let states = player.capture_states_for_reopen(&self.engine.session_arc());
+        let faulted = player.faulted();
+        let session = self.engine.session_arc();
+        let had = self.player_requests.captured.as_ref().filter(|(stored, _)| faulted && std::sync::Arc::ptr_eq(stored, &session));
+        let had = had.map_or(session, |(_, had)| std::sync::Arc::clone(had));
+        let states = player.capture_states_for_reopen(&had);
         let busy = player.take_unrefreshed_states();
         let states = self.player_requests.result(&mut self.status, states).ok_or_else(|| self.status.last_text())?;
         let Some(states) = states else { return Ok(false) };
         self.store_plugin_states(Ok(states))?;
+        self.player_requests.captured = faulted.then(|| (self.engine.session_arc(), had));
         self.note_unrefreshed(busy);
         Ok(true)
     }
