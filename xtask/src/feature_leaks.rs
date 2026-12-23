@@ -8,6 +8,11 @@
 //! workspace without the app, and of each package alone, for the three desktop platforms, and refuses
 //! a dependency whose feature list in a smaller selection is not one the whole workspace builds.
 //!
+//! One more thing splits a build. A crate that both a program and a macro or build script use with the
+//! same features is built once, for both, with the program's debug information. In a selection where
+//! only macros use it, Cargo builds it without, and then everything above it again (`unicode-ident`,
+//! below every derive macro, is the case that matters). The check tells the two apart ([`Use`]).
+//!
 //! The remedy is to name the missing features where only test builds see them: in the test feature of
 //! the lowest crate of ours that brings the dependency, or in the dev-dependencies of the leaking
 //! package (docs/contributing/evidence/gates.md). A shipped program never has them (`release_features`
@@ -63,9 +68,19 @@ pub const ALLOWED: &[Allowed] = &[
     },
 ];
 
-/// A crate as one build has it: its name and version, and whether it is built for the machine that
-/// builds (a build script, a procedural macro, or below one). Cargo resolves the two apart.
-type Crate = (String, bool);
+/// What a build makes a crate for. Cargo resolves the features of the two kinds apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Use {
+    /// The programs and libraries themselves.
+    Program,
+    /// The machine that builds (a build script, a procedural macro, or below one).
+    BuildTime,
+    /// The machine that builds, sharing the build a program has with the same features.
+    Shared,
+}
+
+/// A crate as one build has it: its name and version, and its use.
+type Crate = (String, Use);
 type Features = BTreeSet<String>;
 /// One compiled form of a crate.
 type Unit = (Crate, Features);
@@ -79,6 +94,8 @@ pub struct Graph(BTreeMap<Unit, BTreeSet<Unit>>);
 #[derive(Debug, PartialEq, Eq)]
 pub struct Leak {
     pub krate: Crate,
+    /// The features are the workspace's, but there a program shares the build (or does here alone).
+    pub shared: bool,
     /// Features the workspace turns on and the selection does not.
     pub missing: Features,
     /// Features the selection turns on and the workspace does not.
@@ -87,8 +104,14 @@ pub struct Leak {
 
 impl std::fmt::Display for Leak {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (name, host) = &self.krate;
-        write!(f, "{name}{}", if *host { " (build time)" } else { "" })?;
+        let (name, used) = &self.krate;
+        write!(f, "{name}{}", if *used == Use::Program { "" } else { " (build time)" })?;
+        if self.shared {
+            return match used {
+                Use::Shared => write!(f, ": a program shares this build, and none does in the workspace"),
+                _ => write!(f, ": no program shares this build, and one does in the workspace (name it as a plain dependency)"),
+            };
+        }
         let list = |s: &Features| s.iter().map(String::as_str).collect::<Vec<_>>().join(", ");
         if !self.missing.is_empty() {
             write!(f, ": without {}", list(&self.missing))?;
@@ -99,6 +122,9 @@ impl std::fmt::Display for Leak {
         Ok(())
     }
 }
+
+/// A unit as the listing has it: whether it is for the machine that builds.
+type HostUnit = ((String, bool), Features);
 
 /// The section of a package's children that the listing is in.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -111,9 +137,9 @@ enum Section {
 
 /// Reads a `cargo tree --charset ascii -f "{p}|{f}"` listing.
 pub fn parse(listing: &str) -> Result<Graph, String> {
-    let mut graph = Graph::default();
+    let mut graph: BTreeMap<HostUnit, BTreeSet<HostUnit>> = BTreeMap::new();
     // The units from the root to the last line's, and the section each depth is in.
-    let mut path: Vec<Unit> = Vec::new();
+    let mut path: Vec<HostUnit> = Vec::new();
     let mut sections: Vec<Section> = Vec::new();
     for line in listing.lines().filter(|l| !l.trim().is_empty()) {
         let text = line.trim_start_matches(['|', '`', '-', ' ']);
@@ -136,36 +162,48 @@ pub fn parse(listing: &str) -> Result<Graph, String> {
         let section = sections[depth];
         let host = package.contains("(proc-macro)") || section == Section::Build || path.last().is_some_and(|((_, host), _)| *host);
         let features = features.trim_end_matches(" (*)").split(',').filter(|f| !f.is_empty()).map(str::to_string).collect();
-        let unit: Unit = ((format!("{name} {version}"), host), features);
-        graph.0.entry(unit.clone()).or_default();
+        let unit: HostUnit = ((format!("{name} {version}"), host), features);
+        graph.entry(unit.clone()).or_default();
         if section != Section::Dev
-            && let Some(children) = path.last().and_then(|parent| graph.0.get_mut(parent))
+            && let Some(children) = path.last().and_then(|parent| graph.get_mut(parent))
         {
             children.insert(unit.clone());
         }
         path.push(unit);
     }
-    if graph.0.is_empty() { Err("cargo tree listed no package".into()) } else { Ok(graph) }
+    if graph.is_empty() {
+        return Err("cargo tree listed no package".into());
+    }
+    let used = |unit: &HostUnit| -> Unit {
+        let ((name, host), features) = unit;
+        let program = ((name.clone(), false), features.clone());
+        let used = match host {
+            false => Use::Program,
+            true if graph.contains_key(&program) => Use::Shared,
+            true => Use::BuildTime,
+        };
+        ((name.clone(), used), features.clone())
+    };
+    Ok(Graph(graph.iter().map(|(unit, below)| (used(unit), below.iter().map(used).collect())).collect()))
 }
 
-/// The crates `selection` builds with a feature list `workspace` does not have.
+/// The crates `selection` builds as `workspace` does not.
 pub fn leaks(workspace: &Graph, selection: &Graph) -> Vec<Leak> {
-    let mut built: BTreeMap<&Crate, Vec<&Features>> = BTreeMap::new();
-    for (krate, features) in workspace.0.keys() {
-        built.entry(krate).or_default().push(features);
+    let mut built: BTreeMap<(&str, bool), Vec<&Features>> = BTreeMap::new();
+    for ((name, used), features) in workspace.0.keys() {
+        built.entry((name, *used == Use::Program)).or_default().push(features);
     }
     let mut found = Vec::new();
-    for (krate, features) in selection.0.keys() {
-        let forms = built.get(krate).map(Vec::as_slice).unwrap_or_default();
-        if forms.contains(&features) {
-            continue;
-        }
+    for unit in selection.0.keys().filter(|unit| !workspace.0.contains_key(*unit)) {
+        let (krate, features) = unit;
+        let forms = built.get(&(krate.0.as_str(), krate.1 == Use::Program)).map(Vec::as_slice).unwrap_or_default();
         // Against the closest of the workspace's forms (there is one, but for unusual graphs).
         let nearest = forms.iter().min_by_key(|form| form.symmetric_difference(features).count());
         let none = Features::new();
         let form = nearest.copied().unwrap_or(&none);
         found.push(Leak {
             krate: krate.clone(),
+            shared: nearest.is_some_and(|form| *form == features),
             missing: form.difference(features).cloned().collect(),
             extra: features.difference(form).cloned().collect(),
         });
@@ -194,6 +232,7 @@ pub fn rebuilt(workspace: &Graph, selection: &Graph) -> usize {
 fn covering(allowed: &[Allowed], selection: &str, leak: &Leak) -> Option<usize> {
     allowed.iter().position(|a| {
         a.selection == selection
+            && !leak.shared
             && leak.krate.0.split(' ').next() == Some(a.package)
             && leak.missing.iter().chain(&leak.extra).all(|f| a.features.contains(&f.as_str()))
     })
@@ -250,11 +289,10 @@ fn tree(mut cargo: Command, selection: &[&str], platform: &str) -> Result<Graph,
 pub fn run(packages: &[String], cargo: impl Fn() -> Command + Sync) -> Result<(), String> {
     let mut selections: Vec<Vec<&str>> = vec![vec!["--workspace"], vec!["--workspace", "--exclude", APP]];
     selections.extend(packages.iter().map(|p| vec!["-p", p.as_str()]));
-    let mut jobs: Vec<(&str, &[&str])> =
-        PLATFORMS.iter().flat_map(|&platform| selections.iter().map(move |s| (platform, s.as_slice()))).collect();
+    let mut jobs: Vec<(&str, &[&str])> = PLATFORMS.iter().flat_map(|&platform| selections.iter().map(move |s| (platform, s.as_slice()))).collect();
     jobs.reverse();
     let (jobs, results) = (Mutex::new(jobs), Mutex::new(Vec::new()));
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
@@ -346,12 +384,27 @@ lib v0.1.0 (E:\\w\\lib)| (*)
         assert!(error.contains("1 leak, 4 crates built again\n    syn v3.0.0 (build time): without full: with parsing"), "{error}");
     }
 
+    /// The features agree, but only the workspace has a program on `unicode-ident`.
+    #[test]
+    fn a_build_time_crate_that_a_program_shares_in_the_workspace_alone_is_refused() {
+        let below_a_macro = "lib v0.1.0|\n`-- m v1.0.0 (proc-macro)|\n    `-- unicode-ident v1.0.0|\n";
+        let shared = format!("{below_a_macro}\nxtask v0.1.0|\n`-- unicode-ident v1.0.0|\n");
+        let lib =
+            |workspace: &str, selection: &str| check(&BTreeMap::from([("p", parse(workspace)?)]), &[("p", "lib".into(), parse(selection)?)], &[]);
+        let error = lib(&shared, below_a_macro).unwrap_err();
+        assert!(error.contains("1 leak, 3 crates built again\n    unicode-ident v1.0.0 (build time): no program shares this build"), "{error}");
+        assert_eq!(lib(&shared, &shared), Ok(()));
+        assert_eq!(lib(below_a_macro, below_a_macro), Ok(()));
+        assert!(lib(below_a_macro, &shared).is_err(), "the other way round");
+    }
+
     #[test]
     fn a_build_dependency_and_what_is_below_it_are_build_time_and_the_next_package_is_not() {
         let graph = parse(
             "a v1.0.0|\n|-- b v1.0.0|\n|   |-- c v1.0.0|\n|   [build-dependencies]\n|   `-- cc v1.0.0|\n|       `-- d v1.0.0|\n`-- e v1.0.0|\n    `-- f v1.0.0|\n",
         );
-        let host: Vec<(String, bool)> = graph.map(|g| g.0.into_keys().map(|(krate, _)| krate).collect()).unwrap_or_default();
+        let host: Vec<(String, bool)> =
+            graph.map(|g| g.0.into_keys().map(|((name, used), _)| (name, used != Use::Program)).collect()).unwrap_or_default();
         let expected = [("a", false), ("b", false), ("c", false), ("cc", true), ("d", true), ("e", false), ("f", false)];
         assert_eq!(host, expected.map(|(name, host)| (format!("{name} v1.0.0"), host)));
     }
