@@ -373,7 +373,7 @@ fn what_may_be_from_before_the_press_counts_the_block_and_the_latency_it_may_lie
     let (_, unplaced, _) = punch.refused_after(40 * BLOCK);
     assert_eq!(unplaced.unwrap().files[0].capture.before_press, longest + latency, "nothing held");
     punch = Punch::new("kept-lead-slack-short", ARM);
-    punch.recorder.shared.latency_frames.store(10 * RATE as u64, Ordering::Relaxed);
+    punch.recorder.shared.latency_frames.store(10 * RATE, Ordering::Relaxed);
     let (end, unplaced, _) = punch.refused_after(BLOCK);
     assert_eq!(unplaced.unwrap().files[0].capture.before_press, end, "never more than the file");
     // Placed, and the press is not: beside the take, and in its own file when it is outside.
