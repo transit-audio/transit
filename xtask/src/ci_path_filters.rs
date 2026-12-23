@@ -212,8 +212,8 @@ fn event_problems(c: &Checkout) -> Found {
     Ok(problems)
 }
 
-/// The step of `indexes.yml` that runs this module.
-const GUARD_STEP: &str = "- run: cargo test --locked -p xtask ci_path_filters";
+/// The step of `indexes.yml` that runs these checks.
+const GUARD_STEP: &str = "- run: cargo xtask ci-filters";
 
 /// The jobs of `indexes.yml`: the condition and the keys of each. The two conditions cover every event.
 const INDEX_JOBS: &[(&str, &str, &[&str])] = &[
