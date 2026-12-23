@@ -1,7 +1,8 @@
-//! `cargo xtask <ci|layers|file-size|temp-dirs|assets|timing|rt-targets|audio-bench|ico|help|indexes>` — repository gates.
+//! `cargo xtask <ci|layers|file-size|temp-dirs|assets|timing|rt-targets|audio-bench|ico|help|indexes|feature-leaks>` — repository gates.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod feature_leaks;
 mod file_size;
 mod help;
 mod ico;
@@ -287,9 +288,19 @@ fn unsafe_modules(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn layers() -> Result<(), String> {
+/// The workspace's packages, with their manifests' dependencies.
+fn workspace_metadata() -> Result<Metadata, String> {
     let out = cargo_command().args(["metadata", "--locked", "--format-version", "1", "--no-deps"]).output().map_err(|e| e.to_string())?;
-    let metadata = metadata_output(out)?;
+    metadata_output(out)
+}
+
+fn feature_leaks() -> Result<(), String> {
+    let packages: Vec<String> = workspace_metadata()?.packages.into_iter().map(|p| p.name).collect();
+    feature_leaks::run(&packages, cargo_command)
+}
+
+fn layers() -> Result<(), String> {
+    let metadata = workspace_metadata()?;
     check_layers(&metadata, |path| std::fs::read_to_string(path).map_err(|e| e.to_string()))?;
     unsafe_modules(&root())?;
     file_size::run(&root())?;
@@ -370,6 +381,7 @@ fn ci() -> Result<(), String> {
         ("test", Box::new(|| cargo(&["test", "--workspace"]))),
         ("assets", Box::new(assets)),
         ("layers", Box::new(layers)),
+        ("feature-leaks", Box::new(feature_leaks)),
         ("timing", Box::new(|| timing::run(&root()))),
         ("help", Box::new(|| help::run(&root(), &[]))),
         ("indexes", Box::new(|| indexes::run(&root(), &["--check".to_string()]))),
@@ -396,7 +408,7 @@ fn main() -> ExitCode {
     if let Some(gate) = args
         .first()
         .map(String::as_str)
-        .filter(|g| ["ci", "layers", "file-size", "temp-dirs", "assets", "timing", "rt-targets", "audio-bench", "ico", "help", "indexes"].contains(g))
+        .filter(|g| ["ci", "layers", "file-size", "temp-dirs", "assets", "timing", "rt-targets", "audio-bench", "ico", "help", "indexes", "feature-leaks"].contains(g))
     {
         announce(gate);
     }
@@ -411,8 +423,9 @@ fn main() -> ExitCode {
         Some("timing") => timing::run(&root()),
         Some("rt-targets") => rt_targets(),
         Some("audio-bench") => audio_bench(args.get(1..).unwrap_or(&[])),
+        Some("feature-leaks") => feature_leaks(),
         Some("ico") => ico::run(args.get(1..).unwrap_or(&[])),
-        _ => Err("usage: cargo xtask <ci|layers|file-size|temp-dirs|assets|timing|rt-targets|audio-bench|ico|help|indexes>".into()),
+        _ => Err("usage: cargo xtask <ci|layers|file-size|temp-dirs|assets|timing|rt-targets|audio-bench|ico|help|indexes|feature-leaks>".into()),
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,

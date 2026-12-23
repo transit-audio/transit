@@ -9,6 +9,7 @@ cargo clippy --locked -p transit-mix -p transit-plugin-host -p transit-dsp -p tr
 cargo test --locked --workspace --no-fail-fast
 cargo test -p transit-rt --release
 cargo xtask layers      # crate layering and the no-UI-below-L6 rule (xtask/src/main.rs, LAYERS)
+cargo xtask feature-leaks   # the test build of one package, or of the workspace without the app, builds no dependency again with other features (xtask/src/feature_leaks.rs)
 cargo xtask assets      # every bundled asset has a row in ATTRIBUTION.md
 cargo xtask timing      # E49-class timing assertions in tests (xtask/src/timing.rs)
 cargo xtask file-size   # no Rust file over 1500 lines; also part of `cargo xtask layers` (xtask/src/file_size.rs)
@@ -39,6 +40,16 @@ Cargo's fingerprint for a workspace member records the source paths of whichever
 - Worktrees use one separate target directory for pre-hand-back checks, and agents working in worktrees must not share a target directory concurrently (stale or missing artifacts, E0463). After the first run, check the test count of the crate you changed against what you expect.
 - An agent that runs alongside others keeps its own target directory.
 - The chain reports per-crate test counts for the crates a batch touched, so a stale binary shows up as a count that does not match the implementer's report.
+
+## One feature set for every test build
+
+Cargo unifies a dependency's features over the packages it is asked for. When one package's test run resolves a dependency with fewer features than `cargo test --workspace` does, Cargo builds that dependency, and everything above it, a second time. `cargo xtask feature-leaks` compares the test build's graph of each package, and of the workspace without the app, with the whole workspace's, for Windows, Linux and macOS, and names every crate and feature that differs.
+
+- The fix is to name the missing feature where test builds alone see it: in the test feature of the lowest of our crates that brings the dependency (`test-bindings` of `transit-rt` for the system bindings, `testing` of `transit-dsp` and `transit-mix`, `test-hooks` of `transit-engine`), or in the dev-dependencies of the package the gate names. `crates/test-support/Cargo.toml` holds what nearly every package needs: the features of the derive macros' own dependencies, at no build cost. None of it reaches a shipped program.
+- Name a dependency only in a package whose test build has it anyway. A crate added to `transit-test-support` is one more to build for every package tested alone in an empty target directory.
+- A test-only feature of our own crates (`testing`, `test-hooks`, `oracle`, `fake`) is named in the dev-dependencies of the package whose tests build that crate. `cargo xtask layers` refuses one in the normal or build graph of a shipped program.
+- A difference that must stay has a row with its reason in `ALLOWED` in `xtask/src/feature_leaks.rs`. Today these are packages whose own test run has their library as it ships, playback first: a workspace run has playback's `test-hooks` on, so `cargo test -p transit-playback` is the run that tests it with them off.
+- The check resolves build scripts and procedural macros for the machine it runs on, so another platform's own run is the exact one for those.
 
 ## Scratch folders in tests
 

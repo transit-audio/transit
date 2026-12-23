@@ -28,6 +28,7 @@ cargo clippy --locked -p transit-mix -p transit-plugin-host -p transit-dsp -p tr
 cargo test --locked --workspace --no-fail-fast
 cargo test -p transit-rt --release
 cargo xtask layers
+cargo xtask feature-leaks   # part of the workspace never builds a dependency again with other features
 cargo xtask assets
 cargo xtask timing
 cargo xtask file-size
