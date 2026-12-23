@@ -221,7 +221,7 @@ impl WriterStart {
                 // The ticket says so, never what this thread last saw of it: a starved writer may
                 // have seen nothing.
                 Status::Cancelled if !self.discards(takes) => {
-                    self.refuse(shared, takes, block, channels, self.cancelled(), Told::AtStop);
+                    self.refuse(shared, takes, block, channels, self.cancelled(takes), Told::AtStop);
                     return Ok(());
                 }
                 // The musician cancelled the count-in: there is no take.
@@ -505,9 +505,16 @@ impl WriterStart {
         (self.beside, self.earlier) = spill.rest(takes, self.begins, before_press, earlier);
     }
 
-    /// Why the audio of a start that ended as cancelled is kept.
-    fn cancelled(&self) -> &'static str {
-        if self.reader.start_refused() { start::START_REFUSED } else { start::STOPPED_WAITING }
+    /// Why the audio of a start that ended as cancelled is kept: what came first. When no take could
+    /// be written any more, that ended the recording, and the stop only followed it.
+    fn cancelled(&self, takes: &[TakeWriter]) -> &'static str {
+        if self.reader.start_refused() {
+            start::START_REFUSED
+        } else if !takes.is_empty() && takes.iter().all(|take| take.error.is_some()) {
+            start::TAKE_FAILED
+        } else {
+            start::STOPPED_WAITING
+        }
     }
 
     /// Is what was captured for this start discarded? Only when the musician cancelled its count-in,
@@ -549,7 +556,7 @@ impl WriterStart {
         let ended = match self.reader.status() {
             Status::Failed(failure) => Some(failure.reason()),
             Status::Cancelled if self.discards(takes) => None,
-            Status::Cancelled => Some(self.cancelled()),
+            Status::Cancelled => Some(self.cancelled(takes)),
             Status::Pending | Status::CountingIn | Status::Waiting | Status::Started(_) => Some(start::TAKE_FAILED),
         };
         if self.moving {
