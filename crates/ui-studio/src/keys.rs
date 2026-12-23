@@ -699,6 +699,12 @@ impl StudioApp {
         self.keys.held.push((track, pitch, now + 0.15));
     }
 
+    /// Tests: [`Self::audition_on`], as a note drawn or pressed in the editor plays it.
+    #[cfg(test)]
+    pub(crate) fn audition_for_test(&mut self, track: TrackId, pitch: u8) {
+        self.audition_on(track, pitch, 0.0);
+    }
+
     /// Release auditioned notes that have sounded long enough, once the pointer is up.
     fn release_auditions(&mut self, now: f64, pointer_down: bool) {
         let mut keep = Vec::new();

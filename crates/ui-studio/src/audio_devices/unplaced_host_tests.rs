@@ -14,6 +14,8 @@ use transit_model::UnplacedTake;
 mod count_in_failures;
 #[path = "unplaced_host_tests/count_in_stop.rs"]
 mod count_in_stop;
+#[path = "unplaced_host_tests/dead_output.rs"]
+mod dead_output;
 
 /// Blocks pumped at most while a watchdog of 2 s (375 blocks) is waited for.
 const WATCHDOG: usize = 600;
