@@ -603,10 +603,19 @@ impl Worker {
             self.counters.max_late_ns.fetch_max(late, Ordering::Relaxed);
             let Some(i) = self.tracks.iter().position(|t| t.key == p.event.track) else { continue };
             match p.event.kind {
-                Kind::Release if self.tracks.get(i).is_some_and(Track::left) => match self.still_queued(p.event.track, now) {
-                    Some(deadline) => self.schedule_at(Pending { deadline, ..p }),
-                    None => self.finish_leaving(i, p.arrival),
-                },
+                Kind::Release if self.tracks.get(i).is_some_and(Track::left) => {
+                    self.vacate(p.event.track);
+                    let Some(deadline) = self.still_queued(p.event.track, now) else {
+                        self.finish_leaving(i, p.arrival);
+                        continue;
+                    };
+                    // What it holds ends now; its entry stays for what a neighbor waits behind.
+                    if let Some(mut track) = self.take_track(i) {
+                        self.release_track(&mut track, None, false);
+                        self.put_track(i, track);
+                    }
+                    self.schedule_at(Pending { deadline, ..p });
+                }
                 Kind::Release => {
                     self.end_opening(p.event.track, p.arrival);
                     if let Some(mut track) = self.take_track(i) {

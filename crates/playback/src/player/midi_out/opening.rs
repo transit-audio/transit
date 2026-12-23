@@ -394,12 +394,35 @@ impl Worker {
         });
     }
 
-    /// The place `track` left still has to be sent what is no note: a bank select or program, which a
-    /// neighbor's notes there wait behind, or a pedal-up or a controller, which nothing else would send.
-    /// When to look again. A pedal still to be pressed goes nowhere: nothing would lift it there.
-    pub(super) fn still_queued(&mut self, track: u64, now: u64) -> Option<u64> {
+    /// The place `track` left ends at this instant: a pedal it still had to press, owed or waiting, goes
+    /// nowhere, and the releases that wait go now, whatever the wire has to carry (one behind a note of
+    /// its key that waits stays behind it).
+    pub(super) fn vacate(&mut self, track: u64) {
         self.waiting.retain(|w| !w.is_of(track) || !holds(w.item.event.message()));
-        let queued = self.waiting.iter().any(|w| w.is_of(track) && w.item.event.bytes[0] >= 0xB0);
+        self.owed.retain(|o| o.item.event.track != track || !holds(o.item.event.message()));
+        let mut k = 0;
+        while let Some(w) = self.waiting.get(k) {
+            let (item, line) = (w.item, w.line());
+            let key = |p: &Pending| p.event.bytes[1] & 0x7F;
+            let note_waits = |w: &Waiting| w.line() == line && note_on(w.item.event.message()) && key(&w.item) == key(&item);
+            let ends_note = item.event.bytes[0] & 0xF0 < 0xA0;
+            let goes =
+                w.is_of(track) && transit_midi_io::is_release(item.event.message()) && !(ends_note && self.waiting.iter().take(k).any(note_waits));
+            match self.place_of(track).filter(|_| goes) {
+                Some(i) => {
+                    self.waiting.remove(k);
+                    self.play(i, &item);
+                }
+                None => k += 1,
+            }
+        }
+    }
+
+    /// The place `track` left has a bank select or program still to send, or a controller behind one:
+    /// a neighbor's messages there wait behind them. When to look again. A controller that waited only
+    /// behind its own track's note is not sent: a neighbor may have sent its own since.
+    pub(super) fn still_queued(&self, track: u64, now: u64) -> Option<u64> {
+        let queued = self.waiting.iter().any(|w| w.is_of(track) && w.queued && w.item.event.bytes[0] >= 0xB0);
         queued.then(|| self.opening_due().unwrap_or(0).max(now + 1))
     }
 
