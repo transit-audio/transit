@@ -4523,11 +4523,16 @@ dependencies = [
 name = "transit-rt"
 version = "0.8.0"
 dependencies = [
+ "block2 0.6.2",
  "libc",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "rustix 1.1.5",
+ "transit-rt",
  "transit-test-support",
  "windows-sys 0.61.2",
  "x11rb",
