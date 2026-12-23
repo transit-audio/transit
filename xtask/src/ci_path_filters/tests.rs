@@ -259,3 +259,19 @@ fn any_change_to_a_path_list_is_a_problem() {
     let accepted = edits.iter().filter(|(name, c)| !problems("events", c).iter().any(|p| p.starts_with(name)));
     assert_none(accepted.map(|(name, _)| format!("a list of {name} may change")).collect());
 }
+
+/// The step says `cargo xtask`, so another meaning of it would run something else.
+#[test]
+fn another_meaning_of_cargo_xtask_is_a_problem() {
+    let scratch = transit_test_support::TestDir::created("ci-filters-alias");
+    std::fs::create_dir(scratch.path().join(".cargo")).unwrap();
+    let c = Checkout { root: scratch.path().to_path_buf(), ..checkout() };
+    let found = |config: &str| {
+        std::fs::write(scratch.path().join(".cargo/config.toml"), config).unwrap();
+        problems("guard", &c)
+    };
+    assert_none(found(&format!("[alias]\nxtask = \"{XTASK}\"\n")));
+    for config in ["[alias]\nxtask = \"version\"\n", "[alias]\n", ""] {
+        assert!(found(config).iter().any(|p| p.starts_with(".cargo/config.toml: `cargo xtask` is")), "{config}");
+    }
+}
