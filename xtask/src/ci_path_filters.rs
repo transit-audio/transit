@@ -38,12 +38,13 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("xtask/src/indexes.rs", "docs/escapes", "the index tool, which indexes.yml runs"),
 ];
 
-/// Tests of the index tool and of these filters, whose paths are examples and lists: they may name any path.
+/// Tests of the index tool and of these filters, whose paths are examples and lists: they may name any path,
+/// but not include a skipped file, which the build of the tests in `ci.yml` would read.
 const EXAMPLES: &[&str] =
     &["xtask/src/indexes_tests.rs", "xtask/src/ci_path_filters.rs", "xtask/src/ci_path_filters/glob.rs", "xtask/src/ci_path_filters/named_paths.rs"];
 
-fn may_name(file: &str, path: &str) -> bool {
-    EXAMPLES.contains(&file) || ALLOWED.iter().any(|(f, p, _)| *f == file && *p == path)
+fn may_name(file: &str, named: &Named) -> bool {
+    (EXAMPLES.contains(&file) && !named.include) || ALLOWED.iter().any(|(f, p, _)| *f == file && *p == named.path)
 }
 
 /// The files read as scripts, by extension. The Markdown is prose, and `docs/` and `site/` hold no program that
@@ -346,7 +347,7 @@ fn readers<'a>(named: &'a [(String, Named)], skipped: &[&str]) -> Vec<&'a (Strin
 fn reader_problems(c: &Checkout) -> Vec<String> {
     let skipped = c.skipped();
     let named = named_paths(c, &skipped);
-    let problems = readers(&named, &skipped).into_iter().filter(|(file, n)| !may_name(file, &n.path));
+    let problems = readers(&named, &skipped).into_iter().filter(|(file, n)| !may_name(file, n));
     problems.map(|(file, n)| format!("{file}:{} names {}, which ci.yml skips (a reader the skip list misses?)", n.line, n.path)).collect()
 }
 
@@ -371,8 +372,18 @@ fn every_allowed_name_of_a_skipped_file_is_still_there() {
 #[test]
 fn an_allowed_folder_does_not_cover_what_is_in_it() {
     for file in ["apps/transit/src/cli.rs", "xtask/src/help.rs"] {
-        assert!(may_name(file, "docs"));
-        assert!(!may_name(file, "docs/adr") && !may_name(file, "docs/adr/0050-generated-indexes.md"), "{file}");
+        let may = |path: &str| may_name(file, &Named { line: 1, path: path.to_string(), include: false });
+        assert!(may("docs"));
+        assert!(!may("docs/adr") && !may("docs/adr/0050-generated-indexes.md"), "{file}");
+    }
+}
+
+/// The index tests run in `ci.yml` only, so an ADR they include would change them unseen.
+#[test]
+fn a_file_of_examples_may_name_a_skipped_file_but_not_include_it() {
+    for file in EXAMPLES {
+        let may = |include: bool| may_name(file, &Named { line: 1, path: "docs/adr/0050-generated-indexes.md".to_string(), include });
+        assert!(may(false) && !may(true), "{file}");
     }
 }
 

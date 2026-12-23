@@ -9,6 +9,8 @@ use std::collections::BTreeSet;
 pub struct Named {
     pub line: usize,
     pub path: String,
+    /// The argument of `include_str!`, `include_bytes!` or `include!`: the build reads it, whatever the file is for.
+    pub include: bool,
 }
 
 /// The paths named in Rust source at `file`. `tops` are the first path segments worth finding.
@@ -68,7 +70,7 @@ fn walk(file: &str, tokens: TokenStream, tops: &BTreeSet<&str>, out: &mut Vec<Na
             && let Some((value, line)) = only_string(tokens.get(i + 2))
         {
             let folder = file.rsplit_once('/').map_or("", |(folder, _)| folder);
-            out.extend(crate::doc_links::resolve(folder, &value).map(|path| Named { line, path }));
+            out.extend(crate::doc_links::resolve(folder, &value).map(|path| Named { line, path, include: true }));
             i += 3;
             continue;
         }
@@ -82,7 +84,7 @@ fn walk(file: &str, tokens: TokenStream, tops: &BTreeSet<&str>, out: &mut Vec<Na
             i += 3;
         }
         if let Some((path, line)) = chain {
-            out.extend(paths_in(&path, tops).map(|path| Named { line, path }));
+            out.extend(paths_in(&path, tops).map(|path| Named { line, path, include: false }));
             continue;
         }
         match &tokens[i] {
@@ -91,7 +93,7 @@ fn walk(file: &str, tokens: TokenStream, tops: &BTreeSet<&str>, out: &mut Vec<Na
                 if let Some((value, line)) = string(token)
                     && !value.contains(char::is_whitespace)
                 {
-                    out.extend(paths_in(&value, tops).map(|path| Named { line, path }));
+                    out.extend(paths_in(&value, tops).map(|path| Named { line, path, include: false }));
                 }
             }
         }
@@ -108,7 +110,7 @@ pub fn in_script(text: &str, tops: &BTreeSet<&str>, skip: &BTreeSet<usize>) -> V
             continue;
         }
         for word in line.split(|c: char| c.is_whitespace() || "'\"`()[]=<>,;|".contains(c)) {
-            out.extend(paths_in(word, tops).map(|path| Named { line: n + 1, path }));
+            out.extend(paths_in(word, tops).map(|path| Named { line: n + 1, path, include: false }));
         }
     }
     out
@@ -147,6 +149,15 @@ fn rust_source_names_a_path_in_an_include_a_literal_or_a_join_chain() {
     named("fn f(r: &Path) { read(r.join(\"docs\").join(page)); }", "docs");
     named("fn f() { read(format!(\"docs/adr/{name}.md\")); }", "docs/adr");
     named("fn f() { m!{ [x(\"docs/a.md\")] } }", "docs/a.md");
+}
+
+#[test]
+fn an_include_is_told_from_a_path_in_a_string() {
+    let include = |text: &str| in_rust("crates/a/src/b.rs", text, &tops()).unwrap().iter().map(|n| n.include).collect::<Vec<_>>();
+    for name in ["include_str", "include_bytes", "include"] {
+        assert_eq!(include(&format!("const A: X = {name}!(\"../../../docs/adr/a.md\");")), [true], "{name}");
+    }
+    assert_eq!(include("const A: &str = \"docs/adr/a.md\";"), [false]);
 }
 
 #[test]
