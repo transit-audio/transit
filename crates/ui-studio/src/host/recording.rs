@@ -135,7 +135,13 @@ impl StudioApp {
         let takes = match self.arm_recorder() {
             Ok(takes) => takes,
             Err(err) => {
-                let text = format!("Cannot record: {err}");
+                let mut text = format!("Cannot record: {err}");
+                // An audio take armed by then does not go on recording: refused, its audio kept.
+                if self.take_plan.is_some()
+                    && let Some(kept) = self.end_refused_record()
+                {
+                    text = format!("{text} {kept}");
+                }
                 self.status.set(&text);
                 return Err((RecordPrep::Cannot, text));
             }
@@ -354,7 +360,13 @@ impl StudioApp {
                     } else {
                         self.press_pass.take_pending().map(|p| transit_playback::record::start::Press { fallback: None, ..p })
                     };
-                    player.prepare_midi_recording_pressed(midi.clone(), latch, press)?;
+                    if let Err(why) = player.prepare_midi_recording_pressed(midi.clone(), latch, press) {
+                        // The audio take is armed: planned, so what it captured is kept for its track.
+                        if audio {
+                            self.plan_take(takes, None, None, None);
+                        }
+                        return Err(why);
+                    }
                     // The ticket the pass latches by: its journal's header names it (part 7).
                     self.midi_ticket = player.midi_recording_reader().map(|r| r.ticket().sequence());
                     self.midi_journal = Some(transit_engine::midi_journal::Writer::new(self.midi_journal_path()));
