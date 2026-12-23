@@ -14,7 +14,8 @@
 //!
 //! **Never a refusal (rule 3.13).** When the history no longer holds the press frame (an input just
 //! opened, a press more than four seconds before its latch), the take starts at the earliest
-//! retained frame and is marked approximate; a press read from another open of the input (a reopen
+//! retained frame: a shortened lead, counted ([`super::Recorder::press_missing`]) and as exactly placed
+//! as its latch, which its frames run up to (what is missing is not where the rest lies); a press read from another open of the input (a reopen
 //! between the press and the latch) keeps no lead and is marked; a press after its latch starts at
 //! the latch, marked. The writer's pre-start buffer stays bounded (part 6); what it lets go of before
 //! the latch is placed waits on disk, and what the history held before the arm is copied as soon as
@@ -326,10 +327,9 @@ impl Lead {
                 Some(Secured { from, mut data }) => {
                     if from > press {
                         log::warn!(
-                            "recording: the input history no longer holds the press ({} frames before what it keeps); the take starts at the earliest frame kept and is approximate",
+                            "recording: the input history no longer holds the press ({} frames before what it keeps); the take starts at the earliest frame kept",
                             from - press
                         );
-                        reader.mark_approximate();
                     }
                     let begin = from.max(press);
                     let skip = usize::try_from(begin - from).unwrap_or(usize::MAX).saturating_mul(channels.max(1)).min(data.len());
@@ -337,12 +337,9 @@ impl Lead {
                     (begin, arm, data)
                 }
                 // Nothing retained before the arm (a cut, a fresh open), or a gap up to it: the take
-                // starts at the arm's first frame, marked.
+                // starts at the arm's first frame.
                 None => {
-                    log::warn!(
-                        "recording: the input history holds nothing of the press; the take starts at the first frame after arm and is approximate"
-                    );
-                    reader.mark_approximate();
+                    log::warn!("recording: the input history holds nothing of the press; the take starts at the first frame after arm");
                     (arm, arm, Vec::new())
                 }
             }
@@ -352,17 +349,17 @@ impl Lead {
         // held, and the history before the arm goes with them (one source per frame, no gap).
         if let Some(oldest) = oldest.filter(|&o| o > fifo_start) {
             log::warn!(
-                "recording: the press lead's first {} frames are gone (the latch was placed late and the disk did not keep them); the take starts at the earliest frame held and is approximate",
+                "recording: the press lead's first {} frames are gone (the latch was placed late and the disk did not keep them); the take starts at the earliest frame held",
                 oldest - from
             );
-            reader.mark_approximate();
             (from, fifo_start) = (oldest, oldest);
             history.clear();
         }
         self.short = Some(from.min(latch) - press);
         shared.lead.shortened(from.min(latch) - press);
         if from >= latch {
-            // Shortened past the latch: nothing of the press is kept.
+            // Shortened past the latch: nothing of the press is kept, and the take is marked.
+            reader.mark_approximate();
             publish(shared, reader, takes, &at_latch(flags::PRESS_LOST));
             return Decision::Start(latch);
         }
