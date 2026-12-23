@@ -5,14 +5,14 @@
 use super::chase_wire_tests::{Content, burst, note_on};
 use super::*;
 
-const B: u64 = 1_000 * MS;
+pub(super) const B: u64 = 1_000 * MS;
 const BYTE_NS: u64 = 320_000;
 /// The longest channel message: what a neighbor may have ahead of it.
 const MESSAGE_NS: u64 = 3 * BYTE_NS;
 
 /// The opened track, and one beside it.
-const OPENED: u64 = 1;
-const BESIDE: u64 = 2;
+pub(super) const OPENED: u64 = 1;
+pub(super) const BESIDE: u64 = 2;
 /// One on a channel of its own.
 const APART: u64 = 3;
 
@@ -26,7 +26,7 @@ fn tracks<const N: usize>(ids: [u64; N]) -> Scheduler {
 
 /// Every note-on of `wire` on `channel`: its key, the program in force, and the bank that was latched
 /// when that was selected.
-fn patches(wire: &[(u64, Vec<u8>)], channel: u8) -> Vec<(u8, Option<u8>, [Option<u8>; 2])> {
+pub(super) fn patches(wire: &[(u64, Vec<u8>)], channel: u8) -> Vec<(u8, Option<u8>, [Option<u8>; 2])> {
     let (mut bank, mut patch, mut out) = ([None; 2], (None, [None; 2]), Vec::new());
     for (_, m) in wire.iter().filter(|(_, m)| m[0] & 0x0F == channel) {
         match (m[0] & 0xF0, m[1]) {
@@ -47,20 +47,20 @@ fn port() -> Scheduler {
 
 /// The state of `channels` channels of `content` for the opened track at `at_ns`, as the audio side
 /// pushes it for a track that became heard, and the marker behind it.
-fn opening(at_ns: u64, channels: u8, content: Content) -> Vec<OutEvent> {
+pub(super) fn opening(at_ns: u64, channels: u8, content: Content) -> Vec<OutEvent> {
     let mut out: Vec<OutEvent> = burst(OPENED, at_ns, channels, content).into_iter().map(|e| OutEvent { delay_ns: YIELDS, ..e }).collect();
     out.push(OutEvent { kind: Kind::Opened, track: OPENED, ..OutEvent::default() });
     out
 }
 
-fn push(s: &mut Scheduler, events: impl IntoIterator<Item = OutEvent>) {
+pub(super) fn push(s: &mut Scheduler, events: impl IntoIterator<Item = OutEvent>) {
     for e in events {
         assert!(s.playback.push(e));
     }
 }
 
 /// The worker's passes from `from` to `until`, each at the instant it asks to be woken.
-fn run(s: &mut Scheduler, from: u64, until: u64) {
+pub(super) fn run(s: &mut Scheduler, from: u64, until: u64) {
     let mut now = from;
     loop {
         s.at(now);
@@ -72,7 +72,7 @@ fn run(s: &mut Scheduler, from: u64, until: u64) {
 }
 
 /// Every message with the instant its first byte left: a serial line, each behind the one before.
-fn on_wire(s: &Scheduler) -> Vec<(u64, Vec<u8>)> {
+pub(super) fn on_wire(s: &Scheduler) -> Vec<(u64, Vec<u8>)> {
     let mut free = 0;
     let start = |(at, m): (u64, Vec<u8>)| {
         let start = at.max(free);
@@ -82,7 +82,7 @@ fn on_wire(s: &Scheduler) -> Vec<(u64, Vec<u8>)> {
     s.clock.sent_to("Synth OUT").into_iter().map(start).collect()
 }
 
-fn withheld(s: &Scheduler) -> u64 {
+pub(super) fn withheld(s: &Scheduler) -> u64 {
     s.worker.counters.withheld.load(Ordering::Relaxed)
 }
 
