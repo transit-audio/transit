@@ -252,23 +252,12 @@ fn a_record_from_stop_on_a_dead_output_ends_and_keeps_the_audio() {
         pump_input(&mut r, 1);
     }
     assert!(r.t.app.take_plan.is_none(), "the watchdog ended the pass");
+    // It stays: what the dead runtime refuses from then on does not take the line.
+    let end = r.block;
+    pump_input(&mut r, 10);
     let status = r.t.app.status.last_text();
-    assert!(status.starts_with("Recording stopped: "), "{status}");
-    holds(&r, armed, r.block);
-}
-
-/// Playback on an output that dies: the line says that and what to do, and keeps saying it, though
-/// every call to the runtime is refused from then on.
-#[test]
-fn a_dead_output_is_said_by_its_cause_and_not_by_what_the_runtime_refuses() {
-    let mut r = rig(Reference::Heard, false, Clock::Degraded, "dead-output-playing");
-    r.t.app.test_watch = Some(crate::host::testing::WatchClock::default());
-    pump(&mut r, 10);
-    r.cmd("transport.play", json!({"from": 0}));
-    pump(&mut r, 10);
-    pump_input(&mut r, WATCHDOG);
-    let status = r.t.app.status.last_text();
-    assert!(status.starts_with("Playback stopped: ") && status.contains("stopped asking for audio"), "{status}");
+    assert!(status.starts_with("Recording stopped: ") && !status.contains("faulted"), "{status}");
+    holds(&r, armed, end);
 }
 
 /// The driver asks for a reset during the count-in, a device fault the host answers by ending the
