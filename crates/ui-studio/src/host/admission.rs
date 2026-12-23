@@ -533,10 +533,10 @@ impl StudioApp {
         }
     }
 
-    /// A Record refused before its submission (a fault, a reopen): the preparation is not a fact and
+    /// A Record refused before its submission (a fault, a reopen) or by it: the preparation is not a fact and
     /// is cleaned up (section 4). Audio that arrived since its takes were armed is kept, not placed
     /// (#846): the report of that, when there is any.
-    fn end_refused_record(&mut self) -> Option<String> {
+    pub(super) fn end_refused_record(&mut self) -> Option<String> {
         if let Some(player) = &self.player {
             player.refuse_record_start();
         }

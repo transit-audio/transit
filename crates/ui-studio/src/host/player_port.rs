@@ -263,9 +263,8 @@ impl Port<Sequence> for PlayerPort<'_> {
 
     fn record_refused(&mut self, _start: RecordStart) {
         // The prepared pass is released without a record-off (its start was never submitted).
-        self.app.end_pass_capture();
-        self.app.place_pass(None);
-        self.app.admission.pass_reader = None;
+        // Its report, when it kept audio, is on the status line.
+        let _ = self.app.end_refused_record();
     }
 
     fn admit_held(&mut self, held: Held) {
