@@ -123,6 +123,10 @@ fn a_note_withheld_and_said_before_stop_is_not_said_again() {
     r.steps(4);
     assert!(r.bytes(&synth).contains(&vec![0xB0, 123, 0]), "the output thread handled the Stop");
     assert_eq!(notices(&r), 1, "the withheld note is said once");
+    // Nor does the status line, whatever it says since.
+    r.app.status.set("Something else");
+    r.steps(4);
+    assert_eq!(r.app.status.to_string(), "Something else");
 }
 
 /// The same session with the port set to USB through `midi.sync_output`: the 20-byte restore takes
