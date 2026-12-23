@@ -7,13 +7,16 @@
 //! 3. the `adr` values of `site/data/coming.toml`.
 //!
 //! A link is `[text](target)`, resolved from the folder of the file it is written in; a target may be a file or a
-//! folder. Absolute URLs, anchors on the same page, addresses, targets that start with `/` or `<` and anything in a
-//! code fence or an inline code span are not links to a file here.
+//! folder, and its name must match in case: Windows and most macOS disks ignore case, Linux does not. Absolute URLs,
+//! anchors on the same page, addresses, targets that start with `/` or `<` and anything in a code fence or an inline
+//! code span are not links to a file here.
 //!
 //! The files are the ones git lists (tracked, or new and not ignored, as `cargo xtask assets` counts them), without
-//! the test fixtures and without vendored code, which `.gitattributes` marks `linguist-vendored`.
+//! the test fixtures and without vendored code, which `.gitattributes` marks `linguist-vendored`. A target exists
+//! when git lists it too, so a file that only one machine holds satisfies no link.
 
 use crate::indexes::{ADR_DIR, BEGIN, END, ESCAPES_DIR, KNOWN_DIR, normalize};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -24,25 +27,38 @@ pub const NOT_VENDORED: &str = ":(exclude,attr:linguist-vendored)";
 pub const FIXTURES: &str = "xtask/tests/fixtures/";
 pub const COMING: &str = "site/data/coming.toml";
 
-/// The files git lists for `pathspecs` (`/` separators, relative to `root`), in order.
+/// The files git lists for `pathspecs` (`/` separators, relative to `root`) and the working tree still holds, in order.
 pub fn repository_files(root: &Path, pathspecs: &[&str]) -> Result<Vec<String>, String> {
+    let deleted = git_files(root, &["--deleted"], pathspecs)?;
+    let mut files = git_files(root, &["--cached", "--others", "--exclude-standard"], pathspecs)?;
+    files.retain(|file| !deleted.contains(file));
+    Ok(files.into_iter().collect())
+}
+
+fn git_files(root: &Path, which: &[&str], pathspecs: &[&str]) -> Result<BTreeSet<String>, String> {
     let out = Command::new("git")
         .current_dir(root)
-        .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"])
+        .args(["ls-files", "-z"])
+        .args(which)
+        .arg("--")
         .args(pathspecs)
         .output()
         .map_err(|e| format!("git ls-files: {e}"))?;
     if !out.status.success() {
         return Err(format!("git ls-files failed: {}", String::from_utf8_lossy(&out.stderr)));
     }
-    let mut files: Vec<String> = String::from_utf8_lossy(&out.stdout).split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect();
-    files.sort();
-    files.dedup();
-    Ok(files)
+    Ok(String::from_utf8_lossy(&out.stdout).split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect())
 }
 
+/// `path` and every folder above it, longest first.
+fn with_folders(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(path), |path| path.rsplit_once('/').map(|(folder, _)| folder))
+}
+
+/// Whether `path` is an index folder or lies in one, in any case: a link written `docs/ADR/` means the folder and is
+/// checked, and the check then finds that no such folder exists.
 pub fn in_index_folder(path: &str) -> bool {
-    [ADR_DIR, ESCAPES_DIR, KNOWN_DIR].iter().any(|dir| path.strip_prefix(dir).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+    with_folders(path).any(|folder| [ADR_DIR, ESCAPES_DIR, KNOWN_DIR].iter().any(|dir| folder.eq_ignore_ascii_case(dir)))
 }
 
 /// A link as written (without a title) and its line, counted from 1.
@@ -220,12 +236,10 @@ pub struct Checked {
 pub fn checked_links(root: &Path) -> Result<Vec<Checked>, String> {
     let mut out = Vec::new();
     for file in repository_files(root, &["*.md", NOT_VENDORED])? {
-        let path = root.join(&file);
-        // A file git still lists but the working tree has dropped has no links.
-        if file.starts_with(FIXTURES) || !path.exists() {
+        if file.starts_with(FIXTURES) {
             continue;
         }
-        let text = fs::read_to_string(&path).map_err(|e| format!("{file}: {e}"))?;
+        let text = fs::read_to_string(root.join(&file)).map_err(|e| format!("{file}: {e}"))?;
         let folder = file.rsplit_once('/').map_or("", |(folder, _)| folder);
         for link in links(&hand_written(&file, &text)) {
             let Some(target) = link.path() else { continue };
@@ -263,19 +277,24 @@ pub fn coming_adrs(root: &Path) -> Result<Vec<Link>, String> {
 
 /// Fails with one line per broken link: its file, its line, the target as written and where that points.
 pub fn check(root: &Path) -> Result<(), String> {
+    let files = repository_files(root, &[])?;
+    // Compared by name, never on the disk, which may ignore case.
+    let present: BTreeSet<&str> = files.iter().flat_map(|file| with_folders(file)).chain(["."]).collect();
     let mut problems = Vec::new();
     for Checked { file, link: Link { line, target }, resolved } in checked_links(root)? {
         match resolved {
-            Some(path) if root.join(&path).exists() => {}
+            Some(path) if present.contains(path.as_str()) => {}
             Some(path) => problems.push(format!(
-                "{file}:{line}: the link `{target}` points at {path}, which does not exist (a link is written from its file's own folder)"
+                "{file}:{line}: the link `{target}` points at {path}, which git does not list under exactly that name (a link is written from its file's own folder)"
             )),
             None => problems.push(format!("{file}:{line}: the link `{target}` points outside the repository")),
         }
     }
     for Link { line, target } in coming_adrs(root)? {
-        if !root.join(&target).is_file() {
-            problems.push(format!("{COMING}:{line}: the adr `{target}` does not exist (it is a path from the repository root)"));
+        if !files.contains(&target) {
+            problems.push(format!(
+                "{COMING}:{line}: the adr `{target}` is not a file git lists under exactly that name (it is a path from the repository root)"
+            ));
         }
     }
     if problems.is_empty() { Ok(()) } else { Err(problems.join("\n")) }
