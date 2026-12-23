@@ -457,6 +457,24 @@ impl PlayerRequests {
         (self.input_failed, self.ended) = (None, None);
     }
 
+    /// Takes the errors met so far this frame, for a step whose own are not the musician's.
+    pub(crate) fn hold_errors(&mut self) -> (Option<String>, bool) {
+        (self.error.take(), std::mem::take(&mut self.fault_said))
+    }
+
+    /// Puts back what [`Self::hold_errors`] took.
+    pub(crate) fn put_back(&mut self, held: (Option<String>, bool)) {
+        (self.error, self.fault_said) = held;
+    }
+
+    /// Says `line`, after an error met earlier this frame that would take its place at the frame's end.
+    pub(crate) fn say_beside(&mut self, status: &mut StatusLine, line: &str) {
+        if let Some(error) = &mut self.error {
+            *error = format!("{}. {line}", error.trim_end_matches('.'));
+        }
+        status.set(self.error.as_deref().unwrap_or(line));
+    }
+
     /// The error text a replaced or reset runtime refused is not the user's: dropped.
     pub(crate) fn clear_error(&mut self) {
         self.error = None;

@@ -13,7 +13,18 @@ impl StudioApp {
     /// The plug-ins still are too, and are read while the audio side had exactly this document; after an
     /// edit since, which of them belongs to which slot is not known, and the states stored last stand.
     /// True: they do, and the session has some ([`SAVED_WITH_STORED_STATES`]).
+    ///
+    /// What the reads were refused with does not stay for the end of the frame: a save that took the
+    /// document as it is was not refused, and one that was says so itself. An earlier error does.
     pub(crate) fn capture_for_save(&mut self, recheck: bool) -> Result<bool, String> {
+        let earlier = self.player_requests.hold_errors();
+        let read = self.read_for_save(recheck);
+        self.player_requests.put_back(earlier);
+        read
+    }
+
+    fn read_for_save(&mut self, recheck: bool) -> Result<bool, String> {
+        let line = self.status.clone();
         if !self.player.as_ref().is_some_and(Player::faulted) {
             let Err(error) = self.capture_states_checked(recheck) else { return Ok(false) };
             // At rest nothing calls an output that sends no more blocks dead, and no edit reaches it.
@@ -21,10 +32,12 @@ impl StudioApp {
             if !self.player.as_ref().is_some_and(|p| p.faulted() || !(p.delivers_at(now) || p.unconfirmed_at(now))) {
                 return Err(error);
             }
+            self.status = line.clone();
         }
         if self.preserve_audio_state().unwrap_or(false) {
             return Ok(false);
         }
+        self.status = line;
         let device = |i: &transit_model::Insert| {
             transit_mix::is_third_party(&i.plugin)
                 || matches!(i.plugin.as_str(), "texture" | "texture_synth") && i.params.get("freeze").is_some_and(|v| *v >= 0.5)

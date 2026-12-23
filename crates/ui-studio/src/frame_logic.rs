@@ -146,7 +146,7 @@ impl StudioApp {
                     Ok(stored) => stored_states = stored,
                     Err(why) => {
                         let why = format!("Not saved: {why}");
-                        self.status.set(&why);
+                        self.player_requests.fail(&mut self.status, why.clone());
                         return Err(why);
                     }
                 }
@@ -206,7 +206,8 @@ impl StudioApp {
                     self.say_save_notes(mark);
                     if stored_states {
                         let first = self.save_notes_line(mark).unwrap_or_else(|| "Saved".into());
-                        self.status.set(format!("{}. {}", first.trim_end_matches('.'), crate::host::SAVED_WITH_STORED_STATES));
+                        let line = format!("{}. {}", first.trim_end_matches('.'), crate::host::SAVED_WITH_STORED_STATES);
+                        self.player_requests.say_beside(&mut self.status, &line);
                     }
                 }
                 // Print, export, split and group arm notices reach every command path; dialogs add them to their own line.
