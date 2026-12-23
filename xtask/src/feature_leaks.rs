@@ -87,7 +87,9 @@ const DSP: &[Seams] = &[
 ];
 const RT: &[Seams] = &[("transit-rt", &["testing"])];
 const HOST_COMMON: &[Seams] = &[("transit-host-common", &["test-hooks"])];
+const PLUGIN_HOST: &[Seams] = &[("transit-plugin-host", &["testing"])];
 const MIX: &[Seams] = &[("transit-mix", &["oracle", "testing"])];
+const ENGINE: &[Seams] = &[("transit-engine", &["test-hooks"])];
 const MIDI_IO: &[Seams] = &[("transit-midi-io", &["fake"])];
 const PLAYBACK: &[Seams] = &[("transit-playback", &["test-hooks"])];
 
@@ -108,6 +110,13 @@ pub const ALLOWED: &[Allowed] = &[
     shipped("audio-bench", DSP),
     shipped("audio-bench", MIX),
     shipped("audio-bench", PLAYBACK),
+    shipped("transit", DSP),
+    shipped("transit", RT),
+    shipped("transit", PLUGIN_HOST),
+    shipped("transit", MIX),
+    shipped("transit", ENGINE),
+    shipped("transit", MIDI_IO),
+    shipped("transit", PLAYBACK),
     // Only the app's graphics library asks for `zerocopy/derive`. Named here, it would add a macro and syn 2
     // to the build of these three in an empty target directory, about a fifth of it for transit-dsp; not
     // named, five small crates (up to `proptest`) and the package's own tests are built again.
