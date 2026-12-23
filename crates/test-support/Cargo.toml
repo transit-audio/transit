@@ -17,6 +17,16 @@ publish = false
 # `syn`'s `visit`, `fold` and `extra-traits` (the app's URL libraries), as the derive macros are built
 # with them: one build of `serde_derive`, `serde` and every crate that uses it.
 zerofrom-derive = "0.1"
+# What the interface's, the app's and the test libraries turn on in small shared crates: one build of
+# each, and of symphonia, rayon, serde_json and the crates above them.
+bytemuck = { version = "1", features = ["aarch64_simd", "derive", "extern_crate_alloc", "min_const_generics"] }
+either = { version = "1", features = ["use_std"] }
+hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
+memchr = "2"
+once_cell = "1"
+simd-adler32 = "0.3"
+smallvec = { version = "1", features = ["const_new", "union"] }
+zerocopy = { version = "0.8", features = ["derive", "simd"] }
 
 [lints]
 workspace = true
