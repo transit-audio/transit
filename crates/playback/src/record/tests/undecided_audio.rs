@@ -693,6 +693,10 @@ fn a_refused_punch_says_how_much_of_its_file_may_be_from_before_the_press() {
 #[test]
 fn a_take_moved_to_the_first_captured_frame_counts_what_it_lacks() {
     let mut pass = Pass::new("undecided-moved");
+    pass.shared.block_frames.store(BLOCK, Ordering::Relaxed);
+    let (mapping, input_start) = start::mapping::pair(pass.reader.clone(), pass.key);
+    let history = start::History::new(1, HELD).with_early_cap(RATE / 10);
+    (pass.mapping, pass.gate) = (mapping, Some(WriterStart::new(pass.reader.clone(), history, input_start)));
     pass.start(ARM - 40);
     pass.place(ARM - 40);
     pass.deliver(4 * BLOCK);
