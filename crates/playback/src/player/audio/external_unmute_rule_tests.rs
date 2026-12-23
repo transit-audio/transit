@@ -402,7 +402,9 @@ fn a_group_of_32_opened_at_once_stays_within_the_bounds_and_every_note_has_its_s
 /// ownership from the plan the engine holds, and running, adopting and rendering with workers does not
 /// change them from one block to the next. It does not run the output path while strips are away on
 /// workers: as in the callback, it runs on this thread before the block's strips are handed out, and
-/// it shares nothing with them.
+/// it shares nothing with them. In two alignments of the blocks: one begins on the unmute, where every
+/// track has a note, so both notes of each play; or the unmute is adopted 128 samples after that note
+/// began, so it was silent then and stays silent, and only the later one plays.
 #[test]
 fn the_unmutes_output_is_the_same_at_every_render_worker_count() {
     use transit_mix::{Adoption, DeviceGeneration, InstanceSpec, MixEngine, PlanCompiler, PlanLimits, RenderTarget};
@@ -410,7 +412,7 @@ fn the_unmutes_output_is_the_same_at_every_render_worker_count() {
     let (heard, group, _) = full_rig(4);
     let mut silent = heard.clone();
     mute(&mut silent, group, true);
-    let run = |workers: usize| {
+    let run = |start: i64, workers: usize| {
         let target = RenderTarget { device: DeviceGeneration(1), sample_rate: 48_000, max_block: FRAMES as u32, out_channels: 0, in_channels: 0 };
         let mut mix = MixEngine::realtime(target);
         MixEngine::force_serial(false);
@@ -424,7 +426,7 @@ fn the_unmutes_output_is_the_same_at_every_render_worker_count() {
         let mut external = External::new(out);
         let mut buffers = vec![vec![0.0f32; FRAMES]; 2];
         let mut got = Vec::new();
-        let mut pos = 2 * BAR + BAR / 2;
+        let mut pos = start;
         for (plan, session, until) in [(1, &silent, 3 * BAR), (2, &heard, 4 * BAR + BAR / 4)] {
             let mut env =
                 compiler.compile(std::sync::Arc::new(session.clone()), compiler.active(), PlanGeneration::from_raw(plan), &mut maker).unwrap();
@@ -451,10 +453,19 @@ fn the_unmutes_output_is_the_same_at_every_render_worker_count() {
         }
         got
     };
-    let serial = run(0);
-    assert_eq!(serial.iter().filter(|e| e.kind == Kind::Message && e.bytes[0] & 0xF0 == 0x90).count(), 64, "both notes of every track");
-    assert_eq!(serial.iter().filter(|e| matches!(e.kind, Kind::RestorePatch { .. })).count(), 32, "every track's patch");
-    for workers in [1, 2, 4, 8] {
-        assert_eq!(run(workers), serial, "{workers} workers");
+    for (case, start, adopted, notes) in
+        [("the unmute on the note's sample", BAR, 3 * BAR, 64), ("the unmute 128 samples after the note began", 2 * BAR + BAR / 2, 3 * BAR + 128, 32)]
+    {
+        assert_eq!(
+            (3 * BAR - start + FRAMES as i64 - 1) / FRAMES as i64 * FRAMES as i64 + start,
+            adopted,
+            "{case}: the first block of the unmuted plan"
+        );
+        let serial = run(start, 0);
+        assert_eq!(serial.iter().filter(|e| e.kind == Kind::Message && e.bytes[0] & 0xF0 == 0x90).count(), notes, "{case}: every track's notes");
+        assert_eq!(serial.iter().filter(|e| matches!(e.kind, Kind::RestorePatch { .. })).count(), 32, "{case}: every track's patch");
+        for workers in [1, 2, 4, 8] {
+            assert_eq!(run(start, workers), serial, "{case}: {workers} workers");
+        }
     }
 }
