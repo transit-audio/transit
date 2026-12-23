@@ -102,8 +102,8 @@ mod tests {
         }
     }
 
-    /// An output is known to deliver only while its last block, taken as old as the host's looks leave
-    /// it, is within 100 ms, or four of its blocks; and never once anything is wrong with it.
+    /// An output is known to deliver only while the look that saw its last block is within 100 ms, or
+    /// four of its blocks; and never once anything is wrong with it.
     #[test]
     fn an_output_is_known_to_deliver_by_its_last_block() {
         use std::sync::atomic::Ordering;
@@ -118,10 +118,13 @@ mod tests {
             assert!(!player.delivers_at(at(0)), "no block was seen to come");
             player.fault.beats.fetch_add(1, Ordering::Relaxed);
             let _ = player.trouble_at(at(16));
-            // The block came after the look at 0 ms: it may be that old.
-            assert!(player.delivers_at(at(allowed)) && !player.delivers_at(at(allowed + 1)), "{buffer:?}");
-            let _ = player.trouble_at(at(allowed + 1));
-            assert!(!player.delivers_at(at(allowed + 1)), "{buffer:?}: a look is no block");
+            // Counted from the look at 16 ms, which saw it, whenever after 0 ms it came.
+            let last = 16 + allowed;
+            assert!(player.delivers_at(at(last)) && !player.delivers_at(at(last + 1)), "{buffer:?}");
+            let _ = player.trouble_at(at(last + 1));
+            assert!(!player.delivers_at(at(last + 1)), "{buffer:?}: a look is no block");
+            player.fault.beats.fetch_add(1, Ordering::Relaxed);
+            assert!(player.delivers_at(at(last + 5_000)), "{buffer:?}: a block since the last look, whenever that was");
         }
         type Flag = fn(&crate::Fault) -> &std::sync::atomic::AtomicBool;
         let flags: [Flag; 4] = [|f| &f.failed, |f| &f.gone, |f| &f.reset, |f| &f.driver_stalled];
