@@ -2,20 +2,19 @@
 
 `ci.yml` skips a push or pull request only when every changed file matches its `paths-ignore` list.
 A file belongs on that list only when no build and no behavioral test reads it, and every other check
-that reads it runs in another workflow. Add the row here before adding the path there. Line numbers
-are as of main at 84243ad0.
+that reads it runs in another workflow. Add the row here before adding the path there; a test holds the
+lists to this rule (see [below](#the-test-that-guards-the-filters)). Line numbers are as of main at
+84243ad0.
 
 ## Skipped
 
 | Path | Who reads it | Checked by |
 |---|---|---|
-| `docs/adr/**.md`, `docs/escapes/**.md`, `docs/known-issues/**.md` | `xtask/src/indexes.rs:459-494` (entries parsed; links written in known-issue entries resolved, 203-222). The website build looks up the files that its pages, the README Features section and `data/coming.toml` link to (`site/hugo.toml:73`, `site/layouts/_partials/resolve-link.html`). | `indexes.yml` (entries: every pull request and pushes to main); `pages.yml` (links into these folders: pushes to main) |
-| `docs/contributing/evidence/**.md` | Links only: README.md, CONTRIBUTING.md, ADRs, escape records and the known-issues README. | `indexes.yml`, for a link from a known-issue entry; nothing for the other links |
-| `docs/design/language/mockups/**.html`, `docs/design/language/mockups/**/canvas.json` | Named in source comments; no check opens them. | `indexes.yml`, for a link from a known-issue entry |
-| `docs/design/*.html` | ADR links only, which no check follows. | `indexes.yml`, for a link from a known-issue entry |
-| `.github/ISSUE_TEMPLATE/**.yml` | GitHub's issue forms only. | `indexes.yml`, for a link from a known-issue entry |
-
-**Links written inside ADRs and escape records are checked by nothing, on any event.** See below.
+| `docs/adr/**.md`, `docs/escapes/**.md`, `docs/known-issues/**.md` | `xtask/src/indexes.rs` (entries parsed) and `xtask/src/doc_links.rs` (links out of and into these folders resolved). The website build looks up the files that its pages, the README Features section and `data/coming.toml` link to (`site/hugo.toml:73`, `site/layouts/_partials/resolve-link.html`). | `indexes.yml` (entries and links: every pull request and pushes to main); `pages.yml` (links from the website's pages: pushes to main) |
+| `docs/contributing/evidence/**.md` | Links only: README.md, CONTRIBUTING.md, ADRs, escape records and the known-issues README. | `indexes.yml`, for a link from the three folders above; nothing for a link from README.md or CONTRIBUTING.md |
+| `docs/design/language/mockups/**.html`, `docs/design/language/mockups/**/canvas.json` | Named in source comments; no check opens them. | `indexes.yml`, for a link from the three folders above |
+| `docs/design/*.html` | Links from ADRs only. | `indexes.yml`, for a link from the three folders above |
+| `.github/ISSUE_TEMPLATE/**.yml` | GitHub's issue forms only. | `indexes.yml`, for a link from the three folders above |
 
 The patterns name extensions on purpose. `cargo xtask assets` (`xtask/src/main.rs:302-332`) lists
 every tracked file and wants an ATTRIBUTION.md row for each image, font and audio file, so a new
@@ -30,12 +29,12 @@ picture in one of these folders must still run CI.
 | `docs/building.md`, `docs/releasing.md` | `apps/transit/src/cli.rs:365-375` | `ci.yml`: tests |
 | `docs/shortcuts.md` | `crates/ui-studio/src/shortcut_map_tests.rs:26`; `site/hugo.toml:61` | `ci.yml`: tests; `pages.yml` on push |
 | `docs/design/language/tokens.json` | `crates/ui-studio/src/tokens_tests.rs:12`, `widgets/level_meter_tests.rs:106` | `ci.yml`: tests |
-| `docs/benchmarks/`, `docs/contributing/knowledge/`, `docs/user-guide.md` | Targets of links in known-issue entries, which must resolve (`xtask/src/indexes.rs:203-222`); the user guide is also a site page (`site/hugo.toml:58`) | `ci.yml`: `indexes --validate` |
+| `docs/benchmarks/`, `docs/contributing/knowledge/`, `docs/user-guide.md` | Targets of links in ADRs, escape records and known issues, which must resolve (`xtask/src/doc_links.rs`); the user guide is also a site page (`site/hugo.toml:58`) | `ci.yml`: `indexes --validate` |
 | `docs/releases/` | `site/hugo.toml:67`; `.github/workflows/release.yml:492` (release body) | `pages.yml` on push; `release.yml` on a tag |
 | `docs/news.toml` | `site/hugo.toml:88` | `pages.yml` on push |
 | `docs/images/` | `cargo xtask assets`; images shown by README.md | `ci.yml`: `xtask assets` |
 | `README.md`, `ATTRIBUTION.md` | `crates/ui-studio/src/about_splash_tests.rs:131-132`; `xtask/src/main.rs:312` (ATTRIBUTION); `site/layouts/features/single.html:5` (README) | `ci.yml`: tests, `xtask assets` |
-| `xtask/tests/fixtures/indexes/*.md` | `xtask/src/indexes_tests.rs:3-5` | `ci.yml`: tests |
+| `xtask/tests/fixtures/indexes/` | `xtask/src/indexes_tests.rs` | `ci.yml`: tests |
 | `LICENSE-APACHE`, `LICENSE-MIT`, `NOTICE` | `packaging/env.sh:51`, `packaging/windows/package.ps1:113`, `release.yml:180` and `:223` | `release.yml` only |
 
 ## Runs CI: no reader found, not skipped
@@ -51,10 +50,14 @@ in `docs/` (`architecture.md`, `assistant-access.md`, `control-protocol.md`, `mc
 
 ## Which links are checked
 
-Only two things follow links:
+Two checks follow links:
 
-- The index check (`check_links`, `xtask/src/indexes.rs:203-222`) reads `docs/known-issues/entries/*.md`
-  and nothing else.
+- The index check (`xtask/src/doc_links.rs`, part of `cargo xtask indexes --validate` and `--check`)
+  follows every relative link written in a Markdown file under `docs/adr/`, `docs/escapes/` or
+  `docs/known-issues/` (outside the generated README tables), every link from any other Markdown file
+  into those three folders, and the `adr` paths of `site/data/coming.toml`. It reports each broken
+  link with its file, line and target. It skips vendored code, the test fixtures, and anything in a
+  code fence or an inline code span.
 - The website build, on pushes to `main` only, checks the links of the pages it publishes (the user
   guide, shortcuts, troubleshooting, `docs/releases/v*.md`), of the README Features section, and the
   `adr` paths of `site/data/coming.toml`. It publishes no ADR or escape page.
@@ -63,23 +66,59 @@ What catches a deleted or renamed ADR, by where the link to it is written:
 
 | Link written in | On a pull request | On a push to main |
 |---|---|---|
-| a known-issue entry | `indexes.yml` | `indexes.yml` |
-| the user guide, shortcuts, troubleshooting, a release note, README Features, `coming.toml` | nothing | `pages.yml` |
-| another ADR, an escape record, README outside Features, other docs, source comments | nothing | nothing |
+| an ADR, an escape record, a known issue, or the text of their READMEs | `indexes.yml` | `indexes.yml` |
+| any other Markdown file: README.md, the user guide, a release note, a page under `docs/` or `crates/` | `indexes.yml` | `indexes.yml`; `pages.yml` too for the published pages and README Features |
+| `site/data/coming.toml` | `indexes.yml` | `indexes.yml` and `pages.yml` |
+| a generated table row | nothing: `main` writes the table again | `indexes.yml` removes the row |
+| a source comment, a website template, or an `https://github.com/` address | nothing | nothing |
 
-The last row is an open gap. An extension of the link check is to close it.
+A deleted escape record or known issue is caught the same way. A link between two pages that are both
+outside the three folders is not followed, except by the website build for its own pages.
 
-## Link targets of the known-issue entries
+## Link targets
 
-The link check resolves any path in the repository. Today the entries link outside the three folders
-to `docs/benchmarks/`, `docs/contributing/knowledge/` and `docs/user-guide.md`. When a push deletes a
-target, `indexes.yml` runs for the paths in its `paths` list (those three and everything `ci.yml`
-skips) and `ci.yml` (`indexes --validate`) runs for every other path. So the `indexes.yml` list must
-always hold every path `ci.yml` skips.
+A link in an ADR, an escape record or a known issue may point anywhere in the repository. When a push
+deletes the target, `indexes.yml` runs for the paths in its `paths` list, which holds everything
+`ci.yml` skips, and `ci.yml` (`indexes --validate`) runs for every other path. So the `indexes.yml`
+list must always hold every path `ci.yml` skips. Today the ADRs and escape records link to:
+
+| Location | A push that changes it runs |
+|---|---|
+| `docs/adr/`, `docs/escapes/`, `docs/known-issues/`, `docs/contributing/evidence/` | `indexes.yml` |
+| `docs/design/` | `indexes.yml`, and `ci.yml` for its Markdown and `tokens.json` |
+| `docs/benchmarks/`, `docs/contributing/knowledge/` | `ci.yml` and `indexes.yml` |
+| `docs/roadmap.md`, `ATTRIBUTION.md`, `CONTRIBUTING.md`, `crates/` | `ci.yml` |
 
 That a rename is covered the same way is to be confirmed by a trial: GitHub's documentation does not
 say whether a path filter sees a renamed file under its old name. The same holds for a file moved from
 a path that runs CI into a skipped one.
+
+## The test that guards the filters
+
+`ci_path_filters_cover_every_reader` is the test module `xtask/src/ci_path_filters.rs`
+(`cargo test -p xtask ci_path_filters`). It reads the workflow files of the checkout, so an edit to a
+filter is tested like code. It fails when:
+
+- the push and pull request lists of `ci.yml` or of `rt.yml` differ;
+- `rt.yml` misses a path dependency of the crates it builds, a `Cargo.toml`, `.gitattributes` or a
+  settings file;
+- Rust source, a script or a workflow names a file `ci.yml` skips, or a folder that holds one, and the
+  test's own list of allowed names has no row for it; or a help catalog fills such a page;
+- `ci.yml` skips a file that `indexes.yml` does not run on, or a link the index check follows has such a
+  target;
+- `pages.yml` misses a page of the website, or a file that a published page, README Features or
+  `coming.toml` links to;
+- `ci.yml` skips a file of a type that `cargo xtask assets` lists.
+
+What it does not catch:
+
+- **A new reader that builds its path at run time.** The test finds a path that is written out: in an
+  `include_str!`, in one string, or in a chain of `join` calls with fixed names. It does not find a file
+  read through a folder kept in a variable, a name read from data, or a walk that starts above `docs/`.
+  Such a reader needs its row on this page, and its path off the skip list, by hand.
+- **A break made by a push of skipped files only.** The test runs in the full CI, which that push
+  skips; the next full run finds it.
+- Whether GitHub matches a renamed file under its old name (see above).
 
 ## The website workflow
 
@@ -98,4 +137,5 @@ the workflow itself. Reads across crates fall inside
 those directories: `crates/mix/tests/common/sched.rs:211-214` and `render_graph.rs:415` read
 `crates/model/tests/corpus`, and several mix tests build the fixture crates under
 `crates/clap-host/tests/fixture` and `crates/vst3-host/tests/fixture`. A new path dependency, or a
-test that reads a file elsewhere, needs its path added here and in both lists.
+test that reads a file elsewhere, needs its path added in both lists; the guard test fails for a new
+path dependency, and cannot see the test that reads elsewhere.

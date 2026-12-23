@@ -50,10 +50,11 @@ Three indexes were hand-edited: `docs/known-issues/README.md` (a table), `docs/a
 
 ## Amendment 2026-12-23: the path filters around the index checks
 
-It changes two statements of fact in the Context and in decision 5; the decisions stand.
+It changes statements of fact in the Context and in decisions 2 and 5; the decisions stand.
 
 - `ci.yml` no longer ignores docs-only pushes or pull requests as a whole. It skips only the paths listed in [what CI may skip](../contributing/evidence/ci-path-filters.md), which include the three index folders, so the regenerated-index commit still starts no CI run.
 - The `regenerate` job runs on a push to `main` that touches any path in the `paths` list of `indexes.yml`: the entry folders and `xtask/`, as decision 5 says, and also what the links of the known-issue entries point at and everything `ci.yml` skips, so that deleting a link target runs the link check.
+- The link check covers more than the known-issue entries that decisions 2 and 5 name: also every relative link in an ADR, an escape record and the text of the three READMEs, every link from another Markdown file into the three folders, and the `adr` paths of `site/data/coming.toml`. The generated blocks are not read, so a pull request that deletes a record does not fail on the row that `main` will remove.
 
 ## Related
 
