@@ -5,6 +5,12 @@ use transit_playback::record::InputFailing;
 /// again (native JACK found the graph at another rate than the Player was built for, #760).
 pub(crate) const REOPENED_AND_ASKED_AGAIN: &str = "it opened, then asked to be reopened again";
 
+/// What to do about a device that is gone. The device lines end with one of them.
+const RECONNECT: &str = "Use Audio › Reconnect Device.";
+const RECONNECT_OR_RESTART: &str = "Use Audio › Reconnect Device, or restart.";
+const PLUG_IN: &str = "Plug it back in, then use Audio › Reconnect Device.";
+const PLUG_IN_INPUT: &str = "Reconnect it, then use Audio › Reconnect Device.";
+
 /// The Player a device open makes: the silent device in a `--null-audio` run (`null_audio`; no
 /// audio system is asked, whatever `cfg` says), else the saved choices `cfg`. The launch open and
 /// every reopen go through here, so a `--null-audio` run never reaches the hardware.
@@ -42,12 +48,12 @@ impl StudioApp {
         };
         let name = p.device_name.clone();
         let (cause, then) = match trouble {
-            OutputTrouble::Bug => ("the audio engine hit an internal error (see the log)".to_string(), "Use Audio › Reconnect Device, or restart."),
-            OutputTrouble::Gone => (format!("“{name}” was disconnected"), "Plug it back in, then use Audio › Reconnect Device."),
-            OutputTrouble::Stalled => (format!("“{name}” stopped asking for audio"), "Use Audio › Reconnect Device."),
+            OutputTrouble::Bug => ("the audio engine hit an internal error (see the log)".to_string(), RECONNECT_OR_RESTART),
+            OutputTrouble::Gone => (format!("“{name}” was disconnected"), PLUG_IN),
+            OutputTrouble::Stalled => (format!("“{name}” stopped asking for audio"), RECONNECT),
             // The driver's settings moved under the stream (a buffer size or rate changed in its
             // panel): the output is silent until the device is reopened.
-            OutputTrouble::ResetRequested => (transit_playback::RESET_REQUESTED_TEXT.to_string(), "Use Audio › Reconnect Device."),
+            OutputTrouble::ResetRequested => (transit_playback::RESET_REQUESTED_TEXT.to_string(), RECONNECT),
         };
         // A recording a command ended while this output was silent is one it ended: what became of it
         // was said then, and is said again with the cause.
@@ -177,7 +183,7 @@ impl StudioApp {
                     }
                     return;
                 }
-                (what, "Reconnect it, then use Audio › Reconnect Device.")
+                (what, PLUG_IN_INPUT)
             }
             Trouble::Disk(what) => (what, "Check the disk, then record again."),
         };
@@ -426,7 +432,19 @@ impl StudioApp {
             self.ensure_input();
         }
         self.audio_devices.begin_verification();
+        self.say_reconnected();
         Ok(captured)
+    }
+
+    /// A line that still tells the musician to reconnect the device says that it is reconnected instead;
+    /// what it says of a recording stays. The silent device a failed open leaves is no reconnect.
+    fn say_reconnected(&mut self) {
+        let Some(line) = self.status.message().map(|message| message.text.clone()) else { return };
+        let told = [RECONNECT_OR_RESTART, PLUG_IN, PLUG_IN_INPUT, RECONNECT];
+        if self.player.as_ref().is_some_and(|p| !p.silent) && told.iter().any(|remedy| line.contains(remedy)) {
+            let line = told.iter().fold(line, |line, remedy| line.replace(&format!(" {remedy}"), ""));
+            self.status.set(format!("{line} Audio device reconnected."));
+        }
     }
 }
 
