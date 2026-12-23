@@ -246,8 +246,12 @@ impl StudioApp {
     }
 
     /// Why `p` (a `file.bounce_mix` in real time) cannot start now: the engine's checks first,
-    /// then the device's. `None` when it can.
+    /// then the device's; before both, a lost audio side, which the engine knows only as a transport
+    /// that is not free. `None` when it can.
     pub(crate) fn realtime_blocker(&self, p: &Value) -> Option<String> {
+        if let Some(dead) = self.dead_refusal() {
+            return Some(dead);
+        }
         if let Err(e) = transit_engine::cmd::realtime_plan(&self.engine, p) {
             return Some(said(&e));
         }

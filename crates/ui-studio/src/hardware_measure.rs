@@ -181,6 +181,10 @@ impl StudioApp {
         if self.audio_devices.measuring.is_some() {
             return Err("a measurement is already running".into());
         }
+        // The engine knows a lost audio side only as a transport that is not free.
+        if let Some(dead) = self.dead_refusal() {
+            return Err(dead);
+        }
         let (out, back) = self.engine.hardware_measurement(send, ret).map_err(|e| message(&e))?;
         // The plan must know the table (and so the pair's sinks) as it is now.
         self.sync_io();
@@ -198,9 +202,6 @@ impl StudioApp {
         if let Some(f) = self.audio_devices.fake_probe.as_mut() {
             f.started.push((out, back));
             return Ok(pending);
-        }
-        if let Some(dead) = self.dead_refusal() {
-            return Err(dead);
         }
         let player = self.player.as_ref().filter(|p| !p.silent).ok_or("measuring needs a live audio device")?;
         if self.exclusive_blocked_by_playback() {

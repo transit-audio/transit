@@ -372,6 +372,10 @@ impl StudioApp {
     /// The card's Measure (and `instrument.measure_external`): check, then start the run and
     /// return at once. Errors say why it did not start.
     pub(crate) fn start_external_measure(&mut self, t: TrackId) -> Result<(), String> {
+        // The engine knows a lost audio side only as a transport that is not free.
+        if let Some(dead) = self.dead_refusal() {
+            return Err(dead);
+        }
         transit_engine::cmd::external_measure_blocker(&self.engine, t)?;
         if let Some(why) = self.external_measure_blocker(t) {
             return Err(why);
