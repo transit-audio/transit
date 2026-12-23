@@ -117,7 +117,9 @@ sends it at `H + destination offset`.
   other channels have due meanwhile adds its time. So a neighbor's program can go more than 6 ms late: it is late, not
   withheld. The opened track's own note that would start more than 6 ms late is withheld and adds nothing.
   Each value is owed once, at most 4,096 on a port. A track that leaves the port hands on what another opened track waits
-  for, never a held pedal (CC 64, 66, 67, 69 at 64 or more), which nobody would lift. Other channels never wait for more than the message on the wire. A jump's restorations go as before, in one pass.
+  for, never a held pedal (CC 64, 66, 67, 69 at 64 or more), which nobody would lift.
+  Its old place stays until the pedal-ups, controllers and programs still waiting there have gone (`still_queued`).
+  Other channels never wait for more than the message on the wire. A jump's restorations go as before, in one pass.
 - **Live input on a silent track** (`Worker::echoes`, the one answer, in `midi_out/worker.rs`): sent are the key-up of a key the
   echo holds, the up of the sustain pedal (CC 64) if the echo holds it, every up of CC 66, 67 and 69 (the output does not track
   who holds those), and a controller's return to rest. What is not sent does not wait, hold a note back or stand for an owed
