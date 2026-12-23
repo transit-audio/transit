@@ -91,7 +91,11 @@ fn what_needs_the_device_for_itself_names_a_dead_output() {
         said("external measure started", r.t.app.start_external_measure(track).err());
         let draft = r.t.app.ui.audio.clone();
         said("calibration", r.t.app.calibration_blocker(&draft));
-        said("sync settings", r.t.app.sync_not_exclusive());
+        // An output reported gone while nothing ran ends nothing: the sync settings are taken then.
+        match r.t.app.sync_not_exclusive() {
+            None => assert_eq!(death, Death::AfterInput),
+            refused => said("sync settings", refused),
+        }
     }
 }
 
