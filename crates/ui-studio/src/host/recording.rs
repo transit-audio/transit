@@ -706,13 +706,13 @@ impl StudioApp {
         // whichever is furthest; the applied frame alone for a pass punched out.
         let rate = self.engine.session().sample_rate.hz();
         // Each take from its origin on (ADR 0073 rule 3.3), as crash recovery's end counts it.
-        let files =
+        let audio_end =
             finished.as_ref().map(|(takes, _)| transit_engine::io::audio_end(&self.engine, &plan, takes.iter().map(|(t, p)| (*t, p.as_path()))));
         // A HEARD MIDI track's events, and a MONITORED one's echoed to an external port, at their
         // arrival (ADR 0073 amendment 2026-12-12, Part 1.1 as amended 2026-12-13).
         let arrival = self.arrival_midi_tracks().to_vec();
         let played = midi.as_ref().and_then(|m| m.timed_by(rate, &arrival).iter().map(|(offset, _)| offset.saturating_add(1)).max());
-        plan.end = Some(applied.unwrap_or_else(|| [Some(end - plan.start), files.flatten(), played].into_iter().flatten().fold(1, Samples::max)));
+        plan.end = Some(applied.unwrap_or_else(|| [Some(end - plan.start), audio_end.flatten(), played].into_iter().flatten().fold(1, Samples::max)));
         let (midi_applied, midi_plan) = self.follow_midi_cut(&plan, applied);
         let pushes = self.engine.undo_pushes();
         // The placement's report, built here and said once at the end (tables E).
