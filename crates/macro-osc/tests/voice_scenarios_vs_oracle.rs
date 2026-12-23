@@ -58,22 +58,26 @@ struct Render {
 
 /// Renders `blocks` from a fresh oracle voice and a fresh port voice, both seeded with [`SEED`].
 fn render_both(blocks: &[Block]) -> (Render, Render) {
-    let session = Session::lock();
-    session.seed(SEED);
-    let mut oracle_voice = session.voice(SAMPLE_RATE).expect("oracle voice");
+    let mut oracle = Render { out: Vec::new(), aux: Vec::new() };
+    {
+        let session = Session::lock();
+        session.seed(SEED);
+        let mut oracle_voice = session.voice(SAMPLE_RATE).expect("oracle voice");
+        let mut oracle_frames = [oracle::Frame::default(); MAX_BLOCK_SIZE];
+        for (size, p, m) in blocks {
+            oracle_voice.render(p, m, &mut oracle_frames[..*size]).expect("oracle render");
+            oracle.out.extend(oracle_frames[..*size].iter().map(|f| f.out));
+            oracle.aux.extend(oracle_frames[..*size].iter().map(|f| f.aux));
+        }
+    }
+
     let mut port_voice = Voice::new(SampleRate::Hz48000);
     port_voice.seed(SEED);
     port_voice.init();
-
     let mut port = Render { out: Vec::new(), aux: Vec::new() };
-    let mut oracle = Render { out: Vec::new(), aux: Vec::new() };
-    let mut oracle_frames = [oracle::Frame::default(); MAX_BLOCK_SIZE];
     let mut port_frames = [Frame::default(); MAX_BLOCK_SIZE];
     for (size, p, m) in blocks {
-        oracle_voice.render(p, m, &mut oracle_frames[..*size]).expect("oracle render");
         port_voice.render(&patch(p), &modulations(m), &mut port_frames[..*size]);
-        oracle.out.extend(oracle_frames[..*size].iter().map(|f| f.out));
-        oracle.aux.extend(oracle_frames[..*size].iter().map(|f| f.aux));
         port.out.extend(port_frames[..*size].iter().map(|f| f.out));
         port.aux.extend(port_frames[..*size].iter().map(|f| f.aux));
     }

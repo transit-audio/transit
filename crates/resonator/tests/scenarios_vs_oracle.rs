@@ -44,28 +44,43 @@ fn internal(note: f32, strum: bool) -> OraclePerformance {
 
 /// Renders `steps` on both sides from fresh parts and asserts identical bits.
 fn compare(label: &str, steps: &[Step]) {
-    let session = Session::lock();
-    session.seed(SEED);
-    let mut oracle = session.resonator().expect("oracle part");
+    let (mut o_out, mut o_aux, mut p_out, mut p_aux) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let oracle_rng_state = {
+        let session = Session::lock();
+        session.seed(SEED);
+        let mut oracle = session.resonator().expect("oracle part");
+        for step in steps {
+            if let Some(m) = step.model {
+                oracle.set_model(OracleModel::ALL[m]);
+            }
+            if let Some(p) = step.polyphony {
+                oracle.set_polyphony(p).expect("polyphony");
+            }
+            if let Some(b) = step.bypass {
+                oracle.set_bypass(b);
+            }
+            let n = step.input.len();
+            let (mut out, mut aux) = (vec![0.0; n], vec![0.0; n]);
+            oracle.process(&step.performance, &step.patch, &step.input, &mut out, &mut aux).expect("oracle block");
+            o_out.extend(out);
+            o_aux.extend(aux);
+        }
+        session.rng_state()
+    };
     let mut port = Resonator::new();
     port.seed(SEED);
-    let (mut o_out, mut o_aux, mut p_out, mut p_aux) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for step in steps {
         if let Some(m) = step.model {
-            oracle.set_model(OracleModel::ALL[m]);
             port.set_model(ResonatorModel::ALL[m]);
         }
         if let Some(p) = step.polyphony {
-            oracle.set_polyphony(p).expect("polyphony");
             port.set_polyphony(p);
         }
         if let Some(b) = step.bypass {
-            oracle.set_bypass(b);
             port.set_bypass(b);
         }
         let n = step.input.len();
-        let (mut oo, mut oa, mut po, mut pa) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
-        oracle.process(&step.performance, &step.patch, &step.input, &mut oo, &mut oa).expect("oracle block");
+        let (mut po, mut pa) = (vec![0.0; n], vec![0.0; n]);
         let p = &step.performance;
         let performance = PerformanceState {
             strum: p.strum,
@@ -80,8 +95,6 @@ fn compare(label: &str, steps: &[Step]) {
         let m = &step.patch;
         let patch = Patch { structure: m.structure, brightness: m.brightness, damping: m.damping, position: m.position };
         port.process(&performance, &patch, &step.input, &mut po, &mut pa);
-        o_out.extend(oo);
-        o_aux.extend(oa);
         p_out.extend(po);
         p_aux.extend(pa);
     }
@@ -95,7 +108,7 @@ fn compare(label: &str, steps: &[Step]) {
         first(&p_out, &o_out),
         first(&p_aux, &o_aux)
     );
-    assert_eq!(port.rng_state(), session.rng_state(), "{label}: random state");
+    assert_eq!(port.rng_state(), oracle_rng_state, "{label}: random state");
 }
 
 /// `blocks` blocks of 24 frames with the same inputs, the first one strummed if `strum`.
