@@ -183,7 +183,7 @@ fn a_failed_start_keeps_the_audio_until_stop() {
     assert!(takes.is_empty() && problem.is_none());
     let unplaced = unplaced.unwrap();
     assert_eq!(unplaced.reason, start::StartFailure::Clock.reason());
-    assert!(unplaced.captures.len() == 1 && unplaced.captures[0].1.is_complete(), "not placed, and complete: {unplaced:?}");
+    assert!(unplaced.files.len() == 1 && unplaced.files[0].capture.is_complete(), "not placed, and complete: {unplaced:?}");
     assert!(kept.unwrap() == frames(ARM..end));
 }
 
@@ -371,8 +371,8 @@ fn the_kept_file_covers_its_audio_at_every_header_rewrite() {
 }
 
 /// The disk refuses the kept file while the start is undecided (its name is taken by a folder, as a
-/// full disk refuses a create): the failure is known at once, nothing stops or panics, the take
-/// begins in what the buffer still holds, and the reason names what is missing.
+/// full disk refuses a create): the failure is known at once, nothing stops or panics, and the take
+/// begins in what the buffer still holds.
 #[test]
 fn a_disk_that_refuses_the_kept_file_is_said_at_once_and_costs_only_what_it_refused() {
     let mut pass = Pass::new("undecided-disk");
@@ -393,7 +393,7 @@ fn a_disk_that_refuses_the_kept_file_is_said_at_once_and_costs_only_what_it_refu
     let (((_, problem), unplaced), take, _) = pass.close();
     assert_eq!(problem, None, "the take itself was written");
     assert!(take.unwrap() == frames(from..end), "everything still held, not placed");
-    assert_eq!(reason.unwrap(), format!("{}; its first {} frames (11 ms) are missing", start::OUTSIDE_HISTORY, from - ARM));
+    assert_eq!(reason.as_deref(), Some(start::OUTSIDE_HISTORY), "how much is missing is another fact than why it is not placed");
     assert!(unplaced.is_none(), "no file beside the take holds any of it: {unplaced:?}");
     std::fs::remove_dir(&blocked).unwrap();
 }
@@ -416,8 +416,8 @@ fn a_beginning_the_disk_took_only_in_part_is_said_as_apart_and_counted() {
     assert_eq!(problem, None);
     assert!(take.unwrap() == frames(ARM + 4 * BLOCK..end));
     assert!(kept.unwrap() == frames(ARM..ARM + 2 * BLOCK));
-    assert_eq!(reason, format!("{}; its first 1024 frames (21 ms) are not in its file", start::OUTSIDE_HISTORY));
-    let apart = Apart { track: TrackId(1), part: Part::Beginning, frames: 1_024, held: 512, file: Some(path), rate: RATE as u32 };
+    assert_eq!(reason, start::OUTSIDE_HISTORY);
+    let apart = Apart { track: TrackId(1), part: Part::Beginning, frames: 1_024, held: 512, file: Some(path), rate: RATE as u32, known: true };
     let unplaced = unplaced.unwrap();
     assert_eq!((unplaced.apart, unplaced.kept, unplaced.lost), (vec![apart], Vec::new(), Vec::new()));
 }
@@ -441,7 +441,7 @@ fn a_placed_punch_counts_what_of_its_beginning_is_apart() {
     assert!(decode(&path).remove(0) == frames(0..ARM + 512), "the frames before the arm, then what the disk took");
     let _ = (std::fs::remove_file(&punch.path), std::fs::remove_file(&path));
     // Pressed 500 frames before the arm; the take begins 1,024 after it.
-    let apart = Apart { track: TrackId(1), part: Part::Beginning, frames: 1_524, held: 1_012, file: Some(path), rate: RATE as u32 };
+    let apart = Apart { track: TrackId(1), part: Part::Beginning, frames: 1_524, held: 1_012, file: Some(path), rate: RATE as u32, known: true };
     let unplaced = unplaced.unwrap();
     assert_eq!((unplaced.apart, unplaced.kept), (vec![apart], Vec::new()));
 }
@@ -474,7 +474,7 @@ fn one_take_that_fails_while_the_beginnings_move_costs_the_other_nothing() {
     assert!(decode(&other_kept).remove(0) == frames(ARM..end), "every frame captured");
     let _ = (std::fs::remove_file(&other), std::fs::remove_file(&other_kept));
     let rest = end - ARM - 104 - got;
-    let apart = Apart { track: TrackId(2), part: Part::Rest, frames: rest, held: rest, file: Some(other_kept), rate: RATE as u32 };
+    let apart = Apart { track: TrackId(2), part: Part::Rest, frames: rest, held: rest, file: Some(other_kept), rate: RATE as u32, known: true };
     let unplaced = unplaced.unwrap();
     assert_eq!((unplaced.apart, unplaced.kept, unplaced.lost), (vec![apart], Vec::new(), Vec::new()));
 }
@@ -495,7 +495,7 @@ fn a_take_that_fails_while_its_beginning_moves_leaves_the_kept_file_whole() {
     assert!(problem.unwrap().contains("the disk is full"));
     let unplaced = unplaced.unwrap();
     assert_eq!((unplaced.reason.as_str(), unplaced.kept.len(), unplaced.apart.len()), (start::TAKE_FAILED, 1, 0));
-    assert!(unplaced.captures[0].1.is_complete());
+    assert!(unplaced.files[0].capture.is_complete());
     assert!(kept.unwrap() == frames(ARM..end), "every frame captured");
 }
 
@@ -607,6 +607,15 @@ impl Punch {
     }
 }
 
+/// The clock side and the writer's gate of a start applied at input frame `at` for `press`.
+fn pressed(press: start::Press, at: u64) -> (start::mapping::Mapping, Option<WriterStart>) {
+    let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(847));
+    let reader = control.prepare_pressed(press).unwrap();
+    assert!(publisher.start(reader.ticket(), start::Point { host_ns: host_of(at), ..point(0) }));
+    let (mapping, input_start) = start::mapping::pair(reader.clone(), input_key());
+    (mapping, Some(crate::record::late_latch::gate(&reader, input_start)))
+}
+
 /// A refused punch keeps what was played from its press, though the press lies before the first
 /// frame its capture delivered: where in the input's history the press lies is not known without a
 /// placed start, so everything the history held is kept, bit for bit, once. Refused at once, and
@@ -620,7 +629,7 @@ fn a_refused_punch_keeps_its_press_lead() {
         assert_eq!(kept.len() as u64, end, "{tag}: the {ARM} frames before the arm, then every one since");
         assert!(kept == frames(0..end), "{tag}: bit for bit, in order");
         let unplaced = unplaced.unwrap();
-        assert!(unplaced.captures[0].1.is_complete(), "{tag}: {unplaced:?}");
+        assert!(unplaced.files[0].capture.is_complete(), "{tag}: {unplaced:?}");
     }
 }
 
@@ -633,14 +642,123 @@ fn a_refused_punch_whose_lead_is_partly_gone_says_how_much_is_missing() {
     let mut punch = Punch::new("undecided-punch-lost", arm);
     let history = punch.recorder.input_history();
     let (generation, oldest) = (history.generation(), arm + 4 * BLOCK - history.capacity());
-    let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(847));
     let press = start::Press { host_ns: host_of(oldest - 700), fallback: Some(start::PressFallback { generation, frame: oldest - 700 }) };
-    let reader = control.prepare_pressed(press).unwrap();
-    assert!(publisher.start(reader.ticket(), start::Point { host_ns: host_of(arm + 2_000), ..point(0) }));
-    let (mapping, input_start) = start::mapping::pair(reader.clone(), input_key());
-    (punch.mapping, punch.gate) = (mapping, Some(crate::record::late_latch::gate(&reader, input_start)));
+    (punch.mapping, punch.gate) = pressed(press, arm + 2_000);
     let (end, unplaced, kept) = punch.refused_after(4 * BLOCK);
     assert!(kept.unwrap() == frames(oldest..end), "from the oldest frame the history held");
-    let held = unplaced.unwrap().captures[0].1;
-    assert_eq!((held.beginning, held.gaps, held.end), (700, 0, 0));
+    let held = unplaced.unwrap().files[0].capture;
+    assert_eq!((held.known, held.beginning, held.gaps, held.end), (true, 700, 0, 0));
+}
+
+/// The press has no frame of this input to count from (the input had delivered nothing the host
+/// could name, or was opened again since): how much of the lead is missing cannot be told, so the
+/// kept file says that, never that it is complete.
+#[test]
+fn a_refused_punch_whose_press_has_no_input_frame_is_not_known_to_be_complete() {
+    use transit_model::Completeness::NotKnown;
+    for (tag, reopened) in [("none", false), ("reopened", true)] {
+        let mut punch = Punch::new(&format!("undecided-punch-unknown-{tag}"), ARM);
+        let generation = punch.recorder.input_history().generation() + 1_000;
+        let fallback = reopened.then_some(start::PressFallback { generation, frame: ARM - 500 });
+        (punch.mapping, punch.gate) = pressed(start::Press { host_ns: host_of(ARM - 500), fallback }, ARM + 2_000);
+        let (end, unplaced, kept) = punch.refused_after(4 * BLOCK);
+        assert!(kept.unwrap() == frames(0..end), "{tag}: everything is kept all the same");
+        let held = unplaced.unwrap().files[0].capture;
+        assert_eq!((held.completeness(), held.beginning), (NotKnown, 0), "{tag}: {held}");
+    }
+}
+
+/// Where the press of a refused punch lies among the frames from before the arm is not known, so all
+/// of them are kept, and how many they are is in the file's record. A start without a press has none.
+#[test]
+fn a_refused_punch_says_how_much_of_its_file_may_be_from_before_the_press() {
+    for (tag, n) in [("soon", 4 * BLOCK), ("late", 800 * BLOCK)] {
+        let (_, unplaced, _) = Punch::new(&format!("undecided-punch-before-{tag}"), ARM).refused_after(n);
+        let file = unplaced.unwrap().files.remove(0);
+        assert_eq!(file.capture.before_press, ARM, "{tag}");
+        assert_eq!(file.from_latch, None, "{tag}: the start was not placed");
+    }
+    let mut pass = Pass::new("undecided-no-press");
+    pass.start(ARM + 104);
+    pass.deliver(8 * HELD as u64);
+    pass.mapping.refuse_for_test(3);
+    pass.deliver(BLOCK);
+    let ((_, unplaced), ..) = pass.close();
+    let capture = unplaced.unwrap().files[0].capture;
+    assert_eq!((capture.before_press, capture.is_complete()), (0, true));
+}
+
+/// What a take kept not placed lacks of its beginning is a count in its record, not only words.
+#[test]
+fn a_take_that_cannot_be_placed_counts_what_precedes_it() {
+    let mut pass = Pass::new("undecided-outside-count");
+    pass.gate.as_mut().unwrap().refuse_spill_for_test();
+    pass.start(ARM + 104);
+    pass.deliver(HELD as u64 + 2 * BLOCK);
+    pass.place(ARM + 104);
+    pass.deliver(BLOCK);
+    let (path, end) = (pass.path.clone(), pass.next);
+    let mut files = Vec::new();
+    let _ = close_into(pass.takes, pass.gate, &mut files);
+    let _ = std::fs::remove_file(&path);
+    let own = files.iter().find(|file| file.path == path).expect("the take's own file");
+    assert_eq!(own.frames + own.capture.beginning, end - ARM);
+    assert!(own.capture.known && own.capture.beginning > 0, "{:?}", own.capture);
+}
+
+/// The disk fails a take that is placed: it stays on the timeline up to there, and how much follows
+/// that is lost is counted, for its record and as a part that is not in it.
+#[test]
+fn a_placed_take_the_disk_cut_short_counts_what_it_lost() {
+    let mut pass = Pass::new("undecided-cut-short");
+    pass.start(ARM + 104);
+    pass.place(ARM + 104);
+    pass.deliver(4 * BLOCK);
+    let got = pass.takes[0].frames;
+    pass.takes[0].fail("the disk is full (test)");
+    pass.deliver(3 * BLOCK);
+    let path = pass.path.clone();
+    let mut files = Vec::new();
+    let (_, unplaced) = close_into(pass.takes, pass.gate, &mut files);
+    let _ = std::fs::remove_file(&path);
+    let [own] = files.as_slice() else { panic!("one file: {files:?}") };
+    assert_eq!((own.frames, own.capture.known, own.capture.beginning, own.capture.end), (got, true, 0, 3 * BLOCK));
+    let apart = Apart { track: TrackId(1), part: Part::Rest, frames: 3 * BLOCK, held: 0, file: None, rate: RATE as u32, known: true };
+    assert_eq!(unplaced.expect("said").apart, vec![apart]);
+}
+
+/// What the input lost is added when it is closed. An input that went away, asked for a reset or fell
+/// silent stopped counting, so nothing is known to be complete then, whatever its counters say.
+#[test]
+fn an_input_that_stopped_counting_leaves_nothing_known_to_be_complete() {
+    use std::time::{Duration, Instant};
+    let file = |known| crate::record::RecordedFile {
+        path: PathBuf::from("Vox unplaced.wav"),
+        track: TrackId(1),
+        frames: 10,
+        channels: 1,
+        rate: RATE as u32,
+        from_latch: None,
+        capture: transit_model::Capture { rate: RATE as u32, known, ..Default::default() },
+    };
+    for (stopped, known) in [("nothing", true), ("gone", false), ("reset", false), ("silent", false)] {
+        let mut r = Recorder::detached("in");
+        let unplaced = Unplaced { files: vec![file(true)], ..Unplaced::default() };
+        r.writer = Some((std::thread::spawn(move || ((Vec::new(), None), Some(unplaced))), Vec::new()));
+        *r.shared.files.lock().unwrap() = vec![file(true)];
+        r.shared.dropped.store(480 * r.channels.max(1), Ordering::Relaxed);
+        match stopped {
+            "gone" => r.shared.fault.store(crate::record::GONE, Ordering::Relaxed),
+            "reset" => r.shared.fault.store(crate::record::RESET, Ordering::Relaxed),
+            "silent" => {
+                r.shared.start_capture();
+                let _ = r.trouble_at(Instant::now());
+                assert!(r.trouble_at(Instant::now() + Duration::from_secs(3_600)).is_some());
+            }
+            _ => {}
+        }
+        r.finish();
+        assert_eq!((r.files()[0].capture.known, r.files()[0].capture.gaps), (known, 480), "{stopped}");
+        assert_eq!(r.take_unplaced().unwrap().files, r.files(), "{stopped}: the refused start's record says the same");
+    }
 }
