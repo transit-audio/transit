@@ -6,6 +6,15 @@ that reads it runs in another workflow. Add the row here before adding the path 
 lists to this rule (see [below](#the-test-that-guards-the-filters)). Line numbers are as of main at
 84243ad0.
 
+## A push or pull request of more than 3,000 files
+
+GitHub compares a path filter with the first 3,000 changed files only
+([workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)).
+When a larger change has no file that starts the workflow among those, the workflow does not run, whatever
+the rest holds. This repository has more than 4,000 files, so a mass rename or an update of the vendored
+sources can reach the limit. For such a change, start `ci.yml`, `rt.yml`, `indexes.yml` and `pages.yml` by
+hand (`workflow_dispatch`) on the pushed commit.
+
 ## Skipped
 
 | Path | Who reads it | Checked by |
@@ -66,7 +75,9 @@ Two checks follow links:
   `docs/known-issues/` (outside the generated README tables), every link from any other Markdown file
   into those three folders, and the `adr` paths of `site/data/coming.toml`. It reports each broken
   link with its file, line and target. It skips vendored code, the test fixtures, and anything in a
-  code fence or an inline code span.
+  code fence or an inline code span. A target must be a file or folder that git lists, under exactly
+  that name: Windows and most macOS disks ignore upper and lower case and Linux does not, so the check
+  compares the case itself and gives the same answer everywhere. A file git ignores satisfies no link.
 - The website build, on pushes to `main` only, checks the links of the pages it publishes (the user
   guide, shortcuts, troubleshooting, `docs/releases/v*.md`), of the README Features section, and the
   `adr` paths of `site/data/coming.toml`. It publishes no ADR or escape page.
@@ -125,6 +136,10 @@ What it does not catch:
   `include_str!`, in one string, or in a chain of `join` calls with fixed names. It does not find a file
   read through a folder kept in a variable, a name read from data, or a walk that starts above `docs/`.
   Such a reader needs its row on this page, and its path off the skip list, by hand.
+- **A path in a Rust string that also holds a space**, such as a whole command line: it is taken for prose.
+- **A path in a file type the test does not scan.** It scans Rust, shell, PowerShell, Python, JavaScript,
+  YAML, TOML, WiX and `.in` files, outside `docs/` and `site/`. It does not scan `.html`, `.json` and the
+  rest.
 - **A break made by a push of skipped files only.** The test runs in the full CI, which that push
   skips; the next full run finds it.
 - Whether GitHub matches a renamed file under its old name (see above).
