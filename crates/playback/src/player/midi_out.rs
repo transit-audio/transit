@@ -758,10 +758,10 @@ impl Default for Held {
 }
 
 /// The controllers that stay down until their writer lifts them: sustain, sostenuto, soft and hold 2.
-const PEDALS: [u8; 4] = [64, 66, 67, 69];
+pub(in crate::player) const PEDALS: [u8; 4] = [64, 66, 67, 69];
 
 /// Which of [`PEDALS`] `message` moves.
-fn pedal(message: &[u8]) -> Option<usize> {
+pub(in crate::player) fn pedal(message: &[u8]) -> Option<usize> {
     match *message {
         [status, number, _] if status & 0xF0 == 0xB0 => PEDALS.iter().position(|p| *p == number),
         _ => None,
