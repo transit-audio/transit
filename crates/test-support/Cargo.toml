@@ -14,9 +14,6 @@ publish = false
 # build one set. A dev-dependency never reaches a shipped program. Only features the app's test build
 # has anyway belong here.
 [dependencies]
-# `syn`'s `visit`, `fold` and `extra-traits` (the app's URL libraries), as the derive macros are built
-# with them: one build of `serde_derive`, `serde` and every crate that uses it.
-zerofrom-derive = "0.1"
 # What the interface's, the app's and the test libraries turn on in small shared crates: one build of
 # each, and of symphonia, rayon, serde_json and the crates above them.
 bytemuck = { version = "1", features = ["aarch64_simd", "derive", "extern_crate_alloc", "min_const_generics"] }
@@ -27,6 +24,17 @@ once_cell = "1"
 simd-adler32 = "0.3"
 smallvec = { version = "1", features = ["const_new", "union"] }
 zerocopy = { version = "0.8", features = ["derive", "simd"] }
+
+# What the derive macros are built with. This package has no build script, so nothing is compiled for
+# these entries; they are build dependencies because Cargo resolves the features of a macro's
+# dependencies apart from a program's. One list for every platform: Cargo reads a condition on a build
+# dependency for the machine that builds, not for the one built for. `extra-traits`, `full` and
+# `visit-mut` are the desktop bus libraries' (Linux) and the Objective-C bindings' (macOS).
+[build-dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn2 = { package = "syn", version = "2", features = ["extra-traits", "full", "visit-mut"] }
+syn3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 
 [lints]
 workspace = true

@@ -4556,10 +4556,13 @@ dependencies = [
  "hashbrown 0.17.1",
  "memchr",
  "once_cell",
+ "proc-macro2",
+ "quote",
  "simd-adler32",
  "smallvec",
+ "syn 2.0.119",
+ "syn 3.0.6",
  "zerocopy",
- "zerofrom-derive",
 ]
 
 [[package]]
