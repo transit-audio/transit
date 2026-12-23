@@ -412,7 +412,7 @@ impl std::fmt::Display for UnplacedTake {
 
 #[cfg(test)]
 mod capture_tests {
-    use super::{Capture, Completeness, KeptAudio, KeptFor, PassId, SourceId, TakePlacement, TrackId, UnplacedTake};
+    use super::{Capture, Completeness, KeptAudio, KeptFor, PassId, SourceId, TakePart, TakePlacement, TrackId, UnplacedTake};
 
     /// Whether a recording is complete is said apart from why it is not placed.
     #[test]
@@ -477,6 +477,29 @@ mod capture_tests {
         );
     }
 
+    /// A file beside a take holds a part of it: what is said is whether that part is whole, never that
+    /// the recording is complete.
+    #[test]
+    fn a_part_of_a_take_is_never_said_to_be_a_complete_recording() {
+        for (part, said) in [
+            (TakePart::Beginning, "only the beginning of its take, and that part is whole"),
+            (TakePart::End, "only the end of its take, and that part is whole"),
+            (TakePart::Before, "only audio from before its take, and that part is whole"),
+        ] {
+            let whole = Capture { rate: 48_000, known: true, part: Some(part), ..Capture::default() };
+            assert_eq!((whole.completeness(), whole.is_complete()), (Completeness::PartWhole, false));
+            assert_eq!(whole.to_string(), said);
+            let read: Capture = serde_json::from_str(&serde_json::to_string(&whole).unwrap()).unwrap();
+            assert_eq!(read, whole);
+            let cut = Capture { end: 48, ..whole };
+            assert_eq!((cut.completeness(), cut.is_complete()), (Completeness::Missing, false));
+            assert!(cut.to_string().ends_with("its last 48 frames (1 ms) could not be written"), "{cut}");
+            let unknown = Capture { known: false, ..whole };
+            assert_eq!(unknown.completeness(), Completeness::NotKnown);
+            assert!(unknown.to_string().ends_with("take; whether that part is whole is not known"), "{unknown}");
+        }
+    }
+
     /// Everything a list of kept recordings shows is stored apart, and survives a save, a tag and a
     /// source that moves. An older session's entry has none of it and still loads.
     #[test]
@@ -485,12 +508,14 @@ mod capture_tests {
             cause: Some(KeptFor::BesideTake),
             placement: TakePlacement::Estimated("the audio device's timing".into()),
             track: Some(TrackId(4)),
+            track_name: Some("Vox".into()),
+            session_rate: 44_100,
             rate: 48_000,
             channels: 2,
             frames: 96_000,
             position: Some(-480),
         };
-        let capture = Capture { rate: 48_000, known: true, before_press: 1, beginning: 2, gaps: 3, end: 4 };
+        let capture = Capture { rate: 48_000, known: true, before_press: 1, beginning: 2, gaps: 3, end: 4, part: None };
         let entry = UnplacedTake::new("Vox unplaced.wav".into(), "why".into(), None, false).captured(Some(capture)).described(audio.clone());
         let entry = entry.member_of(PassId::from_bits(7), 1, TrackId(4));
         let mut read: UnplacedTake = serde_json::from_str(&serde_json::to_string(&entry).unwrap()).unwrap();
