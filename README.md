@@ -402,6 +402,7 @@ and [NOTICE](NOTICE).
 ## Contributing
 
 Issues are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Background on past decisions is in the [ADR index](docs/adr/README.md).
+The index is described in [ADR 0050](docs/adr/0050-Generated-Indexes.md).
 
 ## For contributors and their agents
 
