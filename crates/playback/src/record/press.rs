@@ -176,6 +176,8 @@ pub(super) struct Lead {
     /// what sounded then comes with the next block, and as much later as the input's latency. 0
     /// without a press.
     slack: u64,
+    /// The input reported no latency, and `slack` allows a second for it.
+    latency_unreported: bool,
 }
 
 /// Input frames from `from` to the arm, interleaved, copied out of the input's history.
@@ -217,10 +219,20 @@ impl Lead {
     }
 
     /// The input's longest block and the latency it reports, for [`Lead::before_press`]: before each
-    /// write, since a longer block may come.
+    /// write, since a longer block may come. A second for a latency that is not reported, which is what
+    /// recovery allows for block and latency together.
     pub(super) fn may_lie_within(&mut self, shared: &Shared, reader: &start::Reader) {
-        let ahead = shared.block_frames.load(Ordering::Relaxed).saturating_add(shared.latency_frames.load(Ordering::Relaxed));
-        self.slack = reader.press().map_or(0, |_| ahead);
+        let latency = Some(shared.latency_frames.load(Ordering::Relaxed)).filter(|&frames| frames != super::NO_LATENCY);
+        let ahead = latency.unwrap_or_else(|| u64::from(shared.history.rate()));
+        let pressed = reader.press().is_some();
+        self.slack = if pressed { shared.block_frames.load(Ordering::Relaxed).saturating_add(ahead) } else { 0 };
+        self.latency_unreported = pressed && latency.is_none();
+    }
+
+    /// [`Lead::before_press`] allows a second for a latency the input did not report: not once the press
+    /// is located.
+    pub(super) fn assumes_latency(&self) -> bool {
+        self.press.is_none() && self.latency_unreported
     }
 
     /// The frames before the arm, for a file that keeps the audio of a start that is not placed
@@ -252,8 +264,9 @@ impl Lead {
     /// Of a file that begins at input frame `head` with `lead` frames from before the arm, how many
     /// may be from before the press: exactly those before it. Where it lies is not known, every one
     /// of the lead and what the input had yet to deliver of the time before it, and whatever else
-    /// precedes the frame a clock gave it after its latch: never less than may be there. More than the
-    /// file holds is the caller's to cut.
+    /// precedes the frame a clock gave it after its latch: never less than may be there, unless the
+    /// input's latency is more than it reports, or more than a second where it reports none
+    /// ([`Lead::assumes_latency`]). More than the file holds is the caller's to cut.
     pub(super) fn before_press(&self, head: u64, lead: u64) -> u64 {
         match self.press {
             Some(press) => press.saturating_sub(head),

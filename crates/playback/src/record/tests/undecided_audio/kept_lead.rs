@@ -413,7 +413,8 @@ fn an_input_that_reports_no_latency_is_allowed_a_second_and_the_record_says_so()
         case.deliver(4 * BLOCK);
         let left = case.close();
         let capture = left.capture(if latch == OUTSIDE { &left.own } else { &left.before });
-        let expected = press.map_or((ARM + BLOCK + RATE, true), |press| (press, false));
+        // A located press is where the file begins.
+        let expected = if press.is_some() { (0, false) } else { (ARM + BLOCK + RATE, true) };
         assert_eq!((capture.before_press, capture.latency_unreported), expected, "{tag}");
     }
 }

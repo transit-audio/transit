@@ -181,7 +181,8 @@ impl Capture {
             (false, true) => said.push("whether more of it is missing is not known".into()),
         }
         if self.before_press > 0 {
-            said.push(format!("up to its first {} may be from before Record was pressed", length(self.before_press)));
+            let assumed = if self.latency_unreported { " (the input reported no latency; one second is allowed for it)" } else { "" };
+            said.push(format!("up to its first {} may be from before Record was pressed{assumed}", length(self.before_press)));
         }
         said.join("; ")
     }

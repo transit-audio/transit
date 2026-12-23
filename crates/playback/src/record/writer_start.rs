@@ -556,6 +556,11 @@ impl WriterStart {
         self.before_press
     }
 
+    /// Those figures allow a second for a latency the input did not report.
+    pub(super) fn assumes_latency(&self) -> bool {
+        self.lead.assumes_latency()
+    }
+
     /// The writer is done: finish moving a late take's beginning, and close the kept files. A start
     /// that ended since the last write, or is still undecided here (every take failed first), keeps
     /// what is on disk and in memory, unless the musician cancelled its count-in.
