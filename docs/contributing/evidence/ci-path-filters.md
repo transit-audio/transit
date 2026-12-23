@@ -117,7 +117,10 @@ a path that runs CI into a skipped one.
 
 `ci_path_filters_cover_every_reader` is the test module `xtask/src/ci_path_filters.rs`
 (`cargo test -p xtask ci_path_filters`). It reads the workflow files of the checkout, so an edit to a
-filter is tested like code. It fails when:
+filter is tested like code. It runs with all tests in `ci.yml`, and on its own in both jobs of
+`indexes.yml`: on every pull request, and on every push to `main` that changes a workflow or a file
+`ci.yml` skips. So a push of skipped files is judged at once, and a filter cannot skip the test that
+judges it. It fails when:
 
 - the push and pull request lists of `ci.yml` or of `rt.yml` differ;
 - `rt.yml` misses a path dependency of the crates it builds, a `Cargo.toml`, `.gitattributes` or a
@@ -128,7 +131,9 @@ filter is tested like code. It fails when:
   target;
 - `pages.yml` misses a page of the website, or a file that a published page, README Features or
   `coming.toml` links to;
-- `ci.yml` skips a file of a type that `cargo xtask assets` lists.
+- `ci.yml` skips a file of a type that `cargo xtask assets` lists;
+- `indexes.yml` no longer runs these tests in both jobs, puts a condition or any filter in front of them on
+  pull requests, or does not run on a push that changes a workflow.
 
 What it does not catch:
 
@@ -140,8 +145,9 @@ What it does not catch:
 - **A path in a file type the test does not scan.** It scans Rust, shell, PowerShell, Python, JavaScript,
   YAML, TOML, WiX and `.in` files, outside `docs/` and `site/`. It does not scan `.html`, `.json` and the
   rest.
-- **A break made by a push of skipped files only.** The test runs in the full CI, which that push
-  skips; the next full run finds it.
+- **One change that disables both places the test runs in.** A change that takes the step out of
+  `indexes.yml` is caught by `ci.yml`, and a change that makes `ci.yml` skip itself is caught by
+  `indexes.yml`. A change that does both at once is judged by neither: only its reviewer sees it.
 - Whether GitHub matches a renamed file under its old name (see above).
 
 ## The website workflow

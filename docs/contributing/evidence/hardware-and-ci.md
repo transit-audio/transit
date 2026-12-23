@@ -56,7 +56,8 @@ report, never a gate: a new advisory changes its result with no change in the re
 including one that touches only an entry file, runs `cargo xtask indexes --validate`, and a push to
 `main` that touches a path in the workflow's `paths` list (the entry folders, `xtask/` and what entries
 can link to unseen by CI) regenerates the three tables, commits them back when they changed and runs
-`--check`.
+`--check`. Both jobs also run the tests that guard the path filters
+([`ci-path-filters.md`](ci-path-filters.md#the-test-that-guards-the-filters)).
 
 `rt.yml` (the realtime-crate platform matrix) runs on pushes and pull requests that touch anything its
 jobs build or read (`transit-rt`, `transit-mix`, their path dependencies, `xtask` and the build

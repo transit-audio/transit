@@ -4,6 +4,9 @@
 # - Pull requests (all of them): validate the entry files only. A pull request never touches the generated README blocks,
 #   so it can never conflict in them and never fails because the base moved.
 # - Pushes to main: regenerate the blocks and commit them back when they changed, then check them.
+# - Both: run the tests that hold the path filters of all workflows to what reads each file. They run here because
+#   this workflow runs on every pull request and on every file ci.yml skips, so no change escapes them, not even
+#   one to a filter (docs/contributing/evidence/ci-path-filters.md).
 name: indexes
 
 on:
@@ -16,7 +19,7 @@ on:
       - 'xtask/**'
       # A change to a filter must not skip the tests that judge it.
       - '.github/workflows/**'
-      # What the links in the known-issue entries point at today outside those folders: the link check
+      # What the links in the three folders point at today outside those folders: the link check
       # resolves them, so deleting one must run it (docs/contributing/evidence/ci-path-filters.md).
       - 'docs/benchmarks/**'
       - 'docs/contributing/knowledge/**'
