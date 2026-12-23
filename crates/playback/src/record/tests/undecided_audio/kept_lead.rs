@@ -419,6 +419,30 @@ fn an_input_that_reports_no_latency_is_allowed_a_second_and_the_record_says_so()
     }
 }
 
+/// The record says that a second was allowed only where that second is in the figure: not where a clock
+/// that put the press after its latch says more, and not where the file is shorter than the rest of it.
+#[test]
+fn the_allowed_second_is_said_only_where_it_is_in_the_figure() {
+    for (tag, latch, figure, said) in [("less", OUTSIDE, ARM + BLOCK + RATE, true), ("more", ARM + 300 * BLOCK, ARM + 300 * BLOCK, false)] {
+        let mut case = Case::new(&format!("kept-lead-allowed-{tag}"), latch, Some(latch + 96));
+        case.punch.recorder.shared.latency_frames.store(crate::record::NO_LATENCY, Ordering::Relaxed);
+        case.deliver(400 * BLOCK);
+        case.place();
+        case.deliver(4 * BLOCK);
+        let left = case.close();
+        let capture = left.capture(if latch == OUTSIDE { &left.own } else { &left.before });
+        assert_eq!((capture.before_press, capture.latency_unreported), (figure, said), "{tag}");
+    }
+    let mut case = Case::new("kept-lead-allowed-short", INSIDE, None);
+    case.punch.recorder.shared.latency_frames.store(crate::record::NO_LATENCY, Ordering::Relaxed);
+    case.deliver(BLOCK);
+    case.place();
+    case.deliver(4 * BLOCK);
+    let left = case.close();
+    let capture = left.capture(&left.before);
+    assert_eq!((capture.before_press, capture.latency_unreported), (INSIDE, false), "the file ends before it");
+}
+
 /// The latency an input reports when it is opened, in its frames, never rounded down.
 #[test]
 fn an_opened_input_knows_the_latency_it_reports_in_frames() {
