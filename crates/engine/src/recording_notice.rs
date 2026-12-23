@@ -21,6 +21,9 @@ pub enum Reason {
     Shortened,
     /// Shortened, and placed by an estimate.
     ShortenedEstimated,
+    /// One of these two, with how many frames at `rate` are missing from the Record press on: how
+    /// complete the take is, apart from its timing (`estimated`).
+    ShortenedBy { frames: u64, rate: u32, estimated: bool },
     /// No press lead survived: the take starts at the latch.
     Lost,
     /// Its original start could not be verified.
@@ -113,8 +116,8 @@ impl Reason {
     pub fn class(&self) -> Class {
         match self {
             Reason::Estimated => ESTIMATED,
-            Reason::Shortened => SHORTENED,
-            Reason::ShortenedEstimated => SHORTENED_ESTIMATED,
+            Reason::Shortened | Reason::ShortenedBy { estimated: false, .. } => SHORTENED,
+            Reason::ShortenedEstimated | Reason::ShortenedBy { estimated: true, .. } => SHORTENED_ESTIMATED,
             Reason::Lost => LOST,
             Reason::Unverified => UNVERIFIED,
             Reason::Unplaced(_) | Reason::UnplacedIncomplete(_) | Reason::UnplacedCapture(..) => UNPLACED,
@@ -138,6 +141,7 @@ impl Reason {
             Reason::Estimated => o::ESTIMATED.to_string(),
             Reason::Shortened => o::SHORTENED.to_string(),
             Reason::ShortenedEstimated => o::SHORTENED_ESTIMATED.to_string(),
+            Reason::ShortenedBy { frames, rate, estimated } => o::shortened_text(*frames, *rate, *estimated),
             Reason::Lost => o::LOST.to_string(),
             Reason::Unverified => o::UNVERIFIED.to_string(),
             Reason::Unplaced(path) => o::unplaced_text(path),
@@ -150,6 +154,15 @@ impl Reason {
             Reason::MidiUnrecovered => crate::autosave::MIDI_NOT_RECOVERED.to_string(),
             Reason::ShiftNotApplied => crate::take_placement::MISSING_SHIFT_NOTE.to_string(),
             Reason::StartEstimated => START_ESTIMATED_TEXT.to_string(),
+        }
+    }
+
+    /// A shortened beginning with its missing frames, when the writer counted them.
+    pub(crate) fn counted(self, missing: Option<u64>, rate: u32) -> Reason {
+        match (self, missing.filter(|n| *n > 0)) {
+            (Reason::Shortened, Some(frames)) => Reason::ShortenedBy { frames, rate, estimated: false },
+            (Reason::ShortenedEstimated, Some(frames)) => Reason::ShortenedBy { frames, rate, estimated: true },
+            (reason, _) => reason,
         }
     }
 

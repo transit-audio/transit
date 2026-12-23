@@ -574,10 +574,10 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
         for t in &refused {
             repaired(&transit_model::refused_start_file(&t.path), t);
         }
-        crate::io::list_left_refused(&mut s, p.takes.iter().map(|t| t.path.as_path()));
+        crate::io::list_left_refused(&mut s, p);
         for t in refused {
             if t.path.is_file() && repaired(&t.path, t) > 0 {
-                crate::io::list_left_beside(&mut s, &t.path);
+                crate::io::list_left_beside(&mut s, t);
             }
         }
     }

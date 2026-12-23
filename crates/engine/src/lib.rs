@@ -833,6 +833,30 @@ impl Engine {
         }
     }
 
+    /// Store `facts` on the listed takes they are of, in every history step ([`io::describe_kept`]).
+    pub(crate) fn describe_unplaced_takes(&mut self, facts: &[io::KeptFacts]) {
+        let of = |entry: &transit_model::UnplacedTake| match entry {
+            transit_model::UnplacedTake::File { path, audio: None, .. } => facts.iter().find(|f| f.path.display().to_string() == *path),
+            _ => None,
+        };
+        let any = |doc: &Session| doc.unplaced_takes.iter().any(|entry| of(entry).is_some());
+        if !any(&self.doc) {
+            return;
+        }
+        self.session_mut();
+        for doc in std::iter::once(&mut self.doc).chain(self.undo.iter_mut().chain(&mut self.redo).map(|h| &mut h.doc)) {
+            if !any(doc) {
+                continue;
+            }
+            for entry in &mut Arc::make_mut(doc).unplaced_takes {
+                if let Some(known) = of(entry) {
+                    let held = known.capture.or_else(|| entry.capture());
+                    *entry = entry.clone().captured(held).described(known.audio.clone());
+                }
+            }
+        }
+    }
+
     /// Saving relocates files outside history. Snapshots that already contain an unplaced take
     /// follow its saved file too; snapshots before that recording still contain neither entry
     /// nor source. Absolute paths work with each snapshot's original session folder.

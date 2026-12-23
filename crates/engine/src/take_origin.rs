@@ -63,6 +63,8 @@ pub struct Apart {
     /// The file beside the take that holds `held` of them. None: none of them is kept.
     pub file: Option<PathBuf>,
     pub held: u64,
+    /// `frames` is all of it. False: more may be missing (where the recording began is not known).
+    pub known: bool,
 }
 
 /// "3840 frames (80 ms)".
@@ -77,14 +79,23 @@ pub(crate) fn apart_text(a: &Apart) -> String {
     let take = if a.placed { "The take was placed, but its" } else { "The take's file does not hold everything: its" };
     let part = if a.beginning { "first" } else { "last" };
     let missing = format!("{take} {part} {} are not in it.", span(a.frames, a.rate));
-    match &a.file {
+    let more = if a.known { "" } else { " Whether more of it is missing is not known." };
+    let place = match &a.file {
         Some(file) if a.held >= a.frames => format!("{missing} They were kept in a separate file at {}.", file.display()),
         Some(file) => {
             let lost = span(a.frames - a.held, a.rate);
             format!("{missing} {lost} of them are lost; the others were kept in a separate file at {}.", file.display())
         }
         None => format!("{missing} They are lost: they could not be written."),
-    }
+    };
+    format!("{place}{more}")
+}
+
+/// [`SHORTENED`] (or [`SHORTENED_ESTIMATED`]), then how much is missing: that a beginning is
+/// incomplete says nothing of where the rest lies.
+pub(crate) fn shortened_text(frames: u64, rate: u32, estimated: bool) -> String {
+    let outcome = if estimated { SHORTENED_ESTIMATED } else { SHORTENED };
+    format!("{outcome} {} from the Record press on are missing.", span(frames, rate))
 }
 
 /// What the session's list says of [`Apart`]'s file: a part of a take, never a recording of its own
@@ -290,7 +301,10 @@ pub(crate) fn reconciled<T>(
                 }
                 if let Some(n) = p.note {
                     match Reason::of_note(n) {
-                        Some(reason) => said.push(Said::new(track, reason).of_file(&path)),
+                        Some(reason) => {
+                            let reason = reason.counted(plan.takes[member].press_missing, plan.rate);
+                            said.push(Said::new(track, reason).of_file(&path));
+                        }
                         None => log::error!("recording: take {member}'s note has no recording reason: {n}"),
                     }
                 }
