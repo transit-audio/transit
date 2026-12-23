@@ -115,6 +115,8 @@ pub const ALLOWED: &[Allowed] = &[
     shipped("transit-engine", MIX),
     shipped("transit-playback", MIX),
     shipped("transit-playback", PLAYBACK),
+    shipped("transit-ui-studio", DSP),
+    shipped("transit-ui-studio", &[("transit-mix", &["testing"])]),
     shipped("audio-bench", DSP),
     shipped("audio-bench", MIX),
     shipped("audio-bench", PLAYBACK),

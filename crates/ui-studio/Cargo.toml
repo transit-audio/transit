@@ -46,8 +46,14 @@ transit-audio-backend.workspace = true
 transit-midi-io = { workspace = true, features = ["fake"] }
 transit-rt = { workspace = true, features = ["testing"] }
 # The independent write oracle (#614): the real-writer property judges the mix and the interface.
-# With `testing` too, as every other test build has it, so that they share one build of the mix.
-transit-mix = { workspace = true, features = ["testing", "oracle"] }
+# Not its `testing`, nor transit-dsp's: this crate's own test run has them as they ship (a workspace run
+# has them on; xtask/src/feature_leaks.rs, ALLOWED). What those turn on in other crates is named here, so
+# that only our crates are built again after a workspace run.
+transit-mix = { workspace = true, features = ["oracle"] }
+bytemuck = { version = "1", features = ["aarch64_simd", "derive", "extern_crate_alloc", "min_const_generics"] }
+either = { version = "1", features = ["use_std"] }
+num-traits = { version = "0.2", features = ["libm"] }
+serde = { workspace = true, features = ["alloc"] }
 # What the app turns on in the interface's libraries (its window, renderer and clipboard), so that this
 # crate's test build shares their build, and this crate's own, with a workspace run.
 egui = { workspace = true, features = ["bytemuck"] }

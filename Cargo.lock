@@ -4670,12 +4670,15 @@ name = "transit-ui-studio"
 version = "0.8.0"
 dependencies = [
  "ahash",
+ "bytemuck",
  "egui",
  "egui_extras",
+ "either",
  "half",
  "image",
  "log",
  "nix",
+ "num-traits",
  "once_cell",
  "resvg",
  "serde",
