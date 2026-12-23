@@ -246,6 +246,7 @@ fn a_resync_starts_with_the_streams_frames_behind_the_position() {
 fn a_15_khz_tone_keeps_its_level_in_every_window_at_any_drift() {
     for ppm in [0.0, 50.0, 1_000.0] {
         let run = simulate_with(&|_| ppm, 128, 0.0, 10.0, Opts { tone_hz: Some(15_000.0), ..Opts::default() });
+        run.print_hash(&format!("15 kHz at {ppm} ppm"));
         assert_eq!((run.dry, run.zeros, run.discarded), (0, 0, 0), "{ppm} ppm: the ring ran dry or resynchronized");
         let start = run.output.iter().position(|x| *x != 0.0).expect("the reader primed") + 48_000;
         let windows: Vec<f64> = run.output[start..]
@@ -338,6 +339,91 @@ struct Run {
     over_s: f64,
     /// The left side of every output frame, with [`Opts::tone_hz`].
     output: Vec<f32>,
+    /// The reader's state after every [`Resampler::begin`] and every [`Resampler::pull`], hashed in
+    /// order ([`trace`]).
+    trace: Fnv,
+}
+
+/// FNV-1a over 64-bit words, low byte first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Fnv(u64);
+
+impl Default for Fnv {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Fnv {
+    fn word(&mut self, word: u64) {
+        for byte in word.to_le_bytes() {
+            self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    fn float(&mut self, x: f64) {
+        self.word(x.to_bits());
+    }
+}
+
+/// Everything the reader carries between output frames, and the ring's fill: the exact bits.
+fn trace(hash: &mut Fnv, resampler: &Resampler, queue: &rtrb::Consumer<f32>) {
+    hash.word(resampler.anchor as u64);
+    hash.float(resampler.fraction);
+    hash.word(resampler.n);
+    hash.word(resampler.consumed);
+    hash.word(u64::from(resampler.primed) | u64::from(resampler.started) << 1);
+    hash.word(resampler.target as u64);
+    for x in [resampler.fill, resampler.integral, resampler.trim, resampler.step] {
+        hash.float(x);
+    }
+    hash.word(queue.slots() as u64);
+}
+
+impl Run {
+    /// A hash of the exact bits of every field.
+    fn hash(&self) -> u64 {
+        // No `..`: a new field has to be hashed too.
+        let Run {
+            dry,
+            zeros,
+            discarded,
+            late_fill,
+            trim_excess,
+            max_trim,
+            reported,
+            reported_settled,
+            fill_settled,
+            target,
+            worst_error,
+            over_s,
+            output,
+            trace,
+        } = self;
+        let mut hash = Fnv::default();
+        for word in [*dry, *zeros, *discarded, *target as u64] {
+            hash.word(word);
+        }
+        for (low, high) in [late_fill, reported, reported_settled, fill_settled] {
+            hash.float(*low);
+            hash.float(*high);
+        }
+        for x in [trim_excess, max_trim, worst_error, over_s] {
+            hash.float(*x);
+        }
+        hash.word(output.len() as u64);
+        for x in output {
+            hash.word(u64::from(x.to_bits()));
+        }
+        hash.word(trace.0);
+        hash.0
+    }
+
+    /// Print the row's hash (`--nocapture` or `--show-output`): two builds whose lines agree saw
+    /// the same run, bit for bit. Compared between builds on one machine, never pinned.
+    fn print_hash(&self, label: &str) {
+        println!("hash | {label} | {:016x}", self.hash());
+    }
 }
 
 /// Run the reader for `seconds` of simulated device time against an endpoint whose clock runs
@@ -471,6 +557,7 @@ fn simulate_with(ppm: &dyn Fn(f64) -> f64, cb: usize, jitter_ms: f64, seconds: f
             discontinuity: false,
         };
         resampler.begin(&mut source, cb, callback_time(stamp, origin));
+        trace(&mut run.trace, &resampler, &source.queue);
         let primed_now = resampler.primed;
         if primed_now && primed_discard.is_none() {
             primed_discard = Some(status.discarded.load(Ordering::Relaxed));
@@ -479,6 +566,7 @@ fn simulate_with(ppm: &dyn Fn(f64) -> f64, cb: usize, jitter_ms: f64, seconds: f
         while left > 0 {
             let n = left.min(PIECE);
             resampler.pull(&mut source.queue, &mut out[..2 * n], &status);
+            trace(&mut run.trace, &resampler, &source.queue);
             if opts.tone_hz.is_some() {
                 run.output.extend(out[..2 * n].as_chunks::<2>().0.iter().map(|f| f[0]));
             }
@@ -563,6 +651,7 @@ fn assert_drifts_at(cb: usize) {
             };
             let end = ppm(seconds);
             let run = simulate(&*ppm, cb, jitter_ms, seconds);
+            run.print_hash(&label);
             assert_eq!((run.dry, run.zeros), (0, 0), "{label}: ran dry after priming: {run:?}");
             assert_eq!(run.discarded, 0, "{label}: resynchronized: {run:?}");
             assert!(run.late_fill.0 > 0.6 && run.late_fill.1 < 1.4, "{label}: the fill wanders: {run:?}");
@@ -644,6 +733,7 @@ fn assert_qpc_skew_at(cb: usize) {
         for true_ppm in [0.0, 200.0, -200.0] {
             let label = format!("cb {cb}, QPC {qpc_ppm:+} ppm against the device, endpoint {true_ppm:+} ppm");
             let run = simulate_with(&|_| true_ppm, cb, 0.0, 300.0, Opts { qpc_ppm, ..Opts::default() });
+            run.print_hash(&label);
             println!(
                 "row | {label} | worst error {:.1} ppm | reported after 30 s {:.1}..{:.1} | max trim {:.0} | trim excess {:+.0} | dry {} zeros {} discarded {}",
                 run.worst_error, run.reported_settled.0, run.reported_settled.1, run.max_trim, run.trim_excess, run.dry, run.zeros, run.discarded
@@ -689,6 +779,7 @@ fn a_stalled_endpoint_without_a_discontinuity_flag_neither_moves_the_reading_nor
             for true_ppm in [0.0, -200.0] {
                 let label = format!("cb {cb}, stall {stall_s} s, endpoint {true_ppm:+} ppm");
                 let run = simulate_with(&|_| true_ppm, cb, 0.0, 200.0, Opts { stall: Some((60.003, stall_s)), ..Opts::default() });
+                run.print_hash(&label);
                 println!(
                     "row | {label} | worst error {:.1} ppm | reported after 30 s {:.1}..{:.1} | max trim {:.0} | trim excess {:+.0} | dry {} zeros {} discarded {}",
                     run.worst_error, run.reported_settled.0, run.reported_settled.1, run.max_trim, run.trim_excess, run.dry, run.zeros, run.discarded
@@ -726,6 +817,7 @@ fn assert_late_callbacks_at(cb: usize) {
             for true_ppm in [0.0, -1_000.0] {
                 let label = format!("cb {cb}, {delay_ms} ms late {pattern}, endpoint {true_ppm:+} ppm");
                 let run = simulate_with(&|_| true_ppm, cb, 0.0, 200.0, Opts { late: Some((first, every, delay_ms * 1e-3)), ..Opts::default() });
+                run.print_hash(&label);
                 println!(
                     "row | {label} | worst error {:.1} ppm | reported after 30 s {:.1}..{:.1} | max trim {:.0} | trim excess {:+.0} | dry {} zeros {} discarded {}",
                     run.worst_error, run.reported_settled.0, run.reported_settled.1, run.max_trim, run.trim_excess, run.dry, run.zeros, run.discarded
@@ -795,6 +887,7 @@ fn assert_spells_at(cb: usize, spells: &[(&str, f64, f64, f64)]) {
             let label = format!("cb {cb}, {pattern}, endpoint {true_ppm:+} ppm");
             let opts = Opts { late: Some((60.0, every, delay_ms * 1e-3)), late_stop: Some(60.0 + length), ..Opts::default() };
             let run = simulate_with(&|_| true_ppm, cb, 0.0, 200.0, opts);
+            run.print_hash(&label);
             println!(
                 "row | {label} | worst error {:.1} ppm | reported after 30 s {:.1}..{:.1} | max trim {:.0} | trim excess {:+.0} | dry {} zeros {} discarded {}",
                 run.worst_error, run.reported_settled.0, run.reported_settled.1, run.max_trim, run.trim_excess, run.dry, run.zeros, run.discarded
@@ -856,6 +949,7 @@ fn assert_device_jitter_at(cb: usize, jitter_ms: f64, bound_ppm: f64) {
     for true_ppm in [0.0, 200.0, -1_000.0] {
         let label = format!("cb {cb}, device arrival jitter {jitter_ms} ms, endpoint {true_ppm:+} ppm");
         let run = simulate_with(&|_| true_ppm, cb, 3.0, 300.0, Opts { device_jitter_ms: jitter_ms, ..Opts::default() });
+        run.print_hash(&label);
         println!(
             "row | {label} | worst error {:.1} ppm | reported after 30 s {:.1}..{:.1} | max trim {:.0} | trim excess {:+.0} | dry {} zeros {} discarded {}",
             run.worst_error, run.reported_settled.0, run.reported_settled.1, run.max_trim, run.trim_excess, run.dry, run.zeros, run.discarded
@@ -906,8 +1000,10 @@ fn the_status_figure_is_the_estimate_clamped_to_the_trim_limit() {
 #[test]
 fn the_target_covers_one_callback_one_packet_and_the_margin() {
     let run = simulate(&|_| 0.0, 2_048, 0.0, 5.0);
+    run.print_hash("target at 2048 frames");
     assert_eq!(run.target, 1_440 + 2_048 + 480);
     let run = simulate(&|_| 0.0, 128, 0.0, 5.0);
+    run.print_hash("target at 128 frames");
     assert_eq!(run.target, 1_440 + 128 + 480);
 }
 

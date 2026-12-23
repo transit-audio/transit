@@ -15,6 +15,7 @@ fn assert_row(cb: usize, label: &str, seconds: f64, opts: Opts) {
     for true_ppm in [0.0, -1_000.0] {
         let label = format!("cb {cb}, {label}, endpoint {true_ppm:+} ppm");
         let run = simulate_with(&|_| true_ppm, cb, 0.0, seconds, opts);
+        run.print_hash(&label);
         println!(
             "row | {label} | worst error {:.1} ppm | max trim {:.0} ppm | over 20 ppm {:.1} s | dry {} zeros {} discarded {} | trim excess {:+.0}",
             run.worst_error, run.max_trim, run.over_s, run.dry, run.zeros, run.discarded, run.trim_excess
@@ -150,6 +151,7 @@ fn a_lasting_offset_of_half_a_second_with_device_jitter_keeps_the_reading() {
         for true_ppm in [0.0, -1_000.0] {
             let label = format!("cb {cb}, +500 ms lasting offset, device jitter 3 ms, endpoint {true_ppm:+} ppm");
             let run = simulate_with(&|_| true_ppm, cb, 0.0, 200.0, Opts { delay: Some(&delay), device_jitter_ms: 3.0, ..Opts::default() });
+            run.print_hash(&label);
             println!(
                 "row | {label} | worst error {:.1} ppm | max trim {:.0} ppm | over 20 ppm {:.1} s | dry {} zeros {} discarded {}",
                 run.worst_error, run.max_trim, run.over_s, run.dry, run.zeros, run.discarded
@@ -240,6 +242,7 @@ fn fifty_seeded_patterns_of_spells_jitter_and_lasting_offsets_neither_move_the_r
         let delay = |t: f64| pattern.delay(t);
         let opts = Opts { delay: Some(&delay), device_jitter_ms: pattern.jitter_ms, ..Opts::default() };
         let run = simulate_with(&|_| pattern.true_ppm, pattern.cb, 0.0, 300.0, opts);
+        run.print_hash(&format!("seed {seed}"));
         println!(
             "seed {seed} | cb {} {:+} ppm jitter {:.2} ms, {} spells, offsets {:?} | worst error {:.1} ppm | max trim {:.0} | over {:.1} s | dry {} zeros {} discarded {}",
             pattern.cb,
