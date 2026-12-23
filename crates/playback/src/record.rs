@@ -39,6 +39,9 @@ pub type LiveTake = Vec<Vec<(f32, f32)>>;
 const RING_SECONDS: usize = 4;
 /// How long a recording input may go without a callback before it counts as gone.
 const STALL: Duration = Duration::from_secs(2);
+/// How long before Stop an input's last callback may lie for its count of delivered and lost input
+/// to run up to Stop; four of its longest blocks when that is longer.
+const HEARD: Duration = Duration::from_millis(100);
 const GONE: u8 = 1;
 const BROKEN: u8 = 2;
 /// The driver asked for a reset (ASIO): the input is reopened with the device.
@@ -119,6 +122,9 @@ struct Shared {
     losses: loss::Losses,
     /// Input callbacks so far, to tell a device that stopped sending.
     beats: AtomicU64,
+    /// The callbacks the take writer has seen, and when it last saw a new one. Never touched by the
+    /// callback itself.
+    heard: Mutex<Option<(u64, Instant)>>,
     /// The longest input block delivered so far, in frames (#587: how far a start may precede
     /// the retained history and still be placed at its first frame).
     block_frames: AtomicU64,
@@ -176,6 +182,7 @@ impl Shared {
             dropped: AtomicUsize::new(0),
             losses: loss::Losses::new(),
             beats,
+            heard: Mutex::new(None),
             block_frames: AtomicU64::new(0),
             fault,
             failed,
@@ -202,6 +209,24 @@ impl Shared {
         if self.history.capacity() > 0 && self.history.committed().is_none_or(|c| c.end < end) {
             self.fifo_before_history.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// The take writer, at `now`: has the input called back since it last asked?
+    fn hear(&self, now: Instant) {
+        let beats = self.beats.load(Ordering::Relaxed);
+        let mut heard = self.heard.lock().unwrap_or_else(PoisonError::into_inner);
+        if heard.is_none_or(|(seen, _)| seen != beats) {
+            *heard = Some((beats, now));
+        }
+    }
+
+    /// At `now` the armed input's last callback is longer ago than its schedule allows: whether it
+    /// delivered everything up to now is not known.
+    fn fell_silent(&self, now: Instant, rate: u32) -> bool {
+        let Some((seen, at)) = *self.heard.lock().unwrap_or_else(PoisonError::into_inner) else { return false };
+        let blocks = self.block_frames.load(Ordering::Relaxed).saturating_mul(4_000) / u64::from(rate.max(1));
+        let allowed = HEARD.max(Duration::from_millis(blocks));
+        self.armed() && seen == self.beats.load(Ordering::Relaxed) && now.saturating_duration_since(at) > allowed
     }
 
     /// Control thread, after the preceding writer has joined (or failed startup quiesced).
@@ -836,6 +861,7 @@ impl Recorder {
         *self.shared.unplaced.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.shared.first_frame.store(u64::MAX, Ordering::Relaxed);
         self.shared.lead.reset();
+        *self.shared.heard.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.record_start = gate.as_ref().map(|gate| gate.reader.clone());
         self.latch_input = gate.as_ref().map(|gate| gate.input_start.placed());
         self.placement = gate.as_ref().map(|gate| gate.input_start.watch());
@@ -976,6 +1002,18 @@ impl Recorder {
     }
 
     pub fn finish(&mut self) -> Takes {
+        // A test feeds the input block by block, not in time: no outcome of it waits on a real instant.
+        #[cfg(any(test, feature = "test-hooks"))]
+        let now = self.shared.heard.lock().unwrap_or_else(PoisonError::into_inner).map_or_else(Instant::now, |(_, at)| at);
+        #[cfg(not(any(test, feature = "test-hooks")))]
+        let now = Instant::now();
+        self.finish_at(now)
+    }
+
+    /// [`Self::finish`] with the time of Stop read at `now`: an input that fell silent before it,
+    /// polled or not, leaves what it delivered up to Stop not known.
+    fn finish_at(&mut self, now: Instant) -> Takes {
+        self.silent |= self.shared.fell_silent(now, self.sample_rate);
         if let Some(start) = &self.record_start {
             start.cancel();
         }
@@ -1108,6 +1146,7 @@ fn write_block(shared: &Shared, gate: &mut Option<WriterStart>, takes: &mut [Tak
 fn write_pass(shared: &Shared, mut takes: Vec<TakeWriter>, channels: usize, mut gate: Option<WriterStart>) -> Written {
     let (mut block, mut header_written, mut reported) = (Vec::new(), Instant::now(), false);
     loop {
+        shared.hear(Instant::now());
         let stopping = shared.drain_capture(&mut block);
         // The ring holds interleaved samples and a pop can end mid-frame: write whole frames and
         // keep the remainder for the next pop, so channels never shift.
