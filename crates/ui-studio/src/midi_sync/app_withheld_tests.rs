@@ -75,19 +75,32 @@ fn a_note_withheld_on_a_din_port_is_said_once_naming_the_port_and_the_track() {
     assert_eq!(notices(&r), 1, "said once per run");
 }
 
-/// A note withheld just before Stop, and the output thread handles the Stop before the host's next
-/// look at the MIDI output: the musician is still told once.
-#[test]
-fn a_note_withheld_just_before_stop_is_still_said_once() {
+/// "Bass" on the DIN port "Synth", playing, with a locate onto its note, and audio blocks alone until
+/// the output thread withheld the note: no host step has looked at the MIDI output since. (In
+/// [`Rig::step`] the output thread may take the block before that step's look or after it.)
+fn withheld_unseen(name: &str) -> (Rig, PortKey) {
     let fake = Fake::default();
     let synth = fake.add_output("Synth");
-    let mut r = Rig::new(fake, "withheld-notice-stop");
+    let mut r = Rig::new(fake, name);
     let at = bass(&mut r, &synth);
     r.run("transport.play", json!({})).unwrap();
     r.until("playing", |r| r.app.is_playing());
     r.steps(4);
     r.run("transport.locate", json!({"at": at})).unwrap();
-    r.until("the note withheld at the output", |r| withheld(r) > 0);
+    let mut blocks = 0;
+    while withheld(&r) == 0 {
+        assert!(blocks < 64, "the note was not withheld within {blocks} blocks of the locate");
+        r.block_alone();
+        blocks += 1;
+    }
+    (r, synth)
+}
+
+/// A note withheld just before Stop, and the output thread handles the Stop before the host's next
+/// look at the MIDI output: the musician is still told once.
+#[test]
+fn a_note_withheld_just_before_stop_is_still_said_once() {
+    let (mut r, synth) = withheld_unseen("withheld-notice-stop");
     assert_eq!(notices(&r), 0, "the host has not looked since");
     // Stop: one audio block and the output thread's pass, before the next host step.
     r.run("transport.stop", json!({})).unwrap();
@@ -96,6 +109,19 @@ fn a_note_withheld_just_before_stop_is_still_said_once() {
     r.clock.step_to(r.clock.now_ns() + 5_000_000);
     assert!(r.bytes(&synth).contains(&vec![0xB0, 123, 0]), "the output thread handled the Stop before the host looked");
     r.steps(4);
+    assert_eq!(notices(&r), 1, "the withheld note is said once");
+}
+
+/// The other order: the host looks at the MIDI output before the Stop. It says the note then, and
+/// neither the Stop nor the run kept after it says it again.
+#[test]
+fn a_note_withheld_and_said_before_stop_is_not_said_again() {
+    let (mut r, synth) = withheld_unseen("withheld-notice-seen");
+    r.step();
+    assert_eq!(notices(&r), 1, "said at the host's next look");
+    r.run("transport.stop", json!({})).unwrap();
+    r.steps(4);
+    assert!(r.bytes(&synth).contains(&vec![0xB0, 123, 0]), "the output thread handled the Stop");
     assert_eq!(notices(&r), 1, "the withheld note is said once");
 }
 
