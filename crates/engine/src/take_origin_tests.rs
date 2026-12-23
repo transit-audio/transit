@@ -143,11 +143,15 @@ fn a_zero_lead_places_from_the_latch_and_says_why() {
 fn a_shortened_lead_says_its_beginning_was_unavailable() {
     let short = TakeOrigin { flags: flags::FINALIZED | flags::SHORTENED, ..origin() };
     let p = placed(run(&plan(), Origin::Verified(short)));
-    assert_eq!((p.press_lead, p.approximate, p.note), (plan().takes[0].press_lead.clone(), true, Some(SHORTENED)));
+    // The lead the file holds agrees with the plan's pieces: it lies where it was played, though it is
+    // not all there.
+    assert_eq!((p.press_lead, p.approximate, p.note), (plan().takes[0].press_lead.clone(), false, Some(SHORTENED)));
+    let degraded = TakeOrigin { flags: short.flags | flags::DEGRADED_CLOCK, ..short };
+    assert!(placed(run(&plan(), Origin::Verified(degraded))).approximate, "its latch was estimated");
     let mut none = plan();
     none.takes[0].press_lead.clear();
     let p = placed(run(&none, Origin::Verified(short)));
-    assert_eq!((p.press_lead, p.note), (linear(48_000, 1_000), Some(SHORTENED_ESTIMATED)));
+    assert_eq!((p.press_lead, p.approximate, p.note), (linear(48_000, 1_000), true, Some(SHORTENED_ESTIMATED)));
 }
 
 #[test]
