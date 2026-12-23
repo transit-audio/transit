@@ -73,3 +73,4 @@ body:
     attributes:
       label: Diagnostics
       description: Run `transit --report` and attach the file it writes, or press Copy diagnostics in Audio Devices and paste. It holds system and audio details and the end of the log, and nothing from your sessions.
+# Infrastructure qualification of the path filters.
