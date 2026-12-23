@@ -96,11 +96,11 @@ impl StudioApp {
         self.say_trouble(beside, recording, line);
     }
 
-    /// The line that says why a recording ended, while it is still the last one written: an
+    /// The line that says why a recording ended, while it is the message and has not aged out: an
     /// interface that goes away takes its output and its input, and the second to be noticed must not
     /// take the line from what became of the recording.
     fn ended_line(&self) -> Option<String> {
-        self.player_requests.ended.clone().filter(|line| *line == self.status.last_text())
+        self.player_requests.ended.clone().filter(|line| self.status.message().is_some_and(|message| message.text == *line))
     }
 
     /// Say `line` of a device: of the recording it ended, or after the line of one the same interface
