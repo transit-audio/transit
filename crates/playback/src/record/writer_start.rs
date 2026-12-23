@@ -305,14 +305,15 @@ impl WriterStart {
                 self.history.set_start(start);
                 let first = self.history.oldest().unwrap_or(start);
                 let lead = lead_frames(shared);
-                // A take that cannot be placed holds the recording from its first captured frame.
+                // A recording begins at its press; without one, at its latch, or at the first frame
+                // captured when it cannot be placed.
                 let outside = lead == 0 && start < first;
                 let press = match self.input_start.press() {
-                    Some(start::mapping::PressFrame::Clock(press)) => press,
-                    Some(start::mapping::PressFrame::Fallback(press)) if press.generation == shared.history.generation() => press.frame,
-                    Some(start::mapping::PressFrame::Fallback(_)) | None => latch,
+                    Some(start::mapping::PressFrame::Clock(press)) => Some(press),
+                    Some(start::mapping::PressFrame::Fallback(press)) if press.generation == shared.history.generation() => Some(press.frame),
+                    Some(start::mapping::PressFrame::Fallback(_)) | None => None,
                 };
-                let wants = if outside { spill.head() } else { press.min(latch) };
+                let wants = press.unwrap_or(if outside { spill.head() } else { latch }).min(latch);
                 let begins = if lead > 0 { latch.saturating_sub(lead) } else { start.max(first) };
                 let beside = spill.beginning(wants, begins);
                 // A take not placed says itself what is missing, when no file holds any of it.
