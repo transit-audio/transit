@@ -23,7 +23,6 @@
 //! - O6: any approximate placement of a separate input fails.
 use super::contract::PLACEMENT_FROM_OBSERVATIONS;
 use super::displaced::{Blocks, Cadence, Case, Kind, Shift};
-use super::displaced_census::assert_census;
 use super::displaced_stream::{Outcome, Run, record};
 
 pub(super) const RATES: [u64; 3] = [44_100, 48_000, 96_000];
@@ -380,13 +379,13 @@ impl Tally {
 }
 
 /// One generated case: what it is, for the logs.
-pub(super) struct Generated {
+struct Generated {
     pub case: Case,
     pub what: String,
 }
 
 /// Every case of one period, in the sweep's order.
-pub(super) fn generated(period: u64) -> Vec<Generated> {
+fn generated(period: u64) -> Vec<Generated> {
     let mut all = Vec::new();
     let mut variant = 0u64;
     for rate in RATES {
@@ -447,28 +446,16 @@ pub(super) fn generated(period: u64) -> Vec<Generated> {
     all
 }
 
-fn sweep(period: u64) {
+/// Record and judge every case of `period`, assert the pinned failures, and return the tally. Its
+/// tests are in the census table (`displaced_census.rs`).
+#[must_use]
+pub(super) fn sweep(period: u64) -> Tally {
     let mut tally = Tally::default();
     for g in generated(period) {
         tally.add(&g.case, &g.what);
     }
     tally.assert_judged(period);
-    assert_census("original", period, &tally);
-}
-
-#[test]
-fn displaced_input_stamps_meet_the_observed_placement_oracle_at_256_frames() {
-    sweep(256);
-}
-
-#[test]
-fn displaced_input_stamps_meet_the_observed_placement_oracle_at_1024_frames() {
-    sweep(1_024);
-}
-
-#[test]
-fn displaced_input_stamps_meet_the_observed_placement_oracle_at_4096_frames() {
-    sweep(4_096);
+    tally
 }
 
 /// The E5 oracle counts from the interval's final end (RULING 1): 256 frames, a 2.1 ms dropout

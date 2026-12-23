@@ -9,25 +9,45 @@
 //! they are the robustness fixtures of `displaced_witness.rs`.
 //!
 //! Each start is recorded and judged once: the sweep of a population at a period (`displaced_sweep.rs`,
-//! `displaced_widened.rs`) hands its tally to [`assert_census`].
-use super::displaced_sweep::Tally;
+//! `displaced_widened.rs`) makes its own assertions and returns its tally for the census. The sweeps'
+//! tests are the rows of the table here.
+use super::displaced_sweep::{Tally, sweep};
+use super::displaced_widened::widened_sweep;
 
-/// Outcome counts per (population, period): (Exact, Estimated, Unplaced), MEASURED on the
-/// conventions-based population (b076j: small backsteps, restarts, all-zero invalid stamps and the
-/// START convention admitted). b076i's idealized filter gave 150 / 423 / 1,689 (256 frames),
-/// 222 / 498 / 2,593 (1,024) and 333 / 557 / 3,016 (4,096); before any filter the widened
-/// population also held streams no backend delivers (host stamps stepping backward, backend capture
-/// times stepping back beyond the tolerance alone, blocks ending after a callback that is not their
-/// stamp): 275 / 668 / 3,557, 314 / 690 / 3,707 and 396 / 746 / 3,718, every Estimated start beyond
-/// 5 ms among them.
-const PINNED: [(&str, u64, [usize; 3]); 6] = [
-    ("original", 256, [18, 223, 4_637]),
-    ("widened", 256, [382, 770, 3_172]),
-    ("original", 1_024, [18, 252, 4_764]),
-    ("widened", 1_024, [473, 831, 4_544]),
-    ("original", 4_096, [19, 120, 5_072]),
-    ("widened", 4_096, [627, 892, 5_105]),
-];
+macro_rules! census {
+    ($(#[$doc:meta])* $($sweep:ident($period:literal) as $test:ident: $population:literal, $counts:expr;)+) => {
+        $(#[$doc])*
+        const PINNED: [(&str, u64, [usize; 3]); 6] = [$(($population, $period, $counts)),+];
+
+        $(
+            #[test]
+            fn $test() {
+                assert_census($population, $period, &$sweep($period));
+            }
+        )+
+    };
+}
+
+// Each row is one sweep: the test that records the population at the period, judges it and checks
+// its census against the counts beside it. A sweep has no other test, so none runs without its
+// census, and removing one removes its row
+// ([`the_census_pins_every_population_at_every_period`] then fails).
+census! {
+    /// Outcome counts per (population, period): (Exact, Estimated, Unplaced), MEASURED on the
+    /// conventions-based population (b076j: small backsteps, restarts, all-zero invalid stamps and the
+    /// START convention admitted). b076i's idealized filter gave 150 / 423 / 1,689 (256 frames),
+    /// 222 / 498 / 2,593 (1,024) and 333 / 557 / 3,016 (4,096); before any filter the widened
+    /// population also held streams no backend delivers (host stamps stepping backward, backend capture
+    /// times stepping back beyond the tolerance alone, blocks ending after a callback that is not their
+    /// stamp): 275 / 668 / 3,557, 314 / 690 / 3,707 and 396 / 746 / 3,718, every Estimated start beyond
+    /// 5 ms among them.
+    sweep(256) as displaced_input_stamps_meet_the_observed_placement_oracle_at_256_frames: "original", [18, 223, 4_637];
+    widened_sweep(256) as widened_displacements_meet_the_observed_placement_oracle_at_256_frames: "widened", [382, 770, 3_172];
+    sweep(1_024) as displaced_input_stamps_meet_the_observed_placement_oracle_at_1024_frames: "original", [18, 252, 4_764];
+    widened_sweep(1_024) as widened_displacements_meet_the_observed_placement_oracle_at_1024_frames: "widened", [473, 831, 4_544];
+    sweep(4_096) as displaced_input_stamps_meet_the_observed_placement_oracle_at_4096_frames: "original", [19, 120, 5_072];
+    widened_sweep(4_096) as widened_displacements_meet_the_observed_placement_oracle_at_4096_frames: "widened", [627, 892, 5_105];
+}
 
 /// The oracle's passing classes of an Exact and an Unplaced start ("estimated" is its own).
 const EXACT: [&str; 5] = ["clean", "E1", "E5", "far", "settling edge"];
@@ -91,7 +111,7 @@ fn report(label: &str, period: u64, tally: &Tally) -> [usize; 3] {
 
 /// The census of one population at one period, from the tally its sweep judged: print the table,
 /// then no Exact with an oracle failure, no oracle failure at all, and the [`PINNED`] counts.
-pub(super) fn assert_census(label: &str, period: u64, tally: &Tally) {
+fn assert_census(label: &str, period: u64, tally: &Tally) {
     let counts = report(label, period, tally);
     // Exact with an oracle failure: none (every failure is logged by kind).
     tally.log(&format!("census {label} {period}"));
