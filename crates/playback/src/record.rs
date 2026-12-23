@@ -1253,5 +1253,7 @@ pub use unplaced::Unplaced;
 #[doc(hidden)]
 pub use unplaced::partially_kept_for_test;
 
+mod input_levels;
+pub use input_levels::InputLevels;
 mod monitor;
 pub use monitor::{ALIGNED_BACKLOG_BLOCKS_PAIRED, ALIGNED_BACKLOG_BLOCKS_UNPAIRED, Coordinates, InputRing, MonitorTelemetry};
