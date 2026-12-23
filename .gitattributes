@@ -13,3 +13,4 @@ crates/playback/tests/device_clock_replay/* text eol=lf
 # Vendored firmware sources: excluded from the language statistics (they are not transit code).
 crates/macro-osc-oracle/vendor/** linguist-vendored
 crates/opus/vendor/** linguist-vendored
+# Infrastructure qualification of the path filters.
