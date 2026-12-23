@@ -99,24 +99,37 @@ fn a_stop_in_a_count_in_with_both_directions_silent_names_both() {
     holds(&r, armed, end);
 }
 
-/// A slow screen, five frames a second: the blocks that came since the last frame show that both
-/// directions deliver, so the musician's Stop discards the count-in as at any other rate.
+/// A frame that takes `ms` milliseconds, in which both directions deliver a block; `stop`: the Play/Stop
+/// key is pressed in it. As in the window, the frame looks at the devices first and handles the key
+/// after that, with no block in between.
+fn slow_frame(r: &mut Rig, ms: u64, stop: bool) {
+    r.t.app.test_watch.as_ref().unwrap().advance(Duration::from_millis(ms));
+    block(r, true, true);
+    if stop {
+        let (key, modifiers) = (egui::Key::Space, egui::Modifiers::NONE);
+        r.t.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+    }
+    r.t.frames(1);
+}
+
+/// Both devices are healthy, and the frame is slow: on a screen of five frames a second, in the one
+/// frame that hung, and in the frame after it. The musician's Play/Stop key discards the count-in as at
+/// any other rate, and nothing is said of a device.
 #[test]
 fn a_cancel_on_a_slow_screen_still_keeps_nothing() {
-    let mut r = rig(Reference::Heard, false, Clock::Degraded, "count-in-slow");
-    counting_in(&mut r, 20);
-    let take = r.t.app.take_plan.as_ref().unwrap().takes[0].path.clone();
-    for _ in 0..5 {
-        r.t.app.test_watch.as_ref().unwrap().advance(Duration::from_millis(200));
-        block(&mut r, true, true);
-        r.t.frames(1);
+    for (tag, before, last) in [("slow", 200, 200), ("hung", 5, 400), ("after", 400, 5)] {
+        let mut r = rig(Reference::Heard, false, Clock::Degraded, &format!("count-in-slow-{tag}"));
+        counting_in(&mut r, 20);
+        let take = r.t.app.take_plan.as_ref().unwrap().takes[0].path.clone();
+        slow_frame(&mut r, before, false);
+        slow_frame(&mut r, before, false);
+        assert!(r.t.app.take_plan.is_some(), "{tag}: still counting in");
+        slow_frame(&mut r, last, true);
+        assert!(r.t.app.take_plan.is_none(), "{tag}: the key ended the pass");
+        settle(&mut r);
+        assert_eq!(r.t.app.engine.session().unplaced_takes, Vec::new(), "{tag}: {}", r.t.app.status.last_text());
+        assert!(!transit_model::refused_start_file(&take).exists(), "{tag}: no file is left");
     }
-    r.t.app.test_watch.as_ref().unwrap().advance(Duration::from_millis(200));
-    block(&mut r, true, true);
-    r.cmd("transport.stop", json!({}));
-    settle(&mut r);
-    assert_eq!(r.t.app.engine.session().unplaced_takes, Vec::new());
-    assert!(!transit_model::refused_start_file(&take).exists(), "no file is left");
 }
 
 /// A Stop that came when the output had asked for no block for a while keeps the audio, and the output
