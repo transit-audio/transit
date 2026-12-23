@@ -268,3 +268,41 @@ fn what_a_kept_punch_lacks_is_one_figure_counted_from_the_press() {
     assert_eq!((own.known, own.beginning), (true, missing));
     assert!(reason.contains(&format!("its first {missing} frames (32 ms)")) && reason.ends_with("counted from the Record press"), "{reason}");
 }
+
+/// An input that stopped calling back just before Stop, with nobody having asked in between, is not
+/// known to have delivered everything up to Stop. One that called back within its own schedule is,
+/// and so is one whose newest callback the writer has not seen yet.
+#[test]
+fn an_input_silent_since_just_before_stop_leaves_nothing_known_to_be_complete() {
+    use std::time::Duration;
+    for (tag, block, silent_ms, unseen, known) in [
+        ("running", BLOCK, 50, false, true),
+        ("stopped", BLOCK, 101, false, false),
+        ("long blocks", 8_192, 300, false, true),
+        ("long blocks stopped", 8_192, 700, false, false),
+        ("called back since", BLOCK, 5_000, true, true),
+    ] {
+        let mut r = Recorder::detached("in");
+        let file = RecordedFile {
+            path: PathBuf::from("Vox unplaced.wav"),
+            track: TrackId(1),
+            frames: 10,
+            channels: 1,
+            rate: RATE as u32,
+            from_latch: None,
+            capture: Capture { rate: RATE as u32, known: true, ..Capture::default() },
+        };
+        r.writer = Some((std::thread::spawn(Written::default), Vec::new()));
+        *r.shared.files.lock().unwrap() = vec![file];
+        r.shared.block_frames.store(block, Ordering::Relaxed);
+        r.shared.start_capture();
+        r.shared.beats.fetch_add(1, Ordering::Relaxed);
+        let heard = std::time::Instant::now();
+        r.shared.hear(heard);
+        if unseen {
+            r.shared.beats.fetch_add(1, Ordering::Relaxed);
+        }
+        r.finish_at(heard + Duration::from_millis(silent_ms));
+        assert_eq!(r.files()[0].capture.known, known, "{tag}");
+    }
+}
