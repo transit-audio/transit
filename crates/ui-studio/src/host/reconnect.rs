@@ -53,6 +53,7 @@ impl StudioApp {
             }
             return;
         }
+        self.player_requests.output_said();
         if self.player.is_some() {
             // V1: the row decides what stops (a pass ends with its take kept, Stop first).
             self.device_event(lifecycle::Event::OutputTrouble);

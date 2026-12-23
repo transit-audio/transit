@@ -370,6 +370,10 @@ pub(crate) struct PlayerRequests {
     error: Option<String>,
     /// The fault's diagnostic is in `error` already (said once per frame).
     fault_said: bool,
+    /// The host has said what is wrong with the output, and what to do about it: what the runtime
+    /// then refuses, until another Player is installed, is only logged. Its diagnostic names no
+    /// cause, and would take the line from the one that does (and that says where a take is).
+    output_said: bool,
     /// A Player call came back `Faulted`: the host feeds R13 to the lifecycle at its next
     /// boundary (the end of the admission or step block that saw it).
     pub(crate) faulted: bool,
@@ -377,7 +381,7 @@ pub(crate) struct PlayerRequests {
 
 impl Default for PlayerRequests {
     fn default() -> Self {
-        Self { notices: [None; 64], error: None, fault_said: false, faulted: false }
+        Self { notices: [None; 64], error: None, fault_said: false, output_said: false, faulted: false }
     }
 }
 
@@ -389,6 +393,9 @@ impl PlayerRequests {
     pub(crate) fn fail(&mut self, status: &mut StatusLine, message: String) {
         log::warn!("{message}");
         let fault = message == transit_playback::PlayerError::Faulted.to_string();
+        if fault && self.output_said {
+            return;
+        }
         let error = self.error.get_or_insert_with(String::new);
         if !(fault && self.fault_said) {
             if !error.is_empty() {
@@ -411,6 +418,20 @@ impl PlayerRequests {
                 None
             }
         }
+    }
+
+    /// The host says what is wrong with the output now, over the diagnostic a call met first this
+    /// frame. A distinct error of this frame stays.
+    pub(crate) fn output_said(&mut self) {
+        self.output_said = true;
+        if self.error.as_deref() == Some(&*transit_playback::PlayerError::Faulted.to_string()) {
+            self.clear_error();
+        }
+    }
+
+    /// Another Player is installed: nothing is known to be wrong with its output.
+    pub(crate) fn player_replaced(&mut self) {
+        (self.faulted, self.output_said) = (false, false);
     }
 
     /// The error text a replaced or reset runtime refused is not the user's: dropped.

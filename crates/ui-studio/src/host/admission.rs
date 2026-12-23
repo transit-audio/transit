@@ -424,7 +424,7 @@ impl StudioApp {
                 if self.player.is_some() {
                     self.lifecycle_admit(Event::OldPlayerRetired, None);
                 }
-                self.player_requests.faulted = false;
+                self.player_requests.player_replaced();
                 self.admission.pass_reader = None;
                 self.admission.resume_check = false;
                 self.admission.reset_stop = None;
