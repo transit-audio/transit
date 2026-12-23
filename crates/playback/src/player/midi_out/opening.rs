@@ -519,16 +519,13 @@ impl Worker {
     }
 
     /// `track` leaves its port: what it owes there that another opened track's notes wait for is that
-    /// track's to send, on the channels that track's output can play. Not a pedal held down (sustain,
-    /// sostenuto, soft, hold 2): only its writer would lift it, and that plays elsewhere now.
+    /// track's to send, on the channels that track's output can play. No pedal held down is among it:
+    /// only its writer would lift it, and that plays elsewhere now ([`Self::vacate`] dropped it).
     pub(super) fn hand_over(&mut self, track: u64) {
         let tracks = &self.tracks;
         self.owed.retain_mut(|o| {
             if o.item.event.track != track {
                 return true;
-            }
-            if holds(o.item.event.message()) {
-                return false;
             }
             let channel = o.channel();
             let plays = |t: &&Track| t.port == o.port && o.item.arrival <= t.opened && t.destination.channel.resolve(channel) == channel;
