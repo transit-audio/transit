@@ -1,4 +1,5 @@
-//! A faulted runtime on the status line (ADR 0062 slice S2f, the #739 task line). The tests check
+//! A faulted runtime on the status line (ADR 0062 slice S2f, the #739 task line). The runtime's own
+//! diagnostic until the host has looked at the output, then the device's line in its place (#846). The tests check
 //! duplicate fault text within a frame, retention of a distinct error, and recovery of transport
 //! operation after a new Player is installed. They do not assert that installing the Player clears
 //! the status message. Asserted on what the line shows, not on how many calls were refused. The
@@ -28,6 +29,11 @@ fn fault_text() -> String {
     transit_playback::PlayerError::Faulted.to_string()
 }
 
+/// How often `line` says the fault: as the runtime's diagnostic, or as the dead output's line.
+fn said(line: &str) -> usize {
+    line.matches(fault_text().as_str()).count() + line.matches("Audio output: ").count()
+}
+
 /// Faulted while playing (the runtime's failure published, then the user's Stop meets it and
 /// returns `Faulted`, R13): every frame's line holds the fault's diagnostic exactly once, frame
 /// after frame (host steps, which run no aging); a start refuses with it; a reconnect installs a
@@ -53,13 +59,15 @@ fn a_faulted_runtime_says_its_diagnostic_once_per_frame_until_a_new_player() {
     }
     assert!(app.lifecycle.faulted && app.lifecycle.phase == TransportPhase::Stopped, "R13");
     for (frame, line) in lines.iter().enumerate() {
-        assert_eq!(line.matches(fault.as_str()).count(), 1, "frame {frame}: {line}");
+        assert_eq!(said(line), 1, "frame {frame}: {line}");
+        assert_eq!(line.contains("Reconnect Device"), frame > 0, "frame {frame}: {line}");
     }
     let refused = app.run("transport.play", json!({})).unwrap_err();
-    assert_eq!(refused, fault, "a start refuses with the fault's text");
+    assert_eq!(refused, app.status.last_text(), "a start refuses with the line's text");
+    assert!(said(&refused) == 1 && refused.contains("Reconnect Device"), "the device and the remedy: {refused}");
     step(&mut app);
     let line = app.status.to_string();
-    assert_eq!(line.matches(fault.as_str()).count(), 1, "{line}");
+    assert_eq!(said(&line), 1, "{line}");
     app.reopen_with = Some(Box::new(|session, _cfg| transit_playback::Player::prepare_device_free(session).unwrap()));
     app.reconnect_with_player(false).unwrap();
     for _ in 0..3 {
@@ -103,7 +111,7 @@ fn a_stop_meeting_a_fault_during_a_take_says_the_fault_once() {
     assert_eq!(line.matches(fault.as_str()).count(), 1, "{line}");
     step(&mut app);
     let line = app.status.to_string();
-    assert_eq!(line.matches(fault.as_str()).count(), 1, "the frame's end: {line}");
+    assert_eq!(said(&line), 1, "the frame's end: {line}");
 }
 
 /// Within one frame: the fault's diagnostic said again is not repeated, and a distinct error
