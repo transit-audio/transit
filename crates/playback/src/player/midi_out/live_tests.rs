@@ -256,7 +256,7 @@ fn a_route_ending(end: End, pressed: &[u8], silent: bool, late: bool, waits: &[u
 const ENDS: [End; 4] = [End::Revoked, End::Stopped, End::Playing, End::Moved];
 
 /// A sostenuto, soft or hold 2 pedal pressed live and let go in the silence, its pedal-up behind a
-/// neighbor's group when the live route ends: it is sent, for nothing else lifts these pedals.
+/// neighbor's group when the live route ends: it goes up once, with the release that ends the route.
 #[test]
 fn a_pedal_up_that_waits_when_the_live_route_ends_is_sent_from_a_silent_track_too() {
     for end in ENDS {
