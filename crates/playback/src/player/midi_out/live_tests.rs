@@ -77,6 +77,29 @@ fn a_live_program_that_is_not_sent_holds_no_note_back() {
     }
 }
 
+/// Nor does it make a neighbor's note take a turn: with an opened track's note waiting for its state, the
+/// neighbor's goes at its own time, as it does with nothing played.
+#[test]
+fn a_live_program_that_is_not_sent_gives_a_neighbors_note_no_turn_to_wait_for() {
+    let received = |played: bool| {
+        let mut s = port(&[BESIDE]);
+        push(&mut s, opening(B, 1, Content::Full));
+        push(&mut s, [note_on(OPENED, B, 0, 60)]);
+        s.at(B);
+        if played {
+            live(&mut s, B + 1, BESIDE, &[0xC0, 40]);
+        }
+        push(&mut s, [note_on(BESIDE, B + 2, 0, 64)]);
+        s.at(B + 2);
+        let at_once = sent(&s).iter().any(|m| m[..2] == [0x90, 64]);
+        run(&mut s, B + 3, B + 50 * MS);
+        (at_once, on_wire(&s))
+    };
+    let alone = received(false);
+    assert!(alone.0, "the neighbor's note goes at its time: {:x?}", alone.1);
+    assert_eq!(received(true), alone);
+}
+
 /// A live return to rest is sent from a silent track too, so it does take an owed value's place.
 #[test]
 fn a_live_return_to_rest_of_a_silent_track_stands_for_the_owed_value() {
