@@ -78,6 +78,7 @@ One exemption exists: a data table. A data table is a file that only holds a loo
 | Saved per-machine settings (`ui.json` tables such as `io_maps` and `input_maps`) | Fixtures in the serialized form each supported older build wrote, the forms a known defect wrote included: `crates/model/tests/io_old_tables.rs` with `crates/model/tests/io_tables/*.json` ([issue-690](../../escapes/issue-690.md)) | A read or repair rule reaches the tables older builds already saved, and saving writes back what a new build does not own as it was read. |
 | Session format | Load tests with old fixtures; `crates/engine/tests/hostile_sessions.rs` | Sessions a record still supports load (transit is alpha: no migration guarantee between releases); hostile input does not panic. |
 | `crates/rt` (unsafe) | `cargo xtask rt-targets`, the platform legs of `.github/workflows/rt.yml`, a refutation review quoting every `unsafe` block | See `../knowledge/unsafe.md`. |
+| `.github/workflows/`, or the path-filter gate: its sources, allow-lists, pinned tables, or how it is started | `cargo xtask ci-filters`, `cargo test -p xtask ci_path_filters`, and an independent review | The gate finds accidents and cannot judge a change to itself ([`ci-path-filters.md`](ci-path-filters.md#changes-that-need-independent-review)). |
 | UI | `crates/ui-studio/src/*_tests.rs`, the shortcut and icon guards | See `../knowledge/ui.md`. |
 
 ## Portability gates (ADR 0037)
