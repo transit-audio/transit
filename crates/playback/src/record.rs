@@ -1228,7 +1228,7 @@ fn close_into(mut takes: Vec<TakeWriter>, gate: Option<WriterStart>, files: &mut
     // Without a start gate the takes begin at the first captured frame.
     let beginning = gate.as_ref().map_or((0, true), WriterStart::beginning);
     let before_press = gate.as_ref().map_or(0, WriterStart::before_press);
-    let from_latch = gate.as_ref().and_then(WriterStart::from_latch);
+    let from_latch = gate.as_ref().and_then(WriterStart::begins_from_latch);
     let mut unplaced = gate.and_then(|gate| gate.close(&mut takes));
     let mut own = unplaced::takes_left(&takes, beginning, from_latch, &mut unplaced);
     own.iter_mut().for_each(|file| file.capture.before_press = before_press.min(file.frames));

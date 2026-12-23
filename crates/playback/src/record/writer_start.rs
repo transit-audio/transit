@@ -526,7 +526,7 @@ impl WriterStart {
 
     /// Where the takes' own files begin, from the frame the start was placed at (negative: before
     /// it). None when their audio was not placed on it.
-    pub(super) fn from_latch(&self) -> Option<i64> {
+    pub(super) fn begins_from_latch(&self) -> Option<i64> {
         let frames = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
         self.latch.map(|_| if self.lead_frames > 0 { -frames(self.lead_frames) } else { frames(self.moved_by) })
     }
