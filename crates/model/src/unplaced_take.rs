@@ -269,13 +269,13 @@ impl std::fmt::Display for UnplacedTake {
 
 #[cfg(test)]
 mod capture_tests {
-    use super::{Capture, UnplacedTake};
+    use super::{Capture, Completeness, KeptAudio, KeptFor, PassId, Placement, SourceId, TrackId, UnplacedTake};
 
     /// Whether a recording is complete is said apart from why it is not placed.
     #[test]
     fn an_entry_says_why_it_is_not_placed_and_what_it_holds_apart() {
         let entry = |c| UnplacedTake::new("Vox unplaced.wav".into(), "why".into(), None, false).captured(c).to_string();
-        let held = Capture { rate: 48_000, ..Capture::default() };
+        let held = Capture { rate: 48_000, known: true, ..Capture::default() };
         assert_eq!(entry(None), "Vox unplaced.wav (why)");
         assert_eq!(entry(Some(held)), "Vox unplaced.wav (why; the recording is complete)");
         let missing = Capture { beginning: 480, gaps: 960, end: 48, ..held };
@@ -283,6 +283,62 @@ mod capture_tests {
             entry(Some(missing)),
             "Vox unplaced.wav (why; its first 480 frames (10 ms) are missing; it holds silence for 960 frames (20 ms) of lost input; its last 48 frames (1 ms) could not be written)"
         );
+    }
+
+    /// Complete needs evidence: a record nobody filled in, and one read from a file without that
+    /// field, is not known, and says so. What is counted is said even when more may be missing.
+    #[test]
+    fn a_record_without_evidence_is_not_known_never_complete() {
+        let default = Capture::default();
+        assert_eq!((default.completeness(), default.is_complete()), (Completeness::NotKnown, false));
+        assert_eq!(default.to_string(), "whether it is complete is not known");
+        let read: Capture = serde_json::from_str(r#"{"rate":48000}"#).unwrap();
+        assert_eq!(read.completeness(), Completeness::NotKnown);
+        let cut = Capture { rate: 48_000, end: 48, ..default };
+        assert_eq!(cut.completeness(), Completeness::NotKnown);
+        assert_eq!(cut.to_string(), "its last 48 frames (1 ms) could not be written; whether more of it is missing is not known");
+        assert_eq!(Capture { known: true, ..cut }.completeness(), Completeness::Missing);
+        assert_eq!(Capture { known: true, ..default }.completeness(), Completeness::Complete);
+        // An entry that says nothing (an older session's, a text entry) claims nothing either.
+        let entry = UnplacedTake::new("Vox.wav".into(), "why".into(), None, false);
+        assert_eq!((entry.completeness(), UnplacedTake::from("Vox.wav (why)").completeness()), (Completeness::NotKnown, Completeness::NotKnown));
+    }
+
+    /// Audio from before Record was pressed may be in a punch's kept file: said with its size, apart
+    /// from whether the recording is complete.
+    #[test]
+    fn audio_from_before_the_press_is_disclosed_with_its_size() {
+        let held = Capture { rate: 48_000, known: true, before_press: 10_240, ..Capture::default() };
+        assert!(held.is_complete());
+        assert_eq!(held.to_string(), "the recording is complete; up to its first 10240 frames (213 ms) may be from before Record was pressed");
+        assert_eq!(
+            Capture { before_press: 192_000, rate: 48_000, ..Capture::default() }.to_string(),
+            "whether it is complete is not known; up to its first 192000 frames (4000 ms) may be from before Record was pressed"
+        );
+    }
+
+    /// Everything a list of kept recordings shows is stored apart, and survives a save, a tag and a
+    /// source that moves. An older session's entry has none of it and still loads.
+    #[test]
+    fn a_kept_files_facts_are_stored_apart_and_survive() {
+        let audio = KeptAudio {
+            cause: Some(KeptFor::BesideTake),
+            placement: Placement::Estimated("the audio device's timing".into()),
+            track: Some(TrackId(4)),
+            rate: 48_000,
+            channels: 2,
+            frames: 96_000,
+            position: Some(-480),
+        };
+        let capture = Capture { rate: 48_000, known: true, before_press: 1, beginning: 2, gaps: 3, end: 4 };
+        let entry = UnplacedTake::new("Vox unplaced.wav".into(), "why".into(), None, false).captured(Some(capture)).described(audio.clone());
+        let entry = entry.member_of(PassId::from_bits(7), 1, TrackId(4));
+        let mut read: UnplacedTake = serde_json::from_str(&serde_json::to_string(&entry).unwrap()).unwrap();
+        assert_eq!(read, entry);
+        assert!(read.follow_source(SourceId(9), "Vox unplaced.wav", "Audio Files/Vox unplaced.wav"));
+        assert_eq!((read.audio(), read.capture()), (Some(&audio), Some(capture)));
+        let old: UnplacedTake = serde_json::from_str(r#"{"path":"Vox.wav","reason":"why"}"#).unwrap();
+        assert_eq!((old.audio(), old.capture()), (None, None));
     }
 }
 
