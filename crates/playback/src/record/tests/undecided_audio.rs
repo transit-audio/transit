@@ -7,6 +7,8 @@ use crate::record::late_latch::{RATE, clean_history, frames, host_of, input_key,
 use crate::record::unplaced::{Apart, Part};
 use transit_audio_io::take_origin::flags;
 
+mod kept_lead;
+
 /// The first frame captured after arm. The starts below lie on whole microseconds of host time, so
 /// each maps to its exact input frame.
 const ARM: u64 = 10_240;
