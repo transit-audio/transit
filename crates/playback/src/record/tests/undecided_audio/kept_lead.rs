@@ -352,7 +352,8 @@ fn frames_captured_before_a_press_after_the_arm_are_said_too() {
 /// holds, and nothing is added to a press that is located.
 #[test]
 fn what_may_be_from_before_the_press_counts_the_block_and_the_latency_it_may_lie_in() {
-    let (longest, latency) = (1_024, 500);
+    // Shorter than [`OUTSIDE`] is far: a start one block early is moved, not refused.
+    let (longest, latency) = (900, 500);
     let late = |punch: &Punch| {
         punch.recorder.shared.block_frames.store(longest, Ordering::Relaxed);
         punch.recorder.shared.latency_frames.store(latency, Ordering::Relaxed);
@@ -367,7 +368,7 @@ fn what_may_be_from_before_the_press_counts_the_block_and_the_latency_it_may_lie
     // The history held nothing before the arm: a gap in the input ends right there.
     let mut punch = Punch::new("kept-lead-slack-empty", ARM);
     late(&punch);
-    punch.next = ARM + BLOCK;
+    punch.next = ARM + 8 * BLOCK;
     punch.recorder.shared.first_frame.store(punch.next, Ordering::Release);
     let (_, unplaced, _) = punch.refused_after(40 * BLOCK);
     assert_eq!(unplaced.unwrap().files[0].capture.before_press, longest + latency, "nothing held");
