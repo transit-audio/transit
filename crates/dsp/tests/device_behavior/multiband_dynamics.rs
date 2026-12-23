@@ -49,8 +49,8 @@ fn preset_file(text: &str) -> BTreeMap<String, f32> {
     v["params"].as_object().unwrap().iter().map(|(k, x)| (k.clone(), x.as_f64().unwrap() as f32)).collect()
 }
 
-const OVER_THE_TOP: &str = include_str!("../../../assets/presets/multiband_dynamics/Over the top.json");
-const NEUTRAL: &str = include_str!("../../../assets/presets/multiband_dynamics/Neutral.json");
+const OVER_THE_TOP: &str = include_str!("../../../../assets/presets/multiband_dynamics/Over the top.json");
+const NEUTRAL: &str = include_str!("../../../../assets/presets/multiband_dynamics/Neutral.json");
 
 /// The factory preset "Over the top" as shipped: its parameter values by id.
 fn over_the_top_values() -> BTreeMap<String, f32> {
