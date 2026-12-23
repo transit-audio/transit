@@ -75,10 +75,15 @@ fn signed(frame: u64) -> i64 {
 }
 
 /// The takes' own files, as the writer closed them, those without a frame excepted. `beginning`:
-/// how much of the recording precedes them (None: not known).
+/// how much of the recording precedes them (None: not known); `from_latch`: where they begin.
 /// `unplaced`: what is said of the takes already; a take that failed on its own, with nothing kept
 /// beside it, joins it, so what the disk cost a take that stays on the timeline is counted too.
-pub(super) fn takes_left(takes: &[TakeWriter], beginning: Option<u64>, unplaced: &mut Option<Unplaced>) -> Vec<RecordedFile> {
+pub(super) fn takes_left(
+    takes: &[TakeWriter],
+    beginning: Option<u64>,
+    from_latch: Option<i64>,
+    unplaced: &mut Option<Unplaced>,
+) -> Vec<RecordedFile> {
     let mut left = Vec::new();
     for take in takes.iter().filter(|take| take.frames > 0) {
         let apart = unplaced.iter().flat_map(|unplaced| &unplaced.apart).find(|apart| apart.track == take.id);
@@ -92,7 +97,7 @@ pub(super) fn takes_left(takes: &[TakeWriter], beginning: Option<u64>, unplaced:
             unplaced.get_or_insert_with(|| Unplaced { at_stop: true, ..Unplaced::default() }).apart.push(apart);
         }
         let capture = Capture { known: before.is_some(), beginning: before.unwrap_or_default(), end: after, ..Capture::default() };
-        left.push(RecordedFile::of(take, None, capture));
+        left.push(RecordedFile { from_latch, ..RecordedFile::of(take, None, capture) });
     }
     left
 }

@@ -1188,8 +1188,9 @@ fn write_pass(shared: &Shared, mut takes: Vec<TakeWriter>, channels: usize, mut 
 fn close_into(mut takes: Vec<TakeWriter>, gate: Option<WriterStart>, files: &mut Vec<RecordedFile>) -> Written {
     // Without a start gate the takes begin at the first captured frame.
     let beginning = gate.as_ref().map_or(Some(0), WriterStart::beginning);
+    let from_latch = gate.as_ref().and_then(WriterStart::from_latch);
     let mut unplaced = gate.and_then(|gate| gate.close(&mut takes));
-    let own = unplaced::takes_left(&takes, beginning, &mut unplaced);
+    let own = unplaced::takes_left(&takes, beginning, from_latch, &mut unplaced);
     files.extend(unplaced.iter().flat_map(|unplaced| unplaced.files.iter().cloned()).chain(own));
     let (mut done, mut problem) = (Vec::new(), None);
     for mut t in takes {

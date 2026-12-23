@@ -45,8 +45,13 @@ pub(super) struct WriterStart {
     moving: bool,
     /// The input frame the takes' files begin at, once a late start moves into them.
     begins: u64,
-    /// The input frame the start was placed at.
+    /// The input frame the start was placed at. None while it is not, and when the captured audio
+    /// cannot be placed on it.
     latch: Option<u64>,
+    /// The press lead the takes begin with, in frames.
+    lead_frames: u64,
+    /// By how many frames the takes begin after the start, which lay before the first captured frame.
+    moved_by: u64,
     /// How many frames of the recording precede the takes' first one, once the start is placed. None:
     /// not known.
     beginning: Option<u64>,
@@ -76,6 +81,8 @@ impl WriterStart {
             moving: false,
             begins: 0,
             latch: None,
+            lead_frames: 0,
+            moved_by: 0,
             beginning: None,
             beside: None,
             quiet_if_empty: false,
@@ -241,6 +248,7 @@ impl WriterStart {
             // Captured audio is never discarded because its placement failed.
             Err(start::OUTSIDE_HISTORY) => {
                 let oldest = self.history.oldest().unwrap_or(first);
+                self.latch = None;
                 let missing = self.history.let_go();
                 self.beginning = self.lead.missing_from_unplaced(oldest, missing);
                 self.history.keep_unplaced(block, |data| takes.iter_mut().for_each(|take| take.write(data, channels)));
@@ -252,7 +260,7 @@ impl WriterStart {
             beside.write(takes, block, channels);
         }
         if self.history.moved() && !moved {
-            self.beginning = self.beginning.map(|missing| missing + self.history.moved_by());
+            self.moved(self.history.moved_by());
         }
         if self.history.moved() {
             self.reader.mark_approximate();
@@ -295,6 +303,7 @@ impl WriterStart {
         let press::Decision::Start(start) = begun else { return };
         self.placed = true;
         (self.latch, self.beginning) = (Some(latch), self.lead.missing_from_take());
+        (self.lead_frames, self.moved_by) = (lead_frames(shared), 0);
         let Some(spill) = self.spill.take() else {
             self.history.set_start(start);
             return;
@@ -347,11 +356,12 @@ impl WriterStart {
                     first - start
                 );
                 self.reader.mark_approximate();
-                self.beginning = self.beginning.map(|missing| missing + (first - start));
+                self.moved(first - start);
                 first
             }
             Reach::Outside => {
                 log::warn!("recording start at input frame {start} is {} frames before the first retained frame {first}", first - start);
+                self.latch = None;
                 self.beginning = self.lead.missing_from_unplaced(first, 0);
                 not_placed(shared, takes, 0, false);
                 first
@@ -421,6 +431,20 @@ impl WriterStart {
     /// carry, and its audio is kept.
     fn discards(&self, takes: &[TakeWriter]) -> bool {
         self.reader.count_in_cancelled_by_user() && self.error().is_none() && takes.iter().all(|take| take.error.is_none())
+    }
+
+    /// The takes begin `frames` after the start, at the first captured frame: that much of their
+    /// beginning is missing.
+    fn moved(&mut self, frames: u64) {
+        self.moved_by = frames;
+        self.beginning = self.beginning.map(|missing| missing + frames);
+    }
+
+    /// Where the takes' own files begin, from the frame the start was placed at (negative: before
+    /// it). None when their audio was not placed on it.
+    pub(super) fn from_latch(&self) -> Option<i64> {
+        let frames = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+        self.latch.map(|_| if self.lead_frames > 0 { -frames(self.lead_frames) } else { frames(self.moved_by) })
     }
 
     /// How many frames of the recording precede the first one of the takes' own files. None: not known.
