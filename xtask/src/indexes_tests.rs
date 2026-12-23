@@ -463,3 +463,50 @@ fn a_link_that_leaves_the_repository_is_broken() {
     scratch.write("docs/adr/0904-out.md", "# ADR 0904: Out\n\n- **Status:** accepted\n\n[up](../../../)\n");
     assert_broken(&scratch.broken(), &[("docs/adr/0904-out.md:5", "../../../")]);
 }
+
+/// Windows and most macOS disks ignore the case of a file name and Linux does not, so the check compares names itself.
+#[test]
+fn a_link_in_the_wrong_case_is_broken_on_every_platform() {
+    let scratch = linked("case");
+    scratch.write("docs/adr/0905-case.md", "# ADR 0905: Case\n\n- **Status:** accepted\n\n[a](0901-Links-that-are-fine.md) [b](../Escapes/)\n");
+    scratch.write("README.md", "[a](docs/adr/0901-Links-That-Are-Fine.md)\n[b](docs/ADR/0901-links-that-are-fine.md)\n");
+    scratch.write("site/data/coming.toml", "[[item]]\nadr = \"docs/adr/0901-LINKS-that-are-fine.md\"\n");
+    assert_broken(
+        &scratch.broken(),
+        &[
+            ("README.md:1", "docs/adr/0901-Links-That-Are-Fine.md"),
+            ("README.md:2", "docs/ADR/0901-links-that-are-fine.md"),
+            ("docs/adr/0905-case.md:5", "0901-Links-that-are-fine.md"),
+            ("docs/adr/0905-case.md:5", "../Escapes/"),
+            ("site/data/coming.toml:2", "docs/adr/0901-LINKS-that-are-fine.md"),
+        ],
+    );
+}
+
+/// A file git ignores is on one disk only: nobody else's checkout holds it, or a folder with nothing else in it.
+#[test]
+fn an_ignored_file_does_not_satisfy_a_link() {
+    let scratch = linked("ignored");
+    scratch.write(".gitignore", "*.local.md\n");
+    scratch.write("docs/private/notes.local.md", "Mine.\n");
+    scratch.write("docs/adr/0906-ignored.md", "# ADR 0906: Ignored\n\n- **Status:** accepted\n\n[a](../private/notes.local.md)\n[b](../private/)\n");
+    let at = "docs/adr/0906-ignored.md";
+    assert_broken(&scratch.broken(), &[(&format!("{at}:5"), "../private/notes.local.md"), (&format!("{at}:6"), "../private/")]);
+    // A file git would add satisfies the folder link, not the other one.
+    scratch.write("docs/private/page.md", "A page.\n");
+    assert_broken(&scratch.broken(), &[(&format!("{at}:5"), "../private/notes.local.md")]);
+}
+
+/// The index still lists a file that was deleted without `git rm`.
+#[test]
+fn a_deleted_file_that_git_still_lists_does_not_satisfy_a_link() {
+    let scratch = linked("deleted");
+    scratch.write("docs/old/page.md", "A page.\n");
+    scratch.write("docs/adr/0907-deleted.md", "# ADR 0907: Deleted\n\n- **Status:** accepted\n\n[a](../old/page.md)\n[b](../old/)\n");
+    let add = std::process::Command::new("git").arg("-C").arg(scratch.0.path()).args(["add", "docs/old/page.md"]).output().unwrap();
+    assert!(add.status.success(), "git add: {}", String::from_utf8_lossy(&add.stderr));
+    run_validate(&scratch.0).unwrap();
+    fs::remove_file(scratch.0.join("docs/old/page.md")).unwrap();
+    let at = "docs/adr/0907-deleted.md";
+    assert_broken(&scratch.broken(), &[(&format!("{at}:5"), "../old/page.md"), (&format!("{at}:6"), "../old/")]);
+}
