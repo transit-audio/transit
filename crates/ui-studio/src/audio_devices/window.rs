@@ -225,7 +225,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     // The output transit plays to when none is chosen (the JACK monitor label, amendment for #431,
     // rule 13), and whether Use the current ports may run (rule 5).
     let running_output = app.player.as_ref().filter(|p| !p.silent).map(|p| p.device_name.clone());
-    let stopped = !recording && !app.is_playing();
+    let ports_blocker = app.use_ports_blocker();
     let mut virtual_toggled = None;
     let system_view = app.system_audio_view();
     let mut system_meter = app.audio_devices.system_meter;
@@ -699,7 +699,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                                                 &mut editor,
                                                 &mut io_items,
                                             );
-                                            if let Some(edit) = super::jack_inputs::ports_row(ui, &io, stopped, &mut io_items) {
+                                            if let Some(edit) = super::jack_inputs::ports_row(ui, &io, ports_blocker.as_deref(), &mut io_items) {
                                                 io_edit = Some(edit);
                                             }
                                             crate::audio_devices_system::section(

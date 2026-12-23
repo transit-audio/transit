@@ -7,6 +7,12 @@ use super::*;
 /// "Session saved." or what else the save says.
 pub(crate) const SAVED_WITH_STORED_STATES: &str = "The audio device has stopped. Recent changes to plug-in settings may not have been saved.";
 
+/// The line of a save that kept the plug-in states stored last; `notes`: what else the save says.
+pub(crate) fn saved_with_stored_states(notes: Option<&str>) -> String {
+    let first = notes.unwrap_or("Session saved");
+    format!("{}. {SAVED_WITH_STORED_STATES}", first.trim_end_matches('.'))
+}
+
 impl StudioApp {
     /// The plug-ins' states for a save, an autosave at the close or the save question
     /// ([`Self::capture_states_checked`]). A dead output refuses none of them: the document is all here.

@@ -212,8 +212,7 @@ impl StudioApp {
                 if let Some(mark) = save_mark {
                     self.say_save_notes(mark);
                     if stored_states {
-                        let first = self.save_notes_line(mark).unwrap_or_else(|| "Session saved".into());
-                        let line = format!("{}. {}", first.trim_end_matches('.'), crate::host::SAVED_WITH_STORED_STATES);
+                        let line = crate::host::saved_with_stored_states(self.save_notes_line(mark).as_deref());
                         self.player_requests.say_beside(&mut self.status, &line);
                     }
                 }

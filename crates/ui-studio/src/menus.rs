@@ -42,6 +42,15 @@ impl StudioApp {
         self.save_as()
     }
 
+    /// Save chosen in the question before `id`, which runs once the session is saved. True: it was.
+    pub(crate) fn save_then(&mut self, id: &str, params: serde_json::Value) -> bool {
+        let saved = self.save();
+        if saved {
+            let _ = self.run(id, params);
+        }
+        saved
+    }
+
     /// File > Save As: the dialog starts in the session's folder (#385, `crate::session_folder`).
     pub fn save_as(&mut self) -> bool {
         let name = format!("{}.transit", self.engine.session().name);
@@ -768,11 +777,7 @@ pub fn dialogs(app: &mut StudioApp, ctx: &egui::Context) {
     let ran = match choice {
         Some(1) => {
             app.dialog = None;
-            let saved = app.save();
-            if saved {
-                let _ = app.run(&then.0, then.1);
-            }
-            saved
+            app.save_then(&then.0, then.1)
         }
         Some(2) => {
             app.dialog = None;

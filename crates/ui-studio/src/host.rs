@@ -28,7 +28,7 @@ mod compat_play_tests;
 #[cfg(test)]
 mod continue_park_tests;
 mod dead_output;
-pub(crate) use dead_output::SAVED_WITH_STORED_STATES;
+pub(crate) use dead_output::{SAVED_WITH_STORED_STATES, saved_with_stored_states};
 #[cfg(test)]
 mod delivery_tests;
 #[cfg(test)]
