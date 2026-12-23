@@ -151,3 +151,131 @@ fn a_failed_start_of_a_mixed_pass_says_that_its_midi_is_not_recorded() {
     pump(&mut r, 10);
     let _ = listed(&r);
 }
+
+/// A Record from stop with a one-bar count-in (two seconds), `blocks` blocks into it: the first
+/// block since Record.
+fn counting_in(r: &mut Rig, blocks: usize) -> u32 {
+    r.t.app.ui.count_in = true;
+    r.t.app.ui.count_in_bars = 1;
+    pump(r, 10);
+    r.cmd("transport.record", json!({}));
+    let armed = r.block;
+    pump(r, blocks);
+    assert!(r.t.app.player.as_ref().unwrap().count_in().is_some(), "still counting in");
+    armed
+}
+
+/// The pass ends within the watchdog's bound.
+fn ended(r: &mut Rig) {
+    for _ in 0..WATCHDOG {
+        if r.t.app.take_plan.is_none() {
+            return;
+        }
+        pump(r, 1);
+    }
+    panic!("the pass did not end: {}", r.t.app.status.last_text());
+}
+
+/// The kept file holds the input's blocks `from..to`, in order.
+fn holds(r: &Rig, from: u32, to: u32) {
+    let (kept, _) = listed(r);
+    let status = r.t.app.status.last_text();
+    assert!(status.contains("not placed") && status.contains(&kept.display().to_string()), "kept, and where: {status}");
+    let expected: Vec<f32> = (from..to).flat_map(|b| [signal(b); 256]).collect();
+    let audio = decoded(&kept);
+    assert!(audio.len() >= expected.len(), "{} frames kept of {}", audio.len(), expected.len());
+    let whole = (0..=audio.len() - expected.len()).step_by(256).any(|at| audio[at..at + expected.len()] == expected[..]);
+    assert!(whole, "every frame since Record, in order");
+}
+
+/// The musician's own commands that cancel a count-in keep nothing of it: Stop, Pause, the
+/// Play/Stop key and Record again. No file is listed or left.
+#[test]
+fn the_musicians_cancel_of_a_count_in_keeps_nothing_whichever_command_it_is() {
+    for command in ["transport.stop", "transport.pause", "transport.toggle", "transport.record"] {
+        let mut r = rig(Reference::Heard, false, Clock::Degraded, &format!("count-in-{command}"));
+        counting_in(&mut r, 20);
+        let take = r.t.app.take_plan.as_ref().unwrap().takes[0].path.clone();
+        r.cmd(command, json!({}));
+        ended(&mut r);
+        assert_eq!(r.t.app.engine.session().unplaced_takes, Vec::new(), "{command}");
+        assert!(!transit_model::refused_start_file(&take).exists(), "{command}: no file is left");
+    }
+}
+
+/// The start fails during the count-in; the musician then presses Stop, still in what looks like
+/// that count-in. The failure came first: everything since Record is kept, not placed, and said.
+#[test]
+fn stop_after_the_start_failed_in_its_count_in_keeps_the_audio() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "count-in-failed");
+    let armed = counting_in(&mut r, 20);
+    fail_start(&r);
+    pump(&mut r, 4);
+    let status = r.t.app.status.last_text();
+    assert!(status.starts_with("Recording could not start: "), "{status}");
+    let end = r.block;
+    r.cmd("transport.stop", json!({}));
+    ended(&mut r);
+    holds(&r, armed, end);
+}
+
+/// The output stops calling back during the count-in and the watchdog ends the pass: no command of
+/// the musician's did, so everything since Record is kept.
+#[test]
+fn an_output_that_dies_in_the_count_in_keeps_the_audio() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "count-in-dead-output");
+    r.t.app.test_watch = Some(crate::host::testing::WatchClock::default());
+    let armed = counting_in(&mut r, 20);
+    for _ in 0..WATCHDOG {
+        if r.t.app.take_plan.is_none() {
+            break;
+        }
+        pump_input(&mut r, 1);
+    }
+    assert!(r.t.app.take_plan.is_none(), "the watchdog ended the pass");
+    holds(&r, armed, r.block);
+}
+
+/// The driver asks for a reset during the count-in, a device fault the host answers by ending the
+/// pass: everything captured until then is kept.
+#[test]
+fn a_driver_reset_in_the_count_in_keeps_the_audio() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "count-in-reset");
+    let armed = counting_in(&mut r, 20);
+    let end = r.block;
+    assert!(inject(&r.driver, ab::Direction::Output, ab::StreamError::ResetRequested));
+    r.t.frames(1);
+    assert!(r.t.app.take_plan.is_none(), "the reset ended the pass");
+    let (kept, _) = listed(&r);
+    let expected: Vec<f32> = (armed..end).flat_map(|b| [signal(b); 256]).collect();
+    let audio = decoded(&kept);
+    assert!(audio.len() >= expected.len() && audio[audio.len() - expected.len()..] == expected[..], "every frame since Record");
+}
+
+/// A stop the host requires (as when a followed clock or a session's transport goes away) is not
+/// the musician's: the count-in's audio is kept.
+#[test]
+fn a_stop_the_host_requires_in_the_count_in_keeps_the_audio() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "count-in-host-stop");
+    let armed = counting_in(&mut r, 20);
+    let end = r.block;
+    let _ = r.t.app.admit(crate::host::Cause::Stop);
+    ended(&mut r);
+    holds(&r, armed, end);
+}
+
+/// Replacing the session during the count-in ends the pass through the reset, not through the
+/// musician's cancel: the file with everything since Record stays.
+#[test]
+fn a_replaced_session_in_the_count_in_keeps_the_audio() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "count-in-replaced");
+    let armed = counting_in(&mut r, 20);
+    let take = r.t.app.take_plan.as_ref().unwrap().takes[0].path.clone();
+    let end = r.block;
+    r.t.app.engine.replace_session(transit_model::Session::default());
+    let _ = r.t.app.admit(crate::host::Cause::Commands);
+    ended(&mut r);
+    let audio = decoded(&transit_model::refused_start_file(&take));
+    let expected: Vec<f32> = (armed..end).flat_map(|b| [signal(b); 256]).collect();
+    assert!(audio.len() >= expected.len() && audio[audio.len() - expected.len()..] == expected[..], "every frame since Record");
+}
