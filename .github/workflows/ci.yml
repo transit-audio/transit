@@ -24,6 +24,7 @@ on:
       - 'docs/design/language/mockups/**/canvas.json'
       - 'docs/design/*.html'
       - '.github/ISSUE_TEMPLATE/**.yml'
+      - '.github/workflows/**'
   pull_request:
     paths-ignore:
       - 'docs/adr/**.md'
@@ -36,6 +37,7 @@ on:
       - 'docs/design/language/mockups/**/canvas.json'
       - 'docs/design/*.html'
       - '.github/ISSUE_TEMPLATE/**.yml'
+      - '.github/workflows/**'
   workflow_dispatch:
 
 permissions:
