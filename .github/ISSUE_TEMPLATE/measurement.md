@@ -37,3 +37,5 @@ All of them, or "n of m"? If none, paste the input peak per channel the bench pr
 ## Anything odd
 
 Dropouts, mismatches between runs, error messages, anything else.
+
+Infrastructure qualification of the path filters.
