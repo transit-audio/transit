@@ -1,4 +1,5 @@
 use super::*;
+use transit_playback::record::InputFailing;
 
 /// Why an automatic reopen did not count when the device opened but at once asked to be reopened
 /// again (native JACK found the graph at another rate than the Player was built for, #760).
@@ -187,21 +188,31 @@ impl StudioApp {
         self.say_trouble(beside, recording, line);
     }
 
-    /// A command ended a recording before it had begun, and its input was sending nothing by then: said
-    /// with what became of the recording, once that is known. The input itself may still come back.
+    /// A command ended a recording before it had begun, and its input was sending nothing by then, or
+    /// the application had not looked at the devices for too long to know: said with what became of the
+    /// recording, once that is known. The input itself may still come back.
     fn say_input_failed(&mut self) {
         if self.take_plan.is_some() {
             return;
         }
-        let Some(what) = self.player_requests.input_failed.take() else { return };
+        let Some(why) = self.player_requests.input_failed.take() else { return };
         let beside = self.ended_line();
-        let line = if beside.is_some() {
-            format!("Audio input: {what}.")
-        } else {
+        let line = match (why, beside.is_some()) {
+            // The line that is there names what was wrong.
+            (InputFailing::Unconfirmed, true) => return,
+            (InputFailing::Failed(what), true) => format!("Audio input: {what}."),
+            (InputFailing::Unconfirmed, false) => {
+                let why = "transit did not respond for a while and could not confirm that the audio device was running";
+                format!("Recording kept: {why}. {}", self.ended_take())
+            }
+            (InputFailing::Failed(what), false) => {
+                format!("Recording stopped: {what}. {} Check the audio input, then record again.", self.ended_take())
+            }
+        };
+        if beside.is_none() {
             // The output's failure, found later, adds its own line to this one.
             self.player_requests.unheard = false;
-            format!("Recording stopped: {what}. {} Check the audio input, then record again.", self.ended_take())
-        };
+        }
         self.say_trouble(beside.clone(), beside.is_none(), line);
     }
 
