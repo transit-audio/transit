@@ -80,3 +80,5 @@ in implementation review was a slip (code or test), none a gap in the design.
 - A larger sample where the counts favor implementing first.
 
 Revisit after the next four judged slices and record the counts in this file.
+
+Infrastructure qualification of the path filters.
