@@ -691,7 +691,9 @@ impl StudioApp {
 /// open, and the render cannot be brought back.
 pub fn save_failed_text(why: Option<&str>, noun: &str) -> String {
     match why {
-        Some(why) => format!("Not saved: {}. The {noun} was cancelled; transit stays open.", why.trim_end_matches('.')),
+        Some(why) => {
+            format!("Not saved: {}. The {noun} was cancelled; transit stays open.", why.trim_start_matches("Not saved: ").trim_end_matches('.'))
+        }
         None => format!("Not saved. The {noun} was cancelled; transit stays open."),
     }
 }

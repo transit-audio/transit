@@ -299,7 +299,7 @@ impl StudioApp {
     /// now, the session's own answer stands (its edits and the changes plug-ins reported).
     pub fn unsaved_changes(&mut self) -> bool {
         if self.hosts_live_plugins() {
-            let _ = self.capture_states_checked(true);
+            let _ = self.capture_for_save(true);
         }
         self.engine.is_dirty()
     }

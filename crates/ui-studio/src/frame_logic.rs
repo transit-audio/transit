@@ -125,6 +125,8 @@ impl StudioApp {
             self.clear_clip_latches();
             return Ok(json!({"cleared": true}));
         }
+        // A save on a dead output that had to keep the plug-in states stored last says so.
+        let mut stored_states = false;
         if finish::refuses(self, id) {
             return Err(self.status.last_text());
         }
@@ -140,8 +142,17 @@ impl StudioApp {
             // literal per-instance processed check.
             if id.starts_with("session.save") {
                 self.wait_for_plan();
+                match self.capture_for_save(false) {
+                    Ok(stored) => stored_states = stored,
+                    Err(why) => {
+                        let why = format!("Not saved: {why}");
+                        self.status.set(&why);
+                        return Err(why);
+                    }
+                }
+            } else {
+                self.capture_for_command()?;
             }
-            self.capture_for_command()?;
         }
         if self.drops_live_state(id, &params) {
             // The step's undo snapshot keeps the state the plug-in has now (issue #574).
@@ -193,6 +204,10 @@ impl StudioApp {
                 }
                 if let Some(mark) = save_mark {
                     self.say_save_notes(mark);
+                    if stored_states {
+                        let first = self.save_notes_line(mark).unwrap_or_else(|| "Saved".into());
+                        self.status.set(format!("{}. {}", first.trim_end_matches('.'), crate::host::SAVED_WITH_STORED_STATES));
+                    }
                 }
                 // Print, export, split and group arm notices reach every command path; dialogs add them to their own line.
                 if matches!(

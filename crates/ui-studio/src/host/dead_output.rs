@@ -1,9 +1,41 @@
-//! What the musician asks for while the audio output is dead (#846): what needs the audio side is refused
-//! with the device's name and the remedy.
+//! What the musician asks for while the audio output is dead (#846): the session is saved, and what needs
+//! the audio side is refused with the device's name and the remedy.
 
 use super::*;
 
+/// Said of a save that could not read the hosted plug-ins, or the frozen audio of a device.
+pub(crate) const SAVED_WITH_STORED_STATES: &str =
+    "The audio device had stopped: plug-in settings changed since they were last stored may not be in the file.";
+
 impl StudioApp {
+    /// The plug-ins' states for a save, an autosave at the close or the save question
+    /// ([`Self::capture_states_checked`]). A dead output refuses none of them: the document is all here.
+    /// The plug-ins still are too, and are read while the audio side had exactly this document; after an
+    /// edit since, which of them belongs to which slot is not known, and the states stored last stand.
+    /// True: they do, and the session has some ([`SAVED_WITH_STORED_STATES`]).
+    pub(crate) fn capture_for_save(&mut self, recheck: bool) -> Result<bool, String> {
+        if !self.player.as_ref().is_some_and(Player::faulted) {
+            let Err(error) = self.capture_states_checked(recheck) else { return Ok(false) };
+            // At rest nothing calls an output that sends no more blocks dead, and no edit reaches it.
+            let now = self.watch_now();
+            if !self.player.as_ref().is_some_and(|p| p.faulted() || !(p.delivers_at(now) || p.unconfirmed_at(now))) {
+                return Err(error);
+            }
+        }
+        if self.preserve_audio_state().unwrap_or(false) {
+            return Ok(false);
+        }
+        let device = |i: &transit_model::Insert| {
+            transit_mix::is_third_party(&i.plugin)
+                || matches!(i.plugin.as_str(), "texture" | "texture_synth") && i.params.get("freeze").is_some_and(|v| *v >= 0.5)
+        };
+        Ok(self.engine.session().tracks.iter().any(|t| {
+            t.instrument.as_ref().is_some_and(device)
+                || t.mixer.inserts.iter().flatten().any(device)
+                || t.midi_effects.iter().any(transit_model::MidiEffectSlot::is_hosted)
+        }))
+    }
+
     /// Says which device is dead and what to do, when the audio output is.
     pub(crate) fn say_dead_output(&mut self) {
         if let Some(line) = &self.player_requests.dead_output {

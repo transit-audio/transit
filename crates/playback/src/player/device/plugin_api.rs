@@ -36,11 +36,20 @@ impl Player {
     pub fn plays_processed(&self, expected: &Arc<Session>) -> bool {
         self.owner().is_ok_and(|owner| owner.plays_processed(expected))
     }
-    /// Preserve confirmed live state before a device reopen, including after a
-    /// fault. None requires an explicit document-only recovery notice to the user.
+    /// Whether the audio side is lost: it takes no more work until another Player is installed.
+    pub fn faulted(&self) -> bool {
+        match self.owner() {
+            Ok(owner) => owner.faulted(),
+            Err(error) => error == PlayerError::Faulted,
+        }
+    }
+    /// Preserve confirmed live state before a device reopen or for a save, including after a
+    /// fault. None requires an explicit document-only recovery notice to the user. The callback of
+    /// a faulted runtime answers nothing, so the states it owns are not waited for.
     pub fn capture_states_for_reopen(&self, expected: &Arc<Session>) -> Result<Option<PluginStates>, PlayerError> {
         let mut owner = self.owner()?;
-        owner.capture_states_for_reopen_with_audio(expected, self.render_callback_runs())
+        let audio = self.render_callback_runs() && !owner.faulted();
+        owner.capture_states_for_reopen_with_audio(expected, audio)
     }
     /// The plug-ins the last [`Self::capture_states`] (or reopen capture) left out, issue #56:
     /// their thread was stuck, or held by a modal dialog past the save deadline, so their stored

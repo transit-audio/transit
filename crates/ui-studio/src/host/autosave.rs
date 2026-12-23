@@ -220,7 +220,7 @@ impl StudioApp {
         let mut write = None;
         let mut superseded = Vec::new();
         if keep
-            && self.capture_plugin_states().is_ok()
+            && self.capture_for_save(false).is_ok()
             && let Some(root) = self.autosave_dir.clone()
         {
             self.queue_autosave(root);
