@@ -268,3 +268,44 @@ fn a_placement_pending_for_300_ms_says_so_until_it_is_decided() {
     app.watch_placement(true, t1 + ms(600));
     assert_eq!(app.status.shown(), "Something else");
 }
+
+/// Another session was opened while the pass counted in: its first track has the number of the one
+/// that recorded, and another rate. The kept file is listed and said by the name and the rate it was
+/// recorded with, and nothing names the unrelated track.
+#[test]
+fn a_kept_file_of_a_replaced_session_keeps_the_name_and_rate_it_was_recorded_with() {
+    use transit_model::{Capture, ChannelFormat, Session, TrackKind};
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    let vox = track(&mut app, "audio", "Vox");
+    let kept = transit_test_support::TestDir::file("host-refused-replaced", "wav").with_file_name("Vox_01 unplaced.wav");
+    let held = Capture { rate: 48_000, known: false, ..Capture::default() };
+    let (files, reason) = (vec![RecordedFile { from_latch: Some(0), ..recorded(vox, &kept, held) }], REASON.to_string());
+    let unplaced = Unplaced { reason, kept: vec![(vox, kept.clone())], files, ..Unplaced::default() };
+    app.note_pass_document();
+    let mut other = Session::new("Other", transit_time::SampleRate::new(44_100).unwrap());
+    while other.track(vox).is_none() {
+        other.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Unrelated"));
+    }
+    app.engine.replace_session(other);
+    record(&mut app, (Vec::new(), None), Some(unplaced), None);
+    let entry = &app.engine.session().unplaced_takes[0];
+    let facts = entry.audio().expect("stored");
+    assert_eq!((facts.track, facts.track_name.as_deref(), facts.session_rate, facts.position), (None, Some("Vox"), 48_000, None));
+    let names: Vec<&str> = app.engine.notices().events().map(|event| event.subject.name()).collect();
+    assert_eq!(names, ["Vox (Vox_01 unplaced.wav)"]);
+    assert!(app.status.contains(&kept.display().to_string()) && !app.status.contains("Unrelated"), "{}", app.status);
+}
+
+/// The same session still open: the track is named by its number and the name it has now.
+#[test]
+fn a_kept_file_of_the_open_session_is_said_of_its_track() {
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    let vox = track(&mut app, "audio", "Vox");
+    let kept = transit_test_support::TestDir::file("host-refused-same", "wav").with_file_name("Vox_01 unplaced.wav");
+    let files = vec![recorded(vox, &kept, transit_model::Capture::default())];
+    app.note_pass_document();
+    record(&mut app, (Vec::new(), None), Some(Unplaced { reason: REASON.into(), kept: vec![(vox, kept)], files, ..Unplaced::default() }), None);
+    let facts = app.engine.session().unplaced_takes[0].audio().expect("stored");
+    assert_eq!((facts.track, facts.track_name.as_deref(), facts.session_rate), (Some(vox), Some("Vox"), 48_000));
+    assert!(app.engine.notices().events().all(|event| event.subject.name() == "Vox"));
+}

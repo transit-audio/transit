@@ -965,3 +965,56 @@ fn a_placed_take_with_a_part_beside_it_is_never_said_to_be_unplaced() {
         assert!(app.start_outcomes[0].starts_with("Exact on "), "{:?}", app.start_outcomes);
     }
 }
+
+/// A pass refused as a whole for another reason than its start (no take number is left) says so as
+/// the cause of each file it keeps, apart from the entry's words.
+#[test]
+fn a_take_of_a_pass_refused_as_a_whole_has_that_as_its_cause() {
+    use transit_playback::record::{RecordedFile, Unplaced};
+    let root = folder("refused-cause");
+    let (mut app, a) = app_with(&root, "audio");
+    audio_at_the_limit(&mut app, a);
+    app.record_start = 0;
+    let file = takes_of(&app, &root).join("A_01.wav");
+    let takes = vec![transit_engine::io::Take::new(a, file.clone(), 1)];
+    app.take_plan = Some(transit_engine::io::Recording { rate: 48_000, count_in: Some(0), takes, ..transit_engine::io::Recording::new(0) });
+    crate::host::testing::set_guard_recording(&mut app, true);
+    app.start_play(4 * BEAT, None, None);
+    with_audio(&mut app, a, &file);
+    let capture = transit_model::Capture { rate: 48_000, known: true, ..transit_model::Capture::default() };
+    let left = RecordedFile { path: file.clone(), track: a, frames: 48_000, channels: 1, rate: 48_000, from_latch: Some(0), capture };
+    app.finished_test_refused = Some(Unplaced { files: vec![left], ..Unplaced::default() });
+    app.stop_play();
+    let entry = app.engine.session().unplaced_takes.iter().find(|u| u.to_string().contains("A_01.wav")).expect("listed").clone();
+    assert!(entry.to_string().contains("take numbers are exhausted"), "{entry}");
+    assert_eq!(entry.audio().expect("described").cause, Some(transit_model::KeptFor::PassRefused));
+}
+
+/// What came before a placed take was kept beside it, and the take's own notice has said where: it is
+/// listed as that and not said twice. What of it was lost is said with its size.
+#[test]
+fn earlier_audio_kept_beside_a_placed_take_is_listed_and_a_loss_of_it_is_said() {
+    use transit_playback::record::{Apart, Part};
+    for lost in [0, 480] {
+        let root = folder(&format!("earlier-beside-{lost}"));
+        let (mut app, a) = app_with(&root, "audio");
+        app.record_start = 0;
+        let file = takes_of(&app, &root).join("A_01.wav");
+        let takes = vec![transit_engine::io::Take::new(a, file.clone(), 1)];
+        app.take_plan = Some(transit_engine::io::Recording { rate: 48_000, count_in: Some(0), takes, ..transit_engine::io::Recording::new(0) });
+        crate::host::testing::set_guard_recording(&mut app, true);
+        app.start_play(7 * BEAT, None, None);
+        with_audio(&mut app, a, &file);
+        let before = transit_model::earlier_audio_file(&file);
+        let part =
+            Apart { track: a, part: Part::Before, frames: 10_344, held: 10_344 - lost, file: Some(before.clone()), rate: 48_000, known: false };
+        app.finished_test_apart = vec![part];
+        app.stop_play();
+        assert_eq!(clips_on(app.engine.session(), a), 1, "placed");
+        let status = app.status.to_string();
+        assert!(status.contains(&before.display().to_string()), "where it is: {status}");
+        assert_eq!(status.contains("480 frames (10 ms) of them are lost"), lost > 0, "{status}");
+        let listed: Vec<String> = app.engine.session().unplaced_takes.iter().map(ToString::to_string).collect();
+        assert!(listed.len() == 1 && listed[0].contains("audio from before a recorded take"), "{listed:?}");
+    }
+}

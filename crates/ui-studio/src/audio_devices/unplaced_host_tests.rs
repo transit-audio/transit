@@ -264,6 +264,26 @@ fn a_stop_the_host_requires_in_the_count_in_keeps_the_audio() {
     holds(&r, armed, end);
 }
 
+/// The device whose clock and transport the host follows through its transport buttons goes away in
+/// the count-in (more of its messages are lost than the host can hold): the host stops, the musician
+/// did not, and the audio is kept. A device followed under Transport and Clock has no count-in to
+/// lose its clock in: `record_from_stopped_while_following_waits_for_the_devices_start_and_latches_with_it`.
+#[test]
+fn a_transport_source_lost_in_the_count_in_keeps_the_audio() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "count-in-source-lost");
+    let armed = counting_in(&mut r, 20);
+    let end = r.block;
+    let raw = transit_midi_io::TransportEnvelope { bytes: [0xfa, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], len: 1, host_arrival_ns: 0, seq: 0 };
+    let event = transit_playback::ButtonEvent { device: "Drum".into(), generation: 999, raw };
+    r.t.app.test_midi_buttons.extend(std::iter::repeat_n(event, transit_playback::TRANSPORT_CAPACITY + 1));
+    ended(&mut r);
+    let (kept, _) = listed(&r);
+    let expected: Vec<f32> = (armed..end).flat_map(|b| [signal(b); 256]).collect();
+    let audio = decoded(&kept);
+    let whole = (0..=audio.len().saturating_sub(expected.len())).step_by(256).any(|at| audio[at..].starts_with(&expected));
+    assert!(whole, "every frame since Record, in order");
+}
+
 /// Replacing the session during the count-in ends the pass through the reset, not through the
 /// musician's cancel: the file with everything since Record stays.
 #[test]
@@ -272,12 +292,25 @@ fn a_replaced_session_in_the_count_in_keeps_the_audio() {
     let armed = counting_in(&mut r, 20);
     let take = r.t.app.take_plan.as_ref().unwrap().takes[0].path.clone();
     let end = r.block;
-    r.t.app.engine.replace_session(transit_model::Session::default());
+    let plan = r.t.app.take_plan.as_ref().unwrap();
+    let (track, rate) = (plan.takes[0].track, r.t.app.engine.session().sample_rate.hz());
+    let name = r.t.app.engine.session().track(track).unwrap().name.clone();
+    // The new session uses the same track number for something else.
+    let mut other = transit_model::Session::default();
+    while other.track(track).is_none() {
+        other.add_track(transit_model::TrackKind::Audio, transit_model::ChannelFormat::Mono, Some("Unrelated"));
+    }
+    r.t.app.engine.replace_session(other);
     let _ = r.t.app.admit(crate::host::Cause::Commands);
     ended(&mut r);
     let audio = decoded(&transit_model::refused_start_file(&take));
     let expected: Vec<f32> = (armed..end).flat_map(|b| [signal(b); 256]).collect();
     assert!(audio.len() >= expected.len() && audio[audio.len() - expected.len()..] == expected[..], "every frame since Record");
+    let facts = r.t.app.engine.session().unplaced_takes[0].audio().expect("stored").clone();
+    assert_eq!((facts.track, facts.track_name.as_deref(), facts.session_rate), (None, Some(name.as_str()), rate));
+    let names: Vec<String> = r.t.app.engine.notices().events().map(|event| event.subject.name().to_string()).collect();
+    assert!(names.iter().any(|said| said.starts_with(&format!("{name} ("))), "by the name it was recorded under: {names:?}");
+    assert!(!names.iter().any(|said| said.contains("Unrelated")), "never the new session's track: {names:?}");
 }
 
 /// Everything a list of kept takes shows is in the session after a real pass whose start failed: how
