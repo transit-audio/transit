@@ -119,12 +119,12 @@ fn a_note_withheld_and_said_before_stop_is_not_said_again() {
     let (mut r, synth) = withheld_unseen("withheld-notice-seen");
     r.step();
     assert_eq!(notices(&r), 1, "said at the host's next look");
+    // Nor does the status line, whatever it says since.
+    r.app.status.set("Something else");
     r.run("transport.stop", json!({})).unwrap();
     r.steps(4);
     assert!(r.bytes(&synth).contains(&vec![0xB0, 123, 0]), "the output thread handled the Stop");
     assert_eq!(notices(&r), 1, "the withheld note is said once");
-    // Nor does the status line, whatever it says since.
-    r.app.status.set("Something else");
     r.steps(4);
     assert_eq!(r.app.status.to_string(), "Something else");
 }
