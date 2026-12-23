@@ -7,8 +7,8 @@ use std::time::Duration;
 /// Blocks of about one second: well past any gap between two blocks, short of the 2 s watchdogs.
 const A_SECOND: usize = 188;
 
-/// One driver block with no host frame after it: of the input and the output, or of the output alone.
-fn block(r: &mut Rig, input: bool) {
+/// One driver block with no host frame after it, of the input, the output or both.
+fn block(r: &mut Rig, input: bool, output: bool) {
     let (value, block) = (signal(r.block), r.block);
     let driver = &r.driver;
     std::thread::scope(|s| {
@@ -19,8 +19,10 @@ fn block(r: &mut Rig, input: bool) {
                 let source = &mut ab::fake::SliceSource { data: &data, channels: 2 };
                 assert!(driver.pump_capture(256, stamp(Clock::Degraded, block, false), format, source));
             }
-            let mut out = [0.0f32; 512];
-            driver.pump_render(256, stamp(Clock::Degraded, block, true), &mut ab::fake::SliceSink { data: &mut out, channels: 2 });
+            if output {
+                let mut out = [0.0f32; 512];
+                driver.pump_render(256, stamp(Clock::Degraded, block, true), &mut ab::fake::SliceSink { data: &mut out, channels: 2 });
+            }
         })
         .join()
         .unwrap();
@@ -66,7 +68,7 @@ fn a_stop_in_a_count_in_whose_input_is_silent_keeps_the_audio_and_says_so() {
         let armed = counting_in(&mut r, 20);
         let end = r.block;
         for _ in 0..A_SECOND {
-            block(&mut r, false);
+            block(&mut r, false, true);
             r.t.frames(1);
         }
         assert!(r.t.app.take_plan.is_some(), "{command}: the watchdog has not fired");
@@ -106,24 +108,25 @@ fn a_cancel_on_a_slow_screen_still_keeps_nothing() {
     let take = r.t.app.take_plan.as_ref().unwrap().takes[0].path.clone();
     for _ in 0..5 {
         r.t.app.test_watch.as_ref().unwrap().advance(Duration::from_millis(200));
-        block(&mut r, true);
+        block(&mut r, true, true);
         r.t.frames(1);
     }
     r.t.app.test_watch.as_ref().unwrap().advance(Duration::from_millis(200));
-    block(&mut r, true);
+    block(&mut r, true, true);
     r.cmd("transport.stop", json!({}));
     settle(&mut r);
     assert_eq!(r.t.app.engine.session().unplaced_takes, Vec::new());
     assert!(!transit_model::refused_start_file(&take).exists(), "no file is left");
 }
 
-/// A Stop that came when no block had been seen for a while keeps the audio, and the output then takes
-/// it: nothing was wrong with it. When that output fails later, no recording is said to have stopped.
+/// A Stop that came when the output had asked for no block for a while keeps the audio, and the output
+/// then takes it: nothing was wrong with it. When that output fails later, no recording is said to have stopped.
 #[test]
 fn a_stop_the_output_took_after_all_is_not_said_of_a_later_failure() {
     let mut r = rig(Reference::Heard, false, Clock::Degraded, "count-in-late-block");
     counting_in(&mut r, 20);
     r.t.app.test_watch.as_ref().unwrap().advance(Duration::from_millis(150));
+    block(&mut r, true, false);
     r.cmd("transport.stop", json!({}));
     let _ = listed(&r);
     settle(&mut r);
