@@ -4253,6 +4253,7 @@ dependencies = [
  "transit-rt",
  "transit-sampler-core",
  "transit-state-record",
+ "transit-test-support",
  "transit-texture",
 ]
 
@@ -4279,6 +4280,7 @@ dependencies = [
  "transit-mix",
  "transit-model",
  "transit-plugin-host",
+ "transit-resample",
  "transit-rt",
  "transit-test-support",
  "transit-time",
@@ -4470,6 +4472,7 @@ dependencies = [
  "transit-midi-io",
  "transit-mix",
  "transit-model",
+ "transit-playback",
  "transit-plugin-host",
  "transit-resample",
  "transit-rt",
@@ -4548,6 +4551,17 @@ version = "0.8.0"
 [[package]]
 name = "transit-test-support"
 version = "0.8.0"
+dependencies = [
+ "bytemuck",
+ "either",
+ "hashbrown 0.17.1",
+ "memchr",
+ "once_cell",
+ "simd-adler32",
+ "smallvec",
+ "zerocopy",
+ "zerofrom-derive",
+]
 
 [[package]]
 name = "transit-texture"
@@ -4562,6 +4576,7 @@ version = "0.8.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
+ "transit-test-support",
 ]
 
 [[package]]
