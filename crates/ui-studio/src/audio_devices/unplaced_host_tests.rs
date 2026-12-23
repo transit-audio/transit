@@ -279,3 +279,27 @@ fn a_replaced_session_in_the_count_in_keeps_the_audio() {
     let expected: Vec<f32> = (armed..end).flat_map(|b| [signal(b); 256]).collect();
     assert!(audio.len() >= expected.len() && audio[audio.len() - expected.len()..] == expected[..], "every frame since Record");
 }
+
+/// Everything a list of kept takes shows is in the session after a real pass whose start failed: how
+/// it is placed, that it is complete, why it is kept, and the file's own facts, which survive a save
+/// and a reopen.
+#[test]
+fn a_kept_take_of_a_real_pass_has_every_fact_a_list_shows() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "kept-facts");
+    pump(&mut r, 10);
+    r.cmd("transport.record", json!({}));
+    fail_start(&r);
+    pump(&mut r, 20);
+    r.cmd("transport.stop", json!({}));
+    ended(&mut r);
+    let (kept, _) = listed(&r);
+    let entry = r.t.app.engine.session().unplaced_takes[0].clone();
+    let facts = entry.audio().expect("stored").clone();
+    assert_eq!(entry.completeness(), transit_model::Completeness::Complete, "{entry}");
+    assert_eq!((facts.cause, facts.placement), (Some(transit_model::KeptFor::StartFailed), transit_model::TakePlacement::NotPlaced));
+    assert_eq!((facts.rate, facts.position), (48_000, None));
+    assert_eq!(usize::try_from(facts.frames).unwrap(), decoded(&kept).len());
+    assert!(facts.track.is_some_and(|t| r.t.app.engine.session().track(t).is_some()), "its track is named");
+    let read: UnplacedTake = serde_json::from_str(&serde_json::to_string(&entry).unwrap()).unwrap();
+    assert_eq!(read, entry);
+}

@@ -944,7 +944,7 @@ fn a_placed_take_with_a_part_beside_it_is_never_said_to_be_unplaced() {
         app.finished_test_takes = Some((takes, None));
         let file = kept.then(|| transit_model::refused_start_file(&files[0]));
         let held = if kept { 960 } else { 0 };
-        app.finished_test_apart = vec![Apart { track: a, part: Part::Beginning, frames: 3_840, held, file: file.clone(), rate: 48_000 }];
+        app.finished_test_apart = vec![Apart { track: a, part: Part::Beginning, frames: 3_840, held, file: file.clone(), rate: 48_000, known: true }];
         app.stop_play();
         let s = app.engine.session();
         assert_eq!((clips_on(s, a), clips_on(s, b)), (1, 1), "both takes are placed");
