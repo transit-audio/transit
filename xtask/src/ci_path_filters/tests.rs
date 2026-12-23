@@ -208,3 +208,32 @@ fn a_workflow_or_a_source_of_these_tests_is_never_skipped() {
         assert!(problems.iter().any(|p| p.starts_with(&format!("ci.yml skips {file}"))), "{pattern}: {problems:?}");
     }
 }
+
+/// Two workflows edited together: `ci.yml` skips a file that no source names but a tool reads, and `indexes.yml` runs
+/// on it. Two checks see it, so one of them can go wrong.
+#[test]
+fn a_build_setting_that_both_workflows_agree_to_skip_is_found_twice() {
+    let c = checkout();
+    for pattern in ["Cargo.lock", ".cargo/config.toml", "deny.toml"] {
+        let ci = c.ci.with(&["push", "pull_request"], pattern);
+        let edited = Checkout { ci, indexes: c.indexes.with(&["push"], pattern), ..c.clone() };
+        let found: Vec<&str> = CHECKS.iter().map(|(name, _)| *name).filter(|name| !problems(name, &edited).is_empty()).collect();
+        assert!(found.len() >= 2, "{pattern}: only {found:?} see it");
+    }
+}
+
+/// A list changes only together with its copy here, whatever the pattern is.
+#[test]
+fn any_change_to_a_path_list_is_a_problem() {
+    let c = checkout();
+    let both = &["push", "pull_request"];
+    let edits = [
+        ("ci.yml", Checkout { ci: c.ci.with(both, "NOTICE"), ..c.clone() }),
+        ("ci.yml", Checkout { ci: c.ci.without("docs/design/*.html"), ..c.clone() }),
+        ("indexes.yml", Checkout { indexes: c.indexes.with(both, "NOTICE"), ..c.clone() }),
+        ("rt.yml", Checkout { rt: c.rt.with(both, "NOTICE"), ..c.clone() }),
+        ("pages.yml", Checkout { pages: c.pages.with(both, "NOTICE"), ..c.clone() }),
+    ];
+    let accepted = edits.iter().filter(|(name, c)| !problems("events", c).iter().any(|p| p.starts_with(name)));
+    assert_none(accepted.map(|(name, _)| format!("a list of {name} may change")).collect());
+}
