@@ -117,8 +117,9 @@ list must always hold every path `ci.yml` skips. Today the ADRs and escape recor
 | `docs/benchmarks/`, `docs/contributing/knowledge/` | `ci.yml` and `indexes.yml` |
 | `docs/roadmap.md`, `ATTRIBUTION.md`, `CONTRIBUTING.md`, `crates/` | `ci.yml` |
 
-A path filter counts the old name of a renamed file as well as the new one
-([enforcement boundaries](#enforcement-boundaries)).
+On pull requests, the skip list of `ci.yml` counts the old name of a renamed file as well as the new one
+([enforcement boundaries](#enforcement-boundaries)). That a push to `main`, and the `paths` list of
+`indexes.yml`, treat a rename the same way is expected but was not observed.
 
 ## The gate that guards the filters
 
@@ -147,8 +148,10 @@ sees it fail. The command fails when:
 - `ci.yml` skips a file of a type that `cargo xtask assets` lists;
 - a job of `indexes.yml` lacks the plain step `cargo xtask ci-filters`, or has another condition or key than
   today; the pull-request job gives its checkout inputs, which could make it judge `main` instead of the pull
-  request; the workflow has another top-level key or variable than today; it does not run on a push that changes
-  a workflow; or `cargo xtask` stands for something else in `.cargo/config.toml`.
+  request (that job cannot see this itself; only the tests in `ci.yml` can:
+  [enforcement boundaries](#enforcement-boundaries)); the workflow has another top-level key or variable than
+  today; it does not run on a push that changes a workflow; or `cargo xtask` stands for something else in
+  `.cargo/config.toml`.
 
 It reads the workflow files in the one form they have now. Any other form, such as a list on one line or a
 quoted key, is an error, so it cannot pass over a filter. A deliberate change to an event, a list, a key or a job is
@@ -235,16 +238,16 @@ and was canceled, so the trial says nothing about its outcome.
 The pinned table changed to match a wrong list was tried only with `Cargo.lock`. A change to it that no other
 rule objects to is for [review](#changes-that-need-independent-review).
 
-**The fixed checkout.** A job that checks out a fixed branch judges that branch, so it misses any defect of
-the pull request, not only a filter edit. The guard's refusal of checkout inputs does not help there, because
-the guard that runs is the branch's and reads the branch's `indexes.yml`. The trial used a temporary base
-branch that held the guard. That `ref: main` behaves the same once `main` holds it is inferred; with a `main`
-that had no `ci-filters` command, the job was red only because the command was missing. The tests in `ci.yml`
-catch it late and not certainly: they are part of `cargo test --locked --workspace`, where the `xtask` tests
-come at the end of a long run (red about 51 minutes after the job started, against a green indexes job after
-45 seconds), and the command stops at the first test binary that fails. A failure in an earlier step or test
-binary keeps them from running. The red result was seen on Linux; the Windows and macOS jobs were canceled
-before they reported those tests.
+**The fixed checkout.** A job that checks out a fixed branch judges that branch, so it misses any defect of the
+pull request, not only a filter edit. The guard's refusal of checkout inputs does not help in that job, because
+the guard that runs is the branch's and reads the branch's `indexes.yml`. The trial used a temporary base branch
+that held the guard. That `ref: main` behaves the same once `main` holds it is inferred; with a `main` that had
+no `ci-filters` command, the job was red only because the command was missing. The tests in `ci.yml` catch it
+late and not certainly: they are part of `cargo test --locked --workspace`, where the `xtask` tests come at the
+end of a long run (red about 51 minutes after the job started, against a green indexes job after 45 seconds),
+and the command stops at the first test binary that fails. A failure in an earlier step or test binary keeps
+them from running. The red result was seen on Linux; the Windows and macOS jobs were canceled before they
+reported those tests.
 
 ### Caught by neither workflow
 
@@ -253,7 +256,8 @@ before they reported those tests.
 - **A skip marker** (`[skip ci]`) in the head commit message. No workflow starts, indexes included, and the
   check list is empty.
 
-In both, the pull request shows as mergeable and the only sign is a short or empty check list.
+In both, the pull request shows as mergeable, and the only sign on the pull request itself is a short or empty
+check list.
 
 ### Further limits
 
@@ -262,9 +266,9 @@ In both, the pull request shows as mergeable and the only sign is a short or emp
   can break without either check noticing. The website build catches this only for the pages it publishes.
 - **Step order.** When `indexes --validate` fails, the later `cargo xtask ci-filters` step of the same job is
   skipped. The job is red, and filter problems show only after the links are fixed.
-- **Renames.** A path filter counts the old name of a renamed file as well as the new one: moving a file into
-  or out of a skipped folder starts CI, and a rename within a skipped folder does not. Seen on pull requests
-  with pure renames.
+- **Renames.** The skip list of `ci.yml` counts the old name of a renamed file as well as the new one: moving a
+  file into or out of a skipped folder starts CI, and a rename within a skipped folder does not. Seen on pull
+  requests with pure renames.
 
 ### Cost, and what was not tried
 
