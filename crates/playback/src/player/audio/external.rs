@@ -145,16 +145,15 @@ struct Held {
     pedals: [u16; PEDALS.len()],
 }
 
-/// The place in [`PEDALS`] and the output channel, as a bit, of the pedal `message` of `track` moves.
-fn pedal_of(track: &Track, message: &[u8]) -> Option<(usize, u16)> {
-    let MidiOutput::External { channel, .. } = &track.midi_output else { return None };
-    let status = *message.first()?;
-    Some((pedal(message)?, 1 << (channel.resolve(status & 0x0F) & 0x0F)))
+/// The place in [`PEDALS`] and the channel, as a bit, of the pedal `message` moves. A clip's events and
+/// a chase's come with the output's channel already.
+fn pedal_of(message: &[u8]) -> Option<(usize, u16)> {
+    Some((pedal(message)?, 1 << (message.first()? & 0x0F)))
 }
 
 /// `message` of `track` went to the output, from its clips or from a chase.
 fn note_pedal(held: &mut Vec<Held>, track: &Track, message: &[u8]) {
-    let Some((place, channel)) = pedal_of(track, message) else { return };
+    let Some((place, channel)) = pedal_of(message) else { return };
     let up = transit_midi_io::is_release(message);
     let slot = if up { held.iter().position(|h| h.track == track.id.0) } else { held_slot(held, track) };
     if let Some(on) = slot.and_then(|i| held.get_mut(i)).and_then(|h| h.pedals.get_mut(place)) {
@@ -164,7 +163,7 @@ fn note_pedal(held: &mut Vec<Held>, track: &Track, message: &[u8]) {
 
 /// Whether `track` has the pedal `message` moves down.
 fn holds_pedal(held: &[Held], track: &Track, message: &[u8]) -> bool {
-    let Some((place, channel)) = pedal_of(track, message) else { return false };
+    let Some((place, channel)) = pedal_of(message) else { return false };
     let on = held.iter().find(|h| h.track == track.id.0).and_then(|h| h.pedals.get(place));
     on.is_some_and(|on| on & channel != 0)
 }
