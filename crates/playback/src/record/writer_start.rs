@@ -419,9 +419,7 @@ impl WriterStart {
                 spill.move_into(takes, true);
                 self.beside = spill.rest(takes, self.begins);
             }
-        } else if !self.placed
-            && self.refused.is_none()
-        {
+        } else if !self.placed && self.refused.is_none() {
             if let Some(reason) = ended {
                 let channels = self.history.channels();
                 let refused = self.keep_held(takes, channels, reason, true);
