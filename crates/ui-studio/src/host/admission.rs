@@ -557,7 +557,8 @@ impl StudioApp {
     /// musician's (a drum machine reaching its end sends Stop); a button taught to the application is.
     /// Nor is any command while the output, or the input that is recorded, is not known to deliver: a
     /// count-in whose clicks have stopped, or that records nothing any more, failed before the musician
-    /// stopped it. The Player finds nothing to cancel when the start already failed or its count-in is
+    /// stopped it. The same after a hang of the application, long enough for a device to have died in it
+    /// unseen. The Player finds nothing to cancel when the start already failed or its count-in is
     /// over.
     fn cancel_count_in_by_user(&mut self, r: &TransportRequest) {
         let cancels = matches!(r, TransportRequest::Stop | TransportRequest::Pause | TransportRequest::TogglePlay | TransportRequest::Record);
@@ -565,6 +566,7 @@ impl StudioApp {
         // Only of a recording that has not begun: how an ordinary one ended is judged when it is finished.
         let Some(player) = self.player.as_ref().filter(|player| cancels && player.record_start_undecided()) else { return };
         let input = self.recorder.as_mut().and_then(|recorder| recorder.failing_at(now));
+        let input = input.or_else(|| player.unconfirmed_at(now).then_some(transit_playback::record::InputFailing::Unconfirmed));
         let unheard = !player.delivers_at(now);
         if unheard || input.is_some() {
             // What this command leaves of the recording is said again with what is wrong.
