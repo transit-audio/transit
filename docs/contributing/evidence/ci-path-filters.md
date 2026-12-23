@@ -79,8 +79,8 @@ Two checks follow links:
 - The index check (`xtask/src/doc_links.rs`, part of `cargo xtask indexes --validate` and `--check`)
   follows every relative link written in a Markdown file under `docs/adr/`, `docs/escapes/` or
   `docs/known-issues/` (outside the generated README tables), every relative link in any other Markdown
-  file that resolves into those three folders, and the `adr` paths of `site/data/coming.toml`. It reports each broken
-  link with its file, line and target. It skips vendored code, the test fixtures, and anything in a
+  file that resolves into those three folders, and the `adr` paths of `site/data/coming.toml`. It reports
+  each broken link with its file, line and target. It skips vendored code, the test fixtures, and anything in a
   code fence or an inline code span. A target must be a file or folder that git lists, under exactly
   that name: Windows and most macOS disks ignore upper and lower case and Linux does not, so the check
   compares the case itself and gives the same answer everywhere. A file git ignores satisfies no link.
@@ -223,8 +223,8 @@ and was canceled, so the trial says nothing about its outcome.
 
 | Accident in a pull request | indexes | `ci.yml` |
 |---|---|---|
-| A pattern added to the skip list of `ci.yml` (`docs/roadmap.md`) | red | starts; the guard's tests failed in the run that was let reach them |
-| `ci.yml` made to skip the workflow files, which it builds with | red | does not start |
+| A pattern added to the skip list of `ci.yml` (`docs/roadmap.md`) | red | starts; its guard tests fail (seen with the fixed checkout, below) |
+| `ci.yml` made to skip the workflow files, which decide how it builds | red | does not start |
 | `Cargo.lock` skipped in all three places: both lists of `ci.yml` and the pinned table | red, by the rule on what may never be skipped | starts; result not awaited |
 | A release note that links to a file `pages.yml` does not run on | red | does not start |
 | A link written in the wrong case (in `README.md`) | red, by the link check | starts; result not awaited |
@@ -241,7 +241,7 @@ the guard that runs is the branch's and reads the branch's `indexes.yml`. The tr
 branch that held the guard. That `ref: main` behaves the same once `main` holds it is inferred; with a `main`
 that had no `ci-filters` command, the job was red only because the command was missing. The tests in `ci.yml`
 catch it late and not certainly: they are part of `cargo test --locked --workspace`, where the `xtask` tests
-come at the end of a long run (red 51 minutes after the job started, against a green indexes job after
+come at the end of a long run (red about 51 minutes after the job started, against a green indexes job after
 45 seconds), and the command stops at the first test binary that fails. A failure in an earlier step or test
 binary keeps them from running. The red result was seen on Linux; the Windows and macOS jobs were canceled
 before they reported those tests.
