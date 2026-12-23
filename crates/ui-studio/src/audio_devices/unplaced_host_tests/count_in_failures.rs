@@ -178,6 +178,24 @@ fn a_stop_after_a_hang_keeps_the_count_in_and_says_that_nothing_is_known_of_the_
     }
 }
 
+/// Only MIDI is armed, and Stop ends its count-in after a hang: nothing was recorded, and the line does
+/// not say that a recording was kept.
+#[test]
+fn a_midi_count_in_stopped_after_a_hang_is_not_said_to_be_kept() {
+    let mut r = rig(Reference::Heard, true, Clock::Degraded, "count-in-hang-midi");
+    let (take, keys) = (r.take, r.keys.unwrap());
+    r.cmd("mix.record_arm", json!({"tracks": [take.0], "value": false}));
+    r.cmd("mix.record_arm", json!({"tracks": [keys.0], "value": true}));
+    counting_in(&mut r, 20);
+    r.t.app.test_watch.as_ref().unwrap().advance(Duration::from_secs(10));
+    block(&mut r, true, true);
+    play_stop_key(&mut r);
+    r.t.frames(2);
+    let status = r.t.app.status.last_text();
+    assert!(!status.contains("Recording kept") && status.ends_with("Nothing was recorded."), "{status}");
+    assert_eq!(r.t.app.engine.session().unplaced_takes, Vec::new());
+}
+
 /// After the hang the devices are seen to run, a block after the first look: a Stop from then on
 /// discards the count-in as ever. When no block follows, it does not, for as long as that lasts.
 #[test]
