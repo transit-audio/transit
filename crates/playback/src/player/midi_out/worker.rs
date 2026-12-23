@@ -25,6 +25,27 @@ pub(super) fn returns_to_rest(message: &[u8]) -> bool {
     }
 }
 
+/// Whether `track` sends live input `message`, its channel as it came, with its live `route` on or off:
+/// the rule [`Worker::echoes`] answers by, and [`Worker::end_echo`] for a route that just ended.
+pub(super) fn sends_live(track: &Track, route: bool, message: &[u8]) -> bool {
+    let d = &track.destination;
+    let [status, key, ..] = *message else { return route && (!d.silent || returns_to_rest(message)) };
+    let channel = usize::from(d.channel.resolve(status & 0x0F) & 0x0F);
+    let held = &track.held;
+    let echo = origin_index(Origin::Echo);
+    // While the route is on, the key-up of a key that was not sent (pressed in a silence) is not
+    // either: it would end the note of its pitch that a clip plays. Nor does a pedal pressed in the
+    // silence lift the clip's. A late echo for a track no longer armed or monitored may only end
+    // things; live input on a track the mix silences may also bring a controller back to rest.
+    match (status & 0xF0, key) {
+        (0x80 | 0x90, _) if route && transit_midi_io::is_release(message) => {
+            held.notes[echo].get(channel).and_then(|c| c.get(usize::from(key & 0x7F))).is_some_and(|&n| n > 0)
+        }
+        (0xB0, 64) if route && d.silent => transit_midi_io::is_release(message) && held.sustain[echo] & (1 << channel) != 0,
+        _ => transit_midi_io::is_release(message) || (route && (!d.silent || returns_to_rest(message))),
+    }
+}
+
 impl Worker {
     pub(super) fn new(
         io: MidiIo,
@@ -243,10 +264,10 @@ impl Worker {
     pub(super) fn release_echo(&mut self, track: u64, generation: u64) {
         self.drain();
         self.send_due();
-        self.end_echo(track);
         if let Some(i) = self.tracks.iter().position(|t| t.key == track)
             && let Some(mut t) = self.take_track(i)
         {
+            self.end_echo(&t);
             t.echo_floor = t.echo_floor.max(generation);
             self.release_track(&mut t, Some(Origin::Echo), false);
             self.put_track(i, t);
@@ -263,7 +284,7 @@ impl Worker {
                 Some(d) if d.port == track.destination.port && d.channel == track.destination.channel => {
                     if track.destination.echo && !d.echo {
                         // Disarmed or unmonitored: the key-up will not be echoed.
-                        self.end_echo(track.key);
+                        self.end_echo(&track);
                         self.release_track(&mut track, Some(Origin::Echo), false);
                     }
                     track.destination = d.clone();
@@ -455,7 +476,9 @@ impl Worker {
                     self.stopped = true;
                     self.dirty = true;
                     // Nothing plays, so nothing depends on the plan: what control asked for holds.
-                    if let Some(requested) = self.requested.clone().filter(|_| self.plan.take().is_some()) {
+                    // The plan goes also when control has asked for nothing yet.
+                    let played = self.plan.take().is_some();
+                    if let Some(requested) = self.requested.clone().filter(|_| played) {
                         self.set_destinations(requested);
                     }
                 }
@@ -630,23 +653,7 @@ impl Worker {
     /// Whether live input `message` of track `i` is sent, its channel as it came. The one answer to it:
     /// what is not sent may not wait, hold anything back or stand for a value owed ([`opening`]).
     pub(super) fn echoes(&self, i: usize, message: &[u8]) -> bool {
-        let Some(track) = self.tracks.get(i) else { return false };
-        let d = &track.destination;
-        let [status, key, ..] = *message else { return d.echo && (!d.silent || returns_to_rest(message)) };
-        let channel = usize::from(d.channel.resolve(status & 0x0F) & 0x0F);
-        let held = &track.held;
-        let echo = origin_index(Origin::Echo);
-        // While the route is on, the key-up of a key that was not sent (pressed in a silence) is not
-        // either: it would end the note of its pitch that a clip plays. Nor does a pedal pressed in the
-        // silence lift the clip's. A late echo for a track no longer armed or monitored may only end
-        // things; live input on a track the mix silences may also bring a controller back to rest.
-        match (status & 0xF0, key) {
-            (0x80 | 0x90, _) if d.echo && transit_midi_io::is_release(message) => {
-                held.notes[echo].get(channel).and_then(|c| c.get(usize::from(key & 0x7F))).is_some_and(|&n| n > 0)
-            }
-            (0xB0, 64) if d.echo && d.silent => transit_midi_io::is_release(message) && held.sustain[echo] & (1 << channel) != 0,
-            _ => transit_midi_io::is_release(message) || (d.echo && (!d.silent || returns_to_rest(message))),
-        }
+        self.tracks.get(i).is_some_and(|track| sends_live(track, track.destination.echo, message))
     }
 
     /// One message for track `i`: channel resolved (echo keeps or rewrites the input channel as
