@@ -4,19 +4,13 @@ name: pages
 on:
   push:
     branches: [main]
-    # The site and the markdown its pages are built from.
+    # The site, the markdown its pages are built from, and what their links resolve to: the build fails
+    # on a link from a published page, the README Features section or data/coming.toml to a missing file.
     paths:
       - 'site/**'
       - 'README.md'
-      - 'docs/user-guide.md'
-      - 'docs/shortcuts.md'
-      - 'docs/troubleshooting.md'
-      - 'docs/releases/**'
-      # Published pages and data/coming.toml link into these; the build fails on a missing file.
-      - 'docs/adr/**'
-      - 'docs/escapes/**'
-      - 'docs/known-issues/**'
-      - 'docs/news.toml'
+      - 'ATTRIBUTION.md'
+      - 'docs/**'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 permissions:
