@@ -62,7 +62,7 @@ jobs:
         with:
           key: indexes
       - run: cargo xtask indexes --validate
-      - run: cargo test --locked -p xtask ci_path_filters
+      - run: cargo xtask ci-filters
 
   regenerate:
     name: indexes regenerate on main
@@ -101,4 +101,4 @@ jobs:
             fi
           fi
       - run: cargo xtask indexes --check
-      - run: cargo test --locked -p xtask ci_path_filters
+      - run: cargo xtask ci-filters
