@@ -163,6 +163,24 @@ fn a_waiting_note_off_ends_its_note_once_when_the_track_leaves() {
     }
 }
 
+/// A clip's all sound off, reset of the controllers or all notes off that waits when its track leaves is not
+/// lost: it goes at that instant, once.
+#[test]
+fn a_waiting_all_notes_off_goes_as_its_track_leaves() {
+    for number in [120, 121, 123] {
+        let mut s = port();
+        push(&mut s, opening(B, 1, Content::Full));
+        push(&mut s, [program(BESIDE, B), message(BESIDE, B, [0xB0, number, 0])]);
+        s.at(B);
+        assert_eq!(values(&s, number), [0u8; 0], "it waits");
+        leave(&mut s, BESIDE, B + 1);
+        s.at(B + 1);
+        assert_eq!(values(&s, number), [0], "CC {number}: {:x?}", sent(&s));
+        run(&mut s, B + 2, B + 50 * MS);
+        assert_eq!(values(&s, number), [0], "CC {number}: {:x?}", sent(&s));
+    }
+}
+
 /// Control silences a track and ends its live route in one request: a controller that waits is not
 /// sent, whether a plan plays or not.
 #[test]
