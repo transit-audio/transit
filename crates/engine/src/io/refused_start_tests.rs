@@ -157,13 +157,13 @@ fn a_crash_right_after_a_refusal_lists_the_kept_file_and_places_nothing() {
 }
 
 /// The same for a pass with a press: how much of the file is from before the press died with the app,
-/// so the most that it can be is said (four seconds, or the whole of a shorter file).
+/// so the most that it can be is said (five seconds, or the whole of a shorter file).
 #[test]
 fn a_kept_punch_found_after_a_crash_discloses_audio_from_before_the_press() {
     let dir = transit_test_support::TestDir::created("refused-start-crash-punch");
     let take = dir.join("Vox_01.wav");
     let kept = transit_model::refused_start_file(&take);
-    for (frames, most) in [(480_usize, 480_u64), (200_000, 192_000)] {
+    for (frames, most) in [(480_usize, 480_u64), (250_000, 240_000)] {
         write_wav(&kept, frames);
         let mut plan = crate::io::Recording::new(48_000);
         (plan.rate, plan.press_format) = (48_000, true);
