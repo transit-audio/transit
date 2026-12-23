@@ -128,8 +128,9 @@ impl Capture {
     }
 }
 
-/// "the recording is complete" (or which part of a take it is), what of it is missing, or that this is not known; then how much of
-/// the file may be from before the press.
+/// "the recording is complete" (or which part of a take the file keeps, and whether that is whole),
+/// what of it is missing, or that this is not known; then how much of the file may be from before
+/// the press.
 impl std::fmt::Display for Capture {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.said_after(""))
@@ -151,9 +152,9 @@ impl Capture {
         let mut said: Vec<String> = Vec::new();
         let whole = match self.part {
             None => "the recording is complete",
-            Some(TakePart::Beginning) => "only the beginning of its take, and that part is whole",
-            Some(TakePart::End) => "only the end of its take, and that part is whole",
-            Some(TakePart::Before) => "only audio from before its take, and that part is whole",
+            Some(TakePart::Beginning) => "it keeps the beginning of its take, and that part is whole",
+            Some(TakePart::End) => "it keeps the end of its take, and that part is whole",
+            Some(TakePart::Before) => "it keeps audio from before its take, and that part is whole",
         };
         if self.part.is_some() && !(self.known && !counted) {
             said.push(whole.trim_end_matches(", and that part is whole").into());
@@ -532,9 +533,9 @@ mod capture_tests {
     #[test]
     fn a_part_of_a_take_is_never_said_to_be_a_complete_recording() {
         for (part, said) in [
-            (TakePart::Beginning, "only the beginning of its take, and that part is whole"),
-            (TakePart::End, "only the end of its take, and that part is whole"),
-            (TakePart::Before, "only audio from before its take, and that part is whole"),
+            (TakePart::Beginning, "it keeps the beginning of its take, and that part is whole"),
+            (TakePart::End, "it keeps the end of its take, and that part is whole"),
+            (TakePart::Before, "it keeps audio from before its take, and that part is whole"),
         ] {
             let whole = Capture { rate: 48_000, known: true, part: Some(part), ..Capture::default() };
             assert_eq!((whole.completeness(), whole.is_complete()), (Completeness::PartWhole, false));
