@@ -111,6 +111,14 @@ impl Capture {
 /// the file may be from before the press.
 impl std::fmt::Display for Capture {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.said_after(""))
+    }
+}
+
+impl Capture {
+    /// [`Capture`]'s words after `reason`, less the missing parts `reason` counts itself ("its first
+    /// 480 frames (10 ms) are not in its file"). Empty when nothing is left to say.
+    pub fn said_after(&self, reason: &str) -> String {
         let rate = u64::from(self.rate.max(1));
         let ms = |n: u64| (n.saturating_mul(1000) + rate / 2) / rate;
         let parts = [
@@ -118,18 +126,24 @@ impl std::fmt::Display for Capture {
             (self.gaps, "it holds silence for", "of lost input"),
             (self.end, "its last", "could not be written"),
         ];
-        let mut said: Vec<String> =
-            parts.iter().filter(|(n, ..)| *n > 0).map(|(n, before, after)| format!("{before} {n} frames ({} ms) {after}", ms(*n))).collect();
-        match (self.known, said.is_empty()) {
-            (true, true) => said.push("the recording is complete".into()),
-            (true, false) => {}
-            (false, true) => said.push("whether it is complete is not known".into()),
-            (false, false) => said.push("whether more of it is missing is not known".into()),
+        let counted = parts.iter().any(|(n, ..)| *n > 0);
+        let mut said: Vec<String> = Vec::new();
+        for (n, before, after) in parts.iter().filter(|(n, ..)| *n > 0) {
+            let part = format!("{before} {n} frames ({} ms)", ms(*n));
+            if !reason.contains(&part) {
+                said.push(format!("{part} {after}"));
+            }
+        }
+        match (self.known, counted) {
+            (true, false) => said.push("the recording is complete".into()),
+            (true, true) => {}
+            (false, false) => said.push("whether it is complete is not known".into()),
+            (false, true) => said.push("whether more of it is missing is not known".into()),
         }
         if self.before_press > 0 {
             said.push(format!("up to its first {} frames ({} ms) may be from before Record was pressed", self.before_press, ms(self.before_press)));
         }
-        f.write_str(&said.join("; "))
+        said.join("; ")
     }
 }
 
@@ -386,7 +400,10 @@ impl From<&str> for UnplacedTake {
 impl std::fmt::Display for UnplacedTake {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::File { path, reason, capture: Some(capture), .. } => write!(f, "{path} ({reason}; {capture})"),
+            Self::File { path, reason, capture: Some(capture), .. } => match capture.said_after(reason) {
+                said if said.is_empty() => write!(f, "{path} ({reason})"),
+                said => write!(f, "{path} ({reason}; {said})"),
+            },
             Self::File { path, reason, .. } => write!(f, "{path} ({reason})"),
             Self::Legacy(text) => f.write_str(text),
         }
