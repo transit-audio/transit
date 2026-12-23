@@ -364,10 +364,11 @@ fn what_may_be_from_before_the_press_counts_the_block_and_the_latency_it_may_lie
         let (_, unplaced, _) = punch.refused_after(n);
         assert_eq!(unplaced.unwrap().files[0].capture.before_press, ARM + longest + latency, "{tag}");
     }
-    // The input had just been opened: its history held nothing before the arm.
+    // The history held nothing before the arm: a gap in the input ends right there.
     let mut punch = Punch::new("kept-lead-slack-empty", ARM);
     late(&punch);
-    punch.recorder.shared.history.cut();
+    punch.next = ARM + BLOCK;
+    punch.recorder.shared.first_frame.store(punch.next, Ordering::Release);
     let (_, unplaced, _) = punch.refused_after(40 * BLOCK);
     assert_eq!(unplaced.unwrap().files[0].capture.before_press, longest + latency, "nothing held");
     punch = Punch::new("kept-lead-slack-short", ARM);
