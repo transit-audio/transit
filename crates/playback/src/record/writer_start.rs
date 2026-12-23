@@ -405,9 +405,10 @@ impl WriterStart {
     /// Tests: a disk that refused what the buffer let go of refuses the press lead's own file too.
     fn refuses_lead(&self) -> bool {
         #[cfg(any(test, feature = "test-hooks"))]
-        return self.refuse_spill;
+        let refuses = self.refuse_spill;
         #[cfg(not(any(test, feature = "test-hooks")))]
-        false
+        let refuses = false;
+        refuses
     }
 
     /// The take begins at `start`, before what the buffer still holds: its beginning is in `spill`
