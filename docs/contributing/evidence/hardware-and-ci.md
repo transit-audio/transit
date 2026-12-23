@@ -13,7 +13,8 @@ external pull request merge need green CI.
 **Follow-up pushes wait for the landing commit's CI and Realtime runs to finish.** A newer push to
 `main` that starts either workflow cancels its run in progress (one run per ref), so the landed commit
 would be left without its own verdict. For CI this includes documentation pushes that it does not
-skip, such as release notes and news entries.
+skip, such as the user guide or the README; a push of release notes or news entries alone starts
+neither.
 
 Jobs:
 

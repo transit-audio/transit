@@ -27,6 +27,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     (".github/workflows/indexes.yml", "docs/adr/README.md", "the index workflow itself: it runs on this path"),
     (".github/workflows/indexes.yml", "docs/escapes/README.md", "the index workflow itself: it runs on this path"),
     (".github/workflows/indexes.yml", "docs/contributing/evidence/gates.md", "named in an error message"),
+    (".github/workflows/release.yml", "docs/releases", "the release body, which release.yml reads at a tag; ci.yml has no such step"),
     ("apps/transit/src/cli.rs", "docs", "the folder of building.md and releasing.md, which its test joins by name"),
     ("xtask/src/help.rs", "docs", "the folder of the pages that help entries name, which have their own test here"),
     ("xtask/src/indexes.rs", "docs/known-issues", "the index tool, which indexes.yml runs"),
@@ -380,6 +381,19 @@ fn a_new_picture_beside_a_skipped_file_would_not_be_skipped() {
         for extension in crate::ASSET_EXT {
             let picture = format!("{folder}/new.{extension}");
             assert!(!any(c.ci.list("push", "paths-ignore"), &picture), "ci.yml would skip {picture}");
+        }
+    }
+}
+
+/// Only the release notes themselves are skipped under `docs/releases/`, not a picture or data beside them.
+#[test]
+fn a_file_beside_the_release_notes_runs_ci_unless_it_is_markdown() {
+    let c = Checkout::read();
+    for event in ["push", "pull_request"] {
+        let list = c.ci.list(event, "paths-ignore");
+        assert!(any(list, "docs/releases/v9.9.9.md"), "{event}: a release note is skipped");
+        for file in ["docs/releases/v9.9.9.png", "docs/releases/images/mixer.webp", "docs/releases/demo.wav", "docs/releases/data.json"] {
+            assert!(!any(list, file), "{event}: ci.yml would skip {file}");
         }
     }
 }
