@@ -10,6 +10,9 @@ use super::press_host_tests::pump;
 use super::*;
 use transit_model::UnplacedTake;
 
+#[path = "unplaced_host_tests/count_in_stop.rs"]
+mod count_in_stop;
+
 /// Blocks pumped at most while a watchdog of 2 s (375 blocks) is waited for.
 const WATCHDOG: usize = 600;
 
