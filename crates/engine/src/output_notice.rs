@@ -31,7 +31,7 @@ pub fn withheld_text(port: &str, bound_ms: u64, why: WithheldWhy) -> String {
         WithheldWhy::Restoring => format!("restoring the synth's state took longer than {bound_ms} ms"),
         WithheldWhy::Reading => "transit was still reading the synth's state from this large session".to_string(),
         WithheldWhy::NoRoom => "transit was still restoring the synths on other MIDI ports".to_string(),
-        WithheldWhy::Toggled => "the track was muted and unmuted too many times in quick succession".to_string(),
+        WithheldWhy::Toggled => "Mute automation changed too many times across the tracks in one audio buffer".to_string(),
         WithheldWhy::Busy => "too many MIDI messages were waiting to be sent".to_string(),
     };
     format!("Some notes were not sent to {port}: {because}")

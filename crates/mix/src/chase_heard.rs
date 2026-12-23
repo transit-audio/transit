@@ -24,7 +24,8 @@ pub enum WithheldWhy {
     Reading,
     /// Its port waits for room among the [`CHASE_PORTS`] restored at once.
     NoRoom,
-    /// Its track was silenced and heard again more often in one block than a block is cut.
+    /// The Mute lanes of all tracks together change at more places in one block than it is cut at, and
+    /// its track opened or closed past the last cut (that track may have changed once).
     Toggled,
     /// The queue to the output was full.
     Busy,
