@@ -1,10 +1,7 @@
 //! #290: reconciling colliding note starts/releases and shaper switches allocates nothing.
 
 use transit_dsp::create;
-use transit_rt::testing::{AllocStats, CountingAlloc, measure};
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
+use transit_rt::testing::{AllocStats, measure};
 
 #[test]
 fn colliding_releases_and_switches_allocate_nothing() {

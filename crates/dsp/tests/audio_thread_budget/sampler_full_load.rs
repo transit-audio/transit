@@ -1,17 +1,14 @@
 //! The full 256-leaf fixture through the desktop event and generation boundary.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "../../sampler-core/tests/support/full_patch.rs"]
+#[path = "../../../sampler-core/tests/support/full_patch.rs"]
 mod fixture;
 
 use std::sync::Arc;
 use transit_dsp::event::{Message, NoteId, PluginEvent};
 use transit_dsp::plugins::sampler::{PatchSpec, Sampler};
 use transit_dsp::{Plugin, SampleBuffer, SampleSource, Transport};
-use transit_rt::testing::{CountingAlloc, measure};
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
+use transit_rt::testing::measure;
 
 fn spec(sources: &[Arc<dyn SampleSource>]) -> PatchSpec {
     PatchSpec { sources: sources.to_vec(), zones: fixture::zones(false), pads: fixture::pads(), groups: fixture::groups() }

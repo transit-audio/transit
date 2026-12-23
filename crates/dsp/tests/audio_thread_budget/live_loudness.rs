@@ -9,10 +9,7 @@ use std::f32::consts::TAU;
 use transit_dsp::db_to_gain;
 use transit_dsp::loudness::{CHANNELS, HIST_BINS, HIST_MIN, HIST_STEP, LiveLoudness};
 use transit_dsp::meter::LoudnessMeter;
-use transit_rt::testing::{CountingAlloc, measure};
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
+use transit_rt::testing::measure;
 
 const SR: f32 = 48_000.0;
 /// The bound the brief sets for the live figure against the reference.

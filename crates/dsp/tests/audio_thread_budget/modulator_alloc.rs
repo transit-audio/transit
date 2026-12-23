@@ -8,10 +8,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use transit_dsp::create;
-use transit_rt::testing::{CountingAlloc, measure};
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
+use transit_rt::testing::measure;
 
 const BLOCK: usize = 250;
 

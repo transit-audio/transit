@@ -7,10 +7,7 @@
 
 use transit_dsp::plugins::multiband::{MULTIBAND_PARAMS, MultibandDynamics};
 use transit_dsp::{BandMeters, Plugin};
-use transit_rt::testing::{AllocStats, CountingAlloc, measure};
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
+use transit_rt::testing::{AllocStats, measure};
 
 const BLOCK: usize = 250;
 

@@ -14,13 +14,10 @@ use std::sync::Arc;
 use transit_dsp::event::{Message, NoteId, PluginEvent};
 use transit_dsp::plugins::sampler::{PatchSpec, Publisher, Sampler};
 use transit_dsp::{Plugin, SampleBuffer, SampleSource, Transport};
-use transit_rt::testing::{AllocStats, CountingAlloc, measure};
+use transit_rt::testing::{AllocStats, measure};
 use transit_sampler_core::patch::{PlayMode, Playback, Zone};
 use transit_sampler_core::playhead::{LoopMode, Region};
 use transit_sampler_core::{PADS, VOICES};
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
 
 const RATE: f32 = 48_000.0;
 const BLOCK: usize = 96;

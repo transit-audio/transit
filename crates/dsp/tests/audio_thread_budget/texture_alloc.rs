@@ -1,41 +1,40 @@
-//! Allocation probe for the Time Stretcher insert (#199, ADR 0012 G5): its callback allocates and
-//! frees nothing, at session rates that resample (44.1 and 48 kHz) and at the firmware's own
-//! (32 kHz), in host blocks that are not multiples of the firmware's 32-frame block, through
-//! parameter edits made on the audio thread: every quality (a restart that clears the recording),
-//! freeze, the trigger, the pitch, the window, the input level, and a reset.
+//! Allocation probe for the Texture insert (#241, ADR 0012 G5): its callback allocates and frees
+//! nothing, at a session rate that resamples (44.1 kHz) and at one that does not (48 kHz), in host
+//! blocks that are not multiples of any firmware block, through parameter edits made on the audio
+//! thread: every quality (a codec rate change), mono input, the buffer length (the in-place rebuild),
+//! the freeze, the seed and trigger gates, the input gain, and a reset.
 //!
 //! The binary installs `transit_rt::testing::CountingAlloc` and counts the test thread only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use transit_dsp::create;
-use transit_rt::testing::{CountingAlloc, measure};
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
+use transit_rt::testing::measure;
 
 const BLOCK: usize = 250;
 
 #[test]
-fn the_time_stretcher_callback_allocates_nothing() {
-    for sr in [44_100.0, 48_000.0, 32_000.0] {
-        let mut p = create("time_stretcher").unwrap();
+fn the_texture_callback_allocates_nothing() {
+    for sr in [44_100.0, 48_000.0] {
+        let mut p = create("texture").unwrap();
         p.prepare(sr, BLOCK, 2);
         let mut io = vec![vec![0.0f32; BLOCK]; 2];
-        let edits: [(&str, f32); 14] = [
-            ("pitch", 7.0),
-            ("quality", 1.0),
+        let edits: [(&str, f32); 16] = [
             ("freeze", 1.0),
-            ("trigger", 1.0),
-            ("quality", 2.0),
-            ("trigger", 0.0),
-            ("window", 10.0),
-            ("position", 80.0),
-            ("input_level", 12.0),
-            ("quality", 3.0),
-            ("freeze", 0.0),
-            ("fine", -40.0),
-            ("tone", 90.0),
             ("quality", 0.0),
+            ("seed_latch", 0.0),
+            ("seed", 1.0),
+            ("quality", 2.0),
+            ("buffer", 4.0),
+            ("trigger_input", 1.0),
+            ("trigger", 1.0),
+            ("mono_input", 1.0),
+            ("input_gain", 1.0),
+            ("input_level", 12.0),
+            ("quality", 1.0),
+            ("size", 100.0),
+            ("buffer", 1.0),
+            ("freeze", 0.0),
+            ("quality", 3.0),
         ];
         let mut phase = 0.0f32;
         let mut total = transit_rt::testing::AllocStats::default();
