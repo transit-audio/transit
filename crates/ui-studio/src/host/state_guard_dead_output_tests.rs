@@ -124,7 +124,7 @@ fn a_save_after_an_edit_on_a_dead_output_keeps_the_stored_state_and_says_so() {
     assert!(!r.app.engine.is_dirty());
     r.frames(1);
     let line = r.app.status.last_text();
-    assert_eq!(line, "Saved. The audio device had stopped: plug-in settings changed since they were last stored may not be in the file.");
+    assert_eq!(line, "Session saved. The audio device has stopped. Recent changes to plug-in settings may not have been saved.");
 }
 
 /// The save question of a quit reads the plug-ins on a dead output too: an unreported change still asks.

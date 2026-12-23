@@ -3,9 +3,9 @@
 
 use super::*;
 
-/// Said of a save that could not read the hosted plug-ins, or the frozen audio of a device.
-pub(crate) const SAVED_WITH_STORED_STATES: &str =
-    "The audio device had stopped: plug-in settings changed since they were last stored may not be in the file.";
+/// Said of a save that could not read the hosted plug-ins, or the frozen audio of a device, after
+/// "Session saved." or what else the save says.
+pub(crate) const SAVED_WITH_STORED_STATES: &str = "The audio device has stopped. Recent changes to plug-in settings may not have been saved.";
 
 impl StudioApp {
     /// The plug-ins' states for a save, an autosave at the close or the save question
