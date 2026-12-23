@@ -8,12 +8,13 @@ mod kept;
 mod sentences;
 use journal::held_of;
 pub(crate) use kept::PassDocument;
+pub(crate) use sentences::NOTHING_RECORDED;
 pub(crate) use sentences::still_recording_note;
 pub(crate) use sentences::{
     HALF_SPEED_WHILE_RECORDING, PLACEMENT_PENDING, PLACEMENT_PENDING_AFTER, append_note, before_count_in_note, counted, events_lost,
     record_speed_refusal, refused_start_note,
 };
-use sentences::{NOTHING_RECORDED, apart_notice, beside_placed, lost_note, refused_report};
+use sentences::{apart_notice, beside_placed, lost_note, refused_report};
 
 impl StudioApp {
     /// Adapted from `SoundApp::start_recording`: without Cycle, recording starts at the cursor

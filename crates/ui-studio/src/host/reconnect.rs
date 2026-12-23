@@ -201,7 +201,10 @@ impl StudioApp {
             (InputFailing::Failed(what), true) => format!("Audio input: {what}."),
             (InputFailing::Unconfirmed, false) => {
                 let why = "transit did not respond for a while and could not confirm that the audio device was running";
-                format!("Recording kept: {why}. {}", self.ended_take())
+                // A count-in of MIDI alone has nothing to keep.
+                let nothing = self.pass_not_placed.as_deref() == Some(super::recording::NOTHING_RECORDED);
+                let what = if nothing { "stopped" } else { "kept" };
+                format!("Recording {what}: {why}. {}", self.ended_take())
             }
             (InputFailing::Failed(what), false) => {
                 format!("Recording stopped: {what}. {} Check the audio input, then record again.", self.ended_take())
