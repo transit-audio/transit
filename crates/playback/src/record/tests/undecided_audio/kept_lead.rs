@@ -93,12 +93,13 @@ impl Left {
 
 /// The two ways a press cannot be located, each with how many frames at the head of a file that
 /// begins with the lead may be from before it. The host takes the press on before it arms the take,
-/// so all of the lead may be. A press is taken on before its own start is applied, too: a clock that
+/// so all of the lead may be, and one block more: what sounded at the press comes with the next one
+/// (this input reports no latency). A press is taken on before its own start is applied, too: a clock that
 /// puts it after the latch has one of the two wrong, so it does not locate it. That clock may still
 /// be right about the press, so what it puts before it counts where that is more than the lead.
 fn presses(latch: u64) -> [(&'static str, Option<u64>, u64); 2] {
     let after = latch + 96;
-    [("none", None, ARM), ("after", Some(after), after.max(ARM))]
+    [("none", None, ARM + BLOCK), ("after", Some(after), after.max(ARM + BLOCK))]
 }
 
 /// The start was decided, and lies before everything captured by more than a take may be moved: the

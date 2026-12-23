@@ -715,13 +715,13 @@ fn a_record_refused_at_submission_keeps_what_was_captured() {
 }
 
 /// Where the press of a refused punch lies among the frames from before the arm is not known, so all
-/// of them are kept, and how many they are is in the file's record. A start without a press has none.
+/// of them are kept, and how many they are, with the block the press may lie in, is in the file's record. A start without a press has none.
 #[test]
 fn a_refused_punch_says_how_much_of_its_file_may_be_from_before_the_press() {
     for (tag, n) in [("soon", 4 * BLOCK), ("late", 800 * BLOCK)] {
         let (_, unplaced, _) = Punch::new(&format!("undecided-punch-before-{tag}"), ARM).refused_after(n);
         let file = unplaced.unwrap().files.remove(0);
-        assert_eq!(file.capture.before_press, ARM, "{tag}");
+        assert_eq!(file.capture.before_press, ARM + BLOCK, "{tag}");
         assert_eq!(file.from_latch, None, "{tag}: the start was not placed");
     }
     let mut pass = Pass::new("undecided-no-press");
