@@ -196,7 +196,8 @@ fn verified(plan: &Recording, member: usize, take: &Take, o: &TakeOrigin, sessio
         press_lead,
         press_frames: Some(o.lead_frames),
         latch: Some(o.latch),
-        approximate: !agree || shortened || has(flags::DEGRADED_CLOCK),
+        // A shortened lead is incomplete, not misplaced: what the file holds runs up to its latch.
+        approximate: !agree || has(flags::DEGRADED_CLOCK),
         note,
     })
 }
