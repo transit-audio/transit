@@ -16,10 +16,7 @@ use transit_model::{
     ChannelFormat, Clip, Frozen, HardwareLatency, Insert, IoMap, KeyFrom, KeySource, MidiOutChannel, MidiOutPort, MidiOutput, Route, SendSlot,
     Session, SourceAudio, SourceId, Tap, TrackId, TrackKind,
 };
-use transit_rt::testing::{AllocStats, CountingAlloc, measure};
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
+use transit_rt::testing::{AllocStats, measure};
 
 const SR: u32 = 48_000;
 const BLOCK: usize = 256;

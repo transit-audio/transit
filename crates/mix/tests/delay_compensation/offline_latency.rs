@@ -1,7 +1,7 @@
 //! #251: timeline placement with real Texture and Compressor automation.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "support/offline_latency.rs"]
+#[path = "../support/offline_latency.rs"]
 mod fixture;
 
 use fixture::{IMPULSES, LEN, positions, session};

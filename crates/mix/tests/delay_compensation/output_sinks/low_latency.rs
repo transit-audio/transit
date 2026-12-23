@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::BTreeSet;
-use transit_rt::testing::{CountingAlloc, measure};
+use transit_rt::testing::measure;
 
 #[test]
 fn explicit_override_invalidates_unchanged_tables_and_refusal_keeps_the_adopted_set() {
@@ -50,9 +50,6 @@ fn explicit_override_invalidates_unchanged_tables_and_refusal_keeps_the_adopted_
     assert_eq!(compiler.low_latency_bypasses(), BTreeSet::from([uid]));
     assert_eq!(mix.session().to_json().unwrap(), s.to_json().unwrap());
 }
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
 
 fn run(s: &Session, io: &IoMap, limit: Option<f64>) -> (Rendered, BTreeSet<u64>) {
     MixEngine::force_serial(true);

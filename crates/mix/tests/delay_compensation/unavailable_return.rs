@@ -11,10 +11,7 @@ use transit_mix::{
     Adoption, DeviceGeneration, HardwareState, InstanceSpec, MixEngine, PlanCompiler, PlanGeneration, PlanLimits, RenderTarget, hardware_report,
 };
 use transit_model::{ChannelFormat, Clip, InputMap, Insert, IoDirection, IoMap, IoPath, Route, Session, SourceAudio, SourceId, TrackKind};
-use transit_rt::testing::{AllocStats, CountingAlloc, measure};
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
+use transit_rt::testing::{AllocStats, measure};
 
 const SR: u32 = 48_000;
 const BLOCK: usize = 256;

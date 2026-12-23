@@ -23,11 +23,8 @@ use transit_model::{
     AutoParam, AutomationLane, AutomationPoint, ChannelFormat, Clip, ClipContent, Frozen, Insert, KeyFrom, KeySource, MidiEffectSlot, Route, Session,
     SourceAudio, SourceId, Tap, TrackId, TrackKind,
 };
-use transit_rt::testing::{AllocStats, CountingAlloc, measure};
+use transit_rt::testing::{AllocStats, measure};
 use transit_time::{Range, SampleRate};
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
 
 const BLOCK: usize = 256;
 
