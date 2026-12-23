@@ -69,8 +69,9 @@ impl StudioApp {
             }
             return;
         }
-        // Also for a Stop this output never took: the line below names the cause, the refusal does not.
-        if recording || beside.is_some() || stopping {
+        // Also for a Stop this output never took, and the one its playback ends with here: the line below
+        // names the cause, the refusal does not.
+        if recording || beside.is_some() || stopping || playing {
             self.player_requests.output_said();
         }
         if self.player.is_some() {
