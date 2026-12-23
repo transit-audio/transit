@@ -98,16 +98,16 @@ fn pads(r: &mut Rig, bytes: &[u8]) {
 }
 
 /// A drum machine that reaches its end sends Stop by itself (MIDI Stop, or MMC Stop): it is not the
-/// musician who cancels the count-in, so the audio is kept. MMC Pause is a device's too.
+/// musician who cancels the count-in, so the audio is kept. MMC Pause and Record Exit are a device's too.
 #[test]
 fn a_stop_from_a_device_in_the_count_in_keeps_the_audio() {
-    let messages: [(&str, &[u8]); 3] =
-        [("fc", &[0xfc]), ("mmc-stop", &[0xf0, 0x7f, 0x7f, 0x06, 0x01, 0xf7]), ("mmc-pause", &[0xf0, 0x7f, 0x7f, 0x06, 0x09, 0xf7])];
+    let mmc = |command: u8| vec![0xf0, 0x7f, 0x7f, 0x06, command, 0xf7];
+    let messages = [("fc", vec![0xfc]), ("mmc-stop", mmc(0x01)), ("mmc-pause", mmc(0x09)), ("mmc-record-exit", mmc(0x07))];
     for (tag, bytes) in messages {
         let mut r = rig(Reference::Heard, false, Clock::Degraded, &format!("count-in-device-{tag}"));
         let armed = counting_in(&mut r, 20);
         let end = r.block;
-        pads(&mut r, bytes);
+        pads(&mut r, &bytes);
         pump(&mut r, 1);
         assert!(r.t.app.take_plan.is_none(), "{tag}: the pass ended");
         ended(&mut r);

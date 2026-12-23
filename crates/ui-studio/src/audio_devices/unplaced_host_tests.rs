@@ -10,6 +10,8 @@ use super::press_host_tests::pump;
 use super::*;
 use transit_model::UnplacedTake;
 
+#[path = "unplaced_host_tests/count_in_failures.rs"]
+mod count_in_failures;
 #[path = "unplaced_host_tests/count_in_stop.rs"]
 mod count_in_stop;
 

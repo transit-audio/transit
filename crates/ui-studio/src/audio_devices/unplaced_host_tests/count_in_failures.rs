@@ -1,0 +1,187 @@
+//! #846: the musician's Stop in a count-in whose input has failed keeps the audio and names the input,
+//! on a healthy output; a slow screen is no failure; and what is said after such a Stop stays true.
+use super::*;
+use crate::host::lifecycle::TransportPhase;
+use std::time::Duration;
+
+/// Blocks of about one second: well past any gap between two blocks, short of the 2 s watchdogs.
+const A_SECOND: usize = 188;
+
+/// One driver block with no host frame after it: of the input and the output, or of the output alone.
+fn block(r: &mut Rig, input: bool) {
+    let (value, block) = (signal(r.block), r.block);
+    let driver = &r.driver;
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            if input {
+                let data = [value; 512];
+                let format = ab::Format::new(48_000, 2, ab::SampleFormat::F32);
+                let source = &mut ab::fake::SliceSource { data: &data, channels: 2 };
+                assert!(driver.pump_capture(256, stamp(Clock::Degraded, block, false), format, source));
+            }
+            let mut out = [0.0f32; 512];
+            driver.pump_render(256, stamp(Clock::Degraded, block, true), &mut ab::fake::SliceSink { data: &mut out, channels: 2 });
+        })
+        .join()
+        .unwrap();
+    });
+    r.block += 1;
+}
+
+/// Everything asked of the output is answered, with both directions running.
+fn settle(r: &mut Rig) {
+    pump(r, 40);
+    assert_eq!(r.t.app.lifecycle.phase, TransportPhase::Stopped);
+    assert!(crate::host::testing::requests_idle(&r.t.app));
+}
+
+/// The input's driver has said that it is gone, or must be reset, and Stop is taken before the host has
+/// looked at the input again: the audio up to there is kept, and the line names the input's failure.
+#[test]
+fn a_stop_that_outruns_the_hosts_look_at_a_dead_input_keeps_the_audio() {
+    for (tag, error, cause) in
+        [("gone", ab::StreamError::DeviceNotAvailable, "was disconnected"), ("reset", ab::StreamError::ResetRequested, "reset")]
+    {
+        let mut r = rig(Reference::Heard, false, Clock::Degraded, &format!("count-in-input-{tag}"));
+        let armed = counting_in(&mut r, 20);
+        let end = r.block;
+        assert!(inject(&r.driver, ab::Direction::Input, error), "{tag}");
+        r.cmd("transport.stop", json!({}));
+        assert!(r.t.app.take_plan.is_none(), "{tag}: the pass ended");
+        r.t.frames(1);
+        let status = r.t.app.status.last_text();
+        assert!(status.starts_with("Recording ") && status.contains(cause), "{tag}: {status}");
+        assert!(!status.contains("is complete"), "{tag}: {status}");
+        holds(&r, armed, end);
+    }
+}
+
+/// A separate input stops sending in the count-in and its driver says nothing, the output counts on,
+/// and the musician presses Stop a second later, before the watchdog: kept, with the input named, and
+/// nothing said to be complete. The same for each command that cancels.
+#[test]
+fn a_stop_in_a_count_in_whose_input_is_silent_keeps_the_audio_and_says_so() {
+    for command in ["transport.stop", "transport.pause", "transport.toggle", "transport.record"] {
+        let mut r = rig(Reference::Heard, false, Clock::Degraded, &format!("count-in-input-silent-{command}"));
+        let armed = counting_in(&mut r, 20);
+        let end = r.block;
+        for _ in 0..A_SECOND {
+            block(&mut r, false);
+            r.t.frames(1);
+        }
+        assert!(r.t.app.take_plan.is_some(), "{command}: the watchdog has not fired");
+        r.cmd(command, json!({}));
+        assert!(r.t.app.take_plan.is_none(), "{command}: the pass ended");
+        r.t.frames(1);
+        let status = r.t.app.status.last_text();
+        assert!(status.starts_with("Recording stopped: ") && status.contains("was sending no audio"), "{command}: {status}");
+        assert!(!status.contains("is complete"), "{command}: {status}");
+        holds(&r, armed, end);
+    }
+}
+
+/// Both directions fail and only the host's clock shows it: one line, about the recording, that names
+/// both and says once where the audio is.
+#[test]
+fn a_stop_in_a_count_in_with_both_directions_silent_names_both() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "count-in-both-silent");
+    let armed = counting_in(&mut r, 20);
+    let end = r.block;
+    r.t.frames(A_SECOND);
+    r.cmd("transport.stop", json!({}));
+    r.t.frames(WATCHDOG);
+    let status = r.t.app.status.last_text();
+    assert!(status.contains("was sending no audio") && status.contains("stopped asking for audio"), "{status}");
+    assert_eq!(status.matches("Recording stopped: ").count(), 1, "{status}");
+    assert_eq!(r.t.app.lifecycle.phase, TransportPhase::Stopped);
+    holds(&r, armed, end);
+}
+
+/// A slow screen, five frames a second: the blocks that came since the last frame show that both
+/// directions deliver, so the musician's Stop discards the count-in as at any other rate.
+#[test]
+fn a_cancel_on_a_slow_screen_still_keeps_nothing() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "count-in-slow");
+    counting_in(&mut r, 20);
+    let take = r.t.app.take_plan.as_ref().unwrap().takes[0].path.clone();
+    for _ in 0..5 {
+        r.t.app.test_watch.as_ref().unwrap().advance(Duration::from_millis(200));
+        block(&mut r, true);
+        r.t.frames(1);
+    }
+    r.t.app.test_watch.as_ref().unwrap().advance(Duration::from_millis(200));
+    block(&mut r, true);
+    r.cmd("transport.stop", json!({}));
+    settle(&mut r);
+    assert_eq!(r.t.app.engine.session().unplaced_takes, Vec::new());
+    assert!(!transit_model::refused_start_file(&take).exists(), "no file is left");
+}
+
+/// A Stop that came when no block had been seen for a while keeps the audio, and the output then takes
+/// it: nothing was wrong with it. When that output fails later, no recording is said to have stopped.
+#[test]
+fn a_stop_the_output_took_after_all_is_not_said_of_a_later_failure() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "count-in-late-block");
+    counting_in(&mut r, 20);
+    r.t.app.test_watch.as_ref().unwrap().advance(Duration::from_millis(150));
+    r.cmd("transport.stop", json!({}));
+    let _ = listed(&r);
+    settle(&mut r);
+    r.t.app.status.set("Something else");
+    assert!(inject(&r.driver, ab::Direction::Output, ab::StreamError::DeviceNotAvailable));
+    r.t.frames(1);
+    let status = r.t.app.status.last_text();
+    assert!(status.starts_with("Audio output: ") && status.contains("was disconnected"), "{status}");
+}
+
+/// The line about a recording that has aged out is not brought back by a later failure.
+#[test]
+fn a_line_that_aged_out_is_not_said_again_before_a_later_failure() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "count-in-aged-line");
+    r.t.app.status_age = crate::status::StatusAge::default();
+    counting_in(&mut r, 20);
+    assert!(inject(&r.driver, ab::Direction::Output, ab::StreamError::DeviceNotAvailable));
+    r.t.frames(1);
+    assert!(r.t.app.status.shown().starts_with("Recording stopped: "), "{}", r.t.app.status.shown());
+    // Ten seconds of frames: the line stays eight.
+    r.t.frames(600);
+    assert_eq!(r.t.app.status.shown(), "");
+    assert!(inject(&r.driver, ab::Direction::Input, ab::StreamError::DeviceNotAvailable));
+    r.t.frames(1);
+    let status = r.t.app.status.last_text();
+    assert!(status.starts_with("Audio input: "), "{status}");
+}
+
+/// The sync source is followed for its transport, and its Stop ends the count-in: the audio is kept,
+/// and the line that names the device still says where.
+#[test]
+fn a_followed_sources_stop_in_the_count_in_says_where_the_audio_is() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "count-in-followed");
+    let fake = transit_midi_io::fake::Fake::default();
+    let drum = fake.add_input("Drum");
+    let midi = r.t.app.player.as_mut().unwrap().enable_midi_stepped_for_test(fake.io(), 1_000_000_000);
+    let until = |r: &mut Rig, what: &str, done: &dyn Fn(&crate::StudioApp) -> bool| {
+        transit_rt::testing::stall::until(what, || {
+            pump(r, 1);
+            midi.settle();
+            done(&r.t.app)
+        });
+    };
+    until(&mut r, "the input is enumerated", &|app| app.sync_world().inputs.iter().any(|p| p.name == "Drum"));
+    let port = json!({"backend": drum.backend.as_str(), "name": drum.name, "ordinal": drum.ordinal, "id": drum.id});
+    r.cmd("midi.sync_input", json!({"port": port, "mode": "transport"}));
+    until(&mut r, "following", &|app| app.follow_view(&app.sync_world()).state == "following");
+    until(&mut r, "the followed port is open", &|app| {
+        app.player.as_ref().unwrap().midi_guard_view().is_some_and(|guard| guard.source_opening.is_some())
+    });
+    let armed = counting_in(&mut r, 20);
+    let end = r.block;
+    let (generation, cutoff) = r.t.app.player.as_ref().unwrap().midi_guard_view().unwrap().source_opening.unwrap();
+    let mut raw = transit_midi_io::TransportEnvelope { bytes: [0; 13], len: 1, host_arrival_ns: 0, seq: cutoff + 1 };
+    raw.bytes[0] = 0xfc;
+    r.t.app.dispatch_midi_buttons(vec![transit_playback::ButtonEvent { device: "Drum".into(), generation, raw }]);
+    assert!(r.t.app.take_plan.is_none(), "the pass ended: {}", r.t.app.status.last_text());
+    let status = r.t.app.status.last_text();
+    assert!(status.starts_with("Transport from Drum: Stop"), "{status}");
+    holds(&r, armed, end);
+}
