@@ -155,7 +155,7 @@ impl TakeWriter {
             let mut file = File::open(&self.path)?;
             file.seek(SeekFrom::Start(header + from * width))?;
             std::io::Read::read_exact(&mut file, &mut bytes)?;
-            Ok(bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+            Ok(bytes.as_chunks::<4>().0.iter().copied().map(f32::from_le_bytes).collect())
         };
         read().map_err(|e| format!("could not be read back: {e}"))
     }
