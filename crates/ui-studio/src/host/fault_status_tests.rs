@@ -112,6 +112,7 @@ fn a_stop_meeting_a_fault_during_a_take_says_the_fault_once() {
     step(&mut app);
     let line = app.status.to_string();
     assert_eq!(said(&line), 1, "the frame's end: {line}");
+    assert!(line.contains("Reconnect Device") && !line.contains(fault.as_str()), "the device by then: {line}");
 }
 
 /// Within one frame: the fault's diagnostic said again is not repeated, and a distinct error

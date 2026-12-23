@@ -5,7 +5,7 @@ use super::*;
 
 /// How the output died.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Death {
+pub(super) enum Death {
     /// It stopped asking for audio in plain playback.
     Playback,
     /// The same while a take was counted in, which ended the recording.
@@ -14,8 +14,8 @@ enum Death {
     AfterInput,
 }
 
-/// A host whose output is dead, and whose line about it has aged out.
-fn dead(death: Death, tag: &str) -> Rig {
+/// A host whose output is dead, with the line about it on screen.
+pub(super) fn died(death: Death, tag: &str) -> Rig {
     let mut r = rig(Reference::Heard, false, Clock::Degraded, &format!("dead-output-{tag}-{death:?}"));
     r.t.app.test_watch.get_or_insert_with(Default::default);
     r.t.app.status_age = crate::status::StatusAge::default();
@@ -40,6 +40,12 @@ fn dead(death: Death, tag: &str) -> Rig {
         }
     }
     assert!(r.t.app.take_plan.is_none(), "{death:?}");
+    r
+}
+
+/// The same, after that line has aged out.
+pub(super) fn dead(death: Death, tag: &str) -> Rig {
+    let mut r = died(death, tag);
     r.t.frames(600);
     assert_eq!(r.t.app.status.shown(), "", "{death:?}: aged out");
     r
