@@ -49,10 +49,11 @@ impl Worker {
             let Some(id) = self.tracks.get(i).map(|t| t.destination.track) else { continue };
             // A track the session no longer has there echoes nothing.
             let asked = destinations.iter().find(|d| d.track == id);
-            self.set_echo(i, asked.is_some_and(|d| d.echo));
+            // The silence first: what waits when the route ends is judged by it.
             if let (Some(d), Some(track)) = (asked, self.tracks.get_mut(i)) {
                 track.destination.silent = d.silent;
             }
+            self.set_echo(i, asked.is_some_and(|d| d.echo));
         }
     }
 
@@ -100,6 +101,10 @@ impl Worker {
             let Some(track) = self.tracks.get(i).filter(|t| !t.left()) else { continue };
             let (id, at, channel) = (track.destination.track, &track.destination.port, track.destination.channel);
             let same = table.iter().find(|d| d.track == id && d.port == *at && d.channel == channel).cloned();
+            let silent = table.iter().find(|d| d.track == id).map(|d| d.silent);
+            if let (Some(silent), Some(track)) = (silent, self.tracks.get_mut(i)) {
+                track.destination.silent = silent;
+            }
             match same {
                 Some(d) => {
                     self.set_echo(i, d.echo);

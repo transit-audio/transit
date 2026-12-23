@@ -284,6 +284,7 @@ impl Worker {
         for mut track in old {
             match destinations.iter().find(|d| d.track == track.destination.track) {
                 Some(d) if d.port == track.destination.port && d.channel == track.destination.channel => {
+                    track.destination.silent = d.silent;
                     if track.destination.echo && !d.echo {
                         // Disarmed or unmonitored: the key-up will not be echoed.
                         self.end_echo(&track);
