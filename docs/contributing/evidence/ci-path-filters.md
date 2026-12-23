@@ -78,8 +78,8 @@ Two checks follow links:
 
 - The index check (`xtask/src/doc_links.rs`, part of `cargo xtask indexes --validate` and `--check`)
   follows every relative link written in a Markdown file under `docs/adr/`, `docs/escapes/` or
-  `docs/known-issues/` (outside the generated README tables), every link from any other Markdown file
-  into those three folders, and the `adr` paths of `site/data/coming.toml`. It reports each broken
+  `docs/known-issues/` (outside the generated README tables), every relative link in any other Markdown
+  file that resolves into those three folders, and the `adr` paths of `site/data/coming.toml`. It reports each broken
   link with its file, line and target. It skips vendored code, the test fixtures, and anything in a
   code fence or an inline code span. A target must be a file or folder that git lists, under exactly
   that name: Windows and most macOS disks ignore upper and lower case and Linux does not, so the check
@@ -99,7 +99,9 @@ What catches a deleted or renamed ADR, by where the link to it is written:
 | a source comment, a website template, or an `https://github.com/` address | nothing | nothing |
 
 A deleted escape record or known issue is caught the same way. A link between two pages that are both
-outside the three folders is not followed, except by the website build for its own pages.
+outside the three folders is not followed, except by the website build for its own pages. That includes a
+link meant for one of the folders that no longer resolves there because its page moved
+([enforcement boundaries](#enforcement-boundaries)).
 
 ## Link targets
 
@@ -115,9 +117,8 @@ list must always hold every path `ci.yml` skips. Today the ADRs and escape recor
 | `docs/benchmarks/`, `docs/contributing/knowledge/` | `ci.yml` and `indexes.yml` |
 | `docs/roadmap.md`, `ATTRIBUTION.md`, `CONTRIBUTING.md`, `crates/` | `ci.yml` |
 
-That a rename is covered the same way is to be confirmed by a trial: GitHub's documentation does not
-say whether a path filter sees a renamed file under its old name. The same holds for a file moved from
-a path that runs CI into a skipped one.
+A path filter counts the old name of a renamed file as well as the new one
+([enforcement boundaries](#enforcement-boundaries)).
 
 ## The gate that guards the filters
 
@@ -168,7 +169,6 @@ What it does not catch:
 - **A path in a file the gate does not scan.** It scans Rust, shell, PowerShell, Python, JavaScript,
   YAML, TOML, WiX and `.in` files, outside `docs/` and `site/`. It does not scan `.html`, `.json` and the
   rest, or any vendored code.
-- Whether GitHub matches a renamed file under its old name (see above).
 
 ### Changes that need independent review
 
@@ -196,7 +196,7 @@ The gate does not look for these either; the reviewer does:
   `[[bin]]` path in `xtask/Cargo.toml`;
 - command text that is hidden or disabled: the step inside a quoted string of another step, a line that YAML and the
   gate read differently, or an earlier step that changes what a later one runs;
-- swapped `name:` values of jobs, by which the required check is known;
+- swapped `name:` values of jobs, by which whoever merges tells the checks apart;
 - `runs-on`, `timeout-minutes` or `concurrency` values that stall or cancel a run. They cannot turn it green, but on
   `main` a shared concurrency group can cancel the check.
 
