@@ -339,7 +339,7 @@ fn realtime_folders(c: &Checkout) -> Result<BTreeSet<String>, String> {
         path: Option<String>,
     }
     let args = ["metadata", "--no-deps", "--offline", "--locked", "--format-version", "1"];
-    let out = crate::cargo_command().args(args).output().map_err(|e| format!("cargo metadata: {e}"))?;
+    let out = crate::for_reading(&mut crate::cargo_command()).args(args).output().map_err(|e| format!("cargo metadata: {e}"))?;
     if !out.status.success() {
         return Err(format!("cargo metadata: {}", String::from_utf8_lossy(&out.stderr)));
     }
