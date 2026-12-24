@@ -30,7 +30,7 @@ The brief states the claim to falsify in one sentence, then covers at least:
 
 ## Classes only a reviewer catches
 
-No automated gate sees these. Each comes from an escape whose record names a review rule; the full rules
+No automated gate finds a new case of these, though some have tests for the known one. Each comes from an escape whose record names a review rule; the full rules
 are in [gates.md](gates.md#rules), and the last two in its table [by area](gates.md#by-area).
 
 - An assertion that one measured stretch was longer than another, without injected instants
