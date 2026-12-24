@@ -62,3 +62,9 @@ audio-thread allocation or locks, crashes in normal use. Everything else becomes
 (`../../known-issues/README.md`) with a follow-up. Exotic edge cases are known issues, not blockers.
 
 Changes to `crates/rt` always get a review that quotes each `unsafe` block in full.
+
+## Two unsuccessful rounds
+
+Two unsuccessful review rounds on a change require a decision before a further round: rescope the
+change, split it or redesign it. This is not a review cap, and it never permits a landing with an
+unresolved blocking finding. Every material correction is still reviewed independently.
