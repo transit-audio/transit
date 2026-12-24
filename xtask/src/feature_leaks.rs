@@ -13,9 +13,13 @@
 //! only macros use it, Cargo builds it without, and then everything above it again (`unicode-ident`,
 //! below every derive macro, is the case that matters). The check tells the two apart ([`Use`]).
 //!
+//! The program `cargo xtask` itself is a selection too, without dev-dependencies. A test run builds that program
+//! for its integration tests. When the features differ, Cargo links it again over the one that is running, and
+//! `cargo xtask ci` fails at its test step on Windows, where a running program cannot be replaced.
+//!
 //! The remedy is to name the missing features where only test builds see them: in the test feature of
 //! the lowest crate of ours that brings the dependency, or in the dev-dependencies of the leaking
-//! package (docs/contributing/evidence/gates.md). A shipped program never has them (`release_features`
+//! package (docs/contributing/evidence/gates.md); for the xtask program, in its ordinary dependencies. A shipped program never has them (`release_features`
 //! checks that). A difference that must stay has a row in [`ALLOWED`].
 //!
 //! Each platform is resolved as on a machine of that platform, whatever machine the check runs on: the
@@ -54,6 +58,14 @@ pub const PLATFORMS: &[&str] = &["x86_64-pc-windows-msvc", "x86_64-unknown-linux
 
 /// The app: gates also run over the workspace without it.
 const APP: &str = "transit";
+
+/// What `cargo xtask` builds and runs: no dev-dependencies.
+const PROGRAM: &[&str] = &["-p", "xtask"];
+const PROGRAM_NAME: &str = "the program cargo xtask runs";
+
+/// The edges Cargo builds for a test run, and for a program alone.
+const TEST_BUILD: &str = "normal,build,dev";
+const PROGRAM_BUILD: &str = "normal,build";
 
 /// A crate, and the features a selection may have it with or without.
 type Seams = (&'static str, &'static [&'static str]);
@@ -363,7 +375,7 @@ pub fn check(workspaces: &BTreeMap<&str, Graph>, selections: &[(&str, String, Gr
     } else {
         Err(format!(
             "feature-leaks: a test build of part of the workspace builds these again, with other features than a workspace test build \
-             (name the features in a dev-dependency; see xtask/src/feature_leaks.rs):\n{}",
+             (name the features in a dev-dependency, or for the xtask program in a dependency; see xtask/src/feature_leaks.rs):\n{}",
             problems.join("\n")
         ))
     }
@@ -413,9 +425,15 @@ fn resolve_on<'a>(cargo: &'a mut Command, this: &std::path::Path, platform: &str
 }
 
 /// `cargo tree` over the test build of `selection` on `platform`; `this` is the program that answers as `rustc`.
-pub fn tree(mut cargo: Command, this: &std::path::Path, selection: &[&str], platform: &str) -> Result<Graph, String> {
+#[cfg(test)]
+pub fn tree(cargo: Command, this: &std::path::Path, selection: &[&str], platform: &str) -> Result<Graph, String> {
+    tree_of(cargo, this, TEST_BUILD, selection, platform)
+}
+
+/// `cargo tree` over the build with `edges` of `selection`.
+fn tree_of(mut cargo: Command, this: &std::path::Path, edges: &str, selection: &[&str], platform: &str) -> Result<Graph, String> {
     let out = resolve_on(crate::for_reading(&mut cargo), this, platform)
-        .args(["tree", "--locked", "-e", "normal,build,dev", "--charset", "ascii", "-f", "{p}|{f}", "--target", platform])
+        .args(["tree", "--locked", "-e", edges, "--charset", "ascii", "-f", "{p}|{f}", "--target", platform])
         .args(selection)
         .output()
         .map_err(|e| e.to_string())?;
@@ -425,11 +443,19 @@ pub fn tree(mut cargo: Command, this: &std::path::Path, selection: &[&str], plat
     parse(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// Every selection of a workspace of `packages`, with the edges its build has.
+fn selections(packages: &[String]) -> Vec<(&'static str, Vec<&str>)> {
+    let mut all = vec![(TEST_BUILD, vec!["--workspace"]), (TEST_BUILD, vec!["--workspace", "--exclude", APP])];
+    all.extend(packages.iter().map(|p| (TEST_BUILD, vec!["-p", p.as_str()])));
+    all.push((PROGRAM_BUILD, PROGRAM.to_vec()));
+    all
+}
+
 /// Runs the check over `packages` (every workspace member) with `cargo` (a command at the workspace root).
 pub fn run(packages: &[String], cargo: impl Fn() -> Command + Sync) -> Result<(), String> {
-    let mut selections: Vec<Vec<&str>> = vec![vec!["--workspace"], vec!["--workspace", "--exclude", APP]];
-    selections.extend(packages.iter().map(|p| vec!["-p", p.as_str()]));
-    let mut jobs: Vec<(&str, &[&str])> = PLATFORMS.iter().flat_map(|&platform| selections.iter().map(move |s| (platform, s.as_slice()))).collect();
+    let selections = selections(packages);
+    let mut jobs: Vec<(&str, &str, &[&str])> =
+        PLATFORMS.iter().flat_map(|&platform| selections.iter().map(move |(edges, s)| (platform, *edges, s.as_slice()))).collect();
     jobs.reverse();
     let (jobs, results) = (Mutex::new(jobs), Mutex::new(Vec::new()));
     let this = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -439,10 +465,10 @@ pub fn run(packages: &[String], cargo: impl Fn() -> Command + Sync) -> Result<()
             scope.spawn(|| {
                 loop {
                     let next = jobs.lock().ok().and_then(|mut jobs| jobs.pop());
-                    let Some((platform, selection)) = next else { return };
-                    let graph = tree(cargo(), &this, selection, platform);
+                    let Some((platform, edges, selection)) = next else { return };
+                    let graph = tree_of(cargo(), &this, edges, selection, platform);
                     if let Ok(mut results) = results.lock() {
-                        results.push((platform, selection, graph));
+                        results.push((platform, edges, selection, graph));
                     }
                 }
             });
@@ -452,14 +478,15 @@ pub fn run(packages: &[String], cargo: impl Fn() -> Command + Sync) -> Result<()
     if results.len() != PLATFORMS.len() * selections.len() {
         return Err("feature-leaks: a selection was not read".into());
     }
-    results.sort_by_key(|(platform, selection, _)| (*platform, selection.to_vec()));
+    results.sort_by_key(|(platform, edges, selection, _)| (*platform, selection.to_vec(), *edges));
     let (mut workspaces, mut parts) = (BTreeMap::new(), Vec::new());
-    for (platform, selection, graph) in results {
+    for (platform, edges, selection, graph) in results {
         if selection == ["--workspace"] {
             workspaces.insert(platform, graph?);
         } else {
             // A package goes by its name, the workspace without the app by its arguments.
-            let name = selection.strip_prefix(&["-p"]).unwrap_or(selection).join(" ");
+            let package = selection.strip_prefix(&["-p"]).unwrap_or(selection).join(" ");
+            let name = if edges == PROGRAM_BUILD { PROGRAM_NAME.to_string() } else { package };
             parts.push((platform, name, graph?));
         }
     }
@@ -581,6 +608,45 @@ lib v0.1.0 (E:\\w\\lib)| (*)
     fn one_crate_of_a_row_that_matches_nothing_is_refused_and_named() {
         let error = run_check(&alone("std", "full"), &[row(&[("serde", &["alloc"]), ("syn", &["full"])])]).unwrap_err();
         assert!(error.contains("ALLOWED row 0 (syn in lib) matches no difference") && !error.contains("(serde in"), "{error}");
+    }
+
+    /// A feature that only a dev-dependency names is in the test build and not in the program `cargo xtask` runs, so
+    /// a test run would link the running program again.
+    #[test]
+    fn a_test_feature_the_running_program_lacks_is_refused() {
+        let (platform, lib) = ("x86_64-pc-windows-msvc", "lib = { path = \"../lib\"");
+        let problem = |dependency: &str| {
+            let dir = transit_test_support::TestDir::created("xtask-program-build");
+            let write = |path: &str, text: &str| {
+                let path = dir.path().join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            };
+            let package = |name: &str, rest: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{rest}");
+            write("Cargo.toml", "[workspace]\nresolver = \"3\"\nmembers = [\"lib\", \"xtask\"]\n");
+            write(
+                "Cargo.lock",
+                "version = 4\n\n[[package]]\nname = \"lib\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"xtask\"\nversion = \"0.1.0\"\ndependencies = [\n \"lib\",\n]\n",
+            );
+            write("lib/Cargo.toml", &package("lib", "[features]\ntest = []\n"));
+            write("lib/src/lib.rs", "");
+            let dependencies = format!("[dependencies]\n{dependency}\n[dev-dependencies]\n{lib}, features = [\"test\"] }}\n");
+            write("xtask/Cargo.toml", &package("xtask", &dependencies));
+            write("xtask/src/main.rs", "fn main() {}");
+            let packages = ["lib".to_string(), "xtask".to_string()];
+            let mut graphs = Vec::new();
+            for (edges, selection) in selections(&packages) {
+                let mut cargo = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+                cargo.current_dir(dir.path());
+                graphs.push((edges, selection.clone(), tree_of(cargo, std::path::Path::new("rustc"), edges, &selection, platform).unwrap()));
+            }
+            let (_, _, workspace) = graphs.remove(0);
+            let program = graphs.into_iter().find(|(edges, ..)| *edges == PROGRAM_BUILD).unwrap().2;
+            check(&BTreeMap::from([(platform, workspace)]), &[(platform, PROGRAM_NAME.to_string(), program)], &[])
+        };
+        let error = problem(&format!("{lib} }}")).unwrap_err();
+        assert!(error.contains("the program cargo xtask runs: 1 leak, 2 crates built again\n    lib v0.1.0: without test"), "{error}");
+        assert_eq!(problem(&format!("{lib}, features = [\"test\"] }}")), Ok(()));
     }
 
     #[test]
