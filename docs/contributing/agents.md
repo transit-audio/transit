@@ -159,7 +159,7 @@ Why: a per-crate lint passed locally and failed on all three CI platforms. The c
 - **Related defects become task lines; landing and closing are separate decisions.** A defect in the same
   code path or with the same cause, found during a fix, is added to that issue as a task line and governs
   when the issue closes. It blocks the landing only when it independently meets the
-  [blocking criteria](evidence/refutation-review.md#merge-bar). Fix it in the same branch when it is small.
+  blocking criteria for a change. Fix it in the same branch when it is small.
   Why: a separate issue lets the parent close with the defect still live, and a landing held for a defect
   that does not block keeps a finished fix from its users.
 - **Hand back before the context is two-thirds used,** at a commit boundary, with the exact state
