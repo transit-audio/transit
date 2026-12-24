@@ -238,10 +238,16 @@ A gate class for ported DSP ([ADR 0033](../../adr/0033-built-in-instruments-muta
   they made are in [`docs/benchmarks/README.md`](../../benchmarks/README.md).
 - A test failure blocks a merge, and a failed test is never rerun as a suspected flake: it is a
   defect in the product or in the test until its cause is found and fixed. "Passes locally" or
-  "passes on re-run elsewhere" proves nothing. The only reruns are for build-system faults where no
+  "passes on re-run elsewhere" proves nothing. The only reruns in qualification are for build-system faults where no
   test ran (`os error 32`, `LNK1104`, a test binary "never executed", `E0463`), and, once per CI job,
   a runner or setup-step fault before any project code ran (checkout, toolchain install, system
   packages, cache restore).
+- **Diagnostic reproduction is permitted, and expected, outside qualification after a failure.** It is not a
+  rerun, and what clears a failure is unchanged by it. First save the original output, the commit, the
+  environment and the machine's load; the failure stays failed. Then reproduce it in a separate build
+  directory: by repeats, instrumentation, a forced ordering, an injected delay or deliberate load. Prefer a
+  control that forces the suspected ordering over repetition. A passing reproduction is never qualification
+  evidence and never clears a failure, and a failure seen only under load is not excused by the load.
 - GitHub CI is checked after the push, not waited for: a landing stack passes the full gates on
   dedicated hardware (Windows and Linux), pushes, and then reads CI's result. A red `main` stops every landing until it
   is explained and fixed; a release tag and an external pull request merge need green CI (E47,

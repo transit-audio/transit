@@ -74,9 +74,10 @@ A good brief is the biggest token saver. Include:
 - A failing test is never rerun to make it pass, and a chain never reruns a failed test even to
   capture its message. Read the output, report it verbatim and bug-hunt the root cause before any test
   change. A failure is real whatever the host's load: check that the host is quiet before a gate run
-  starts, never after it fails (E61). The only reruns are for build-system faults where no test ran:
+  starts, never after it fails (E61). The only reruns in qualification are for build-system faults where no test ran:
   `os error 32`, `LNK1104`, a test binary "never executed", `E0463`. A builder whose new test fails
-  finds the cause and changes the code; that is a new run, not a rerun. See [`../escapes/`](../escapes/)
+  finds the cause and changes the code; that is a new run, not a rerun. Reproducing a failure outside
+  qualification to find its cause is expected, and clears nothing ([gates](evidence/gates.md#rules)). See [`../escapes/`](../escapes/)
   and the [escape record](evidence/escape-record.md).
 - One cargo target directory per checkout class. Agents working in different worktrees must not share
   a target directory at the same time: cargo then reuses another checkout's stale binaries or loses
