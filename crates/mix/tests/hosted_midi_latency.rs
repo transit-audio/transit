@@ -16,6 +16,7 @@
 //! note-on's offset. Track A holds the stage; track B is the peer path, held back by delay
 //! compensation by A's latency, so a click of B meets one of A only when the compensation is
 //! exactly the figure the test expects (1.0 where they meet).
+// Its own test binary: it registers plug-in fixtures in the process-wide host registry (`add_search_dir`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::path::{Path, PathBuf};

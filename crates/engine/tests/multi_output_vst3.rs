@@ -12,6 +12,7 @@
 //! receiver keeps its bus active (4.1: its sound does not return to Main); a source whose outputs are
 //! taken cannot be frozen (5.3). Every receiving track is panned so its first channel reaches Main's
 //! left at unity, and the source likewise.
+// Its own test binary: it registers plug-in fixtures in the process-wide host registry (`add_search_dir`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::path::{Path, PathBuf};

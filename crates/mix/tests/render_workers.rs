@@ -5,6 +5,7 @@
 //!
 //! The binary gets `common`'s `transit_rt::testing::CountingAlloc` (`measure` counts this thread). `MixEngine::force_serial` is
 //! process-wide, so the tests take turns.
+// Its own test binary: it switches the process-wide serial path and relies on the other render switches' defaults.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 #[allow(dead_code)]

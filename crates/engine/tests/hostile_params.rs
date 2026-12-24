@@ -1,4 +1,5 @@
 //! Every command survives hostile parameters (what an agent or a buggy script might send).
+// Its own test binary: the release workflow runs it by name, and its saved failures are found beside a file that has no `main.rs` above it.
 
 use proptest::prelude::*;
 use serde_json::{Value, json};

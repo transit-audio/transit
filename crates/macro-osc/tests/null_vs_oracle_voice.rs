@@ -82,13 +82,15 @@ fn worse(a: Option<(Residual, String)>, r: Residual, label: String) -> Option<(R
 /// Renders the whole voice-level sweep of `model` on both sides and asserts identical frames.
 fn null_voice(model: Model) {
     assert_eq!(SampleRate::Hz48000.hz().to_bits(), SAMPLE_RATE.to_bits(), "the oracle renders at 48 kHz");
-    let session = Session::lock();
     let filter = std::env::var("MACRO_OSC_NULL_POINTS").ok();
     let (mut worst_out, mut worst_aux) = (None, None);
     let mut failing = 0usize;
     let points = voice_points();
     for point in &points {
-        let oracle = render_voice_point(&session, model, point).expect("oracle render");
+        let oracle = {
+            let session = Session::lock();
+            render_voice_point(&session, model, point).expect("oracle render")
+        };
         let port = render_port_point(model, point);
         let (port_out, port_aux): (Vec<i16>, Vec<i16>) = port.iter().map(|f| (f.out, f.aux)).unzip();
         let (oracle_out, oracle_aux): (Vec<i16>, Vec<i16>) = oracle.iter().map(|f| (f.out, f.aux)).unzip();

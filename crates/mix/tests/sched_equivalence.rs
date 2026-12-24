@@ -60,6 +60,7 @@
 //! plan's latency, rounded up to whole blocks, at least `WINDOW`; the render runs that long after
 //! the last hold, and every sample of it is compared. The (session, entry) pairs without a
 //! complete record are pinned (`INCOMPLETE`).
+// Its own test binary: it switches the process-wide render paths, and release qualification runs it by name.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 #[allow(dead_code)]

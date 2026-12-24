@@ -7,7 +7,7 @@
 //!
 //! The graph's switch and the serial switch are process-wide, so the renders take turns; they use
 //! the test's own clock (blocks back to back) and a far strips' deadline, so no outcome depends on
-//! scheduling (E49). The rig is `crates/mix/tests/gain_reduction.rs`'s (#179).
+//! scheduling (E49). The rig is `crates/mix/tests/worker_alignment/gain_reduction.rs`'s (#179).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use serde_json::json;
@@ -23,6 +23,7 @@ use transit_mix::{
 use transit_model::{ChannelFormat, Clip, Insert, KeyFrom, KeySource, Route, Session, SourceAudio, SourceId, Tap, TrackId, TrackKind};
 use transit_time::{Range, SampleRate};
 
+// Its own test binary: it switches the process-wide render paths, serial and graph, both ways.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 const SR: u32 = 96_000;

@@ -16,6 +16,7 @@
 //! state load through the plug-in's state reader is a barrier at offset 0 and the next call runs the
 //! plug-in's reset first. And with the Macro Oscillator: after the failing block nothing sounds.
 //! Expected values are written from the record.
+// Its own test binary: it registers plug-in fixtures in the process-wide host registry (`add_search_dir`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::path::{Path, PathBuf};

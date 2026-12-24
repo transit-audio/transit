@@ -8,6 +8,9 @@
 
 #![forbid(unsafe_code)]
 
+mod child;
+
+use child::beside_the_child;
 use transit_macro_osc_oracle::residual::residual_f32;
 use transit_macro_osc_oracle::texture::{
     Controls, INPUT_LIMIT, Media, TEXTURE_FIRMWARE_BUFFER_BITS, TEXTURE_LONG_BUFFER_BITS, TEXTURE_MAX_BLOCK_SIZE,
@@ -48,7 +51,7 @@ fn the_firmware_constants_match() {
 /// the same-seed-twice check in this process.
 #[test]
 fn a_second_process_renders_the_same_bits() {
-    let (repeats, here) = {
+    let ((repeats, here), output) = beside_the_child(CHILD_ENV, || {
         let session = Session::lock();
         let input = input_signal(longest_point_frames());
         let quality = Quality::all()[0];
@@ -67,13 +70,7 @@ fn a_second_process_renders_the_same_bits() {
             format!("input {rate} {mode} {input_digest:016x}"),
         ];
         (repeats, texture_sweep::digest_lines(&session).unwrap())
-    };
-    let exe = std::env::current_exe().unwrap();
-    let output = std::process::Command::new(exe)
-        .args(["child_prints_the_sweep_digests", "--exact", "--ignored", "--nocapture", "--test-threads=1"])
-        .env(CHILD_ENV, "1")
-        .output()
-        .unwrap();
+    });
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "child failed ({}):\n{stdout}\n{}", output.status, String::from_utf8_lossy(&output.stderr));
     // libtest prints `test <name> ... ` without a newline before a captured-off test's output, so

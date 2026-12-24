@@ -9,6 +9,7 @@
 //! collection enabled, the slot's stored state restored, then `prepare`); the instrument is a
 //! recording fake. The fixtures' own records (their state, read through the instance's state reader)
 //! show what reached them. Expected values are written from the record.
+// Its own test binary: it registers plug-in fixtures in the process-wide host registry (`add_search_dir`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::path::{Path, PathBuf};

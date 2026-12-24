@@ -33,8 +33,9 @@ cargo xtask assets
 cargo xtask timing
 cargo xtask file-size
 cargo xtask temp-dirs   # rejects a direct system temp directory call in tests
+cargo xtask ci-filters  # CI skips only files that nothing reads and another workflow checks (docs/contributing/evidence/ci-path-filters.md)
 cargo xtask help        # the in-app help catalog matches docs/help (`cargo xtask help --write` refreshes the generated sections)
-cargo xtask indexes --validate   # the known-issue and escape entry files are well formed (ADR 0050)
+cargo xtask indexes --validate   # the known-issue and escape entry files are well formed, and links into and out of the index folders resolve (ADR 0050)
 cargo xtask indexes --check      # the generated tables match the entry files; a pull request that only adds an entry file skips this (main regenerates)
 cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-instrument-core   # Tier B bare-metal check (ADR 0037); `rustup target add thumbv7em-none-eabihf` once
 cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-sampler-core      # Tier B bare-metal check (ADR 0041)
@@ -100,6 +101,8 @@ Rules:
 - No Rust file over 1500 lines (`cargo xtask file-size`); split by concern before adding to a file near the budget. A data table (a file that only holds a lookup table, kept whole) is exempt through a reviewed row in `DATA_TABLES` in `xtask/src/file_size.rs`; the gate checks the file holds data only.
 - Tests do not assert scheduling or real-clock outcomes, and a failing test is never rerun to make it pass
   ([`gates.md`](docs/contributing/evidence/gates.md), [escapes](docs/escapes/)).
+- A change under `.github/workflows/` or to the path-filter gate (`xtask/src/ci_path_filters*`, and how it is started) needs an
+  independent review ([`ci-path-filters.md`](docs/contributing/evidence/ci-path-filters.md#changes-that-need-independent-review)).
 - Use American English in code, comments, UI strings and docs.
 - Do not add assets without a row in `ATTRIBUTION.md`.
 - Crates are named `transit-*`. The settings folder is `transit` (`TRANSIT_CONFIG_DIR` overrides it).

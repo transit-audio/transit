@@ -145,7 +145,7 @@ spec converts the WAV or FLAC bounce with another tool.
   size ratio within 10 percent; the defaults (160 stereo, 96 mono); the surround refusal; tags;
   sniffer and extensions; streamed and whole-buffer output byte-identical; corrupt files are
   errors.
-- `crates/engine/tests/bounce_opus.rs`: the four bounce commands write `.opus` files of the right
+- `crates/engine/tests/prints/bounce_opus.rs`: the four bounce commands write `.opus` files of the right
   length with the bitrate asked for.
 - `crates/ui-studio/src/slice6_tests.rs`: choosing Opus hides the depth row and shows the bitrate
   row, a mono bus offers the mono rates at 96, the extension follows, and the request carries the

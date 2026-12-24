@@ -12,8 +12,8 @@ Design: [ADR 0015](../../adr/0015-io-routing-abstraction.md), section 4.
 - Hosts activate the plug-in's sidechain input (CLAP port, VST3 aux bus) at creation and feed
   silence when unrouted, so key edits never touch a live instance.
 - **Alignment:** a key that arrives late delays the keyed strip's input; an early key delays only the
-  key. Both are counted in PDC. See `key.rs` and `crates/mix/tests/path_pdc.rs`.
+  key. Both are counted in PDC. See `key.rs` and `crates/mix/tests/delay_compensation/path_pdc.rs`.
 - A post-fader tap follows the fader, so muting the source stops the ducking; use a pre-fader tap
   (known issue K8, `../../known-issues/README.md`).
 
-Tests: `crates/mix/tests/sidechain.rs`, `sidechain_hosted.rs`.
+Tests: `crates/mix/tests/render_equivalence/sidechain.rs`, `sidechain_hosted.rs`.

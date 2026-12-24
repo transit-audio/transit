@@ -461,7 +461,7 @@ fn rebuilt_elements_mark_their_first_observation() {
 }
 
 /// `a_hardware_latency_switch_opens_an_interval`, the External Instrument half (the hardware
-/// insert half is in `tests/hardware_insert.rs`): an External Instrument whose `latency` and
+/// insert half is in `tests/delay_compensation/hardware_insert.rs`): an External Instrument whose `latency` and
 /// `aligned_latency` differ, counted by the strip's head sum as the block's input state selects:
 /// aligned input, the return to unaligned input (half speed or an alignment loss reach the mix as
 /// the same flag), and no live input each switch the figure with no plan and no plug-in report,
