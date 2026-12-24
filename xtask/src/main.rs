@@ -398,10 +398,12 @@ fn ci() -> Result<(), String> {
     let steps: Vec<(&str, Box<dyn Fn() -> Result<(), String>>)> = vec![
         ("fmt", Box::new(|| cargo(&["fmt", "--all", "--", "--check"]))),
         ("clippy", Box::new(|| cargo(&["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]))),
+        // Before the test run: a feature that only the test build of this program has makes that run fail on Windows
+        // with no more than "Access is denied". This gate names the crate and the feature.
+        ("feature-leaks", Box::new(feature_leaks)),
         ("test", Box::new(|| test_step(&["--workspace"]))),
         ("assets", Box::new(assets)),
         ("layers", Box::new(layers)),
-        ("feature-leaks", Box::new(feature_leaks)),
         ("timing", Box::new(|| timing::run(&root()))),
         ("help", Box::new(|| help::run(&root(), &[]))),
         ("indexes", Box::new(|| indexes::run(&root(), &["--check".to_string()]))),
