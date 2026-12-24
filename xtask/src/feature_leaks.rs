@@ -32,7 +32,13 @@
 //! - `RUSTFLAGS`, Cargo configuration and any other environment that differs between two runs.
 //! - Build scripts that run again (a changed file or variable they watch), and what is above them.
 //! - Runs of several packages (`-p a -p b`, as in the native JACK step of ci.yml), whose features are
-//!   those of all of them together, and runs with `--features`.
+//!   those of all of them together, and runs with `--features`. The check resolves each package alone and
+//!   the two workspace selections only. A dev-dependency added to one package of such a step can turn on a
+//!   test feature of a crate that another package of the step is there to test as shipped, while every
+//!   package alone still matches its rows. Only a review of the manifests protects what these steps test
+//!   as shipped.
+//! - A test feature turned back on for one platform only. A row of [`ALLOWED`] counts as used when it
+//!   matches on any platform, so the others keep it alive.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
