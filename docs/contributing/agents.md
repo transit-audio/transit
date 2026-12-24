@@ -179,6 +179,9 @@ runs besides. Area gates are in
   pushes to `main`; other branches need `workflow_dispatch`. Read the result, then delete the gate branch.
 - Integration and final qualification of a landing stack run the full gates on dedicated hardware, on the
   combined tree. Why: individual branches pass on their own and can still break each other.
+- The record of a landing names the independent review of each change and its verdict. No repository
+  setting or gate checks that a review took place, and a landing does not go through a pull request. Why: a
+  skipped review would otherwise leave no trace.
 - `main` moves only by a landing. A red `main` stops every landing until it is explained and fixed, and a
   release tag and an external pull request merge need green CI. CI is watched after a landing's push, not
   waited for.
