@@ -5,20 +5,37 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+# `cargo xtask` and a test run both build this program. The features and crates marked "test" below are the ones
+# only a test build would have. They are named here so that the two builds are one: otherwise a test run started by
+# the program (`cargo xtask ci`) links it again while it runs, which Windows refuses. `cargo xtask feature-leaks`
+# names what is missing.
 [dependencies]
 serde_json.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["alloc"] } # alloc: test
+memchr = "2" # test
 toml.workspace = true
 syn = { version = "2", features = ["full", "visit"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 
-[dev-dependencies]
-# As every other test build has it.
-serde = { workspace = true, features = ["alloc"] }
-transit-test-support.workspace = true
+[target.'cfg(target_os = "linux")'.dependencies]
+quote = "1" # test
+winnow = "1" # test
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-winnow = "1"
+# Test: what the derive macros are built with, as in crates/test-support/Cargo.toml, which says why these are build
+# dependencies and why each platform has its own. There is no build script.
+[build-dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "visit"] }
+
+[target.'cfg(target_os = "linux")'.build-dependencies]
+syn3 = { package = "syn", version = "3", features = ["full", "visit-mut"] }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+syn3 = { package = "syn", version = "3", features = ["full"] }
+
+[dev-dependencies]
+transit-test-support.workspace = true
 
 [lints]
 workspace = true

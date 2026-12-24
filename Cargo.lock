@@ -5981,10 +5981,13 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 name = "xtask"
 version = "0.8.0"
 dependencies = [
+ "memchr",
  "proc-macro2",
+ "quote",
  "serde",
  "serde_json",
  "syn 2.0.119",
+ "syn 3.0.6",
  "toml",
  "transit-test-support",
  "winnow",
