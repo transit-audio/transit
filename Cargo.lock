@@ -4175,8 +4175,8 @@ dependencies = [
  "symphonia",
  "thiserror 2.0.21",
  "transit-opus",
- "transit-rt",
  "transit-test-support",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4426,8 +4426,8 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "transit-rt",
  "transit-test-support",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

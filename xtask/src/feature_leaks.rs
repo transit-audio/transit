@@ -109,8 +109,6 @@ pub const ALLOWED: &[Allowed] = &[
     shipped("transit-parametric-eq", &[("transit-parametric-eq", &["testing"])]),
     shipped("transit-sampler-core", &[("transit-sampler-core", &["testing"])]),
     shipped("transit-rt", RT),
-    shipped("transit-audio-io", RT),
-    shipped("transit-midi", RT),
     shipped("transit-midi-io", MIDI_IO),
     shipped("transit-host-common", RT),
     shipped("transit-host-common", HOST_COMMON),
