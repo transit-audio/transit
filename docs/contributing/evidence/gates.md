@@ -85,10 +85,8 @@ One exemption exists: a data table. A data table is a file that only holds a loo
 The [2026-11-03 amendment](../../adr/0037-adaptable-core-small-hardware.md#amendment-2026-11-03-two-tiers-of-portability)
 specifies two independent jobs to add alongside the platform jobs in `.github/workflows/ci.yml`.
 The headless build is a required future gate. The bare-metal check runs today, as a step of the
-linux job ("Bare-metal library check (ADR 0037 Tier B)"), for the enrolled crates,
-`transit-instrument-core` and `transit-sampler-core` (ADR 0041, #269) and the portable math seam
-`transit-math` (ADR 0055, `no_std` always, so no feature flag); the other packages below are
-candidates:
+linux job ("Bare-metal library check (ADR 0037 Tier B)"). That step is the list of enrolled crates and
+their commands; the packages named below that are not in it are candidates:
 
 - **Headless build (#236):** the ADR's bash package list and explicit feature set run
   `cargo build --locked --no-default-features` and `cargo test --locked --no-default-features`

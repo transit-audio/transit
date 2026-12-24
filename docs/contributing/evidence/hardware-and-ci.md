@@ -25,8 +25,8 @@ Jobs:
   `transit-mix`, `transit-plugin-host`, `transit-dsp`, `transit-rt` and `transit-playback` (#215), and the workspace tests.
 - `linux`: the packaging version checks (`xtask/tests/packaging-version.sh`), `cargo fmt --check`,
   `cargo xtask timing`, the device-free `audio-bench` run (the fake backend for two seconds), the
-  bare-metal checks of `transit-instrument-core`, `transit-sampler-core` (ADR 0037 Tier B),
-  `transit-math` (ADR 0055), `transit-parametric-eq` (ADR 0054) and `transit-resample`, the host library check, both clippy runs as on Windows, the native JACK clippy and
+  bare-metal check of each enrolled crate (ADR 0037 Tier B; the step "Bare-metal library check" is the
+  list), the host library check, both clippy runs as on Windows, the native JACK clippy and
   tests, the workspace tests (the UI tests on Mesa's CPU Vulkan driver), and the plug-in editor window
   tests under Xvfb. It is the Linux compile proof.
 - `macos`: the host library check, the workspace clippy and the workspace tests (`crates/au-host`

@@ -37,11 +37,7 @@ cargo xtask ci-filters  # CI skips only files that nothing reads and another wor
 cargo xtask help        # the in-app help catalog matches docs/help (`cargo xtask help --write` refreshes the generated sections)
 cargo xtask indexes --validate   # the known-issue and escape entry files are well formed, and links into and out of the index folders resolve (ADR 0050)
 cargo xtask indexes --check      # the generated tables match the entry files; a pull request that only adds an entry file skips this (main regenerates); CI runs it only on main, in indexes.yml
-cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-instrument-core   # Tier B bare-metal check (ADR 0037); `rustup target add thumbv7em-none-eabihf` once
-cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-sampler-core      # Tier B bare-metal check (ADR 0041)
-cargo check --locked --target thumbv7em-none-eabihf -p transit-math                                     # Tier B bare-metal check (ADR 0055)
-cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-parametric-eq     # Tier B bare-metal check (ADR 0054)
-cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-resample
+cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-instrument-core   # Tier B bare-metal check (ADR 0037), one example: the step "Bare-metal library check" of ci.yml lists every enrolled crate and its command; `rustup target add thumbv7em-none-eabihf` once
 cargo xtask rt-targets   # only when crates/rt or crates/mix changed; run by rt.yml, not ci.yml
 ```
 
