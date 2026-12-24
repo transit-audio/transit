@@ -53,6 +53,14 @@ fn cargo_command() -> Command {
     command
 }
 
+/// `cargo`, for a command whose output this program reads: it says how to print and what to resolve,
+/// instead of what the caller's environment asks for. CI colors the output of every Cargo command
+/// (`CARGO_TERM_COLOR`), tree lines and `(*)` marks included, and `CARGO_BUILD_TARGET` changes what
+/// `cargo tree --target all` lists.
+fn for_reading(cargo: &mut Command) -> &mut Command {
+    cargo.env("CARGO_TERM_COLOR", "never").env_remove("CARGO_BUILD_TARGET")
+}
+
 fn cargo(args: &[&str]) -> Result<(), String> {
     let st = cargo_command().args(args).status().map_err(|e| e.to_string())?;
     if st.success() { Ok(()) } else { Err(format!("cargo {} failed ({st})", args.join(" "))) }
@@ -292,7 +300,8 @@ fn unsafe_modules(root: &Path) -> Result<(), String> {
 
 /// The workspace's packages, with their manifests' dependencies.
 fn workspace_metadata() -> Result<Metadata, String> {
-    let out = cargo_command().args(["metadata", "--locked", "--format-version", "1", "--no-deps"]).output().map_err(|e| e.to_string())?;
+    let out =
+        for_reading(&mut cargo_command()).args(["metadata", "--locked", "--format-version", "1", "--no-deps"]).output().map_err(|e| e.to_string())?;
     metadata_output(out)
 }
 
@@ -463,5 +472,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[cfg(test)]
+mod cargo_environment_tests;
 #[cfg(test)]
 mod tests;

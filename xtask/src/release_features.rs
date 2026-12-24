@@ -39,7 +39,7 @@ pub fn offending(tree: &str) -> Vec<String> {
 pub fn run(cargo: impl Fn() -> Command) -> Result<(), String> {
     let mut problems = Vec::new();
     for package in SHIPPED {
-        let out = cargo()
+        let out = crate::for_reading(&mut cargo())
             .args(["tree", "--locked", "-p", package, "--all-features", "-e", "normal,build,features", "--target", "all", "--prefix", "none"])
             .output()
             .map_err(|e| e.to_string())?;

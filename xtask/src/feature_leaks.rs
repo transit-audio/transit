@@ -29,7 +29,8 @@
 //! - Profiles. "A program and a macro share one build" also needs one optimization level for both, true
 //!   here only because `[profile.dev.package."*"]` in `Cargo.toml` gives build-time crates the level of
 //!   the others. Without it, or with a profile entry for one crate, [`Use::Shared`] is wrong.
-//! - `RUSTFLAGS`, Cargo configuration and any other environment that differs between two runs.
+//! - `RUSTFLAGS`, Cargo configuration and any other environment that differs between two runs. The check
+//!   itself resolves without the caller's `RUSTFLAGS`: a `--cfg` there can turn a dependency on.
 //! - Build scripts that run again (a changed file or variable they watch), and what is above them.
 //! - Runs of several packages (`-p a -p b`, as in the native JACK step of ci.yml), whose features are
 //!   those of all of them together, and runs with `--features`. The check resolves each package alone and
@@ -176,7 +177,7 @@ type Unit = (Crate, Features);
 
 /// A resolved graph: every unit, with the units it is built from (dev-dependencies left out: they
 /// belong to a package's tests, not to its library).
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Graph(BTreeMap<Unit, BTreeSet<Unit>>);
 
 /// A crate one selection builds with a feature list the workspace does not build.
@@ -402,15 +403,16 @@ fn resolve_on<'a>(cargo: &'a mut Command, this: &std::path::Path, platform: &str
         // where Cargo's configuration names one.
         .env("RUSTC_WRAPPER", "")
         .env("RUSTC_WORKSPACE_WRAPPER", "")
+        // Set, even to nothing, it takes the place of `RUSTFLAGS` and of the flags in Cargo's configuration.
+        .env("CARGO_ENCODED_RUSTFLAGS", "")
         .env(HOST, platform)
         // Cargo keeps `rustc`'s answers in the target directory; these are not for the next build.
         .env("CARGO_CACHE_RUSTC_INFO", "0")
 }
 
-/// `cargo tree` over the test build of `selection` on `platform`.
-fn tree(mut cargo: Command, selection: &[&str], platform: &str) -> Result<Graph, String> {
-    let this = std::env::current_exe().map_err(|e| e.to_string())?;
-    let out = resolve_on(&mut cargo, &this, platform)
+/// `cargo tree` over the test build of `selection` on `platform`; `this` is the program that answers as `rustc`.
+pub fn tree(mut cargo: Command, this: &std::path::Path, selection: &[&str], platform: &str) -> Result<Graph, String> {
+    let out = resolve_on(crate::for_reading(&mut cargo), this, platform)
         .args(["tree", "--locked", "-e", "normal,build,dev", "--charset", "ascii", "-f", "{p}|{f}", "--target", platform])
         .args(selection)
         .output()
@@ -428,6 +430,7 @@ pub fn run(packages: &[String], cargo: impl Fn() -> Command + Sync) -> Result<()
     let mut jobs: Vec<(&str, &[&str])> = PLATFORMS.iter().flat_map(|&platform| selections.iter().map(move |s| (platform, s.as_slice()))).collect();
     jobs.reverse();
     let (jobs, results) = (Mutex::new(jobs), Mutex::new(Vec::new()));
+    let this = std::env::current_exe().map_err(|e| e.to_string())?;
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
     std::thread::scope(|scope| {
         for _ in 0..workers {
@@ -435,7 +438,7 @@ pub fn run(packages: &[String], cargo: impl Fn() -> Command + Sync) -> Result<()
                 loop {
                     let next = jobs.lock().ok().and_then(|mut jobs| jobs.pop());
                     let Some((platform, selection)) = next else { return };
-                    let graph = tree(cargo(), selection, platform);
+                    let graph = tree(cargo(), &this, selection, platform);
                     if let Ok(mut results) = results.lock() {
                         results.push((platform, selection, graph));
                     }
