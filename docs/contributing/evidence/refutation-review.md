@@ -25,7 +25,8 @@ The brief states the claim to falsify in one sentence, then covers at least:
 - Lock order, and callbacks that take a lock the caller holds.
 - Reentrancy: a callback or drop that calls back into the engine.
 - Tests that can pass while the claim is false (they never reach the path in question).
-- Format compatibility: old sessions load; new files load on the previous build.
+- Format compatibility: a session that a record still supports must load. While transit is alpha there is
+  no migration guarantee between releases.
 
 ## Classes only a reviewer catches
 
