@@ -29,8 +29,12 @@
 //! - Profiles. "A program and a macro share one build" also needs one optimization level for both, true
 //!   here only because `[profile.dev.package."*"]` in `Cargo.toml` gives build-time crates the level of
 //!   the others. Without it, or with a profile entry for one crate, [`Use::Shared`] is wrong.
-//! - `RUSTFLAGS`, Cargo configuration and any other environment that differs between two runs. The check
-//!   itself resolves without the caller's `RUSTFLAGS`: a `--cfg` there can turn a dependency on.
+//! - `RUSTFLAGS`, Cargo configuration and any other environment that differs between two runs.
+//! - Compiler flags at all, though a `--cfg` or a target feature in them can turn a dependency on. The check
+//!   resolves with an empty `CARGO_ENCODED_RUSTFLAGS`, which overrides the caller's flags and also those of
+//!   the repository's own Cargo configuration. The repository sets none there today; flags added to
+//!   `.cargo/config.toml` would not be modeled, as the static C runtime of the Windows packaging build
+//!   (`packaging/windows/package.ps1`) is not.
 //! - Build scripts that run again (a changed file or variable they watch), and what is above them.
 //! - Runs of several packages (`-p a -p b`, as in the native JACK step of ci.yml), whose features are
 //!   those of all of them together, and runs with `--features`. The check resolves each package alone and
