@@ -175,8 +175,9 @@ runs besides. Area gates are in
   crate-scoped tests are for the inner loop only. Why: a change in one crate breaks tests far from it.
 - Public CI (Windows, Linux, macOS) is the hand-off bar for a component branch. Push the branch as
   `gate/<name>` and start the workflow on it: `gh workflow run ci.yml --ref gate/<name>`. A push to a
-  gate branch starts nothing by itself, because the workflow runs on its own only for pull requests and
-  pushes to `main`; other branches need `workflow_dispatch`. Read the result, then delete the gate branch.
+  gate branch does not start it, because the workflow runs on its own only for pull requests and
+  pushes to `main`; other branches need `workflow_dispatch`. (The one workflow a gate branch starts by itself
+  is `arm64-fences.yml`, on a branch named `gate/arm64-fences*`.) Read the result, then delete the gate branch.
 - Integration and final qualification of a landing stack run the full gates on dedicated hardware, on the
   combined tree. Why: individual branches pass on their own and can still break each other.
 - The record of a landing names the independent review of each change and its verdict. No repository

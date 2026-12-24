@@ -5,7 +5,8 @@
 `.github/workflows/ci.yml` runs on every pull request and on every push to `main` (except changes
 only to the files listed in [`ci-path-filters.md`](ci-path-filters.md)), on demand through `workflow_dispatch`, and cancels a superseded run.
 A component branch is qualified on it before hand-off: push the branch as `gate/<name>` and start the
-workflow on it, because a push to a gate branch starts nothing by itself. Landings do not wait for it:
+workflow on it, because a push to a gate branch does not start it (only `gate/arm64-fences*` starts a
+workflow by itself, `arm64-fences.yml`). Landings do not wait for it:
 a landing stack passes the full gates on dedicated hardware (Windows and Linux), pushes, and then CI's
 result is checked. A red `main` stops every landing until it is fixed, and a release tag and an
 external pull request merge need green CI.
