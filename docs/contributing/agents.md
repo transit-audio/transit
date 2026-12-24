@@ -134,8 +134,9 @@ Why: a per-crate lint passed locally and failed on all three CI platforms. The c
   oracle that shares no code with the thing it checks, prove by mutation that it rejects a wrong
   implementation, and measure before redesigning. Why: a checker that shares code with the subject
   repeats its mistakes, and a redesign without a measurement guesses.
-- **A builder's coverage table is a claim.** The reviewer matches it row by row against the tests and
-  their controls. Why: a table nobody checks only records what the builder believes.
+- **A builder's coverage table is a claim.** The reviewer reads it after the diff and matches it row by
+  row against the tests and their controls. The builder's explanation of the change is not part of it and
+  is [held back](evidence/refutation-review.md#what-the-reviewer-gets). Why: a table nobody checks only records what the builder believes.
 
 ## Design and review
 

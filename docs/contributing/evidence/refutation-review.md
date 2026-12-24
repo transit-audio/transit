@@ -10,7 +10,10 @@ A second reviewer, with fresh context, tries to break the change before it merge
 - The diff and the base it applies to.
 - The authority documents: plug-in format headers (CLAP, VST3, AU), the cpal source at the pinned
   version, OS API docs.
-- Not the author's conclusion or hypotheses. Those bias the review.
+- The builder's facts: the list of tests with their controls, and the gate results. They are claims to
+  check, and the reviewer reads them after the diff.
+- Not the author's conclusion, rationale or hypotheses. Those bias the review. A builder's report that
+  holds both is split, and the explanation is held back until the first findings are written.
 
 ## Attack list
 
