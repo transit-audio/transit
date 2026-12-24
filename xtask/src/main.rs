@@ -385,11 +385,20 @@ fn audio_bench_fake() -> Result<(), String> {
     cargo(&["run", "-q", "-p", "audio-bench", "--", "--backend", "fake", "--seconds", "2", "--loopback"])
 }
 
+/// The test step of `ci`, over `selection`.
+fn test_step(selection: &[&str]) -> Result<(), String> {
+    cargo(&[&["test"], selection].concat())
+}
+
+/// Not a gate, and not in the usage: `xtask/tests/cargo_xtask.rs` has the running program start the test step of `ci`
+/// with it, as far as that step can replace the program.
+const BUILD_OWN_TESTS: &str = "build-own-tests";
+
 fn ci() -> Result<(), String> {
     let steps: Vec<(&str, Box<dyn Fn() -> Result<(), String>>)> = vec![
         ("fmt", Box::new(|| cargo(&["fmt", "--all", "--", "--check"]))),
         ("clippy", Box::new(|| cargo(&["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]))),
-        ("test", Box::new(|| cargo(&["test", "--workspace"]))),
+        ("test", Box::new(|| test_step(&["--workspace"]))),
         ("assets", Box::new(assets)),
         ("layers", Box::new(layers)),
         ("feature-leaks", Box::new(feature_leaks)),
@@ -448,6 +457,7 @@ fn main() -> ExitCode {
     }
     let r = match args.first().map(String::as_str) {
         Some("ci") => ci(),
+        Some(BUILD_OWN_TESTS) => test_step(&["--package", "xtask", "--no-run"]),
         Some("layers") => layers(),
         Some("file-size") => file_size::run(&root()),
         Some("temp-dirs") => temp_dirs::run(&root()),
