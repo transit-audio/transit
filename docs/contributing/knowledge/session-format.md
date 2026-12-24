@@ -147,4 +147,5 @@ trip), and `RETIRED_KEYS` in `tests/corpus.rs` names the key the older corpus fi
 no longer writes. Add a retired feature to the same pre-pass, with a fixture and a note.
 
 A format change is reviewed like an engine change: the refutation attack list includes format
-compatibility: a session that a record still supports must load (`../evidence/refutation-review.md`).
+compatibility both ways. A session that a record still supports must load, and a file written by a newer
+build still loads on the previous one (`../evidence/refutation-review.md`).
