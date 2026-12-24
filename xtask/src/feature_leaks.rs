@@ -545,6 +545,20 @@ lib v0.1.0 (E:\\w\\lib)| (*)
         assert!(run_check(&alone("", "full"), &[row(&[("serde", &["alloc"])])]).is_err(), "`std` is missing too");
     }
 
+    /// The leak itself must be reported, not only the row that then matches nothing.
+    #[test]
+    fn a_row_does_not_cover_the_same_crate_in_another_package() {
+        let other = Allowed { selection: "other", ..row(&[("serde", &["alloc"])]) };
+        let error = run_check(&alone("std", "full"), &[other]).expect_err("the row is for `other`, the leak is in `lib`");
+        assert!(error.contains("p, lib: 1 leak"), "{error}");
+    }
+
+    #[test]
+    fn a_row_does_not_cover_another_crate_in_its_package() {
+        let error = run_check(&alone("std", "full"), &[row(&[("syn", &["alloc"])])]).expect_err("the row is for `syn`, the leak is `serde`");
+        assert!(error.contains("p, lib: 1 leak"), "{error}");
+    }
+
     #[test]
     fn a_row_that_matches_nothing_is_refused() {
         let error = run_check(&alone("alloc,std", "full"), &[row(&[("serde", &["alloc"])])]).unwrap_err();
