@@ -163,8 +163,9 @@ Why: a per-crate lint passed locally and failed on all three CI platforms. The c
 ## Gates
 
 The local gate is the [gate commands in CONTRIBUTING.md](../../CONTRIBUTING.md#gate-commands), the only
-place they are listed. `.github/workflows/ci.yml` runs the same checks over Windows, Linux and macOS
-jobs ([the job lists](evidence/hardware-and-ci.md#ci)). Area gates are in
+place they are listed. `.github/workflows/ci.yml` runs most of them over Windows, Linux and macOS jobs
+([the job lists](evidence/hardware-and-ci.md#ci)); the list says which ones it does not run, and what CI
+runs besides. Area gates are in
 [`evidence/gates.md`](evidence/gates.md).
 
 ## Hand-off and landing

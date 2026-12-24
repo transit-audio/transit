@@ -2,29 +2,11 @@
 
 ## Every change
 
-```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy --locked -p transit-mix -p transit-plugin-host -p transit-dsp -p transit-rt -p transit-playback -- -D warnings   # lib targets only: the `testing` feature stays off (#215)
-cargo test --locked --workspace --no-fail-fast
-cargo test -p transit-rt --release
-cargo xtask layers      # crate layering and the no-UI-below-L6 rule (xtask/src/main.rs, LAYERS)
-cargo xtask feature-leaks   # the test build of one package, or of the workspace without the app, builds no dependency again with other features (xtask/src/feature_leaks.rs)
-cargo xtask assets      # every bundled asset has a row in ATTRIBUTION.md
-cargo xtask timing      # E49-class timing assertions in tests (xtask/src/timing.rs)
-cargo xtask file-size   # no Rust file over 1500 lines; also part of `cargo xtask layers` (xtask/src/file_size.rs)
-cargo xtask temp-dirs   # no test takes a folder from the system temp directory except through transit_test_support::TestDir; also part of `cargo xtask layers` (xtask/src/temp_dirs.rs, #497)
-cargo xtask indexes --validate   # the known-issue and escape entry files are well formed, and links into and out of the index folders resolve (ADR 0050)
-cargo xtask indexes --check   # the generated known-issues, ADR and escapes indexes match their entry files (xtask/src/indexes.rs, ADR 0050); `cargo xtask indexes` rewrites them; pull requests run `--validate` only
-cargo xtask ci-filters   # every file CI skips has no reader and is checked by another workflow, and the workflows start as recorded (xtask/src/ci_path_filters.rs, ci-path-filters.md)
-cargo xtask help        # the help catalog: every registered help id has an entry, every entry is used, the generated docs sections are current (xtask/src/help.rs)
-cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-instrument-core   # Tier B bare-metal check (ADR 0037)
-cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-sampler-core      # Tier B bare-metal check (ADR 0041)
-cargo check --locked --target thumbv7em-none-eabihf -p transit-math      # the portable math seam, no_std always (ADR 0055)
-```
+The commands are listed once, in [CONTRIBUTING.md](../../../CONTRIBUTING.md#gate-commands), with where CI runs
+each one. A `cargo xtask` gate is implemented in the file of its name in `xtask/src` (`layers`, `assets` and
+`rt-targets` in `main.rs`, `ci-filters` in `ci_path_filters.rs`).
 
-Also `cargo xtask rt-targets` (cross-target check) when `crates/rt` or `crates/mix` changed. The
-Linux job of `.github/workflows/ci.yml` is the Linux compile proof. transit ships a desktop app only
+The Linux job of `.github/workflows/ci.yml` is the Linux compile proof. transit ships a desktop app only
 ([ADR 0032](../../adr/0032-transit-ships-a-desktop-app-only.md)): there is no web or wasm32 build, gate or CI job.
 
 Two dependency checks use `deny.toml`: the `deny` job of `ci.yml` gates the license allow list (it depends only on `Cargo.lock` and `deny.toml`), and `.github/workflows/advisories.yml` runs the RustSec advisory check weekly as a report, never a gate (a new advisory changes the result with no code change).

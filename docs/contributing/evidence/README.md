@@ -7,7 +7,7 @@ a new gate only fixes one instance.
 
 | File | Topic |
 |---|---|
-| [`gates.md`](gates.md) | The commands every change runs, plus the crate-specific gates and the target-directory rule. |
+| [`gates.md`](gates.md) | The gates by area, what each one proves, the rules for tests, and the target-directory rule. The commands every change runs are in [CONTRIBUTING.md](../../../CONTRIBUTING.md#gate-commands). |
 | [`refutation-review.md`](refutation-review.md) | A second reviewer tries to break the change; verdict shape; the merge bar. |
 | [`judging-first.md`](judging-first.md) | Whether judging a design on paper first reduces review and fix-up rounds: three slices, the counts, the decision. |
 | [`escape-record.md`](escape-record.md) | Recording an escaped defect and the gate it produced. |
