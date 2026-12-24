@@ -3,7 +3,10 @@
 transit's rule, from the stabilization playbook
 (<https://gist.github.com/derekmwright/0d5a880dddba6214883788eab7c2f0c9>): **every escaped defect
 produces a gate that would have caught it, and the gate's class joins the protocol.** A fix without
-a new gate only fixes one instance.
+a new gate only fixes one instance. When no automated gate is possible yet, the
+[escape record](escape-record.md) says so, gives the manual evidence and names the candidate gate; the
+classes that rest on review are listed in
+[refutation-review.md](refutation-review.md#classes-only-a-reviewer-catches).
 
 | File | Topic |
 |---|---|

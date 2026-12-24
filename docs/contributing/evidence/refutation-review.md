@@ -24,6 +24,26 @@ The brief states the claim to falsify in one sentence, then covers at least:
 - Tests that can pass while the claim is false (they never reach the path in question).
 - Format compatibility: old sessions load; new files load on the previous build.
 
+## Classes only a reviewer catches
+
+No automated gate sees these. Each comes from an escape whose record names a review rule; the full rules
+are in [gates.md](gates.md#rules), and the last two in its table [by area](gates.md#by-area).
+
+- An assertion that one measured stretch was longer than another, without injected instants
+  ([E70](../../escapes/E70-the-phase-marker-test-compared-wall-clock-stretches.md)).
+- A bounded join or wait whose bound decides the fate of a thread that only needs to be scheduled
+  ([E76](../../escapes/E76-a-shutdown-test-let-the-bound-decide-an-idle-worker.md)).
+- An assertion on state from several threads that waits for only one of them
+  ([E77](../../escapes/E77-a-diagnostics-test-assumed-the-output-poll-had-run.md)).
+- A test whose pass depends on which way a race went, or on a real-clock instant arriving
+  ([E81](../../escapes/issue-436.md)).
+- A header or toolbar test that measures against the layout row, not the painted band
+  ([E78](../../escapes/issue-412.md)).
+- A test of the I/O table or its page that covers only a duplex device
+  ([E80](../../escapes/issue-429-b.md)).
+- A command that silences content as a side effect, whose notice or test covers only what was selected
+  ([#713](../../escapes/issue-713.md)).
+
 ## Verdict shape
 
 Per finding: severity, `file:line`, the input or event sequence (a repro), the expected result and
