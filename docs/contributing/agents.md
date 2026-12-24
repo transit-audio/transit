@@ -156,9 +156,12 @@ Why: a per-crate lint passed locally and failed on all three CI platforms. The c
   set for a reason the worker may not see.
 - **A known correctness defect is never accepted as a cost by a worker.** It goes to the project owner.
   Why: whether a defect is worth its benefit is the owner's call.
-- **Related defects become task lines.** A defect in the same code path or with the same cause, found
-  during a fix, is added to that issue as a task line and blocks its close. Fix it in the same branch
-  when it is small. Why: a separate issue lets the parent close with the defect still live.
+- **Related defects become task lines; landing and closing are separate decisions.** A defect in the same
+  code path or with the same cause, found during a fix, is added to that issue as a task line and governs
+  when the issue closes. It blocks the landing only when it independently meets the
+  [blocking criteria](evidence/refutation-review.md#merge-bar). Fix it in the same branch when it is small.
+  Why: a separate issue lets the parent close with the defect still live, and a landing held for a defect
+  that does not block keeps a finished fix from its users.
 - **Hand back before the context is two-thirds used,** at a commit boundary, with the exact state
   (head, what ran, what is owed). Why: a worker that runs out mid-step leaves work nobody can verify.
 
