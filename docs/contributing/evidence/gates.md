@@ -9,6 +9,8 @@ each one. A `cargo xtask` gate is implemented in the file of its name in `xtask/
 The Linux job of `.github/workflows/ci.yml` is the Linux compile proof. transit ships a desktop app only
 ([ADR 0032](../../adr/0032-transit-ships-a-desktop-app-only.md)): there is no web or wasm32 build, gate or CI job.
 
+`cargo xtask ci` is a convenience, not the gate, and its success does not mean that the gate passed. It runs formatting, the workspace clippy and tests, the xtask gates and the device-free bench, and stops at the first failure. It leaves out the library-only clippy, the library check of the plug-in hosts, the bare-metal check, `cargo test -p transit-rt --release`, the native JACK and Xvfb steps, the license check, and the tooling and packaging script checks, and its clippy, test and bench steps do not pass `--locked`.
+
 Two dependency checks use `deny.toml`: the `deny` job of `ci.yml` gates the license allow list (it depends only on `Cargo.lock` and `deny.toml`), and `.github/workflows/advisories.yml` runs the RustSec advisory check weekly as a report, never a gate (a new advisory changes the result with no code change).
 
 ## Which checkout a gate checks
