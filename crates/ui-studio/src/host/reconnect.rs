@@ -415,7 +415,7 @@ impl StudioApp {
         if self.player.is_none() && self.audio_devices.fake.is_none() {
             return Ok(true);
         }
-        let captured = !preserve || self.preserve_audio_state()?;
+        let captured = !preserve || self.read_for_reopen()?;
         // The one place the Player is replaced: a measurement on the old one can never finish.
         self.cancel_measure(crate::hardware_measure::CANCELLED_REOPEN);
         self.cancel_external_measure(crate::external_measure::CANCELLED_REOPEN);

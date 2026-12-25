@@ -33,9 +33,7 @@ impl StudioApp {
         let line = self.status.clone();
         if !self.player.as_ref().is_some_and(Player::faulted) {
             let Err(error) = self.capture_states_checked(recheck) else { return Ok(false) };
-            // At rest nothing calls an output that sends no more blocks dead, and no edit reaches it.
-            let now = self.watch_now();
-            if !self.player.as_ref().is_some_and(|p| p.faulted() || !(p.delivers_at(now) || p.unconfirmed_at(now))) {
+            if !self.output_stopped() {
                 return Err(error);
             }
             self.status = line.clone();
@@ -57,6 +55,27 @@ impl StudioApp {
                 || t.mixer.inserts.iter().flatten().any(device)
                 || t.midi_effects.iter().any(transit_model::MidiEffectSlot::is_hosted)
         }))
+    }
+
+    /// The output is dead, or has sent no block for too long: at rest nothing calls that dead, and no edit
+    /// reaches it.
+    pub(crate) fn output_stopped(&self) -> bool {
+        let now = self.watch_now();
+        self.player.as_ref().is_some_and(|p| p.faulted() || !(p.delivers_at(now) || p.unconfirmed_at(now)))
+    }
+
+    /// The live plug-in states for a reopen of the device ([`Self::preserve_audio_state`]). An output that
+    /// has stopped will not take the edits it still owes: the document's states stand (false), and the
+    /// reopen goes on.
+    pub(super) fn read_for_reopen(&mut self) -> Result<bool, String> {
+        let (line, earlier) = (self.status.clone(), self.player_requests.hold_errors());
+        let read = self.preserve_audio_state();
+        self.player_requests.put_back(earlier);
+        if read.is_err() && self.output_stopped() {
+            self.status = line;
+            return Ok(false);
+        }
+        read
     }
 
     /// Says which device is dead and what to do, when the audio side is lost and the host knows why, in
