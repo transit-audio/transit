@@ -373,3 +373,40 @@ fn a_ride_goes_on_into_latch_only_from_a_writing_mode() {
         }
     }
 }
+
+/// A click (a switch, a preset) whose button came up before the track entered Latch latches nothing,
+/// though no write step has seen it yet: Latch is chosen between the same two frames. A click made in
+/// Latch does latch its lane.
+///
+/// Negative control: `release_left_latches` without taking `fresh` from the touches of a track that
+/// enters Latch: the parameter is latched and written.
+#[test]
+fn a_click_released_before_the_track_enters_latch_latches_nothing() {
+    let param = AutoParam::Plugin { slot: 0, param: "gain".into() };
+    for from in [AutomationMode::Read, AutomationMode::Off] {
+        for menu in [true, false] {
+            let row = format!("from {}, by the menu {menu}", from.label());
+            let mut t = T::new();
+            let a = t.with_lane();
+            t.app.add_device(a, "gain").unwrap();
+            t.app.set_automation_mode(a, from).unwrap();
+            write_track(&mut t, "Other");
+            t.key("Space");
+            assert!(t.app.auto.writing, "{row}: the pass runs");
+            // As a device window's click leaves it: the value set, and no button down.
+            let click = |t: &mut T, v: f32| {
+                t.app.run("mix.insert_param", json!({"track": a.0, "slot": 0, "param": "gain", "value": v})).unwrap();
+                t.app.touch_param(a, 0, "gain", false);
+            };
+            click(&mut t, -3.0);
+            set_mode(&mut t, a, AutomationMode::Latch, menu);
+            t.frames(30);
+            assert!(!t.app.auto.latched.iter().any(|k| k.0 == a), "{row}: the click before Latch latches nothing");
+            assert_eq!(t.points(a, &param), vec![], "{row}: and is not written");
+            click(&mut t, -6.0);
+            t.frames(4);
+            assert!(t.app.auto.latched.iter().any(|k| k.0 == a), "{row}: a click in Latch latches");
+            assert!(!t.points(a, &param).is_empty(), "{row}: and is written");
+        }
+    }
+}
