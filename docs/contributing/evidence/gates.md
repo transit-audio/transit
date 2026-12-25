@@ -134,6 +134,10 @@ until all eight candidates pass. `cargo xtask layers` continues to enforce depen
 and dev-only oracle isolation; it does not replace either feature-specific gate. No Rust changes
 or cargo builds were part of the amendment's source survey.
 
+## Portable-math check (ADR 0055)
+
+[ADR 0055](../../adr/0055-portable-math.md) decides a check, `cargo xtask math`, that finds calls to the platform's math functions in rendered code. It is decided and not built: the command does not exist, and nothing stops such a call from entering rendered code. Until it exists and the record's last slice has landed, the wider permission of its decision 5.3 for pinned hashes is not in force, and the standing rule of #437, which 5.3 names, holds.
+
 ## Help catalog (#178)
 
 `cargo xtask help` checks the in-app help against `docs/help/*.toml` (one file per area). It fails when
