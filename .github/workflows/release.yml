@@ -458,7 +458,8 @@ jobs:
   # - A later push to the same branch canceled the run (the workflows keep one run per branch): another run of
   #   the same workflow on the identical commit stands in when it is green in every job. GitHub must say of each
   #   canceled job that a newer run took its place, a newer run started by a push must exist, and no step or
-  #   log line of the canceled run may show a failure, and each log must reach the cancellation. A rerun of the canceled run itself does not stand in.
+  #   log line of the canceled run may show a failure, and each log must reach the cancellation.
+  #   A rerun of the canceled run itself does not stand in.
   # A cancellation for any other reason fails: by hand, by a time limit (GitHub calls that canceled too), or by
   # the rerun of an older run.
   # Runs still in progress are waited for (the tag starts its own Realtime run beside this workflow). A run
