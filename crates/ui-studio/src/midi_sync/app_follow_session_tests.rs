@@ -65,7 +65,7 @@ fn continue_after(command: &str, before: Before) -> Continued {
             }
             200 => vec![(drum.clone(), -1_000_000, CONTINUE)],
             220 | 235 => {
-                let at = super::app_sync_tests::host(r.frames()) as u64;
+                let at = super::app_sync_tests::host(r.frames());
                 let bytes = if n == 220 { [0x90, 60, 100] } else { [0x80, 60, 0] };
                 assert!(r.fake.input_port(&keys).unwrap().deliver_at(0, at, &bytes));
                 Vec::new()
