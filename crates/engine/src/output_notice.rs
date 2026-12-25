@@ -34,8 +34,8 @@ pub fn withheld_text(port: &str, bound_ms: u64, why: WithheldWhy) -> String {
         WithheldWhy::Toggled => "Mute automation changed too many times across the tracks in one audio buffer".to_string(),
         WithheldWhy::Busy => "too many MIDI messages were waiting to be sent".to_string(),
         WithheldWhy::PatchRefused => "too many MIDI messages were waiting to be sent, and a bank or program change was lost. \
-             Notes that need it stay silent until the bank and program are selected again. After playback jumps or stops, \
-             notes you play can sound with the bank or program from before: select both again first"
+             Select the bank and program again to restore the correct sound. Stopping or moving playback may restore notes \
+             without restoring the correct sound"
             .to_string(),
     };
     format!("Some notes were not sent to {port}: {because}")
@@ -161,8 +161,8 @@ mod tests {
         assert_eq!(
             sentences(e.notices().since(mark)),
             ["Some notes were not sent to Synth OUT: too many MIDI messages were waiting to be sent, and a bank or program change was lost. \
-              Notes that need it stay silent until the bank and program are selected again. After playback jumps or stops, \
-              notes you play can sound with the bank or program from before: select both again first. Tracks: Bass, Lead."]
+              Select the bank and program again to restore the correct sound. Stopping or moving playback may restore notes \
+              without restoring the correct sound. Tracks: Bass, Lead."]
         );
         assert_eq!(e.notices().events().count(), 2);
         assert_eq!(e.notices().get(first).unwrap().reason, withheld_text("Synth OUT", 6, WithheldWhy::PatchRefused));
