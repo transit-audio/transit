@@ -25,6 +25,13 @@ fixed, and a release tag and an external pull request merge need green CI.
 No status check is required on `main` by repository settings: the maintainer and the landing chain hold to
 these results ([who enforces the gates](gates.md#who-enforces-the-gates-on-main)).
 
+**The same commit runs again on `main` after a landing,** and that is kept on purpose. It is a second sample of
+behavior that depends on scheduling: on 2026-12-19 a commit that had passed macOS on its gate branch failed it
+on `main`. The push also starts the workflows that select by path (the index tables, the website), which a gate
+branch does not start. A job on `main` that GitHub canceled with zero steps run, for lack of a runner, does not
+make `main` red when the identical commit has already passed the same job; the
+[rule on reruns](gates.md#reruns) says how often it may be repeated.
+
 **Follow-up pushes wait for the landing commit's CI and Realtime runs to finish.** A newer push to
 `main` that starts either workflow cancels its run in progress (one run per ref), so the landed commit
 would be left without its own verdict. For CI this includes documentation pushes that it does not
