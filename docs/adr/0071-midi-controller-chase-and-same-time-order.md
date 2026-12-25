@@ -115,6 +115,7 @@ Known limits of this amendment:
 - **A live pedal across the unmute.** The press of a pedal (CC 64, 66, 67 or 69) in the silence is not sent, but its pedal-up after the unmute is, and can lift the pedal the opening restored for a clip. A live pedal-up lifts a clip's pedal on a track that was never muted too.
 - **A pedal that rests between 1 and 63 as its track falls silent, or in the silence,** still counts as the track's own. If the clip presses it again in the silence, that press is not sent, but the values below 64 after it are, up to and including the next 0, and on a shared channel they can lift a neighbor's pedal early, or leave a half-pedaling instrument part way down.
 - **A press the output skipped counts as sent.** A chase's press that is not sent because the port already had that value still counts as the track's own. On a shared channel, a track unmuted and muted again while a neighbor holds the pedal can then lift it at its own clip's pedal-up.
+- **A half-pedal value that was never a press**, such as one a chase restored, gets no 0 in a silence: a half-pedaling instrument stays part way down.
 - **A program chosen by hand while muted is dropped.** Live input on a silent track selects nothing, and nothing remembers it: after the unmute the instrument has the program the clips wrote, or, if they wrote none, the last one that was sent.
 
 ### C3. Nothing else changes
