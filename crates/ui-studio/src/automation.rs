@@ -358,22 +358,22 @@ pub struct AutoState {
     serial: u64,
     /// The write pass: where each lane last wrote, the playhead at the last write, the latched
     /// lanes of Latch tracks, and how many points it wrote.
-    last: HashMap<(TrackId, String), Samples>,
+    pub(crate) last: HashMap<(TrackId, String), Samples>,
     last_at: Option<Samples>,
     /// Per lane: the value last written, and where a still value skipped its latest step.
     last_v: HashMap<(TrackId, String), f32>,
-    skipped: HashMap<(TrackId, String), Samples>,
+    pub(crate) skipped: HashMap<(TrackId, String), Samples>,
     /// Lanes whose run ended because they stopped being written: `last` still says where, and the
     /// next point starts a new run (`pass::end_runs`).
     ended: std::collections::HashSet<(TrackId, String)>,
-    latched: Vec<(TrackId, String)>,
-    writing: bool,
+    pub(crate) latched: Vec<(TrackId, String)>,
+    pub(crate) writing: bool,
     pub points_written: usize,
     /// The tracks the running pass wrote to (thinned when the pass or their Write ends).
-    passed: Vec<TrackId>,
+    pub(crate) passed: Vec<TrackId>,
     /// Per written lane, the time spans the pass wrote (a locate starts a new span), and the undo
     /// counter after the pass's latest write: if it still holds at the end, the pass is the newest step.
-    spans: HashMap<(TrackId, String), Vec<(Samples, Samples)>>,
+    pub(crate) spans: HashMap<(TrackId, String), Vec<(Samples, Samples)>>,
     /// The session as it stood when the running pass began: the curve every guard of its curve
     /// protection holds (`pass::guard`).
     origin: Option<std::sync::Arc<transit_model::Session>>,
