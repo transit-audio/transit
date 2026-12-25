@@ -17,6 +17,8 @@ Two dependency checks use `deny.toml`: the `deny` job of `ci.yml` gates the lice
 
 No status check is required on `main`. The ruleset blocks deletion and force pushes, and nothing at the GitHub level stops a merge whose checks are red or missing. The gate is the maintainer, who merges a pull request only after reading its checks, and the landing chain, which runs the gates before it pushes. On 2026-12-25 the maintainer decided to state this and to leave the repository settings as they are. Where a page calls a check "required", it means that these two hold to it. What GitHub shows when a check is absent is on the [path filter page](ci-path-filters.md#enforcement-boundaries).
 
+`cargo test -p transit-rt --release` runs the tests of the crate that holds the real-time `unsafe` code as an optimized build. The landing chain runs it, and a landing requires it. No public CI workflow runs it: `ci.yml` and `rt.yml` test that crate in the dev profile only.
+
 ## Which checkout a gate checks
 
 A gate checks the checkout `cargo xtask` is run from, not the one the xtask binary was built in (#150): cargo reuses one binary across worktrees that share a `CARGO_TARGET_DIR`, so the root is resolved at run time. Every gate prints it as its first line, for example `layers: root /work/transit-150`. Look for that line in a log before trusting a result.
