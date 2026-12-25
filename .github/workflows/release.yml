@@ -453,13 +453,13 @@ jobs:
   # release, whatever a rerun said. Three allowances, and no other:
   # - The commit has no CI run because it changes only files ci.yml skips: the nearest earlier commit that
   #   has one is read instead. Each commit passed over must change only such files.
-  # - A job was cancelled with zero steps because GitHub had no runner for it: another green run or attempt
+  # - A job was canceled with zero steps because GitHub had no runner for it: another green run or attempt
   #   of the same workflow on the identical commit stands in.
-  # - A later push to the same branch cancelled the run (the workflows keep one run per branch): another run of
+  # - A later push to the same branch canceled the run (the workflows keep one run per branch): another run of
   #   the same workflow on the identical commit stands in when it is green in every job. GitHub must say of each
-  #   cancelled job that a newer run took its place, a newer run started by a push must exist, and no step or
-  #   log line of the cancelled run may show a failure. A rerun of the cancelled run itself does not stand in.
-  # A cancellation for any other reason fails: by hand, by a time limit (GitHub calls that cancelled too), or by
+  #   canceled job that a newer run took its place, a newer run started by a push must exist, and no step or
+  #   log line of the canceled run may show a failure. A rerun of the canceled run itself does not stand in.
+  # A cancellation for any other reason fails: by hand, by a time limit (GitHub calls that canceled too), or by
   # the rerun of an older run.
   # Runs still in progress are waited for (the tag starts its own Realtime run beside this workflow). A run
   # that is not listed after START_MINUTES, one unfinished after WAIT_MINUTES, and an API that does not
@@ -591,7 +591,7 @@ jobs:
                   raise Pending(f"{workflow} has not finished on {sha}: {', '.join(unfinished)}")
               for run, n in found["superseded"]:
                   if not stands_in(found["green"], (run, n)):
-                      raise Red(f"{run['html_url']} attempt {n} was cancelled by a later push, and no other run of {workflow} on {sha} is green in every job")
+                      raise Red(f"{run['html_url']} attempt {n} was canceled by a later push, and no other run of {workflow} on {sha} is green in every job")
               if not found["green"]:
                   raise Red(f"{workflow} has no green run on {sha}: no runner took some of its jobs. Rerun those jobs, then this one")
 
