@@ -9,6 +9,16 @@
 //! app's shortcuts get the keys at once. A field that asked every frame took the focus back in the
 //! same frame the press gave it away, and kept the whole app's keyboard until Enter or Escape.
 
+/// Whether `resp`'s widget holds the keyboard: egui's own focus. `Response::has_focus` also asks
+/// that the window report focus, and macOS can report a window that takes the keys as unfocused
+/// (egui-winit reads `Window::has_focus`, key window and active app, at each focus event: winit
+/// #4371, egui #7588). A field that asks for the keyboard until it has it, or drops its text when
+/// it has not, decided by that would select its text again, or drop it, on every frame: it took
+/// one character at a time. Every field asks this instead (`clippy.toml` disallows the other).
+pub fn holds_keyboard(resp: &egui::Response) -> bool {
+    resp.ctx.memory(|m| m.has_focus(resp.id))
+}
+
 /// What the typing does after this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Typing {
@@ -41,7 +51,7 @@ pub fn typing(ui: &egui::Ui, resp: &egui::Response, opened: bool) -> Typing {
     if escaped(ui) {
         return Typing::Cancel;
     }
-    if resp.has_focus() {
+    if holds_keyboard(resp) {
         Typing::Open
     } else if resp.lost_focus() {
         Typing::Commit { enter: crate::modal::reaches(ui) && ui.input(|i| crate::shortcuts::hit_raw(i, crate::shortcuts::Action::ReadoutApply)) }

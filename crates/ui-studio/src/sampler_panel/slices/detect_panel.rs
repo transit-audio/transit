@@ -351,7 +351,7 @@ fn bpm_field(ui: &mut Ui, uid: u64, v: &mut SlicesView, l: &Loop, s: &Settings, 
         .inner;
     out.bpm = r4(r);
     out.bpm_text = text.clone();
-    if resp.has_focus() || resp.changed() {
+    if crate::widgets::value_typing::holds_keyboard(&resp) || resp.changed() {
         v.detect.bpm_text = Some(text.clone());
     }
     // The typed text commits once (the toolkit reports a lost focus on two frames running: the

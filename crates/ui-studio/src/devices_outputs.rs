@@ -150,7 +150,7 @@ pub(crate) fn outputs_button(
     }
     let sense = if face.available { Sense::click() } else { Sense::hover() };
     let resp = ui.interact(b.intersect(lane), id, sense);
-    let by_keyboard = resp.clicked() && resp.has_focus();
+    let by_keyboard = resp.clicked() && crate::widgets::value_typing::holds_keyboard(&resp);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, face.available, &face.text));
     let open_now = face.available && egui::Popup::is_id_open(&ctx, popup_id) != resp.clicked() && picked.is_none();
     paint_face(&ctx, pc, b, &face, resp.hovered(), open_now);
@@ -164,7 +164,7 @@ pub(crate) fn outputs_button(
     if !face.available {
         return;
     }
-    if resp.has_focus() {
+    if crate::widgets::value_typing::holds_keyboard(&resp) {
         // The list's keys stay with the button while it is open: the arrows do not move the focus
         // away and Escape closes the list without taking the focus off the button. Closed, the
         // button lets the keys move the focus as every button does.

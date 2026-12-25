@@ -357,10 +357,10 @@ pub(crate) fn show(
     // two frames; only the first is the field's).
     let had_id = crossfade_id(uid).with("had");
     let had = ui.data(|d| d.get_temp::<bool>(had_id).unwrap_or(false));
-    let focused = resp.has_focus();
+    let focused = crate::widgets::value_typing::holds_keyboard(&resp);
     ui.data_mut(|d| d.insert_temp(had_id, focused));
     typing_now |= focused;
-    if resp.has_focus() || resp.changed() {
+    if crate::widgets::value_typing::holds_keyboard(&resp) || resp.changed() {
         // The draft belongs to the zone it is typed for; an edit clears the error.
         *text = Some(Draft { zone: z.zone, text: typing.clone(), error: error && !resp.changed() });
     }

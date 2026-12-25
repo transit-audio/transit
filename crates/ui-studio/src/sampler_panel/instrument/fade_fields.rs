@@ -107,7 +107,7 @@ pub(crate) fn show(ui: &mut Ui, uid: u64, state: &State, z: &Zone, at: egui::Pos
             .char_limit(3);
         let resp = ui.put(r, edit).on_hover_text(TIP);
         fields.push(widgets::r4(r));
-        if resp.has_focus() || resp.changed() {
+        if crate::widgets::value_typing::holds_keyboard(&resp) || resp.changed() {
             let d = draft.get_or_insert_with(|| FadeDraft { zone: z.zone, texts: stored.map(|w| w.to_string()), opened: true });
             d.texts[i] = s;
         }
@@ -117,7 +117,7 @@ pub(crate) fn show(ui: &mut Ui, uid: u64, state: &State, z: &Zone, at: egui::Pos
             resp.request_focus();
             d.opened = true;
         }
-        focused |= resp.has_focus();
+        focused |= crate::widgets::value_typing::holds_keyboard(&resp);
         x = r.max.x;
         right = x;
         if i < 3 {

@@ -182,7 +182,7 @@ fn list_keys(ctx: &egui::Context, id: egui::Id, popup: egui::Id, rows: usize, op
 
 /// While the control has the keyboard, the list's keys stay with it while open (arrows, Escape).
 fn hold_keys(ctx: &egui::Context, resp: &egui::Response, open: bool) {
-    if resp.has_focus() {
+    if crate::widgets::value_typing::holds_keyboard(resp) {
         let held = egui::EventFilter { vertical_arrows: true, horizontal_arrows: true, escape: true, tab: false };
         ctx.memory_mut(|m| m.set_focus_lock_filter(resp.id, if open { held } else { egui::EventFilter::default() }));
     }
@@ -272,7 +272,7 @@ pub(crate) fn card(
         resp.on_hover_text(model::CANCEL_FIRST);
     } else {
         hold_keys(&ctx, &resp, open);
-        if !was_open && resp.clicked() && resp.has_focus() {
+        if !was_open && resp.clicked() && crate::widgets::value_typing::holds_keyboard(&resp) {
             key_row = view.current_choice(&output).or(Some(0));
         }
         let (popup, place) = upward(crate::chrome_pick::dropdown(&resp), b, ports.max(3) + 4, crate::midi_output::POPUP_WIDTH, &ctx);
@@ -314,7 +314,7 @@ pub(crate) fn card(
         resp.on_hover_text(model::CANCEL_FIRST);
     } else {
         hold_keys(&ctx, &resp, open);
-        if !was_open && resp.clicked() && resp.has_focus() {
+        if !was_open && resp.clicked() && crate::widgets::value_typing::holds_keyboard(&resp) {
             key_row = inputs.iter().position(|n| n.eq_ignore_ascii_case(&e.ret)).or(Some(0)).filter(|_| !inputs.is_empty());
         }
         let resp = resp.on_hover_text("The input the synth's audio comes back on");
@@ -590,7 +590,7 @@ fn status_row(
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
     if *a == Action::Dismiss {
         // Card status row › Dismiss: the Remove glyph, no face; a ring while it has the keyboard.
-        if resp.has_focus() {
+        if crate::widgets::value_typing::holds_keyboard(&resp) {
             pc.rect_stroke(b, c::RADIUS_CONTROL, Stroke::new(c::FOCUS_RING_WIDTH, TOKENS.signal), StrokeKind::Inside);
         }
         crate::icons::paint(pc, b.center(), Icon::Remove, 12.0, if resp.hovered() { TOKENS.text } else { TOKENS.text_dim });
