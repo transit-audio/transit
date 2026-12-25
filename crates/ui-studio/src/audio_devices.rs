@@ -569,18 +569,20 @@ impl StudioApp {
             self.status.set(NULL_AUDIO_SAVED);
             return Ok(());
         }
-        let (opened, captured) = if self.player.is_some() || self.audio_devices.fake.is_some() {
+        let (opened, captured, recording) = if self.player.is_some() || self.audio_devices.fake.is_some() {
+            let recording = self.ended_recording();
             let captured = match self.reconnect_with_player(true) {
                 Ok(captured) => {
                     self.reopen.reconnected();
                     captured
                 }
                 Err(error) => {
-                    self.player_requests.fail(&mut self.status, error.clone());
+                    let line = recording.map_or_else(|| error.clone(), |recording| format!("{recording} {error}"));
+                    self.player_requests.fail(&mut self.status, line);
                     return Err(error);
                 }
             };
-            (self.opened(), captured)
+            (self.opened(), captured, recording)
         } else {
             self.audio_devices.notes.clear();
             self.status.set("Audio devices saved. Audio is off in this run (--no-audio); they open at the next start.");
@@ -602,7 +604,7 @@ impl StudioApp {
         if !captured {
             said.push_str(" Audio recovered from the document state; live plug-in state was unavailable after the audio fault.");
         }
-        self.status.set(said);
+        self.say_reopened(recording, said);
         self.audio_devices.notes = notes; // pitch: kept device notes (text), not a note list
         Ok(())
     }

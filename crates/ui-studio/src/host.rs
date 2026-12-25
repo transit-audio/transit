@@ -382,7 +382,7 @@ pub(crate) struct PlayerRequests {
     pub(crate) captured: Option<(std::sync::Arc<transit_model::Session>, std::sync::Arc<transit_model::Session>)>,
     /// The line that says why a recording ended, and what became of it: what is said of the same
     /// interface next, while the line still shows it, is said after it ([`StudioApp::ended_line`]).
-    ended: Option<String>,
+    ended: Option<Ended>,
     /// A recording was ended before it had begun by a command, while its output was not known to
     /// deliver: when the host finds out what is wrong with that output, it says it of the recording (#846).
     unheard: bool,
@@ -392,6 +392,14 @@ pub(crate) struct PlayerRequests {
     /// A Player call came back `Faulted`: the host feeds R13 to the lifecycle at its next
     /// boundary (the end of the admission or step block that saw it).
     pub(crate) faulted: bool,
+}
+
+/// What the line says of a recording that a device ended.
+struct Ended {
+    /// The whole line.
+    line: String,
+    /// Why it ended and what became of it, without what to do about the device.
+    recording: String,
 }
 
 impl Default for PlayerRequests {

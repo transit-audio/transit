@@ -70,8 +70,8 @@ impl StudioApp {
             let now = self.last_frame.unwrap_or_default();
             if self.reopen.trouble(cause, now) || recording || playing {
                 let kept = if recording { self.ended_take() } else { String::new() };
-                let line = reopen_note(&self.reopen, recording.then_some(&*kept), playing);
-                self.say_trouble(beside, recording, line);
+                let (what, then) = reopen_note(&self.reopen, recording.then_some(&*kept), playing);
+                self.say_trouble(beside, recording, what, &then);
             }
             return;
         }
@@ -92,33 +92,55 @@ impl StudioApp {
         }
         self.pass_not_placed = self.pass_not_placed.take().or(said);
         let kept = if recording { self.ended_take() } else { String::new() };
-        let line = if recording {
-            format!("Recording stopped: {cause}. {kept} {then}")
+        let what = if recording {
+            format!("Recording stopped: {cause}. {kept}")
         } else if playing {
-            format!("Playback stopped: {cause}. {then}")
+            format!("Playback stopped: {cause}.")
         } else {
-            self.player_requests.dead_output.clone().unwrap_or_default()
+            format!("Audio output: {cause}.")
         };
-        self.say_trouble(beside, recording, line);
+        self.say_trouble(beside, recording, what, then);
     }
 
     /// The line that says why a recording ended, while it is the message and has not aged out: an
     /// interface that goes away takes its output and its input, and the second to be noticed must not
     /// take the line from what became of the recording.
     fn ended_line(&self) -> Option<String> {
-        self.player_requests.ended.clone().filter(|line| self.status.message().is_some_and(|message| message.text == *line))
+        self.shown_ended().map(|ended| ended.line.clone())
     }
 
-    /// Say `line` of a device: of the recording it ended, or after the line of one the same interface
-    /// ended (`beside`, [`Self::ended_line`] before anything was done about it).
-    fn say_trouble(&mut self, beside: Option<String>, recording: bool, line: String) {
-        let ended = recording || beside.is_some();
-        let line = match beside.filter(|_| !recording) {
-            Some(ended) => format!("{ended} {line}"),
-            None => line,
+    fn shown_ended(&self) -> Option<&super::Ended> {
+        self.player_requests.ended.as_ref().filter(|ended| self.status.message().is_some_and(|message| message.text == ended.line))
+    }
+
+    /// What became of the recording that line is about, for what is said once the device is reopened.
+    pub(crate) fn ended_recording(&self) -> Option<String> {
+        self.shown_ended().map(|ended| ended.recording.clone())
+    }
+
+    /// Say `what` of a device and what to do about it, `then`: of the recording it ended, or after the
+    /// line of one the same interface ended (`beside`, [`Self::ended_line`] before anything was done
+    /// about it).
+    fn say_trouble(&mut self, beside: Option<String>, recording: bool, what: String, then: &str) {
+        let before = self.player_requests.ended.take();
+        let line = if then.is_empty() { what.clone() } else { format!("{what} {then}") };
+        let (line, recording) = match beside.filter(|_| !recording) {
+            Some(ended) => (format!("{ended} {line}"), Some(before.map_or(ended, |before| before.recording))),
+            None => (line, recording.then_some(what)),
         };
         self.status.set(line.as_str());
-        self.player_requests.ended = ended.then_some(line);
+        self.player_requests.ended = recording.map(|recording| super::Ended { line, recording });
+    }
+
+    /// Say `said` of a reopened device, after what became of the recording that its failure ended
+    /// (`recording`, [`Self::ended_recording`] before the reopen).
+    pub(crate) fn say_reopened(&mut self, recording: Option<String>, said: String) {
+        let line = match &recording {
+            Some(recording) => format!("{recording} {said}"),
+            None => said,
+        };
+        self.status.set(line.as_str());
+        self.player_requests.ended = recording.map(|recording| super::Ended { line, recording });
     }
 
     /// Stop recording, keeping the take, when the input device or the disk fails.
@@ -178,8 +200,8 @@ impl StudioApp {
                     let now = self.last_frame.unwrap_or_default();
                     if self.reopen.trouble(cause, now) || recording {
                         let kept = if recording { self.ended_take() } else { String::new() };
-                        let line = reopen_note(&self.reopen, recording.then_some(&*kept), false);
-                        self.say_trouble(beside, recording, line);
+                        let (what, then) = reopen_note(&self.reopen, recording.then_some(&*kept), false);
+                        self.say_trouble(beside, recording, what, &then);
                     }
                     return;
                 }
@@ -188,8 +210,8 @@ impl StudioApp {
             Trouble::Disk(what) => (what, "Check the disk, then record again."),
         };
         let kept = if recording { self.ended_take() } else { String::new() };
-        let line = if recording { format!("Recording stopped: {what}. {kept} {then}") } else { format!("Audio input: {what}. {then}") };
-        self.say_trouble(beside, recording, line);
+        let what = if recording { format!("Recording stopped: {what}. {kept}") } else { format!("Audio input: {what}.") };
+        self.say_trouble(beside, recording, what, then);
     }
 
     /// A command ended a recording before it had begun, and its input was sending nothing by then, or
@@ -201,26 +223,26 @@ impl StudioApp {
         }
         let Some(why) = self.player_requests.input_failed.take() else { return };
         let beside = self.ended_line();
-        let line = match (why, beside.is_some()) {
+        let (what, then) = match (why, beside.is_some()) {
             // The line that is there names what was wrong.
             (InputFailing::Unconfirmed, true) => return,
-            (InputFailing::Failed(what), true) => format!("Audio input: {what}."),
+            (InputFailing::Failed(what), true) => (format!("Audio input: {what}."), ""),
             (InputFailing::Unconfirmed, false) => {
                 let why = "transit did not respond for a while and could not confirm that the audio device was running";
                 // A count-in of MIDI alone has nothing to keep.
                 let nothing = self.pass_not_placed.as_deref() == Some(super::recording::NOTHING_RECORDED);
                 let what = if nothing { "stopped" } else { "kept" };
-                format!("Recording {what}: {why}. {}", self.ended_take())
+                (format!("Recording {what}: {why}. {}", self.ended_take()), "")
             }
             (InputFailing::Failed(what), false) => {
-                format!("Recording stopped: {what}. {} Check the audio input, then record again.", self.ended_take())
+                (format!("Recording stopped: {what}. {}", self.ended_take()), "Check the audio input, then record again.")
             }
         };
         if beside.is_none() {
             // The output's failure, found later, adds its own line to this one.
             self.player_requests.unheard = false;
         }
-        self.say_trouble(beside.clone(), beside.is_none(), line);
+        self.say_trouble(beside.clone(), beside.is_none(), what, then);
     }
 
     /// Say `why` (a sentence) of the start of the audio takes under way, which go on until Stop.
@@ -319,10 +341,11 @@ impl StudioApp {
         if let Some(cause) = self.player.as_ref().and_then(Player::reopen_cause)
             && self.reopen.trouble(cause, now)
         {
-            let (recording, playing) = (self.record_engaged(), self.is_playing());
+            let (recording, playing, beside) = (self.record_engaged(), self.is_playing(), self.ended_line());
             self.stop_for_reopen();
             let kept = if recording { self.ended_take() } else { String::new() };
-            self.status.set(reopen_note(&self.reopen, recording.then_some(&*kept), playing));
+            let (what, then) = reopen_note(&self.reopen, recording.then_some(&*kept), playing);
+            self.say_trouble(beside, recording, what, &then);
         }
         // The backend is asked only once an attempt is due, not every frame.
         if !self.reopen.due(now, false) {
@@ -336,6 +359,7 @@ impl StudioApp {
             // A take started since (on a runtime that took no work): it ends before the device goes.
             self.stop_for_reopen();
         }
+        let recording = self.ended_recording();
         let result = self.reconnect_with_player(true);
         let player = self.player.as_ref();
         let opened = result.is_ok() && player.is_some_and(|p| !p.silent && p.reopen_cause().is_none());
@@ -366,7 +390,7 @@ impl StudioApp {
             said.push(' ');
             said.push_str(note);
         }
-        self.status.set(said);
+        self.say_reopened(recording, said);
     }
 
     /// [`Self::reconnect_audio_using`] with the Player the app opens (in tests, the scripted one
@@ -405,6 +429,7 @@ impl StudioApp {
             self.want_editor(key);
         }
         self.input_failure = None;
+        let before = self.reconnect_asked();
         let cfg = self.ui.audio.clone();
         // The links other programs made to the device's ports come back with the reopen (native
         // JACK); what did not is said by the caller.
@@ -432,18 +457,26 @@ impl StudioApp {
             self.ensure_input();
         }
         self.audio_devices.begin_verification();
-        self.say_reconnected();
+        self.say_opened(before);
         Ok(captured)
     }
 
-    /// A line that still tells the musician to reconnect the device says that it is reconnected instead;
-    /// what it says of a recording stays. The silent device a failed open leaves is no reconnect.
-    fn say_reconnected(&mut self) {
-        let Some(line) = self.status.message().map(|message| message.text.clone()) else { return };
-        let told = [RECONNECT_OR_RESTART, PLUG_IN, PLUG_IN_INPUT, RECONNECT];
-        if self.player.as_ref().is_some_and(|p| !p.silent) && told.iter().any(|remedy| line.contains(remedy)) {
-            let line = told.iter().fold(line, |line, remedy| line.replace(&format!(" {remedy}"), ""));
-            self.status.set(format!("{line} Audio device reconnected."));
+    /// The line shown while it asks for the device, and what it says of a recording.
+    fn reconnect_asked(&self) -> Option<(String, Option<String>)> {
+        let line = self.status.message().map(|message| message.text.clone())?;
+        let recording = self.ended_recording();
+        let asks = [RECONNECT_OR_RESTART, PLUG_IN, PLUG_IN_INPUT, RECONNECT].iter().any(|remedy| line.contains(remedy));
+        (asks || recording.is_some()).then_some((line, recording))
+    }
+
+    /// The line that asked for the device (`before`), if it is still there, names the one that opened, which
+    /// need not be the same; what it says of a recording stays. A reopen the musician asked for, and the
+    /// one after a driver reset, say more in its place. The silent device a failed open leaves is none.
+    fn say_opened(&mut self, before: Option<(String, Option<String>)>) {
+        let Some((line, recording)) = before else { return };
+        let Some(name) = self.player.as_ref().filter(|p| !p.silent).map(|p| p.device_name.clone()) else { return };
+        if self.status.message().is_some_and(|message| message.text == line) {
+            self.say_reopened(recording, format!("Audio device open: {name}."));
         }
     }
 }
@@ -452,23 +485,24 @@ impl StudioApp {
 const STATE_FROM_DOCUMENT: &str = "Audio recovered from the document state; live plug-in state was unavailable after the audio fault.";
 
 /// The status line when a driver reset (or a driver that stopped calling back) stops the device
-/// and the app reopens it.
-fn reopen_note(reopen: &transit_playback::reopen::Reopener, recording: Option<&str>, playing: bool) -> String {
+/// and the app reopens it: what happened, and what is done about it.
+fn reopen_note(reopen: &transit_playback::reopen::Reopener, recording: Option<&str>, playing: bool) -> (String, String) {
     let what = reopen.cause().map_or("driver reset", ReopenCause::text);
     let next = if reopen.gave_up() {
         format!("The device did not reopen after {} attempts; use Audio › Reconnect Device.", transit_playback::reopen::REOPEN_ATTEMPTS)
     } else {
         "Reopening the device.".to_owned()
     };
-    if let Some(kept) = recording {
-        format!("Recording ended: {what}. {kept} {next}")
+    let what = if let Some(kept) = recording {
+        format!("Recording ended: {what}. {kept}")
     } else if playing {
-        format!("Playback stopped: {what}. {next}")
+        format!("Playback stopped: {what}.")
     } else {
         let mut what = what.to_owned();
         if let Some(first) = what.get_mut(..1) {
             first.make_ascii_uppercase();
         }
-        format!("{what}. {next}")
-    }
+        format!("{what}.")
+    };
+    (what, next)
 }
