@@ -181,10 +181,13 @@ fn the_report_says_that_a_bank_or_program_change_was_lost() {
     let mut s = refused([cc(B, 0, 5)]);
     let place = s.worker.tracks.iter().position(|t| t.key == BESIDE).unwrap();
     s.worker.withhold(place, WithheldWhy::Restoring);
-    push(&mut s, [program(LATER, 40), note_on(BESIDE, LATER, 0, 70)]);
-    s.at(LATER);
-    s.worker.withhold(place, WithheldWhy::Busy);
-    assert_eq!(s.worker.withheld_on, [(s.worker.run, BESIDE, 0, WithheldWhy::PatchRefused)]);
+    for (k, waits) in [program(LATER, 40), note_on(BESIDE, LATER, 0, 70)].into_iter().enumerate() {
+        s.worker.withheld_on.iter_mut().for_each(|w| w.3 = WithheldWhy::Restoring);
+        push(&mut s, [waits]);
+        s.at(LATER + k as u64);
+        s.worker.withhold(place, WithheldWhy::Busy);
+        assert_eq!(s.worker.withheld_on, [(s.worker.run, BESIDE, 0, WithheldWhy::PatchRefused)]);
+    }
 }
 
 /// What is refused on one port holds nothing back on the same channel of another.
