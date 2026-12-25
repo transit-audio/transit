@@ -1,5 +1,5 @@
 # The push gate (issue #4): clippy, tests and the layer check on every pull request and every push
-# to main, on Windows (default WASAPI, native WASAPI, ASIO), Linux and macOS.
+# to main, on Windows (one build: native WASAPI and native ASIO), Linux and macOS, and the license check.
 # Hardware tests are #[ignore]d and never run here (docs/contributing/evidence/hardware-and-ci.md).
 # release.yml and rt.yml still run on tags; rt.yml also runs on pushes and pull requests that touch
 # the realtime crates or their path dependencies.
