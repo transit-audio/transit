@@ -269,13 +269,16 @@ The one rule on repeating a test in qualification. Every other page and record p
   2026-10-29, and no product defect. The escape records are in [`docs/escapes`](../../escapes/), and the
   process is in [`escape-record.md`](escape-record.md).
 - **The only repeats in qualification are for faults where no test ran:**
-  - a build-system fault: `os error 32`, `LNK1104`, a test binary "never executed", `E0463`;
-  - once per CI job, a runner or setup-step fault before any project code ran (checkout, toolchain install,
-    system packages, cache restore);
+  - a build-system fault in a local run: `os error 32`, `LNK1104`, a test binary "never executed", `E0463`;
   - a CI job that GitHub canceled for lack of a runner, with zero steps run: one immediate repeat, then at most
     two more, each at least 30 minutes after the one before. After that the landing is held
-    and the blocker is reported. A job that ran any step and failed is never in this group. Native ARM64
+    and the blocker is reported. A job that ran any step and failed is never in this group (next point). Native ARM64
     realtime qualification remains mandatory. No gate bypasses.
+- **A CI job that ran any step and failed is never rerun, whatever the step.** A failure in a setup step (checkout,
+  toolchain install, system packages, cache restore) is a failed job like any other: it blocks, and its cause is
+  found. What qualifies the change after that is a new commit, or a new run of the workflow on a gate branch, never
+  a rerun of that job. A release is stricter: a failure on the tagged commit blocks it even when another run there
+  is green ([what a release needs](../../releasing.md#what-a-release-needs-before-it-publishes)).
 - **A capacity cancellation on a documentation-only commit is recorded as capacity-canceled, not as passed.**
   It does not make `main` red for the next landing when all of this holds:
   - the commit changes only Markdown files;
