@@ -74,8 +74,8 @@ condition is reached, what the musician experiences, and whether the code alread
 
 Examples: stuck notes or sound, a lost take, a timing error, allocation, a lock or blocking on the audio
 thread, a crash or a hang in normal use. Two findings block because they violate a requirement on the change
-itself: `unsafe` that is unsound ([ADR 0013](../../adr/0013-unsafe-only-in-transit-rt.md)), and a new test
-that cannot fail for the reason it claims, because the change is then without its
+itself: `unsafe` that is unsound ([ADR 0013](../../adr/0013-unsafe-only-in-transit-rt.md)), and a new or
+changed test that cannot fail for the reason it claims, because the change is then without its
 [evidence](tests-as-evidence.md).
 
 These do not block: a known and disclosed limitation, a weak recovery under exceptional conditions, a
