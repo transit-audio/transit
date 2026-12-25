@@ -214,3 +214,24 @@ fn a_neighbors_program_does_not_cancel_a_group_still_to_come() {
     assert_eq!(chase.banks_to_come(key), (0, 3), "a jump's own");
     assert!(chase.hold_program(key, 0, 40, 1));
 }
+
+/// The same for a neighbor whose clip events have owners (after a tempo change while playing): what it
+/// wrote since the opening is found by the reading, and does not cancel the group either.
+#[test]
+fn an_owned_program_since_the_opening_does_not_cancel_a_group_still_to_come() {
+    let (mut s, a, _, _) = two(20_000);
+    let c = ext_track_on(&mut s, "Synth", channel(0));
+    // 50 samples after the opening.
+    add_clip(&mut s, c, 0, 16 * BEAT, vec![ctrl(6 * 960 + 2, 0, CtrlKind::Program, 40)]);
+    let mut own = [(c, MidiOwnership::for_chase_tests(true, 0))];
+    let mut chase = ExternalChase::new();
+    open(&mut chase, &s, a, 6 * BEAT);
+    let mut pos = 6 * BEAT;
+    let mut sent = messages(ext_block(&mut chase, &s, &mut own, pos));
+    assert!(sent.is_empty(), "the reading spans blocks");
+    while chase.pending() {
+        pos += 512;
+        sent.extend(messages(ext_block(&mut chase, &s, &mut own, pos)));
+    }
+    assert!(sent.contains(&vec![0xC0, 9]), "{sent:?}");
+}

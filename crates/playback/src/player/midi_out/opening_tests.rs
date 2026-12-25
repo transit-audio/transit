@@ -681,3 +681,18 @@ fn a_program_that_waited_for_a_group_to_come_keeps_that_one() {
     let (first, second) = ([Some(1), Some(2)], [Some(3), Some(4)]);
     assert_eq!(got, [(70, on(first)), (71, on(first)), (72, on(second))]);
 }
+
+/// The group a program waited for is a locate's too (it does not yield), and both are due in one late
+/// pass, the program first: it still goes behind the group.
+#[test]
+fn a_program_and_the_group_it_waited_for_in_one_late_pass_keep_their_order() {
+    let mut s = port();
+    let banks = |channels| OutEvent { kind: Kind::Banks { port: 7, channels }, track: OPENED, ..OutEvent::default() };
+    let bank = [Some(1), Some(2)];
+    let group = transit_mix::BankProgram { selecting: bank, program: Some(5), latch: bank };
+    let state = OutEvent { kind: Kind::RestorePatch { quiet: false, group }, ..message(OPENED, B + MS, [0xB0, 0, 0]) };
+    push(&mut s, [banks(1), program(B, 0), state, banks(0), note_on(BESIDE, B + 20 * MS, 0, 70)]);
+    s.at(B + 2 * MS);
+    run(&mut s, B + 2 * MS, B + 100 * MS);
+    assert_eq!(patches(&on_wire(&s), 0), [(70, Some(40), bank)]);
+}
