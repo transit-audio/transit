@@ -186,3 +186,82 @@ fn the_report_says_that_a_bank_or_program_change_was_lost() {
     s.worker.withhold(place, WithheldWhy::Busy);
     assert_eq!(s.worker.withheld_on, [(s.worker.run, BESIDE, 0, WithheldWhy::PatchRefused)]);
 }
+
+/// What is refused on one port holds nothing back on the same channel of another.
+#[test]
+fn a_bank_select_refused_on_one_port_holds_back_nothing_on_another() {
+    let mut s = Scheduler::new(|key| [BESIDE, APART].map(|t| destination(t, key, MidiOutChannel::AsRecorded, 0)).to_vec());
+    let other = s.fake.add_output("Other OUT");
+    s.worker.set_destinations(vec![
+        destination(BESIDE, &s.key, MidiOutChannel::AsRecorded, 0),
+        destination(APART, &other, MidiOutChannel::AsRecorded, 0),
+    ]);
+    fill_schedule(&mut s);
+    push(&mut s, [cc(B, 0, 5)]);
+    s.at(B);
+    s.at(B + 1_000 * MS);
+    let there = |bytes: [u8; 3], len| OutEvent { len, ..message(APART, LATER, bytes) };
+    push(&mut s, [program(LATER, 40), note_on(BESIDE, LATER, 0, 70), there([0xC0, 41, 0], 2), there([0x90, 71, 100], 3)]);
+    run(&mut s, LATER, LATER + 9_000 * MS);
+    assert_eq!(patches(&on_wire(&s), 0), []);
+    assert_eq!(withheld(&s), 2);
+    let sent: Vec<_> = s.clock.sent_to("Other OUT").into_iter().map(|(_, m)| m).filter(|m| m[0] & 0x0F == 0).collect();
+    assert_eq!(sent, [vec![0xC0, 41], vec![0x90, 71, 100]]);
+}
+
+/// The player's bank select finds the schedule full; what a hand plays 20 seconds later, on a free line and
+/// with `then` between the two, sounds on that bank or is withheld.
+fn live_bank_refused(then: &[OutEvent]) {
+    let mut s = tracks([OPENED, BESIDE, APART]);
+    push(&mut s, [cc(B, 0, 1), cc(B, 32, 2), program(B, 7)]);
+    s.at(B);
+    fill_schedule(&mut s);
+    for bank in [[0xB0, 0, 5], [0xB0, 32, 6]] {
+        assert!(s.echo.push(message(BESIDE, 0, bank)));
+    }
+    s.at(B);
+    s.at(B + 1_000 * MS);
+    push(&mut s, then.iter().copied());
+    s.at(LATER);
+    plays_on_its_bank(&mut s);
+}
+
+fn plays_on_its_bank(s: &mut Scheduler) {
+    let free = LATER + 20_000 * MS;
+    run(s, LATER, free);
+    by_hand(s, 40, 70);
+    run(s, free, free + 1_000 * MS);
+    let got = patches(&on_wire(s), 0);
+    assert!(got.is_empty() || got == [(70, Some(40), [Some(5), Some(6)])], "{got:?}");
+}
+
+#[test]
+fn a_program_played_after_a_live_bank_select_the_output_refused_is_not_sent_on_another_bank() {
+    live_bank_refused(&[]);
+}
+
+#[test]
+#[ignore = "known defect (#931): a jump ends the output's memory of a live bank select it refused, and no chase sends that again, so the next live program goes out on the bank before"]
+fn a_live_bank_select_the_output_refused_is_not_forgotten_at_a_jump() {
+    live_bank_refused(&[OutEvent { kind: Kind::Release, at_ns: LATER, ..OutEvent::default() }]);
+}
+
+#[test]
+#[ignore = "known defect (#931): Stop clears the output's memory of a live bank select it refused, so the next live program goes out on the bank before"]
+fn a_live_bank_select_the_output_refused_is_not_forgotten_at_a_stop() {
+    live_bank_refused(&[OutEvent { kind: Kind::Stop, ..OutEvent::default() }]);
+}
+
+#[test]
+#[ignore = "known defect (#931): when live input's own ring to the output refuses a live bank select, nobody remembers it, so the next live program goes out on the bank before"]
+fn a_live_bank_select_its_own_ring_refused_puts_no_program_on_another_bank() {
+    let mut s = tracks([OPENED, BESIDE, APART]);
+    push(&mut s, [cc(B, 0, 1), cc(B, 32, 2), program(B, 7)]);
+    s.at(B);
+    while s.echo.push(message(BESIDE, 0, [0xB0, 1, 3])) {}
+    for bank in [[0xB0, 0, 5], [0xB0, 32, 6]] {
+        assert!(!s.echo.push(message(BESIDE, 0, bank)));
+    }
+    s.at(B + MS);
+    plays_on_its_bank(&mut s);
+}

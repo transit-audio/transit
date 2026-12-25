@@ -323,3 +323,29 @@ fn a_clips_own_program_after_a_jump_ends_the_wait_of_live_input() {
     chase.played(key, &[0xC0, 40]);
     assert_eq!(chase.banks_to_come(key).1 & 1, 0);
 }
+
+/// The two ports of [`a_loop_shorter_than_the_readings_completes_each_of_them`], one's track made heard in
+/// every lap, so the other's reading stands aside through the rest of the lap. A tempo re-anchor, or the
+/// track's own clips moved, makes it a reading of something else: it does not go on.
+#[test]
+fn a_reading_standing_aside_is_dropped_when_its_position_means_something_else() {
+    let mut s = Session::default();
+    let tracks = ["One", "Two"].map(|name| {
+        let t = ext_track_on(&mut s, name, channel(u8::from(name == "Two")));
+        let mut ctrls = dense(20_000, 0);
+        ctrls.push(ctrl(0, 0, CtrlKind::Program, 9));
+        add_clip(&mut s, t, 0, 16 * BEAT, ctrls);
+        t
+    });
+    let at = 6 * BEAT;
+    let aside_after = |then: &dyn Fn(&mut ExternalChase)| {
+        let mut chase = ExternalChase::new();
+        laps(&mut chase, &s, at, 1, 1, &tracks[1..]);
+        assert!(chase.aside.key(at).is_some(), "it stands aside");
+        then(&mut chase);
+        chase.aside.key(at).is_some()
+    };
+    assert!(aside_after(&|_| {}));
+    assert!(!aside_after(&|chase| chase.restart(at)));
+    assert!(!aside_after(&|chase| chase.start_track(s.track(tracks[0]).unwrap(), at)));
+}

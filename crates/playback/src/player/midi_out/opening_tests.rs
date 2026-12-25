@@ -699,7 +699,7 @@ fn a_program_and_the_group_it_waited_for_in_one_late_pass_keep_their_order() {
 
 /// A locate's group due 10 ms after a neighbor's program that arrived behind it.
 #[test]
-#[ignore = "fails today: with different track delays a locate restores the bank after the program, not before it (#888)"]
+#[ignore = "known defect (#931): with different track delays a locate restores the bank after the program, not before it"]
 fn a_locates_group_due_after_a_neighbors_program_goes_first() {
     let mut s = port();
     push(&mut s, burst(OPENED, B + 10 * MS, 1, Content::Full));

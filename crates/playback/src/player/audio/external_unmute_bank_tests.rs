@@ -296,7 +296,7 @@ fn a_program_after_a_bank_select_the_ring_refused_is_not_sent_on_another_bank() 
 
 /// The marker finds the ring full to the last slot, and the program is played by hand.
 #[test]
-#[ignore = "a limit: live input is not held back when the ring to the output is full to its last slot, so the output cannot be told that a bank is to come (#888)"]
+#[ignore = "known defect (#931): live input is not held back when the ring to the output is full to its last slot, so the output cannot be told that a bank is to come"]
 fn a_live_program_when_the_ring_had_no_room_to_say_a_bank_is_to_come() {
     let mut s = Session::default();
     let a = add_track(&mut s, &port("Synth"), CH1, patch(true), Vec::new());
@@ -551,7 +551,7 @@ fn a_bank_select_the_ring_refused_holds_back_what_depends_on_it_on_its_channel_a
 /// Two tracks on one channel, the later one in the session with the bank select: when the ring refuses it,
 /// the program of the first one, due behind it in the same block, was taken already.
 #[test]
-#[ignore = "a limit: a block's events are handed over track by track, so a program of a track before it in the session may be in the ring already when a bank select due ahead of it is refused (#888)"]
+#[ignore = "known defect (#931): a block's events are handed over track by track, so a program of a track before it in the session may be in the ring already when a bank select due ahead of it is refused"]
 fn a_program_handed_over_before_the_bank_select_the_ring_refused() {
     let mut s = Session::default();
     add_track(&mut s, &port("Synth"), CH1, vec![program(OPENS_T + 4, 0, 40)], vec![note(70, 0, OPENS_T + 6, 240)]);
