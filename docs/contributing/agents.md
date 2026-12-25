@@ -186,6 +186,8 @@ runs besides. Area gates are in
   combined tree. Why: individual branches pass on their own and can still break each other.
 - A landing also waits for green public CI on a gate branch at the exact commit it will push. Why: only public
   CI covers macOS and the tests that the local gate leaves out ([hardware and CI](evidence/hardware-and-ci.md#ci)).
+- Hand-offs, landings and releases leave a [qualification record](evidence/gates.md#qualification-record): the
+  exact commit, the configuration, and a line for each requirement that no command checks.
 - The record of a landing names the independent review of each change and its verdict. No repository
   setting or gate checks that a review took place. The maintainers' own landings do not go through a pull
   request; a contributor's change is merged on GitHub from one. Why: a skipped review would otherwise leave

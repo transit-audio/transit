@@ -19,6 +19,19 @@ No status check is required on `main`. The ruleset blocks deletion and force pus
 
 `cargo test -p transit-rt --release` runs the tests of the crate that holds the real-time `unsafe` code as an optimized build. The landing chain runs it, and a landing requires it. No public CI workflow runs it: `ci.yml` and `rt.yml` test that crate in the dev profile only.
 
+## Qualification record
+
+A hand-off for review, a landing and a release each leave a record of what qualified them. The record identifies the exact commit and the applicable configuration: the platform, the toolchain, the build profile, and any feature, environment variable or skipped test that changes what ran. It holds the result of each gate, the independent review of each change with its verdict, the load on the host during a [starved run](#rules), and any ignored test that was [run by hand](#ignored-tests).
+
+Four requirements are met by hand. No command checks them, so each leaves a line in the record:
+
+| Requirement | Who | The line says |
+|---|---|---|
+| Negative control: a new test fails without the change it guards ([rule](../agents.md#a-test-is-evidence-only-if-it-failed-first)) | The builder; the reviewer checks it | What was broken for each test, and what the test printed |
+| Worker counts: a test that starts render workers and judges what they do runs at 1, 2, 4 and a higher explicit count (8, `MAX_RENDER_WORKERS`) as well as at the machine's default. `MixEngine::start_render_workers_with(strips, n)` sets the count. A failure names the count. Why: a race can depend on the count, and a machine's default shows only one | The builder; the reviewer checks it | The counts that ran |
+| Every commit of a branch builds by itself: `cargo check --locked --workspace --all-targets` on each. Why: a commit that does not build breaks a bisect | The builder | The range that was checked, and the result |
+| The hand-off bar: the full workspace test at the exact head before a review ([hand-off](../agents.md#hand-off-and-landing)) | The builder | The head, the totals, and every failure by name |
+
 ## Which checkout a gate checks
 
 A gate checks the checkout `cargo xtask` is run from, not the one the xtask binary was built in (#150): cargo reuses one binary across worktrees that share a `CARGO_TARGET_DIR`, so the root is resolved at run time. Every gate prints it as its first line, for example `layers: root /work/transit-150`. Look for that line in a log before trusting a result.
