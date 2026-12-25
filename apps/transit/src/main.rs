@@ -32,9 +32,11 @@ mod graphics;
 mod graphics_fallback;
 mod logging;
 mod report;
+mod screens;
 mod shutdown;
 #[cfg(feature = "update-check")]
 mod update_check;
+mod window_place;
 
 #[cfg(test)]
 mod audio_review_tests;
@@ -207,15 +209,20 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.0.request_close();
         }
-        // Maximize after the window exists: `with_maximized` on Windows only sets the WS_MAXIMIZE
-        // style at creation, so the window reports maximized yet keeps its normal size.
-        if START_MAXIMIZED.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
-        } else {
-            let (inner, maximized) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().maximized.unwrap_or(false)));
-            self.0.ui.window_maximized = maximized;
-            if let Some(r) = inner.filter(|_| !maximized) {
-                self.0.ui.window_size = (r.size() * ctx.zoom_factor()).round().into();
+        // Maximize (or go full screen) after the window exists: `with_maximized` on Windows only
+        // sets the WS_MAXIMIZE style at creation, so the window reports maximized yet keeps its
+        // normal size.
+        match START.swap(START_DONE, std::sync::atomic::Ordering::Relaxed) {
+            START_MAXIMIZED => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true)),
+            START_FULLSCREEN => ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true)),
+            _ => {
+                // The zoom is read outside `input`: the context's lock is not reentrant.
+                let zoom = ctx.zoom_factor();
+                let seen = ctx.input(|i| {
+                    let v = i.viewport();
+                    window_place::Seen { inner: v.inner_rect, outer: v.outer_rect, maximized: v.maximized, fullscreen: v.fullscreen, zoom }
+                });
+                window_place::record(&mut self.0.ui, &seen, cfg!(target_os = "macos"));
             }
         }
         self.2.poll(&self.0.ui, ctx.input(|i| i.time), save_prefs);
@@ -244,8 +251,12 @@ impl eframe::App for App {
     }
 }
 
-/// Set in `main` when the window should start maximized (first launch, or it was when last closed).
-static START_MAXIMIZED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How the window starts, set in `main` (maximized on the first launch, else as it was left) and
+/// sent on the first frame: [`START_MAXIMIZED`], [`START_FULLSCREEN`] or [`START_DONE`].
+static START: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(START_DONE);
+const START_DONE: u8 = 0;
+const START_MAXIMIZED: u8 = 1;
+const START_FULLSCREEN: u8 = 2;
 
 fn prefs_path() -> Option<std::path::PathBuf> {
     config::config_dir().map(|b| b.join("ui.json"))
@@ -404,11 +415,6 @@ fn install_update_check(services: &mut Services, ctx: &egui::Context) {
 
 #[cfg(not(feature = "update-check"))]
 fn install_update_check(_services: &mut Services, _ctx: &egui::Context) {}
-
-/// A saved window size, or the default when the prefs file holds nonsense.
-fn sane_window_size([w, h]: [f32; 2]) -> [f32; 2] {
-    if w.is_finite() && h.is_finite() && w >= 960.0 && h >= 600.0 { [w.min(16_384.0), h.min(16_384.0)] } else { [1600.0, 1000.0] }
-}
 
 /// The explicit AppUserModelID: Windows groups taskbar buttons and caches their icon by it. The same
 /// string is the main window's app id and the `System.AppUserModel.ID` of the MSI's Start Menu
@@ -593,26 +599,37 @@ fn main() -> eframe::Result {
     transit_playback::adopt_plugin_main_thread();
     let engine = if demo { transit_engine::demo::demo_engine() } else { Engine::default() };
     let loaded = load_prefs();
-    // First launch (no preferences yet) opens maximized.
+    // First launch (no preferences yet) opens maximized; later ones as the window was left, on a
+    // screen that is there (`window_place`).
     let mut prefs = loaded.unwrap_or_else(|| UiState { window_maximized: true, ..UiState::default() });
-    START_MAXIMIZED.store(prefs.window_maximized, std::sync::atomic::Ordering::Relaxed);
+    let place = window_place::placement(&prefs, screens::list().as_deref());
+    let start = match place.start {
+        window_place::Start::Normal => START_DONE,
+        window_place::Start::Maximized => START_MAXIMIZED,
+        window_place::Start::Fullscreen => START_FULLSCREEN,
+    };
+    START.store(start, std::sync::atomic::Ordering::Relaxed);
     prefs.window_maximized = false;
+    prefs.window_fullscreen = false;
     // Before the first window exists, so the taskbar button is created under our ID and icon.
     if !transit_rt::set_app_user_model_id(APP_USER_MODEL_ID) && cfg!(windows) {
         log::warn!("could not set the AppUserModelID");
     }
     // The main window's icon for eframe; on Windows `apply_exe_icons` also sets the big taskbar icon from the exe resource.
     let icon = Arc::new(app_icon(std::env::current_exe().ok().as_deref()));
-    let window_size = sane_window_size(prefs.window_size);
-    let base_options = move || eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
+    let base_options = move || {
+        let viewport = egui::ViewportBuilder::default()
             .with_icon(icon.clone())
             .with_title("transit")
-            .with_inner_size(window_size)
-            .with_min_inner_size([960.0, 600.0])
+            .with_inner_size(place.size)
+            .with_min_inner_size(window_place::MIN_SIZE)
             .with_drag_and_drop(true)
-            .with_app_id(APP_USER_MODEL_ID),
-        ..Default::default()
+            .with_app_id(APP_USER_MODEL_ID);
+        let viewport = match place.position {
+            Some(at) => viewport.with_position(at),
+            None => viewport,
+        };
+        eframe::NativeOptions { viewport, ..Default::default() }
     };
     // Keep the owner alive until the app and its autosave workers have shut down.
     let temporary_autosave =
@@ -686,8 +703,20 @@ fn main() -> eframe::Result {
                         app = app.with_control(rx);
                     }
                     // `notice`: the graphics fell back to the platform default (#762), said in the
-                    // window with what opening the files says.
-                    transit_ui_studio::drops::open_named(&mut app, &files, notice);
+                    // window with what opening the files says. No file named: the last session
+                    // (Options > Reopen Last Session on Launch), unless the demo is the session or
+                    // Shift is held (macOS). The preferences are written before that open starts,
+                    // so a launch that dies opening it leaves the next one a note not to.
+                    let reopen = if demo {
+                        transit_ui_studio::recent::Reopen::Off
+                    } else if transit_rt::shift_held() {
+                        transit_ui_studio::recent::Reopen::Skipped
+                    } else {
+                        transit_ui_studio::recent::Reopen::AsSet
+                    };
+                    app.open_at_launch(&files, reopen, notice, |ui| {
+                        save_prefs(ui);
+                    });
                     let mut app = App::new(app, logger, device_watch);
                     app.5 = window_hwnd(cc);
                     Ok(Box::new(app))
@@ -729,7 +758,7 @@ struct Startup {
 
 #[cfg(test)]
 mod tests {
-    use super::{APP_USER_MODEL_ID, NULL_AUDIO_FLAG, app_icon, inside_app_bundle, launch_audio, png_icon, report_refusal, sane_window_size};
+    use super::{APP_USER_MODEL_ID, NULL_AUDIO_FLAG, app_icon, inside_app_bundle, launch_audio, png_icon, report_refusal};
 
     /// `--report` lists the machine's audio devices, so it refuses `--null-audio`; nothing else.
     #[test]
@@ -899,12 +928,6 @@ mod tests {
         // The check itself: an old registration is caught.
         assert!(registers(&format!("MimeType={old};"), "MimeType=", &old, ";"));
         assert!(!registers(&format!("MimeType={old};"), "MimeType=", SESSION_MIME, ";"));
-    }
-
-    #[test]
-    fn nonsense_window_sizes_fall_back() {
-        assert_eq!(sane_window_size([f32::NAN, 10.0]), [1600.0, 1000.0]);
-        assert_eq!(sane_window_size([1200.0, 800.0]), [1200.0, 800.0]);
     }
 }
 

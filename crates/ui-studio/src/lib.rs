@@ -92,6 +92,7 @@ pub mod plugin_scan;
 mod prefs_file;
 pub mod prefs_merge;
 pub mod presets;
+pub mod project_view;
 pub mod rack_panel;
 pub mod random_sequencer_panel;
 pub mod recent;
@@ -530,6 +531,10 @@ pub struct StudioApp {
     pub external_measure: external_measure::MeasureState,
     /// The Open Recent entries as last drawn (empty while the submenu is closed).
     pub recent_menu: Vec<recent::RecentItemLayout>,
+    /// When the session a launch reopened (`ui.reopening`) was first seen open (`recent`).
+    pub reopen_open_since: Option<f64>,
+    /// Each session's view as it was last open here, kept into `ui.project_views` (`project_view`).
+    pub project_view: project_view::State,
     /// The built-in plug-in editor windows as last drawn.
     pub builtin_editor: builtin_editor::EditorState,
     /// The Copy diagnostics buttons' state (#114).
@@ -703,6 +708,8 @@ impl StudioApp {
             midi_learn: midi_learn::State::default(),
             external_measure: external_measure::MeasureState::default(),
             recent_menu: Vec::new(),
+            reopen_open_since: None,
+            project_view: project_view::State::default(),
             builtin_editor: builtin_editor::EditorState::default(),
         };
         // The capabilities are attached at construction (the simulation included) and never
@@ -1020,6 +1027,8 @@ mod pre_count_ui_tests;
 #[cfg(test)]
 mod press_reasons_report_tests;
 #[cfg(test)]
+mod project_view_tests;
+#[cfg(test)]
 mod rack_panel_tests;
 #[cfg(test)]
 mod recent_tests;
@@ -1029,6 +1038,8 @@ mod record_reveal_tests;
 mod recovery_tests;
 #[cfg(test)]
 mod refused_start_tests;
+#[cfg(test)]
+mod reopen_last_tests;
 #[cfg(test)]
 mod retention_failure_tests;
 #[cfg(test)]

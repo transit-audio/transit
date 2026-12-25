@@ -567,6 +567,8 @@ impl StudioApp {
         self.engine.transport.position = self.cursor();
         prime_disk(self.engine.session(), self.engine.transport.position);
         self.admission.reset_position = Some(self.engine.transport.position);
+        // The new session's view as it was last open here (`project_view`).
+        self.project_view_reset();
         let _ = self.sync_player_session();
     }
 
@@ -607,6 +609,7 @@ impl StudioApp {
                 crate::automation::discard(self);
                 self.auto.selection.clear();
                 self.engine.transport.position = self.cursor();
+                self.project_view_reset();
                 let _ = self.sync_player_session();
             }
             TransportRequest::Play => {

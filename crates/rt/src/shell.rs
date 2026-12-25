@@ -30,6 +30,25 @@ fn imp(_id: &str) -> bool {
     false
 }
 
+/// macOS only: whether Shift is held down right now, read from the window server, so it works
+/// before the app has a window (the macOS convention: Shift held at launch skips restoring the
+/// last session). `false` on every other platform.
+#[must_use]
+pub fn shift_held() -> bool {
+    shift_imp()
+}
+
+#[cfg(target_os = "macos")]
+fn shift_imp() -> bool {
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags};
+    NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Shift)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn shift_imp() -> bool {
+    false
+}
+
 /// Windows only: attaches this process to the console of the process that started it, so a
 /// release build (a GUI-subsystem exe, which starts without a console) can print to the terminal it
 /// was launched from (`transit --report`, `--version`). Returns `true` when attached; `false`
