@@ -7,6 +7,9 @@ use super::*;
 /// "Session saved." and what else the save says.
 pub(crate) const SAVED_WITH_STORED_STATES: &str = "The audio device has stopped. Recent changes to plug-in settings may not have been saved.";
 
+/// The same in the save question, before the save.
+pub(crate) const SAVES_STORED_STATES: &str = "The audio device has stopped. Recent changes to plug-in settings may not be saved.";
+
 /// The line of a save that kept the plug-in states stored last; `notes`: what else the save says.
 pub(crate) fn saved_with_stored_states(notes: Option<&str>) -> String {
     let notes = notes.map_or_else(String::new, |notes| format!("{}. ", notes.trim_end_matches('.')));

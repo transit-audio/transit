@@ -267,7 +267,10 @@ fn the_save_question_says_when_plugin_settings_may_not_be_saved() {
             assert!(matches!(r.t.app.dialog, Some(crate::Dialog::SaveChanges { .. })), "{what}");
             let layout = crate::chrome::modal_layout(&r.t.ctx, egui::Id::new("save_changes")).unwrap();
             assert_eq!(layout.detail_text.as_deref(), Some(detail), "{what}");
-            // What the save then says agrees with it.
+            // What the save then says agrees with it. A working output takes the edit first.
+            if !dies {
+                pump(&mut r, 2);
+            }
             let path = r.dir.join("Asked.transit");
             r.cmd("session.save_as", json!({"path": path.to_string_lossy(), "replace": true}));
             assert_eq!(r.t.app.status.last_text().contains(crate::host::SAVED_WITH_STORED_STATES), detail == WARNS, "{what}");

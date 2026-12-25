@@ -766,9 +766,13 @@ pub fn dialogs(app: &mut StudioApp, ctx: &egui::Context) {
     let Some(Dialog::SaveChanges { then }) = app.dialog.clone() else { return };
     // The chrome's modal (#326): the question is the title; Save is the default (Enter), Cancel
     // left of it (Escape), Don't Save alone at the far left.
+    let mut detail = "Your changes are lost if you don't save them.".to_string();
+    if app.player_requests.saves_stored_states {
+        detail = format!("{detail} {}", crate::host::SAVES_STORED_STATES);
+    }
     let ask = crate::chrome::Ask {
         question: format!("Save changes to “{}”?", app.engine.session().name),
-        detail: Some("Your changes are lost if you don't save them.".into()),
+        detail: Some(detail),
         default: "Save",
         cancel: "Cancel",
         third: Some("Don't Save"),

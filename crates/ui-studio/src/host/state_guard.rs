@@ -296,10 +296,13 @@ impl StudioApp {
     /// window). The hosted plug-ins' live states are read into the session first, so a change none
     /// of them reported still counts; bytes that differ only where two back-to-back reads of that
     /// plug-in disagreed do not ask ([`Self::capture_states_checked`]). When they cannot be read
-    /// now, the session's own answer stands (its edits and the changes plug-ins reported).
+    /// now, the session's own answer stands (its edits and the changes plug-ins reported). On an output
+    /// that has stopped the question says when a save would keep states stored before, by the read the
+    /// save itself makes (#846).
     pub fn unsaved_changes(&mut self) -> bool {
-        if self.hosts_live_plugins() {
-            let _ = self.capture_for_save(true);
+        self.player_requests.saves_stored_states = false;
+        if self.hosts_live_plugins() || self.output_stopped() {
+            self.player_requests.saves_stored_states = self.capture_for_save(true).unwrap_or(false);
         }
         self.engine.is_dirty()
     }
