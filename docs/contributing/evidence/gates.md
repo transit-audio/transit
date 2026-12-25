@@ -233,14 +233,14 @@ A gate class for ported DSP ([ADR 0033](../../adr/0033-built-in-instruments-muta
 
 ## Ignored tests
 
-No workflow and no landing step passes `--ignored`, so a test marked `#[ignore]` runs only by hand, or as a child process of a test that is not ignored. As of 2026-12-25 a workspace run lists 85 on Windows and 59 on Linux. By reason:
+No workflow and no landing step passes `--ignored`, so a test marked `#[ignore]` runs only by hand, or as a child process of a test that is not ignored. As of 2026-12-25 a workspace run lists 86 on Windows and 60 on Linux. By reason:
 
 | Group | Windows / Linux | Where | Owner | When it runs |
 |---|---|---|---|---|
 | Needs hardware: opens a driver, an endpoint or a MIDI port | 26 / 3 | `audio-asio` 8, `audio-wasapi` 9, `playback` 8 (`player/device/tests.rs` 6, `backend/cpal.rs`, `devices.rs`), `midi-io` 1 | The maintainer, on a machine with the device | When a claim is about a real device ([hardware evidence](hardware-and-ci.md#hardware-evidence)) |
 | Child process of another test | 10 / 7 | `macro-osc-oracle` 7, `vst3-host` 3 | The parent test | In every run of the parent, so it is covered |
 | Exhaustive sweep | 3 / 3 | `dsp/src/loudness_parity_tests.rs` 2, `math/tests/near_tie.rs` 1 | Whoever changes the loudness meter, or the gain conversion in `transit-math` | On demand with that change; no run is scheduled |
-| Timing measurement, bench or printed report | 24 / 24 | `playback` 10, `dsp` 7, `ui-studio` 3, `engine`, `mix`, `model` and `vst3-host` 1 each | Whoever makes the performance claim or needs the report | On demand; it is not a gate |
+| Timing measurement, bench or printed report | 25 / 25 | `playback` 11, `dsp` 7, `ui-studio` 3, `engine`, `mix`, `model` and `vst3-host` 1 each | Whoever makes the performance claim or needs the report | On demand; it is not a gate |
 | Writes a fixture or prints a table | 6 / 6 | `engine` 4 (corpus and fixture writers), `dsp/tests/resonator_shaper_off_digests.rs`, `math/tests/fft_pinned.rs` | The release, for `write_corpus_files` ([releasing](../../releasing.md)); for the others, whoever changes that fixture or table | At each release; otherwise on demand |
 | Known defect or stated limit: the test fails today | 15 / 15 | Listed below | The owner of the issue or known issue, where the list names one | With the fix, which removes the `#[ignore]` |
 | Documentation example, not a program | 1 / 1 | `rt/src/testing.rs` | None needed | Never |
