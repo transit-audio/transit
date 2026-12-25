@@ -92,8 +92,10 @@ What the evidence job counts:
   there for a commit that changes only Markdown does not apply to a release.
 - A run that a later push canceled is excused by another run of the same workflow on the identical commit that is
   green in every job. Nothing in the canceled run may have failed before that, a test in the log of an unfinished
-  step included. The complete run on the gate branch counts. Without one, start the workflow by hand on the tag, and
-  when it is green rerun the failed jobs of the release.
+  step included. The complete run on the gate branch counts, and for Realtime the tag's own run does. Without a
+  complete CI run, start `ci.yml` by hand on the tag, and when it is green rerun the failed jobs of the release. Do
+  not start `rt.yml` on the tag while the tag's own run is in progress: that cancels it, and a cancellation by a
+  manual run is not excused.
 - Any other cancellation blocks like a failure: by hand, by a time limit, or by the rerun of an older run.
 
 ## Latest news on the website
