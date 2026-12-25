@@ -57,7 +57,8 @@
 //!   release's report closes each run at its own release report, in order.
 //! - **Stop.** A stopped pass waits for the reports of what the mix played before the Stop reached
 //!   it: until the mix's Stopped report under a step of this pass, or for at most
-//!   [`STOP_WAIT_FRAMES`] frames.
+//!   [`STOP_WAIT_FRAMES`] frames. Playback that starts again before the pass has ended writes
+//!   nothing into it: what the mix reports after the Stopped report is not the pass's.
 //!
 //! With no Player (the simulated clock, which renders nothing) the pass stamps these lanes as it
 //! stamps every other lane: at the transport position of the step.
@@ -428,6 +429,19 @@ pub(super) fn end(app: &mut StudioApp) {
     app.engine.set_write_floor(0);
 }
 
+/// The session was replaced under the pass: as [`end`], but nothing is written, not even a group
+/// some of whose reports are in. A report of the old pass that comes later finds no lane and writes
+/// nothing (its step is below any the next pass publishes: the numbers go on).
+pub(super) fn discard(app: &mut StudioApp) {
+    app.auto.stamps.groups.clear();
+    app.auto.stamps.inbox.clear();
+    end(app);
+    let st = &mut app.auto.stamps;
+    st.stopped = false;
+    st.run_map = None;
+    st.tempo = None;
+}
+
 fn dropped(app: &StudioApp) -> u64 {
     #[cfg(test)]
     if app.auto.stamps.seam {
@@ -700,6 +714,12 @@ fn place(app: &mut StudioApp, x: WriteStamp) {
     if x.kind == StampKind::Took {
         // A grab's origin: the gesture is rebased on it (the grab rule).
         super::grab::took(app, &x);
+        return;
+    }
+    if app.auto.stamps.stopped && (app.auto.stopped || waiting(app)) {
+        // Playback stopped and started again before the pass ended: this report is of the new
+        // playback, under the names the old pass left. The pass ended where the mix stopped (its End
+        // reports come before the Stopped one).
         return;
     }
     let Some((key, lane)) = app.auto.stamps.lanes.get(&(x.track, x.lane)).cloned() else { return };

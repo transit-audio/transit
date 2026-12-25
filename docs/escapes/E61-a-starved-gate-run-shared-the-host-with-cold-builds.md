@@ -51,3 +51,7 @@
    this hunt: under 24 busy host threads,
    `player::midi_out::tests::a_locate_with_a_lower_a_resets_the_deadline_clamp_so_the_next_lap_is_on_time`
    failed once on its 100 ms lateness bound. That is the E49 class, and it is tracked separately.
+
+**Note, 2026-12-25:** the quiet-host rule of items 5 and 6 is replaced. The load on the host is recorded when a
+starved run starts and is not required to be zero, and a failure is never voided by the load
+([gates](../contributing/evidence/gates.md#rules)). The measurements above stand.

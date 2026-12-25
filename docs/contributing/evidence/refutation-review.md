@@ -25,9 +25,10 @@ The brief states the claim to falsify in one sentence, then covers at least:
 - Lock order, and callbacks that take a lock the caller holds.
 - Reentrancy: a callback or drop that calls back into the engine.
 - Tests that can pass while the claim is false (they never reach the path in question).
-- Format compatibility, both ways. Old loads: a session that a record still supports must load. While
-  transit is alpha there is no migration guarantee between releases. New loads on the previous build: a file
-  written by a newer build still loads on the previous one, which ignores what it does not know
+- Format compatibility, both ways. Old loads: the guarantee begins at beta. While transit is alpha, a
+  session that no longer loads is a finding unless a record documents the break, and silent corruption or
+  loss of session data always is ([session format](../knowledge/session-format.md#rules)). New loads on the previous build: a
+  file written by a newer build still loads on the previous one, which ignores what it does not know
   ([ADR 0023](../../adr/0023-session-compatibility-markers.md)).
 
 ## Classes only a reviewer catches
@@ -59,14 +60,36 @@ get a one-line reason so nobody raises them again unknowingly.
 
 ## Merge bar
 
-Only critical findings block a merge: stuck notes or sound, lost takes or data, timing errors,
-audio-thread allocation or locks, crashes in normal use. Everything else becomes a known issue
-(`../../known-issues/README.md`) with a follow-up. Exotic edge cases are known issues, not blockers.
+Only a critical finding blocks a merge. This is the one definition of "critical", or "blocking", for a
+finding on a change; every other page points here. A finding is critical when it is one of these:
+
+- a reachable violation of an accepted product requirement;
+- silent data loss or corruption;
+- a regression in supported behavior;
+- a violation of the real-time constraints;
+- material disruption during ordinary operation or a realistic failure recovery.
+
+For each critical finding the reviewer establishes which accepted requirement is violated, how the
+condition is reached, what the musician experiences, and whether the code already on `main` does the same.
+
+Examples: stuck notes or sound, a lost take, a timing error, allocation, a lock or blocking on the audio
+thread, a crash or a hang in normal use. Two findings block because they violate a requirement on the change
+itself: `unsafe` that is unsound ([ADR 0013](../../adr/0013-unsafe-only-in-transit-rt.md)), and a new or
+changed test that cannot fail for the reason it claims, because the change is then without its
+[evidence](tests-as-evidence.md).
+
+These do not block: a known and disclosed limitation, a weak recovery under exceptional conditions, a
+defensive improvement without a demonstrated effect on the product, a maintainability concern that does not
+compromise correctness, and a failure sequence whose reachability is not established. Such a finding becomes
+a known issue (`../../known-issues/README.md`) or a follow-up issue where it is worth keeping.
 
 Changes to `crates/rt` always get a review that quotes each `unsafe` block in full.
 
 ## Two unsuccessful rounds
 
-Two unsuccessful review rounds on a change require a decision before a further round: rescope the
-change, split it or redesign it. This is not a review cap, and it never permits a landing with an
-unresolved blocking finding. Every material correction is still reviewed independently.
+This rule applies to the review of an implementation. Two unsuccessful review rounds on a change require
+a decision before a further round: rescope the change, split it or redesign it. This is not a review cap, and it never permits a landing with an
+unresolved critical finding. Every material correction is still reviewed independently.
+
+The judging of a design or a record has its own rule for when it ends, which this one does not change
+([judging first](judging-first.md#the-decision)).

@@ -5,6 +5,7 @@
 use crate::{Engine, EngineError, Result, TempoGesture, retime};
 use serde_json::Value;
 use std::sync::Arc;
+use transit_model::Session;
 
 impl Engine {
     /// Execute as part of a continuous gesture (fader drag, knob turn, slider): consecutive calls
@@ -94,17 +95,70 @@ impl Engine {
     pub fn execute_beside_merge(
         &mut self,
         run: impl FnOnce(&mut Engine) -> Result<Value>,
-        revert: impl FnOnce(&transit_model::Session, &transit_model::Session, &transit_model::Session) -> transit_model::Session,
+        revert: impl FnOnce(&Session, &Session, &Session) -> Session,
+    ) -> Result<(Value, bool)> {
+        self.beside(None, run, revert)
+    }
+
+    /// [`Engine::execute_merged`] for a gesture that is not part of the held one (a drag of a
+    /// control the automation pass does not write): it never takes the held key. Its steps with
+    /// one `key` are one undo step, placed below the held gesture's as
+    /// [`Engine::execute_beside_merge`] places a plain command's, until [`Engine::end_beside`]. Not
+    /// for a tempo gesture, whose steps convert from its start. Returns the command's result and
+    /// whether it ran below an open held gesture.
+    pub fn execute_merged_beside(
+        &mut self,
+        id: &str,
+        params: &Value,
+        key: &str,
+        revert: impl FnOnce(&Session, &Session, &Session) -> Session,
+    ) -> Result<(Value, bool)> {
+        if self.merge_key.is_some() && self.merge_key == self.merge_hold {
+            return self.beside(Some(key), |e| e.execute(id, params), revert);
+        }
+        // The held gesture has no step yet: an ordinary gesture of its own. Its step is the newest,
+        // so it is right below the held gesture's when that one begins, and can go on there.
+        let hold = self.merge_hold.take();
+        let r = self.execute_merged(id, params, key);
+        self.merge_hold = hold;
+        let r = r?;
+        let newest = self.undo.last().filter(|_| self.merge_key.as_deref() == Some(key));
+        self.merge_beside = newest.map(|h| (key.to_string(), Arc::clone(&h.doc)));
+        Ok((r, false))
+    }
+
+    /// Run a command beside the held gesture: see [`Engine::execute_beside_merge`]. With `key`, it
+    /// goes on with the step of that key right below the held gesture's, if it is there.
+    fn beside(
+        &mut self,
+        key: Option<&str>,
+        run: impl FnOnce(&mut Engine) -> Result<Value>,
+        revert: impl FnOnce(&Session, &Session, &Session) -> Session,
     ) -> Result<(Value, bool)> {
         let open = self.merge_key.clone().filter(|k| self.merge_hold.as_ref() == Some(k));
+        // A step is known by the document it restores: a step placed or taken away since then
+        // leaves another one there.
+        let below = self.undo.len().checked_sub(2).and_then(|i| self.undo.get(i));
+        let goes_on =
+            open.is_some() && self.merge_beside.as_ref().zip(below).is_some_and(|((k, doc), h)| Some(k.as_str()) == key && Arc::ptr_eq(doc, &h.doc));
         let (pushes, len) = (self.undo_pushes, self.undo.len());
-        let r = run(self)?;
-        let Some(key) = open else { return Ok((r, false)) };
+        // Going on pushes a step only to drop it below: keep room for it, as `execute_merged` does.
+        let limit = self.history_limit;
+        if goes_on {
+            self.history_limit = limit.saturating_add(1);
+        }
+        let r = run(self);
+        self.history_limit = limit;
+        let r = r?;
+        let Some(open) = open else { return Ok((r, false)) };
         let mut placed = false;
         if self.undo_pushes == pushes + 1 && self.undo.len() >= 2 {
             let (Some(own), Some(gesture)) = (self.undo.pop(), self.undo.pop()) else { return Ok((r, false)) };
             let gesture_before = Arc::new(revert(&self.doc, &own.doc, &gesture.doc));
-            self.undo.push(crate::HistoryEntry { doc: gesture.doc, ..own });
+            if !goes_on {
+                self.merge_beside = key.map(|k| (k.to_string(), Arc::clone(&gesture.doc)));
+                self.undo.push(crate::HistoryEntry { doc: Arc::clone(&gesture.doc), ..own });
+            }
             self.undo.push(crate::HistoryEntry { doc: gesture_before, ..gesture });
             placed = true;
         }
@@ -113,14 +167,32 @@ impl Engine {
         // that moved the history under the gesture (an Undo or a Redo) ends it, as any document
         // change did before: what the gesture does next is a new step.
         if placed || (self.undo_pushes == pushes && self.undo.len() == len) {
-            self.merge_key = Some(key);
+            self.merge_key = Some(open);
         }
         Ok((r, placed))
+    }
+
+    /// End a gesture beside the held one ([`Engine::execute_merged_beside`]): the next one is a
+    /// step of its own. The held gesture goes on.
+    pub fn end_beside(&mut self) {
+        self.merge_beside = None;
+    }
+
+    /// Name the held gesture's step `label` and leave the gesture open (part of an automation pass
+    /// ended, the pass goes on). Returns whether one is open.
+    pub fn label_held(&mut self, label: &str) -> bool {
+        if self.merge_key.is_none() || self.merge_key != self.merge_hold {
+            return false;
+        }
+        let Some(step) = self.undo.last_mut() else { return false };
+        step.label = label.to_string();
+        true
     }
 
     /// End a gesture started with `execute_merged`.
     pub fn end_merge(&mut self) {
         self.merge_key = None;
+        self.merge_beside = None;
         self.tempo_gesture = None;
         self.tempo_refused = None;
     }

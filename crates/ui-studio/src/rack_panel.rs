@@ -196,7 +196,7 @@ fn macro_knob(
     }
     // A drag is one step; a double-click reset is a click, so it closes its own step at once.
     if k.response.drag_stopped() || (k.value.is_some() && !k.response.dragged()) {
-        app.engine.end_merge();
+        app.end_gesture();
     }
     crate::chrome::context_menu(&k.response, app.learn_checks(rack, &control)).show(|ui| macro_menu(app, ui, rack, i, control));
 }
@@ -229,7 +229,7 @@ fn macro_menu(app: &mut StudioApp, ui: &mut Ui, rack: TrackId, i: usize, control
             // A drag of a value is one step; a typed value, or the end of a drag, closes it.
             let dragging = a.dragged() || b.dragged() || c.dragged();
             if a.drag_stopped() || b.drag_stopped() || c.drag_stopped() || (changed && !dragging) {
-                app.engine.end_merge();
+                app.end_gesture();
             }
             if ui.small_button("Unmap").clicked() {
                 let p = json!({"track": rack.0, "macro": i + 1, "member": m.track.0, "slot": slot_text(m.slot), "param": m.param});
@@ -341,7 +341,7 @@ fn zone_bar(
     }
     if resp.drag_stopped() {
         ui.data_mut(|d| d.remove::<&'static str>(handle_id));
-        app.engine.end_merge();
+        app.end_gesture();
     }
 }
 

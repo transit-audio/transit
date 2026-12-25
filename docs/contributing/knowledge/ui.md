@@ -12,10 +12,29 @@ clips, recording overlays, lane headers, drop targets and scroll bounds use this
 accumulator. Geometry reads the preview; session queries continue to read committed heights.
 
 `frame_logic.rs` owns frame and command dispatch. `before_height_command` flushes a changed
-preview before ordinary UI commands, including direct merged automation and MIDI dispatch.
-It drops the preview for session lifecycle commands. `commit_height_preview` takes the
-gesture out of UI state before executing one ordinary `track.height`; no-op and refusal
-never retry. Input boundaries use pointer, modifier and focus events, without timers.
+preview before ordinary UI commands. What the command changes decides, not where it comes from
+(#847, ADR 0044's amendment proposed 2026-12-22), so a controller, a plug-in's editor or an
+automation pass cannot cut a drag short:
+
+| Command | The height gesture |
+|---|---|
+| A value (`value_change`: faders, pans, sends, trims, device parameters, macros, `automation.*`) | Goes on |
+| Mute, solo, record arm, `transport.*`, Cycle, and the commands that only play or silence (`performance`, `PLAYBACK`) | Goes on |
+| A query | Goes on |
+| Tracks added, deleted, moved, grouped; zoom and scroll; another height command | Is committed first |
+| Anything else: undo, save, selection, going to a marker, clip and note edits, devices, the automation mode | Is committed first |
+| `session.new`, `open`, `close`, `revert` | Is dropped |
+
+A new command that only changes a value belongs in `value_change`, one that only plays or silences
+in `PLAYBACK`. Some things the app does by itself go around the boundary: `run_follow_up` selects a
+placed take, a pass writes its points with `execute_merged`, and paging after the playhead and
+scrolling back to a take's count-in pickups use `execute`. `query` takes every command that is
+neither journaled, undoable nor a view command for a query, and five that write are registered so:
+`file.commit_import`, `mix.insert_state`, `plugin.state_values`, `plugin.preset_save` and
+`mix.sampler_kit_save`. They leave the gesture going today, so an import that finishes during a drag
+adds its track while the drag goes on. `commit_height_preview` takes the gesture out of UI state
+before executing one ordinary `track.height`; no-op and refusal never retry. Input boundaries use
+pointer, modifier and focus events, without timers.
 `automation/lane_height.rs` owns finite base validation and conversion between displayed
 lane height and its transient base; `auto_lanes` and `auto_shown` retain their serde skips.
 

@@ -137,6 +137,7 @@ impl StudioApp {
         self.show_state();
         self.engine.transport.playing = false;
         self.engine.transport.recording = false;
+        self.auto.playback_stopped();
         // Adapted: the cursor stays where it was (Ableton), so Stop then Play starts the same
         // place again; the stopped position is the cursor.
         self.engine.transport.position = self.cursor();
@@ -255,6 +256,8 @@ impl StudioApp {
         if !lifecycle::resume_ready(&t, self.lifecycle.requests.owed_since().is_some(), fresh.playing) {
             return;
         }
+        // Playback stopped, though the lifecycle goes on to the new pass without being Stopped.
+        self.auto.playback_stopped();
         self.retain(at);
         self.set_cursor(at, None);
         self.engine.transport.position = at;

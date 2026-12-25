@@ -6,10 +6,32 @@
 only to the files listed in [`ci-path-filters.md`](ci-path-filters.md)), on demand through `workflow_dispatch`, and cancels a superseded run.
 A component branch is qualified on it before hand-off: push the branch as `gate/<name>` and start the
 workflow on it, because a push to a gate branch does not start it (only `gate/arm64-fences*` starts a
-workflow by itself, `arm64-fences.yml`). Landings do not wait for it:
-a landing stack passes the full gates on dedicated hardware (Windows and Linux), pushes, and then CI's
-result is checked. A red `main` stops every landing until it is fixed, and a release tag and an
-external pull request merge need green CI.
+workflow by itself, `arm64-fences.yml`).
+
+**A code landing waits for CI on a gate branch.** Every landing is a code landing unless it is
+[documentation-only](#documentation-only-landings). The exact commit to be landed is pushed as `gate/<name>`, and
+the push to `main` follows only when `ci.yml` is green there, and `rt.yml` too when the stack changes a path
+in its list. The stack also passes the full gates on dedicated hardware (Windows and Linux). Both are needed,
+because each covers what the other leaves out:
+
+- no local gate runs macOS;
+- the local Windows gate leaves out the tests that open the real audio devices of the machine it runs on: three
+  device tests, the app's library tests and its `report_cli` tests. The public `windows` job runs them;
+- on 2026-12-12 a stack passed both local gates, and a render worker test then hung on the public Linux runner,
+  with the stack already on `main`.
+
+After the push the runs on `main` are watched, not waited for. A red `main` stops every landing until it is
+fixed, and a release tag and an external pull request merge need green CI.
+
+No status check is required on `main` by repository settings: the maintainer and the landing chain hold to
+these results ([who enforces the gates](gates.md#who-enforces-the-gates-on-main)).
+
+**The same commit runs again on `main` after a code landing,** and that is kept on purpose. It is a second sample of
+behavior that depends on scheduling: on 2026-12-19 a commit that had passed macOS on its gate branch failed it
+on `main`. The push also starts the workflows that select by path (the index tables, the website), which a gate
+branch does not start. A job on `main` that GitHub canceled with zero steps run, for lack of a runner, does not
+make `main` red when the identical commit has already passed the same job; the
+[rule on reruns](gates.md#reruns) says how often it may be repeated.
 
 **Follow-up pushes wait for the landing commit's CI and Realtime runs to finish.** A newer push to
 `main` that starts either workflow cancels its run in progress (one run per ref), so the landed commit
@@ -34,6 +56,25 @@ Jobs:
   and the objc2 code compile only there).
 - `deny (licenses)`: `cargo deny check licenses` against `deny.toml` (#736). It reports without
   failing the run until it has been seen green once.
+
+### Documentation-only landings
+
+A documentation-only landing goes straight to `main`, without the gate branch and without the code gates. It
+has its own checks (the index and link checks, and a look at the built page when the website changes) and its
+review, and `main`'s own runs then cover it: `ci.yml` unless it skips every changed file, `indexes.yml` and
+`pages.yml` by their paths.
+
+A landing is documentation-only when every changed file is under `site/` or `docs/` or is a Markdown file, and
+none of them is an image or another binary asset, or an input of a build or a test. These are such inputs, so a
+change to one is a code landing: `README.md`, `ATTRIBUTION.md`, `docs/help/*.toml`, `docs/troubleshooting.md`,
+`docs/building.md`, `docs/releasing.md`, `docs/shortcuts.md`, `docs/design/language/tokens.json` and
+`xtask/tests/fixtures/indexes/`. Who reads each one is in [what CI may skip](ci-path-filters.md#runs-ci-read-by-something).
+A landing that mixes documentation with anything else is a code landing.
+
+For a [release](../../releasing.md), both kinds occur. The release commit changes `Cargo.toml` and `README.md`, so
+it is a code landing and waits for its gate branch; the wait for green CI in step 1 there is the one that comes
+after it, on `main`, before the tag. The news entry that is added after a landing or a release changes only
+`docs/news.toml`, so it is documentation-only.
 
 ### Rust toolchain
 
@@ -68,7 +109,8 @@ manual dispatch. The gate does not call `cargo xtask ci` as a whole: `rt-targets
 also pins the patched cpal revision) fails the build.
 
 Not gated: FreeBSD, dependency advisories (the weekly report above), and every hardware test. Hardware tests are `#[ignore]`d and never CI
-gates: they need a real device and a person (see below).
+gates: they need a real device and a person (see below). All ignored tests are listed by group, with an
+owner for each, in [gates](gates.md#ignored-tests).
 
 The Windows release job builds one target, `windows-x86_64` (native WASAPI and native ASIO are in
 every Windows build, no SDK); the `windows` job in `ci.yml` builds and tests the same configuration.

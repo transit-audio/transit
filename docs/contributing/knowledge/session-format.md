@@ -10,8 +10,16 @@ write a session as one zip bundle, `.transitz`, holding the `.transit` and its `
    default), so an old session loads unchanged.
 2. **Never `deny_unknown_fields`.** A file written by a newer build must load on the previous build,
    ignoring what it does not know.
-3. **Old sessions must load.** The corpus (below) holds sessions saved by released builds and
-   every build loads them.
+3. **Old sessions load, as a guarantee from beta on.** Every session saved from the
+   [beta release](../../roadmap.md#beta) on loads in every later build. While transit is alpha the
+   guarantee is not in force, and three rules hold instead:
+   - Avoid gratuitous incompatibility. The corpus (below) holds sessions saved by released builds, and
+     every build loads them unless a documented break says otherwise.
+   - A break of the format is intentional and documented: in the record that decides it and in the
+     release notes.
+   - Alpha never permits silent corruption or destruction of existing session data.
+
+   Rule 2 is separate and holds in alpha too: a new file loads on the previous build.
 4. **No silent rewrites.** Unknown or unresolved values (for example route names) are preserved on
    save (`routing.md`).
 5. **Hostile input:** treat file contents as untrusted; no panics, bounded allocations
@@ -27,8 +35,9 @@ write a session as one zip bundle, `.transitz`, holding the `.transit` and its `
 in `crates/model/tests/corpus.rs` load each one with no `load_notes`, check that a save then load
 is lossless, and that no JSON key of the old file is missing after a save. **Every release adds
 its two files** (`docs/releasing.md`, step 3); existing files are never regenerated. A change to a
-serialized type in `crates/model` keeps the corpus tests green, or bumps `format_version` with a
-migration.
+serialized type in `crates/model` keeps the corpus tests green, or is a documented break (rule 3),
+with a `format_version` bump when an older build could not load the file safely
+([ADR 0023](../../adr/0023-session-compatibility-markers.md)). From beta on it needs a migration as well.
 
 **Field rule, enforced by `crates/model/tests/serde_defaults.rs`:** every field of a struct that
 derives `Deserialize` is `Option<_>`, carries `#[serde(default ...)]` (or a `skip` attribute), or
@@ -147,5 +156,5 @@ trip), and `RETIRED_KEYS` in `tests/corpus.rs` names the key the older corpus fi
 no longer writes. Add a retired feature to the same pre-pass, with a fixture and a note.
 
 A format change is reviewed like an engine change: the refutation attack list includes format
-compatibility both ways. A session that a record still supports must load, and a file written by a newer
+compatibility both ways. Old sessions load as rule 3 says, and a file written by a newer
 build still loads on the previous one (`../evidence/refutation-review.md`).

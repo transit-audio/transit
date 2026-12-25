@@ -233,7 +233,7 @@ pub fn windows(app: &mut StudioApp, ctx: &egui::Context) {
     sync_scopes(app, active);
     if app.builtin_editor.gesture && ctx.input(|i| i.pointer.any_released()) {
         app.builtin_editor.gesture = false;
-        app.engine.end_merge();
+        app.end_gesture();
     }
 }
 

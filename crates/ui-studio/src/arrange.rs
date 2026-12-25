@@ -1296,6 +1296,7 @@ fn follow_playhead(app: &mut StudioApp, map: Map, tl: Rect) {
     if x > tl.max.x - 8.0 || x < tl.min.x {
         let to = at - (f64::from(tl.width()) * map.spp * 0.05) as Samples;
         let to = crate::at_or_after_start(app.engine.session(), to);
-        let _ = app.execute_ui("view.scroll", &json!({"to": to}));
+        // No command of the user's: a track height drag goes on.
+        let _ = app.execute("view.scroll", &json!({"to": to}));
     }
 }

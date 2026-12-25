@@ -42,6 +42,15 @@ The second case matters most. Our own fix's rationale had gone unchallenged thro
 - The step found a wrong PR of ours within an hour of its first use (#769).
 - The reviewer can be wrong too. Its findings are checked the same way as the bot's: a fix and a failing-first test, or a written reason for rejection.
 
+## Note, 2026-12-25: the reopen condition was evaluated
+
+The condition above was applied on 2026-12-24, for the first time, in a review of the project's own engineering process.
+
+- **"The step finds nothing that the gates and the upstream bot do not":** not met. Reviews kept finding blocking defects that the gates had passed, some of them in late rounds.
+- **"Its cost exceeds the cost of a fix cycle":** could not be answered, because the cost of the reviews was not recorded.
+
+The record stands. The evaluation led to two rules beside it: [two unsuccessful rounds](../contributing/evidence/refutation-review.md#two-unsuccessful-rounds) on an implementation require a decision to rescope, split or redesign, and landing a change and closing its issue are [separate decisions](../contributing/agents.md#working-practices).
+
 ## Alternatives considered
 
 - **Rely on the bot.** It runs only upstream, after the push, and is rate-limited to 10 reviews an hour. It found what it found after the fact and cost us round trips. Rejected as the only step; it stays on.

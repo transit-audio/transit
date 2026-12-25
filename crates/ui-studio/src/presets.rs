@@ -225,25 +225,23 @@ impl StudioApp {
                 self.touch_param(t, slot, id, false);
             }
         }
+        // One gesture: during an automation pass it is part of the pass on a written track, and a
+        // step of its own beside it on another (#847).
+        self.end_gesture();
+        let key = format!("preset:{}:{slot}", t.0);
         let r = if slot == transit_mix::INSTRUMENT_SLOT {
             // No batch command for the instrument: one merge key makes the writes one step.
-            self.engine.end_merge();
             let mut r = Ok(());
             for (id, v) in &values {
                 r = r.and(
-                    self.execute_ui_merged(
-                        "mix.instrument_param",
-                        &json!({"track": t.0, "param": id, "value": v, "preset": name}),
-                        &format!("preset:{}", t.0),
-                    )
-                    .map(|_| ()),
+                    self.execute_ui_merged("mix.instrument_param", &json!({"track": t.0, "param": id, "value": v, "preset": name}), &key).map(|_| ()),
                 );
             }
-            self.engine.end_merge();
             r
         } else {
-            self.execute_ui("mix.insert_params", &json!({"track": t.0, "slot": slot, "params": values, "preset": name})).map(|_| ())
+            self.execute_ui_merged("mix.insert_params", &json!({"track": t.0, "slot": slot, "params": values, "preset": name}), &key).map(|_| ())
         };
+        self.end_gesture();
         if let Err(e) = r {
             self.status.set(e.to_string());
         }

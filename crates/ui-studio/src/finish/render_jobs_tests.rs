@@ -712,3 +712,51 @@ fn save_and_quit_with_save_as_dismissed_says_the_render_was_cancelled() {
     transit_engine::io::offline_render::hooks::clear();
     assert!(host.shutdown(STALL));
 }
+
+/// Quit while an export runs and an automation pass is unfinished, its fader still since the last
+/// save (#847): what the pass played is a change to save, though the document says there is none, and
+/// the question shows only once playback has stopped and the pass is written.
+///
+/// Negative controls: `request_close` without `unfinished`: the question says there is nothing to
+/// save. `quit_question` without `question_waits`: it is up at once, over the pass still playing.
+// timing: host-timeout every handshake gives up after STALL (30 s), past the 10 s request timeout
+#[test]
+fn quit_during_an_export_counts_an_unfinished_automation_pass_and_waits_for_it() {
+    use crate::closing::QuitPhase;
+    let (mut app, t, host, release, started) = rig();
+    let dir = transit_test_support::TestDir::new("ui-render-quit-pass");
+    let ctx = egui::Context::default();
+    let mut time = 0.0;
+    app.ui.thin_after_write = false;
+    app.set_automation_mode(t, transit_model::AutomationMode::Write).unwrap();
+    frames(&mut app, &ctx, &mut time, 2, &[]);
+    start_export(&mut app, &dir);
+    started.recv_timeout(STALL).unwrap();
+    app.run("transport.play", serde_json::json!({})).unwrap();
+    frames(&mut app, &ctx, &mut time, 10, &[]);
+    app.engine.mark_clean();
+    frames(&mut app, &ctx, &mut time, 10, &[]);
+    assert!(app.auto.writing && !app.auto.skipped.is_empty(), "a still hold since the save: {}", app.status);
+    assert!(!app.unsaved_changes(), "the document has no change");
+    let volume = |app: &StudioApp| {
+        let track = app.engine.session().track(t).unwrap();
+        track.lane(&transit_model::AutoParam::Volume).map_or(0, |l| l.points.len())
+    };
+    let before = volume(&app);
+    app.request_close();
+    assert_eq!(quit_phase(&app), Some((true, QuitPhase::Running)), "what the pass played is a change");
+    let shown = |ctx: &egui::Context| crate::chrome::modal_layout(ctx, crate::closing::quit_question_id()).is_some();
+    frames(&mut app, &ctx, &mut time, 1, &[]);
+    assert!(!shown(&ctx), "not asked while the pass is unfinished");
+    assert!(!app.is_playing(), "playback is stopped first");
+    frames(&mut app, &ctx, &mut time, 3, &[]);
+    assert!(shown(&ctx), "asked once the pass has ended");
+    assert!(!app.auto.writing && app.auto.skipped.is_empty(), "no pass or hold is open");
+    assert!(volume(&app) > before && app.engine.is_dirty(), "the hold is written");
+    assert!(app.finish.path_job.is_some(), "the export still runs");
+    app.answer_quit_question(crate::chrome::Choice::Cancel);
+    release.send(()).unwrap();
+    finish_export(&mut app);
+    transit_engine::io::offline_render::hooks::clear();
+    assert!(host.shutdown(STALL));
+}

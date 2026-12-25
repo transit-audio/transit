@@ -12,13 +12,123 @@ them. Lanes, points and modes live in `crates/model/src/automation.rs`; the mix 
 | Off | No | Nothing |
 | Read | Yes | Nothing |
 | Touch | Yes, except a parameter whose control is held (below) | The held control, while it is held |
-| Latch | Yes | The moved control, from the first move until Stop |
-| Write | Not the Volume lane | Volume, and any moved control, while playing |
+| Latch | Yes | The moved control, from the first move until Stop or until the track leaves Latch |
+| Write | Not the Volume lane | Volume while playing, and any other control while it is held |
 
 The mode menu offers Off, Read, Touch, Latch and Write (Logic's terms). The model also has
 TouchLatch and Trim, which the menu leaves out. The mode is the track's, for every lane, so it is
 shown and set on the track header, left of A (#516, `crates/ui-studio/src/arrange/mode_chip.rs`;
 also A's right-click menu and the track menu's Automation Mode submenu), never on a lane header.
+
+## How long Latch holds a control (#847)
+
+A touch latches one lane, and the lane is written until the first of two ends: Stop, or the track
+leaving Latch (to Off, Read, Touch or Write, by the menu, a command or an Undo). After either,
+nothing is written until a control is touched again, so a track that comes back to Latch in the
+same pass waits. The rule is per lane, like the latch itself: a new touch of the fader resumes
+Volume, and a Pan that was latched before waits for its own.
+
+A loop, a locate and a punch-out (Record pressed again while playing) end no latch: playback goes
+on. A locate while recording does, because it stops playback and starts a new recording pass. A
+track whose take may be shifted is an exception: nothing is written on it while it records, and its
+latches end there.
+
+Where the latch ends, the lane has a vertical edge: the held value up to there, then the old curve.
+Latch has no return ramp. The short ramp on release is Touch's.
+
+A touch counts only if it is made in Latch, or still going on when the track enters it:
+
+- A control the pointer holds when the track comes back is being touched.
+- What is left of the last value of a plug-in editor or of a knob mapped to a plug-in parameter
+  (`HOSTED_HOLD_S`) is not a touch when the track comes from Read or Off; its next value is. It is
+  let go when the track enters Latch (`release_left_latches`, `pass.rs`) and at Stop. From Touch or
+  Write the pass is writing that ride already, so it goes on into Latch without a gap.
+- A drag whose control went away before the button came up ends with the button (`let_go`,
+  `grab.rs`), so the next press is not its touch.
+
+Stop ends the latches where it happens (`playback_stopped`, `pass.rs`), not when the write pass
+next runs: a sequencer's restart sends Stop, Song Position and Continue together, and playback can
+be under way again before that. `complete_stop` calls it for the simulated transport; with a Player,
+the lifecycle entering Stopped does, which every Stop, natural end and fault goes through. A locate
+while recording never enters Stopped, so the step that starts its new recording (`resume_check`)
+calls it. The pass ends too, so the stretch after a restart is an undo step of its own; what the mix
+reports after the old pass's Stopped report is not written.
+
+TouchLatch, which the menu leaves out, counts as Latch.
+
+Tests, in `crates/ui-studio/src/automation/`: `pass_gap_tests.rs` (from
+`a_track_back_in_latch_waits_for_a_new_touch_on_each_lane` on), `pass_stop_tests.rs`, and with a
+real mix `stamps_latch_tests.rs`.
+
+## Leaving a session during a pass (#847)
+
+A new document reuses the old one's track ids, so nothing of a running pass may reach it. Both
+session resets (`reset_session` and the simulated one, `crates/ui-studio/src/host/admission.rs`)
+call `discard` (`pass.rs`), which writes nothing: open holds, spans to thin, touches, latches and the
+mix's pending reports go. New, Open, Close, Revert, an opened DAWproject and a crash recovery all go
+through `Engine::replace_session` and so through that reset, which also clears the undo history: no
+Undo crosses a session. With a Player the old audio plays until the reset's Stop is in; until then
+the write pass treats playback as stopped.
+
+What was played stays in the session it was played in. New, Open and Quit count a running pass as an
+unsaved change (`unfinished`), and the save question stops playback, as it does for a take, and
+shows only once the pass is written (`question_waits`). A command that replaces the session without
+asking (the control channel) drops the pass with the other unsaved changes.
+
+Tests: `crates/ui-studio/src/automation/pass_swap_tests.rs`.
+
+## A pass replaces only what it writes (#826)
+
+A lane's run ends where the lane stops being written: its track leaves the mode, a control other
+than the fader is let go in Write, a Touch control is released. A control that was still up to
+there is written up to there, since Write and Latch replace what they run over. The lane's next
+point in the same pass starts a new run, so the automation between the two runs stays as it was.
+For the lanes the mix stamps (Volume, the trim lane, Mute) the mix reports the end
+(`end_unnamed`, `crates/mix/src/write_stamp.rs`); for the others the pass ends it (`end_runs`,
+`pass.rs`): at its next write step when the track is still in its mode, and when the track left its
+writing mode, at once from the header's mode menu (`end_track_runs`) or in the next frame after a command.
+
+Tests: `crates/ui-studio/src/automation/pass_gap_tests.rs`, and with a real mix
+`stamps_mix_tests.rs` `bus_tracks_written_through_a_real_mix_keep_their_runs_and_their_gaps`.
+
+## A pass is one undo step (#847)
+
+The write pass holds the engine's merge while it runs (`Engine::hold_merge`). What joins its step:
+the points, the thinning, and the controls of the tracks being written (Mute, Solo, Record Arm, and
+every fader, pan, send, device parameter, MIDI effect value and rack macro move, with resets and
+device presets). What does not is its own step below the pass's, so Undo takes the whole pass
+first:
+
+- any other command sent through `StudioApp::run` (`run_in_pass`, `Engine::execute_beside_merge`);
+- a gesture on a control of a track that is not being written, and on any track a device edit no
+  lane records: a rack's zones and macro ranges, the Sampler's pads and zones (`run_beside_pass`,
+  `Engine::execute_merged_beside`);
+- automation points dragged, added or deleted by hand, on the written lane too
+  (`execute_point_edit`).
+
+Code that lets a control go calls `StudioApp::end_gesture`, never `Engine::end_merge`: during a
+pass it ends only a gesture beside the pass. A plug-in's own editor gives the app no pointer, so
+its run of values counts as one gesture until `HOSTED_HOLD_S` after the last (`hosted_touch`), with
+or without a pass. When a step goes below the pass's, `pass_revert` works out the document the
+pass's step gives back: a control kind added to the pass must be added there. A track that leaves
+its mode while others go on names the pass's step and leaves it open. An Undo or a Redo during a
+pass ends its step.
+
+Not covered, still splitting the pass:
+
+- edits that end the merge around their own commands (`Engine::end_merge`): notes and controllers
+  in the piano roll, fades and grouping (`composite`), the clip tools and Join, deleting tracks,
+  removing unused buses, a track's width, New FX Channel, a new instrument track from the browser,
+  an import landing, swapping or clearing Sampler pads, the Touch return ramp;
+- the tempo (drag, wheel, typed) and the meter; a tempo drag brought back to its start keeps the
+  automation written meanwhile;
+- commands sent through `execute_ui` (saving a device preset, a hosted plug-in's preset or state,
+  Sampler group and slice edits);
+- a take placed at a punch-out while the pass goes on.
+
+Tests: `pass_step_tests.rs`, `pass_release_tests.rs`, `pass_gesture_tests.rs`,
+`stamps_r12_tests.rs` and `stamps_r15_tests.rs` in `crates/ui-studio/src/automation/`, and
+`crates/engine/src/merge_tests.rs`.
 
 ## Touch suspends the lane while a control is held (#188)
 

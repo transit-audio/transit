@@ -1,5 +1,23 @@
 use super::*;
 
+#[path = "pass_gap_tests.rs"]
+mod gap;
+
+#[path = "pass_step_tests.rs"]
+mod step;
+
+#[path = "pass_release_tests.rs"]
+mod release;
+
+#[path = "pass_gesture_tests.rs"]
+mod gesture;
+
+#[path = "pass_stop_tests.rs"]
+mod stop;
+
+#[path = "pass_swap_tests.rs"]
+mod swap;
+
 #[test]
 fn height_commands_split_a_write_pass_only_when_changed() {
     let mut t = T::new();

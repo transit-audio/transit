@@ -3,8 +3,8 @@
 Sessions saved by released builds. `tests/corpus.rs` loads every `*.transit` here with the
 current code, checks that nothing in it needs a note, that a save then load is lossless, and that
 no JSON key the old file had is missing after a save. A change to a serialized type that breaks
-one of these files is a break of users' sessions: keep the test green or bump `format_version`
-with a migration (`docs/contributing/knowledge/session-format.md`).
+one of these files is a break of users' sessions: keep the test green, or follow rule 3 of
+`docs/contributing/knowledge/session-format.md`.
 
 ## Files
 

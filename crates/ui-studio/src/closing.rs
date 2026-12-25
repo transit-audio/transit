@@ -202,7 +202,7 @@ impl StudioApp {
             // answer stands, and a change it had not recorded asks after the render is cancelled
             // (`answer_quit_question`).
             let own_copy = self.finish.render.is_none() && self.finish.realtime.running.is_none();
-            let dirty = if own_copy { self.unsaved_changes() } else { self.engine.is_dirty() };
+            let dirty = crate::automation::unfinished(self) || if own_copy { self.unsaved_changes() } else { self.engine.is_dirty() };
             let back = self.dialog.take().map(Box::new);
             self.dialog = Some(crate::Dialog::QuitRendering { dirty, back, noun, phase: QuitPhase::Running });
             self.close.asked_at = Some(self.close_now());
@@ -609,6 +609,10 @@ pub(crate) fn quit_question_ask(app: &StudioApp) -> Option<crate::chrome::Ask<'s
 /// and from the next frame it is the save question if the render left unsaved changes (a freeze).
 pub fn quit_question(app: &mut StudioApp, ctx: &egui::Context) {
     let Some(ask) = quit_question_ask(app) else { return };
+    if crate::automation::question_waits(app) {
+        ctx.request_repaint();
+        return;
+    }
     if let Some(choice) = crate::chrome::modal(ctx, quit_question_id(), &ask) {
         app.answer_quit_question(choice);
         return;

@@ -140,18 +140,21 @@ impl StudioApp {
     /// Set a control to `v` as one undo step of its own (a reset, or a typed value).
     pub fn set_value(&mut self, t: Target, v: f32) -> Result<Value, String> {
         self.mixer.wheel = None;
+        let passing = crate::automation::passing(self);
         if let Target::Fader(id) = t
-            && crate::automation::passing(self)
+            && passing
         {
             // #847: during a write pass a Volume reset or typed value is the header's command:
             // `run` routes it, so on a written track it joins the pass's undo step and on another
             // track it is its own step below the pass's.
             return self.run("mix.volume", json!({"tracks": [id.0], "db": v}));
         }
-        self.engine.end_merge();
+        // A pass goes on: on a written track the value joins its step, on another track it is a
+        // step of its own beside it (the key is its own).
+        self.end_gesture();
         self.mixer.serial += 1;
         let r = self.set_value_merged(t, v, Some(&format!("set:{}", self.mixer.serial)));
-        self.engine.end_merge();
+        self.end_gesture();
         r
     }
 
@@ -179,8 +182,8 @@ impl StudioApp {
             Target::Fader(_) | Target::Send(..) => (fine::DB_MIN, super::controls::FADER_TOP_DB.max(cur)),
         };
         let v = fine::nudge(cur, notches, step).clamp(lo, hi);
-        if self.mixer.wheel.map(|w| w.target) != Some(t) && !crate::automation::passing(self) {
-            self.engine.end_merge();
+        if self.mixer.wheel.map(|w| w.target) != Some(t) {
+            self.end_gesture();
         }
         self.mixer.wheel = Some(fine::WheelMerge { target: t, rect, last: now });
         let _ = self.set_value_merged(t, v, Some(&t.wheel_key()));
@@ -196,9 +199,7 @@ impl StudioApp {
             return true;
         }
         self.mixer.wheel = None;
-        if !crate::automation::passing(self) {
-            self.engine.end_merge();
-        }
+        self.end_gesture();
         false
     }
 
