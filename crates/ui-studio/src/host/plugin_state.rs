@@ -215,6 +215,7 @@ impl StudioApp {
     fn note_unrefreshed(&mut self, busy: Vec<String>) {
         self.state_notice = (!busy.is_empty()).then(|| format!("State of {} not refreshed; stored state kept", busy.join(", ")));
         if let Some(notice) = &self.state_notice {
+            log::warn!("{notice}");
             self.status.set(notice.clone());
         }
     }

@@ -219,6 +219,9 @@ impl StudioApp {
                 if let Some(mark) = save_mark {
                     self.say_save_notes(mark);
                     if stored_states {
+                        log::warn!(
+                            "the session was saved with the plug-in states stored last: the audio device has stopped, and the plug-ins could not be read"
+                        );
                         let line = crate::host::saved_with_stored_states(self.save_notes_line(mark).as_deref());
                         self.player_requests.say_beside(&mut self.status, &line);
                     }
