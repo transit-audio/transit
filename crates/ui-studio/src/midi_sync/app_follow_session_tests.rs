@@ -178,6 +178,46 @@ fn a_continue_in_the_block_of_the_resets_stop_starts_at_the_new_sessions_start()
     }
 }
 
+/// The reset's Stop is refused and tried again on later frames, and meanwhile the master stops and
+/// continues: the old session, still with the audio thread, is followed and stopped once more after the
+/// replacement was told. That place is not the new session's either: its Continue plays from its start.
+#[test]
+fn a_place_the_old_session_stopped_at_while_the_resets_stop_was_refused_is_not_the_new_sessions() {
+    for command in REPLACED_BY {
+        let (mut r, drum, ..) = rig_with_followers("follow-refused-stop", true);
+        let dir = transit_test_support::TestDir::new("follow-refused-stop-file");
+        let path = dir.path().join("Other.transit");
+        r.run("session.save_as", json!({"path": path.to_string_lossy(), "replace": true})).unwrap();
+        let (mut asked, mut between, mut first) = (false, false, None);
+        frame_loop(&mut r, &drum, 500, 120.0, &mut |n, r| {
+            let player = r.app.player.as_ref().unwrap();
+            between |= (119..140).contains(&n) && player.is_playing();
+            if n > 200 {
+                first = first.or(r.app.is_playing().then_some(r.app.engine.transport.position));
+            }
+            match n {
+                24 => vec![(drum.clone(), -1_000_000, START)],
+                110 if !asked => {
+                    asked = true;
+                    player.refuse_stops_for_test(true);
+                    r.run(command, json!({"path": path.to_string_lossy()})).expect_err("the reset's Stop is refused");
+                    Vec::new()
+                }
+                114 | 170 => vec![(drum.clone(), -1_000_000, STOP)],
+                118 | 200 => vec![(drum.clone(), -1_000_000, CONTINUE)],
+                140 => {
+                    player.refuse_stops_for_test(false);
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            }
+        });
+        assert!(between, "{command}: the old session was followed again before its Stop");
+        let first = first.expect("the new session's Continue played");
+        assert!(just_after(first, 0), "{command}: plays from {first}");
+    }
+}
+
 /// Within one session the place is kept: each Continue goes on, to the beat, where the master's Stop
 /// before it stopped playback.
 #[test]
