@@ -6,10 +6,21 @@
 only to the files listed in [`ci-path-filters.md`](ci-path-filters.md)), on demand through `workflow_dispatch`, and cancels a superseded run.
 A component branch is qualified on it before hand-off: push the branch as `gate/<name>` and start the
 workflow on it, because a push to a gate branch does not start it (only `gate/arm64-fences*` starts a
-workflow by itself, `arm64-fences.yml`). Landings do not wait for it:
-a landing stack passes the full gates on dedicated hardware (Windows and Linux), pushes, and then CI's
-result is checked. A red `main` stops every landing until it is fixed, and a release tag and an
-external pull request merge need green CI.
+workflow by itself, `arm64-fences.yml`).
+
+**A landing waits for CI on a gate branch.** The exact commit to be landed is pushed as `gate/<name>`, and
+the push to `main` follows only when `ci.yml` is green there, and `rt.yml` too when the stack changes a path
+in its list. The stack also passes the full gates on dedicated hardware (Windows and Linux). Both are needed,
+because each covers what the other leaves out:
+
+- no local gate runs macOS;
+- the local Windows gate leaves out the tests that open the real audio devices of the machine it runs on: three
+  device tests, the app's library tests and its `report_cli` tests. The public `windows` job runs them;
+- on 2026-12-12 a stack passed both local gates, and a render worker test then hung on the public Linux runner,
+  with the stack already on `main`.
+
+After the push the runs on `main` are watched, not waited for. A red `main` stops every landing until it is
+fixed, and a release tag and an external pull request merge need green CI.
 
 No status check is required on `main` by repository settings: the maintainer and the landing chain hold to
 these results ([who enforces the gates](gates.md#who-enforces-the-gates-on-main)).

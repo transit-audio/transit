@@ -264,8 +264,9 @@ The one rule on repeating a test in qualification. Every other page and record p
 - A default changes only on a measurement on the reference hardware. Benchmarks and the decisions
   they made are in [`docs/benchmarks/README.md`](../../benchmarks/README.md).
 - What may be repeated after a failure, and what a repeat proves, is in [Reruns](#reruns).
-- GitHub CI is checked after the push, not waited for: a landing stack passes the full gates on
-  dedicated hardware (Windows and Linux), pushes, and then reads CI's result. A red `main` stops every landing until it
+- A landing stack passes the full gates on dedicated hardware (Windows and Linux) and public CI on a gate
+  branch, both at the exact commit, before its push ([why both](hardware-and-ci.md#ci)). The runs on `main` after
+  the push are watched, not waited for. A red `main` stops every landing until it
   is explained and fixed; a release tag and an external pull request merge need green CI (E47,
   `../../escapes/E47-header-state-jobs-raced-the-rendered-document.md`).
 - Every test that starts a thread or takes the worker or host-thread path is audited, one row each, in [`e49-audit-2026-10-30.md`](e49-audit-2026-10-30.md) (#226); add a row for a new such test.

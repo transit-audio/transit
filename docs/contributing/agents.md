@@ -184,13 +184,15 @@ runs besides. Area gates are in
   is `arm64-fences.yml`, on a branch named `gate/arm64-fences*`.) Read the result, then delete the gate branch.
 - Integration and final qualification of a landing stack run the full gates on dedicated hardware, on the
   combined tree. Why: individual branches pass on their own and can still break each other.
+- A landing also waits for green public CI on a gate branch at the exact commit it will push. Why: only public
+  CI covers macOS and the tests that the local gate leaves out ([hardware and CI](evidence/hardware-and-ci.md#ci)).
 - The record of a landing names the independent review of each change and its verdict. No repository
   setting or gate checks that a review took place. The maintainers' own landings do not go through a pull
   request; a contributor's change is merged on GitHub from one. Why: a skipped review would otherwise leave
   no trace.
 - `main` moves only by a landing. A red `main` stops every landing until it is explained and fixed, and a
-  release tag and an external pull request merge need green CI. CI is watched after a landing's push, not
-  waited for.
+  release tag and an external pull request merge need green CI. After a landing's push,
+  the runs on `main` are watched, not waited for.
 
 ## A worked example
 
