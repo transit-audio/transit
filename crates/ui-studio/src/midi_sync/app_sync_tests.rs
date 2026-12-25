@@ -198,6 +198,13 @@ impl Rig {
         }
     }
 
+    /// Steps until the callback plays the session as it now is. It takes a few blocks to adopt one, and
+    /// the MIDI threads may have answered every other wait of a set-up before that. A rig's set-up ends
+    /// here, so what a test does next (a save refuses until then) does not depend on their schedule.
+    pub(super) fn until_session_plays(&mut self) {
+        self.until("the callback plays the session", |r| r.app.player.as_ref().unwrap().plays(&r.app.engine.session_arc()));
+    }
+
     /// Waits until the real ingress worker has taken a whole pass begun after this call (two
     /// completed passes past the count read here), so everything delivered to the fake inputs
     /// before it is scanned, followed and published before the next [`Self::step`] runs the
@@ -346,6 +353,7 @@ impl Rig {
             r.app.player.as_ref().unwrap().midi_status().is_ok_and(|s| s.open_inputs == 1 && s.routes == 1)
                 && r.view().outputs.iter().any(|o| o.connected)
         });
+        r.until_session_plays();
         (r, out)
     }
 

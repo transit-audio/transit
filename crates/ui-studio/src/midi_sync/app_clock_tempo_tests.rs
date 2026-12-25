@@ -66,6 +66,7 @@ fn following_clock(name: &str) -> (Rig, PortKey) {
     r.run("midi.sync_input", json!({"port": port_json_of(&drum), "mode": "transport_and_clock"})).unwrap();
     r.until("following", |r| r.app.follow_view(&r.app.sync_world()).state == "following");
     r.until("the worker follows the source", |r| state(r).is_some());
+    r.until_session_plays();
     (r, drum)
 }
 
