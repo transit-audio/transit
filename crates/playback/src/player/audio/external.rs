@@ -140,8 +140,8 @@ struct Held {
     /// Notes under way in the clips that were not sent (their onset was silenced, withheld, or before
     /// the track had this output): their ends are nobody's (#888).
     unsent: [[u8; 128]; 16],
-    /// For each of [`PEDALS`] the output channels the track pressed it on and has not lifted it: what it
-    /// may still lift in a silence.
+    /// For each of [`PEDALS`] the output channels the track pressed it on and has not taken it back to 0:
+    /// what it may still lift in a silence, by every value below 64 on the way there.
     pedals: [u16; PEDALS.len()],
 }
 
@@ -151,17 +151,22 @@ fn pedal_of(message: &[u8]) -> Option<(usize, u16)> {
     Some((pedal(message)?, 1 << (message.first()? & 0x0F)))
 }
 
-/// `message` of `track` went to the output, from its clips or from a chase.
+/// `message` of `track` went to the output, from its clips or from a chase. A value from 1 to 63 presses
+/// nothing and leaves a press outstanding: a pedal easing up is not up before 0.
 fn note_pedal(held: &mut Vec<Held>, track: &Track, message: &[u8]) {
     let Some((place, channel)) = pedal_of(message) else { return };
-    let up = transit_midi_io::is_release(message);
+    let down = !transit_midi_io::is_release(message);
+    let up = message.get(2) == Some(&0);
+    if !down && !up {
+        return;
+    }
     let slot = if up { held.iter().position(|h| h.track == track.id.0) } else { held_slot(held, track) };
     if let Some(on) = slot.and_then(|i| held.get_mut(i)).and_then(|h| h.pedals.get_mut(place)) {
         *on = if up { *on & !channel } else { *on | channel };
     }
 }
 
-/// Whether `track` has the pedal `message` moves down.
+/// Whether `track` pressed the pedal `message` moves and has not taken it back to 0.
 fn holds_pedal(held: &[Held], track: &Track, message: &[u8]) -> bool {
     let Some((place, channel)) = pedal_of(message) else { return false };
     let on = held.iter().find(|h| h.track == track.id.0).and_then(|h| h.pedals.get(place));
