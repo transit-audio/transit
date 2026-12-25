@@ -255,7 +255,6 @@ fn resting(pedal: u8, first: i32, then: Then) -> Vec<u8> {
 /// it: the jump lifted only what was pressed fully. A locate past the clip's 0 leaves it, as on a
 /// heard track.
 #[test]
-#[ignore = "#818: a jump in the silence forgets a pedal resting between 1 and 63"]
 fn a_half_pedal_goes_up_in_the_silence_after_a_jump() {
     let mut wrong = Vec::new();
     for pedal in PEDALS {
@@ -289,4 +288,28 @@ fn a_half_pedal_goes_up_in_the_silence_after_stop_and_play() {
         }
     }
     assert!(wrong.is_empty(), "not lifted once (pedal, first value, Play from beat, sent): {wrong:?}");
+}
+
+/// A track that rests a pedal half way is muted and goes to another port with a locate: its clip's 0
+/// belongs to the old port, and the pedal a neighbor holds at the new one stays down.
+#[test]
+fn a_half_pedal_left_at_another_port_lifts_nothing_at_the_new_one() {
+    for pedal in PEDALS {
+        let mut s = Session::default();
+        let a = add_track(&mut s, &port("Synth"), MidiOutChannel::Channel(0), vec![cc(1.0, 0, pedal, 40), cc(2.0, 0, pedal, 0)], Vec::new());
+        add_track(&mut s, &port("Drums"), MidiOutChannel::Channel(0), vec![cc(0.5, 0, pedal, 127), cc(3.0, 0, pedal, 0)], Vec::new());
+        let mut rig = Rig::planned(s, 512);
+        rig.wire.add_port("Drums");
+        rig.wire.poll();
+        rig.play(at(1.5));
+        rig.edit(|s| {
+            mute(s, a, true);
+            s.track_mut(a).unwrap().midi_output = MidiOutput::External { port: port("Drums"), channel: MidiOutChannel::Channel(0), offset_ms: 0.0 };
+        });
+        rig.pos = at(1.25);
+        rig.play(at(2.5));
+        rig.received();
+        let sent: Vec<u8> = rig.wire.received_on(&port("Drums")).iter().filter(|m| m[..2] == [0xB0, pedal]).map(|m| m[2]).collect();
+        assert_eq!(sent.last(), Some(&127), "pedal {pedal}: the neighbor holds it: {sent:?}");
+    }
 }

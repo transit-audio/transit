@@ -143,6 +143,8 @@ struct Held {
     /// For each of [`PEDALS`] the output channels the track sent it a value above 0 on and has not taken it
     /// back to 0: what it may still lift in a silence, by every value below 64 on the way there.
     pedals: [u16; PEDALS.len()],
+    /// Of those, the ones last sent 64 or more: what the output's release at a jump lifts.
+    pressed: [u16; PEDALS.len()],
 }
 
 /// The place in [`PEDALS`] and the channel, as a bit, of the pedal `message` moves. A clip's events and
@@ -157,8 +159,11 @@ fn note_pedal(held: &mut Vec<Held>, track: &Track, message: &[u8]) {
     let Some((place, channel)) = pedal_of(message) else { return };
     let up = message.get(2) == Some(&0);
     let slot = if up { held.iter().position(|h| h.track == track.id.0) } else { held_slot(held, track) };
-    if let Some(on) = slot.and_then(|i| held.get_mut(i)).and_then(|h| h.pedals.get_mut(place)) {
-        *on = if up { *on & !channel } else { *on | channel };
+    let Some(h) = slot.and_then(|i| held.get_mut(i)) else { return };
+    for (table, on) in [(&mut h.pedals, !up), (&mut h.pressed, !transit_midi_io::is_release(message))] {
+        if let Some(channels) = table.get_mut(place) {
+            *channels = if on { *channels | channel } else { *channels & !channel };
+        }
     }
 }
 
@@ -170,6 +175,17 @@ fn holds_pedal(held: &[Held], track: &Track, message: &[u8]) -> bool {
 }
 
 impl Held {
+    /// The output released what playback holds: the notes ended and the pedals that were pressed went
+    /// up. One that rests between 1 and 63 was not lifted, so it is still the track's to take back.
+    /// Whether there is one.
+    fn released(&mut self) -> bool {
+        (self.open, self.unsent) = ([[0; 128]; 16], [[0; 128]; 16]);
+        for (on, pressed) in self.pedals.iter_mut().zip(&mut self.pressed) {
+            *on &= !std::mem::take(pressed);
+        }
+        self.pedals.iter().any(|on| *on != 0)
+    }
+
     /// A note of `key` on `channel` begins and is not sent.
     fn miss(&mut self, channel: usize, key: usize) {
         if let Some(n) = self.unsent.get_mut(channel).and_then(|c| c.get_mut(key)) {
@@ -266,9 +282,22 @@ fn held_slot(held: &mut Vec<Held>, track: &Track) -> Option<usize> {
     }
     let destination = destination_key(&track.midi_output)?;
     (held.len() < held.capacity()).then(|| {
-        held.push(Held { track: track.id.0, destination, open: [[0; 128]; 16], unsent: [[0; 128]; 16], pedals: [0; PEDALS.len()] });
+        held.push(Held {
+            track: track.id.0,
+            destination,
+            open: [[0; 128]; 16],
+            unsent: [[0; 128]; 16],
+            pedals: [0; PEDALS.len()],
+            pressed: [0; PEDALS.len()],
+        });
         held.len() - 1
     })
+}
+
+/// The track of `h`, if it still plays where what it holds went.
+fn still_there<'a>(session: &'a Session, h: &Held) -> Option<&'a Track> {
+    let track = session.tracks.iter().find(|t| t.id.0 == h.track)?;
+    (track.kind.is_midi() && !track.inactive && destination_key(&track.midi_output) == Some(h.destination)).then_some(track)
 }
 
 /// The block about to render, as the scheduler needs it.
@@ -439,7 +468,7 @@ impl External {
             // P(R) of the wrap: each destination adds A / r if its notes carry it.
             self.out.push(OutEvent { kind: Kind::Release, at_ns: at(0), delay_ns: block.delay_ns, ..OutEvent::default() });
             // The release ends what playback holds; the chase below starts what sounds on.
-            self.held.clear();
+            self.held.retain_mut(|h| h.released() && still_there(session, h).is_some());
             self.sent.clear();
             own.clear();
         } else if edited && self.was_playing {
@@ -776,12 +805,7 @@ impl External {
     fn release_edited(&mut self, session: &Session, own: &mut transit_mix::ExternalOwnership<'_>, block: &Block) {
         let mut i = 0;
         while let Some(h) = self.held.get_mut(i) {
-            let track = session
-                .tracks
-                .iter()
-                .find(|t| t.id.0 == h.track)
-                .filter(|t| t.kind.is_midi() && !t.inactive && destination_key(&t.midi_output) == Some(h.destination));
-            let Some(track) = track else {
+            let Some(track) = still_there(session, h) else {
                 self.held.swap_remove(i);
                 continue;
             };
