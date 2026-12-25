@@ -37,6 +37,12 @@ command line. A named file opens instead. When the last session's file is gone t
 says so and transit starts with an empty session; when an earlier run left unsaved work, the
 offer to recover it comes first and nothing else opens.
 
+A session opens with the view you left it with on this machine, saved or not: the focused and
+selected tracks, the zoom, where the arrangement was scrolled to (across and down) and the groups
+you collapsed. That view is kept per machine, not in the session file, for the twenty sessions
+you opened last. A file that was changed elsewhere since (another computer, another program)
+opens with the view it was saved with.
+
 ## Typing a value
 
 Every value you can type (a knob's value, the Sampler's Start note, a mixer readout, the tempo)

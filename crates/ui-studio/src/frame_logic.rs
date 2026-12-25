@@ -193,6 +193,8 @@ impl StudioApp {
                 if replacing {
                     // Collapsed groups and open take lanes belong to the session that was open.
                     self.ui.collapsed.clear();
+                    // Its view is kept no more; the new file's waits for the view reset.
+                    self.project_view_replaced();
                     // What the load changed in the session, in one line: corrected meter changes
                     // (#877), then migrated takes, then the files left out of the drop that opened it.
                     let migrated = self.reset_take_lanes_for_session();
@@ -242,6 +244,9 @@ impl StudioApp {
                 }
                 if matches!(id, "session.open" | "session.save" | "session.save_as") {
                     self.note_recent();
+                }
+                if id.starts_with("session.save") {
+                    self.project_view_saved();
                 }
                 if id == "app.quit" {
                     self.quit_requested = true;
@@ -385,6 +390,8 @@ impl StudioApp {
         if ctx.current_pass_index() > 0 {
             return;
         }
+        // The open session's view as last frame left it, kept with the preferences (closing included).
+        self.keep_project_view();
         // Closing is certain (#789): from here every frame runs one step of the quit order and
         // nothing else, so the window keeps painting and nothing is written after the final save.
         if self.quit_requested {
