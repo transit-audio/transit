@@ -529,6 +529,7 @@ impl External {
         let start = to_frame(part.from);
         let any_solo = transit_mix::any_solo(session);
         self.hearing.at(session, any_solo, position, &part);
+        self.banks.next_part();
         if !part.told {
             self.hearing.hold_all();
         }
@@ -637,10 +638,12 @@ impl External {
             // lanes are collected here, once for the part.
             let lanes = transit_mix::MuteLanesOf::new(session, track);
             // Held back from its first silent event on: only in the block's last part does silence change
-            // inside a part.
+            // inside a part. Or from a bank select or program on the ring refused (`full`): what follows
+            // depends on it.
             let mut held_back = false;
+            let mut full = false;
             let opened = self.hearing.opened(k);
-            let (out, held, sent, pending) = (&mut self.out, &mut self.held, &mut self.sent, &mut self.chase);
+            let (out, held, sent, pending, banks) = (&mut self.out, &mut self.held, &mut self.sent, &mut self.chase, &mut self.banks);
             // A kind playback sends is not chased after it (ADR 0071 C2).
             let port = transit_mix::port_key(&track.midi_output);
             let mut none = transit_mix::MidiOwnership::default();
@@ -672,7 +675,8 @@ impl External {
                 // A muted track still ends its notes, and lifts the pedals it pressed. Past the last cut the track is held back from the
                 // first silent event to the block's end.
                 let silent_now = lanes.silent(position.saturating_add(event.offset as Samples));
-                held_back |= silent_now;
+                full |= !silent && !silent_now && !held_back && port.is_some_and(|key| banks.lacks(key, event.message()));
+                held_back |= silent_now | full;
                 // What it did not press it does not lift, nor does it end what the channel's other tracks
                 // hold: a message of the channel (CC 120, 121, 123) is not its own.
                 let release = transit_midi_io::is_release(event.message())
@@ -713,7 +717,8 @@ impl External {
                     // Heard again past the last cut: late openings wait for the next block, and each of
                     // their notes is reported. One of a track silent by the session's own rules is not.
                     if status & 0xF0 == 0x90 && !event.restarted && !transit_mix::external_silent(session, track, any_solo) {
-                        out.push(OutEvent { kind: Kind::Withheld { why: WithheldWhy::Toggled }, ..message });
+                        let why = if full { WithheldWhy::Busy } else { WithheldWhy::Toggled };
+                        out.push(OutEvent { kind: Kind::Withheld { why }, ..message });
                     }
                     return;
                 }
@@ -785,6 +790,9 @@ impl External {
                             if let Some(port) = port {
                                 pending.played(port, event.message());
                             }
+                        } else if port.is_some_and(|key| banks.miss(key, event.message())) {
+                            full = true;
+                            held_back = true;
                         }
                     }
                 }

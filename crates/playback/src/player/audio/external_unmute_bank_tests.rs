@@ -280,7 +280,6 @@ fn fill_ring(rig: &mut Rig, reserve_too: bool) {
 /// Two tracks on one channel, both heard throughout; the ring has no ordinary room in the block with the second one's
 /// bank select, and has room again for its program.
 #[test]
-#[ignore = "fails today: a program goes out although the ring to the output refused its bank select (#888)"]
 fn a_program_after_a_bank_select_the_ring_refused_is_not_sent_on_another_bank() {
     let mut s = Session::default();
     add_track(&mut s, &port("Synth"), CH1, patch(false), Vec::new());
@@ -297,7 +296,7 @@ fn a_program_after_a_bank_select_the_ring_refused_is_not_sent_on_another_bank() 
 
 /// The marker finds the ring full to the last slot, and the program is played by hand.
 #[test]
-#[ignore = "fails today: live input is not held back when the ring to the output is full to its last slot, so the output cannot be told that a bank is to come (#888)"]
+#[ignore = "a limit: live input is not held back when the ring to the output is full to its last slot, so the output cannot be told that a bank is to come (#888)"]
 fn a_live_program_when_the_ring_had_no_room_to_say_a_bank_is_to_come() {
     let mut s = Session::default();
     let a = add_track(&mut s, &port("Synth"), CH1, patch(true), Vec::new());
@@ -523,4 +522,45 @@ fn live_input_waits_again_after_a_second_locate() {
     rig.wire.live(b.0, [0x90, 60, 100]);
     rig.play(BAR + BAR / 2);
     assert_eq!(notes(&rig.received()), [(60, Some(50), RESTORED)]);
+}
+
+/// A track whose bank select the ring refuses, and one behind it on the same channel with a program of its
+/// own: neither program goes on another bank, both tracks' notes that would have needed them are missing,
+/// and what follows is right. A track on another channel plays on.
+#[test]
+fn a_bank_select_the_ring_refused_holds_back_what_depends_on_it_on_its_channel_alone() {
+    let mut s = Session::default();
+    let bank = [ctrl(OPENS_T + 2, 0, CtrlKind::Cc(0), 5), ctrl(OPENS_T + 2, 0, CtrlKind::Cc(32), 6)];
+    add_track(&mut s, &port("Synth"), CH1, [patch(false), bank.to_vec()].concat(), Vec::new());
+    let notes_at = |key| vec![note(key, 0, OPENS_T + 6, 240), note(key + 1, 0, OPENS_T + 960, 240)];
+    add_track(&mut s, &port("Synth"), CH1, vec![program(OPENS_T + 4, 0, 40)], notes_at(70));
+    let ctrls = vec![ctrl(0, 1, CtrlKind::Cc(0), 3), program(OPENS_T + 4, 1, 41)];
+    add_track(&mut s, &port("Synth"), MidiOutChannel::Channel(1), ctrls, notes_at(80));
+    let mut rig = Rig::new(s, 512);
+    rig.pos = BAR;
+    rig.play(OPENS);
+    // One bank select is refused, then there is room again in the same block.
+    rig.external.out.refuse_bank = true;
+    rig.play(3 * BAR);
+    let got = rig.received();
+    assert_eq!(notes(&got), [(71, Some(40), [Some(5), Some(6)])]);
+    assert_eq!(attacks(&got, 1).iter().map(|(key, d)| (*key, d.program)).collect::<Vec<_>>(), [(80, Some(41)), (81, Some(41))]);
+    assert_eq!(rig.wire.withheld(), 1, "note 70 is reported");
+    assert!(rig.wire.withheld_on().iter().all(|w| w.why == WithheldWhy::Busy));
+}
+
+/// Two tracks on one channel, the later one in the session with the bank select: when the ring refuses it,
+/// the program of the first one, due behind it in the same block, was taken already.
+#[test]
+#[ignore = "a limit: a block's events are handed over track by track, so a program of a track before it in the session may be in the ring already when a bank select due ahead of it is refused (#888)"]
+fn a_program_handed_over_before_the_bank_select_the_ring_refused() {
+    let mut s = Session::default();
+    add_track(&mut s, &port("Synth"), CH1, vec![program(OPENS_T + 4, 0, 40)], vec![note(70, 0, OPENS_T + 6, 240)]);
+    add_track(&mut s, &port("Synth"), CH1, vec![ctrl(OPENS_T + 2, 0, CtrlKind::Cc(0), 5)], Vec::new());
+    let mut rig = Rig::new(s, 512);
+    rig.pos = BAR;
+    rig.play(OPENS);
+    rig.external.out.refuse_bank = true;
+    rig.play(3 * BAR);
+    assert_eq!(programs(&rig.received(), 0).first().map(|p| p.1), Some([Some(5), None]));
 }

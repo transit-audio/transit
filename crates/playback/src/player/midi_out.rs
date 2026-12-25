@@ -213,6 +213,9 @@ pub struct Producer {
     /// Test seam: this many of the next restorations find the ring full, and room is there again after.
     #[cfg(test)]
     pub(in crate::player) refuse: usize,
+    /// The same for the next bank select of a clip.
+    #[cfg(test)]
+    pub(in crate::player) refuse_bank: bool,
 }
 
 impl Producer {
@@ -223,6 +226,9 @@ impl Producer {
         #[cfg(test)]
         let room = if self.refuse > 0 && matches!(event.kind, Kind::Restore { .. } | Kind::RestorePatch { .. }) {
             self.refuse -= 1;
+            false
+        } else if self.refuse_bank && matches!(event, OutEvent { kind: Kind::Message, bytes: [0xB0..=0xBF, 0 | 32, _], .. }) {
+            self.refuse_bank = false;
             false
         } else {
             room
@@ -484,12 +490,16 @@ impl Out {
                 counters: Arc::clone(&counters),
                 #[cfg(test)]
                 refuse: 0,
+                #[cfg(test)]
+                refuse_bank: false,
             },
             Producer {
                 tx: echo_tx,
                 counters,
                 #[cfg(test)]
                 refuse: 0,
+                #[cfg(test)]
+                refuse_bank: false,
             },
         )
     }
@@ -896,7 +906,7 @@ mod worker;
 #[cfg(test)]
 pub(super) fn test_ring(capacity: usize) -> (Producer, rtrb::Consumer<OutEvent>) {
     let (tx, rx) = rtrb::RingBuffer::new(capacity);
-    (Producer { tx, counters: Arc::default(), refuse: 0 }, rx)
+    (Producer { tx, counters: Arc::default(), refuse: 0, refuse_bank: false }, rx)
 }
 
 #[cfg(any(test, feature = "test-hooks"))]

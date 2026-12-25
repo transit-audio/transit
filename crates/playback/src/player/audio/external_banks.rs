@@ -23,12 +23,20 @@ pub(super) struct Banks {
     told: Vec<Told>,
     /// The ports and channels whose group the ring refused in this part: chased again in the next one.
     refused: Vec<(u64, u16)>,
+    /// The ports and channels a clip's own bank select or program found no room for in this part, one
+    /// mask each: the track is held back ([`Self::miss`]).
+    missed: Vec<(u64, [u16; 2])>,
     jumped: bool,
 }
 
 impl Banks {
     pub(super) fn new() -> Self {
-        Self { told: Vec::with_capacity(transit_mix::CHASE_PORTS), refused: Vec::with_capacity(transit_mix::CHASE_PORTS), jumped: false }
+        Self {
+            told: Vec::with_capacity(transit_mix::CHASE_PORTS),
+            refused: Vec::with_capacity(transit_mix::CHASE_PORTS),
+            missed: Vec::with_capacity(MAX_DESTINATIONS),
+            jumped: false,
+        }
     }
 
     /// The output took a Stop: nothing waits there.
@@ -53,6 +61,43 @@ impl Banks {
         } else if self.refused.len() < self.refused.capacity() {
             self.refused.push((key, bit));
         }
+    }
+
+    /// A part begins: a track that missed something in the last one is opened again now, and its state
+    /// chased.
+    pub(super) fn next_part(&mut self) {
+        self.missed.clear();
+    }
+
+    /// The ring refused a clip's `message` for the port `key`. Whether it is a bank select or a program:
+    /// then its track sends nothing more in this part, and is opened again with the next one, so nothing
+    /// of it goes on another bank or program.
+    pub(super) fn miss(&mut self, key: u64, message: &[u8]) -> bool {
+        let (which, bit) = match message {
+            [status, 0 | 32, _] if status & 0xF0 == 0xB0 => (0, 1 << (status & 0x0F)),
+            [status, ..] if status & 0xF0 == 0xC0 => (1, 1 << (status & 0x0F)),
+            _ => return false,
+        };
+        if let Some(m) = self.missed.iter_mut().find(|m| m.0 == key) {
+            m.1[which] |= bit;
+        } else if self.missed.len() < self.missed.capacity() {
+            let mut channels = [0; 2];
+            channels[which] = bit;
+            self.missed.push((key, channels));
+        }
+        true
+    }
+
+    /// Whether `message` for the port `key` depends on what the ring refused of another track on its
+    /// channel: a program on the bank, a note on the program.
+    pub(super) fn lacks(&self, key: u64, message: &[u8]) -> bool {
+        let Some(&status) = message.first() else { return false };
+        let which = match status & 0xF0 {
+            0xC0 => 0,
+            0x90 if !transit_midi_io::is_release(message) => 1,
+            _ => return false,
+        };
+        self.missed.iter().any(|m| m.0 == key && m.1[which] & (1 << (status & 0x0F)) != 0)
     }
 
     /// Tells the output what changed since the last part. Where it could not be told of a channel, the
