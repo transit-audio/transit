@@ -410,3 +410,58 @@ fn a_click_released_before_the_track_enters_latch_latches_nothing() {
         }
     }
 }
+
+/// A Write track goes to Read for one frame and back while another track goes on writing. A frame is
+/// shorter than a write step, so the step that ends the run of a lane no longer written (the dropped
+/// lanes in `write_pass`) can miss that the track was away; leaving in either of two frames in a row,
+/// one of the two misses it. The old points of that frame stay all the same.
+fn a_frame_away_keeps_its_points(menu: bool) {
+    for later in 0..2 {
+        let row = format!("by the menu {menu}, left {later} frames later");
+        let mut t = T::new();
+        t.app.ui.thin_after_write = false;
+        let a = t.with_lane();
+        t.app.set_automation_mode(a, AutomationMode::Write).unwrap();
+        write_track(&mut t, "Other");
+        let hand: Vec<(i64, f32)> = (100..300).map(|k| (k * 200, if k % 2 == 0 { -3.0 } else { -9.0 })).collect();
+        for (at, v) in &hand {
+            set_point(&mut t, a, *at, *v);
+        }
+        t.key("Space");
+        t.frames(later);
+        let left = t.app.engine.transport.position;
+        set_mode(&mut t, a, AutomationMode::Read, menu);
+        t.frames(1);
+        let back = t.app.engine.transport.position;
+        set_mode(&mut t, a, AutomationMode::Write, menu);
+        t.frames(20);
+        let stop = t.app.engine.transport.position;
+        t.key("Space");
+        t.frames(3);
+        let pts = t.points(a, &AutoParam::Volume);
+        let away: Vec<_> = hand.iter().filter(|p| p.0 > left && p.0 < back).collect();
+        assert!(away.len() >= 2, "{row}: old points in {left}..{back}: {away:?}");
+        for p in &away {
+            assert!(pts.contains(p), "{row}: the point {p:?} of the frame away ({left}..{back}) is kept: {pts:?}");
+        }
+        let after = between(&hand, back, stop);
+        assert!(!after.is_empty() && !after.iter().any(|p| pts.contains(p)), "{row}: written again after the return ({back}..{stop}): {pts:?}");
+    }
+}
+
+/// By the header's menu, which takes the track out of the pass at once.
+///
+/// Negative control: `set_automation_mode` without `end_track_runs`: the frame's points are gone.
+#[test]
+fn a_frame_away_from_write_by_the_menu_keeps_its_points() {
+    a_frame_away_keeps_its_points(true);
+}
+
+/// By the plain command (the control channel, an Undo), which the pass sees in its next frame.
+///
+/// Negative control: `write_pass` without `end_runs` for the tracks that left: the frame's points are
+/// gone.
+#[test]
+fn a_frame_away_from_write_by_the_command_keeps_its_points() {
+    a_frame_away_keeps_its_points(false);
+}
