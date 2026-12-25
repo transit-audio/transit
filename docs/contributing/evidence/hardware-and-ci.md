@@ -105,8 +105,10 @@ can link to unseen by CI) regenerates the three tables, commits them back when t
 jobs build or read (`transit-rt`, `transit-mix`, their path dependencies, `xtask` and the build
 settings; see [`ci-path-filters.md`](ci-path-filters.md)), and on tags. `release.yml` runs only on release tags and
 manual dispatch. The gate does not call `cargo xtask ci` as a whole: `rt-targets` is covered by
-`rt.yml`, and its device-free bench step (`audio-bench-fake`) runs in the `linux` job. Cargo calls use `--locked`, so a stale `Cargo.lock` (which
-also pins the patched cpal revision) fails the build.
+`rt.yml`, and its device-free bench step (`audio-bench-fake`) runs in the `linux` job. In every workflow each Cargo call that resolves
+dependencies uses `--locked`, the xtask gates included (`cargo --locked xtask <gate>`), so a stale `Cargo.lock`
+(which also pins the patched cpal revision) fails the first of them. `cargo fmt` resolves nothing and has no
+`--locked`. Without the flag the first call would repair the file and hide it from the later ones.
 
 Not gated: FreeBSD, dependency advisories (the weekly report above), and every hardware test. Hardware tests are `#[ignore]`d and never CI
 gates: they need a real device and a person (see below). All ignored tests are listed by group, with an
