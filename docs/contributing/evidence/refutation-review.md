@@ -86,6 +86,9 @@ Changes to `crates/rt` always get a review that quotes each `unsafe` block in fu
 
 ## Two unsuccessful rounds
 
-Two unsuccessful review rounds on a change require a decision before a further round: rescope the
-change, split it or redesign it. This is not a review cap, and it never permits a landing with an
-unresolved blocking finding. Every material correction is still reviewed independently.
+This rule applies to the review of an implementation. Two unsuccessful review rounds on a change require
+a decision before a further round: rescope the change, split it or redesign it. This is not a review cap, and it never permits a landing with an
+unresolved critical finding. Every material correction is still reviewed independently.
+
+The judging of a design or a record has its own rule for when it ends, which this one does not change
+([judging first](judging-first.md#the-decision)).
