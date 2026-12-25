@@ -134,7 +134,7 @@ fn a_pedal_easing_up_as_its_track_falls_silent_goes_all_the_way() {
                 let clip = (2..).zip(ramp).map(|(half, v)| cc(f64::from(half) / 2.0, 3, pedal, i32::from(*v))).collect();
                 let (mut s, a, _) = two(clip, Vec::new());
                 if let By::Lane = by {
-                    mute_lane(&mut s, a, &[(at(1.75), 16 * BAR)]);
+                    mute_lane(&mut s, a, &[(at(1.75), 42 * BAR)]); // to past the end of the run
                 }
                 let mut rig = Rig::new(s, 512);
                 rig.play(at(1.75));
