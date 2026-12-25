@@ -163,3 +163,24 @@ fn a_pedal_a_wrap_lifted_is_not_lifted_again_in_the_silence() {
         assert_eq!(values(&mut rig, pedal), [127, 0], "pedal {pedal}");
     }
 }
+
+/// One track on a channel of its own rests its pedal half way down (40) without pressing it past 64,
+/// played by the clip or restored by a start behind it, and falls silent: the clip's 0 still goes out,
+/// or a half-pedaling instrument stays part way down through the silence.
+#[test]
+#[ignore = "#818: a half pedal that was never a full press gets no 0 in a silence"]
+fn a_half_pedal_that_was_never_a_full_press_goes_up_in_the_silence() {
+    for pedal in PEDALS {
+        for start in [0.0, 1.25] {
+            let mut s = Session::default();
+            let a = add_track(&mut s, &port("Synth"), MidiOutChannel::Channel(0), vec![cc(1.0, 0, pedal, 40), cc(2.0, 0, pedal, 0)], Vec::new());
+            let mut rig = Rig::new(s, 512);
+            rig.pos = at(start);
+            rig.play(at(1.5));
+            assert_eq!(values(&mut rig, pedal), [40], "pedal {pedal}, from beat {start}: heard");
+            rig.edit(|s| mute(s, a, true));
+            rig.play(at(4.0));
+            assert_eq!(values(&mut rig, pedal), [40, 0], "pedal {pedal}, from beat {start}: up in the silence");
+        }
+    }
+}
