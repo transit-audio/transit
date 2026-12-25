@@ -1,5 +1,6 @@
 //! A session opens with the view it was left with on this machine (`project_view`), saved or not:
-//! the focused and selected tracks, the zoom, both scrolls and the collapsed groups.
+//! the focused and selected tracks, the zoom, both scrolls and the collapsed groups; and the
+//! tracks that were armed are offered again, never armed by the open (ADR 0011).
 
 use crate::{Services, StudioApp, UiState};
 use serde_json::json;
@@ -29,6 +30,12 @@ impl Run {
     }
     fn tracks(&self) -> Vec<TrackId> {
         self.app.engine.session().tracks.iter().map(|t| t.id).collect()
+    }
+    fn armed(&self) -> Vec<TrackId> {
+        self.app.engine.session().tracks.iter().filter(|t| t.mixer.record_arm).map(|t| t.id).collect()
+    }
+    fn status(&self) -> String {
+        self.app.status.message().map(|m| m.text.clone()).unwrap_or_default()
     }
 }
 
@@ -140,6 +147,49 @@ fn collapsed_groups_are_remembered() {
     let mut next = Run::launch(r.app.ui.clone());
     next.open(&path);
     assert_eq!(next.app.ui.collapsed, [g]);
+}
+
+#[test]
+fn armed_tracks_are_offered_again_and_never_armed_by_the_open() {
+    let d = dir();
+    let path = d.join("Armed.transit").to_string_lossy().into_owned();
+    let mut r = saved_session(&path, 3);
+    let ids = r.tracks();
+    r.app.run("mix.record_arm", json!({"tracks": [ids[0].0, ids[2].0], "value": true})).unwrap();
+    r.frames(2);
+    assert!(!r.app.engine.is_dirty(), "arming is runtime state");
+    let ui = r.app.ui.clone();
+    let mut next = Run::launch(ui.clone());
+    next.open(&path);
+    assert!(next.armed().is_empty(), "ADR 0011: an open arms nothing");
+    assert!(next.app.recorder.is_none(), "and opens no input");
+    assert_eq!(next.status(), "2 tracks were record-armed when this session was last open: Track > Re-arm Tracks arms them again.");
+    // Not re-armed and quit: the next open still offers them.
+    let mut again = Run::launch(next.app.ui.clone());
+    again.open(&path);
+    assert_eq!(again.app.project_view.rearm, [ids[0], ids[2]]);
+    // Track > Re-arm Tracks, the one explicit action.
+    let track = again.app.arrange.bar_menu.iter().find(|m| m.label == "Track").map(|m| m.rect).unwrap();
+    let (x, y) = crate::tests::mid(track);
+    let (req, _rx) = crate::ControlRequest::new("ui.click", json!({"x": x, "y": y}));
+    crate::control::handle_for_test(&mut again.app, &again.ctx, &req);
+    again.frames(4);
+    let row = again.app.arrange.bar_menu.iter().find(|m| m.label == "Re-arm Tracks").cloned().expect("the Track menu row");
+    assert_eq!(row.value, "mix.rearm");
+    let (x, y) = crate::tests::mid(row.rect);
+    let (req, _rx) = crate::ControlRequest::new("ui.click", json!({"x": x, "y": y}));
+    crate::control::handle_for_test(&mut again.app, &again.ctx, &req);
+    again.frames(4);
+    assert_eq!(again.armed(), [ids[0], ids[2]]);
+    assert!(again.app.project_view.rearm.is_empty());
+    assert!(again.app.run("mix.rearm", json!({})).is_err(), "nothing left to re-arm");
+    // Negative control: a change of arm ends the offer, and what is armed then is remembered.
+    let mut changed = Run::launch(ui);
+    changed.open(&path);
+    changed.app.run("mix.record_arm", json!({"tracks": [ids[1].0], "value": true})).unwrap();
+    changed.frames(2);
+    assert!(changed.app.project_view.rearm.is_empty());
+    assert_eq!(changed.app.ui.project_view(std::path::Path::new(&path)).unwrap().armed, [ids[1]]);
 }
 
 #[test]

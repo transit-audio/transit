@@ -1,6 +1,6 @@
 //! How each session looked when it was last open on this machine, so it opens the same way:
-//! the focused and selected tracks, the zoom, both scroll positions and the collapsed groups
-//! (`ui.json` `project_views`, by session file).
+//! the focused and selected tracks, the zoom, both scroll positions, the collapsed groups and the
+//! tracks that were record-armed (`ui.json` `project_views`, by session file).
 //!
 //! The session file holds a view of its own (`edit.zoom`, `edit.selected_tracks`), written by a
 //! save only: selecting or zooming never makes a session modified, so a quit without saving
@@ -11,9 +11,14 @@
 //! It is used only while the file is the one it was taken from: each view carries the file's
 //! modification time as this machine last opened or saved it. A file written since (on another
 //! machine, by another program) opens with its own view. Track ids that are gone are dropped.
+//!
+//! Record arm is runtime state and is never restored by itself
+//! ([ADR 0011](../../../docs/adr/0011-record-arm-and-input-monitor-are-runtime-state.md)): opening
+//! a session never opens an input. The tracks that were armed are remembered, the status line
+//! says so, and Track > Re-arm Tracks (`mix.rearm`) arms them again, one explicit action.
 
 use crate::StudioApp;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use transit_model::TrackId;
 use transit_time::Samples;
@@ -40,6 +45,8 @@ pub struct ProjectView {
     pub vscroll: f32,
     /// Collapsed groups.
     pub collapsed: Vec<TrackId>,
+    /// The tracks record-armed when the session was last open: offered again, never armed by an open.
+    pub armed: Vec<TrackId>,
 }
 
 impl Default for ProjectView {
@@ -53,12 +60,13 @@ impl Default for ProjectView {
             scroll: 0,
             vscroll: 0.0,
             collapsed: Vec::new(),
+            armed: Vec::new(),
         }
     }
 }
 
-/// The app's side: which session's view the interface shows and the view waiting for an open's
-/// reset.
+/// The app's side: which session's view the interface shows, the view waiting for an open's
+/// reset, and the tracks Re-arm Tracks would arm.
 #[derive(Debug, Default)]
 pub struct State {
     /// The session file the current view belongs to; None while an open has not reset the view
@@ -68,6 +76,9 @@ pub struct State {
     file_modified: u64,
     /// What the next view reset applies: the view saved for the file just opened.
     pending: Option<ProjectView>,
+    /// Tracks that were armed when the session was last open, until they are armed again or any
+    /// arm changes.
+    pub rearm: Vec<TrackId>,
 }
 
 /// A file's modification time in milliseconds since the Unix epoch; 0 when it cannot be read.
@@ -120,6 +131,7 @@ impl StudioApp {
     /// new file's (when it is still the file it was taken from) for the view reset that follows.
     pub(crate) fn project_view_replaced(&mut self) {
         self.project_view.showing = None;
+        self.project_view.rearm.clear();
         let path = self.view_path();
         self.project_view.file_modified = path.as_deref().map_or(0, file_modified);
         let fresh = |v: &&ProjectView| v.file_modified != 0 && v.file_modified == self.project_view.file_modified;
@@ -162,12 +174,28 @@ impl StudioApp {
         }
         self.arrange.vscroll = if view.vscroll.is_finite() { view.vscroll.max(0.0) } else { 0.0 };
         self.ui.collapsed = view.collapsed.iter().copied().filter(|t| s.track(*t).is_some_and(transit_model::Track::is_folder)).collect();
+        self.project_view.rearm = view.armed.iter().copied().filter(|t| s.track(*t).is_some_and(transit_model::Track::arm_changeable)).collect();
+        if !self.project_view.rearm.is_empty() {
+            let n = self.project_view.rearm.len();
+            let tracks = if n == 1 { "1 track was".to_string() } else { format!("{n} tracks were") };
+            let said = format!("{tracks} record-armed when this session was last open: Track > Re-arm Tracks arms them again.");
+            // After what the open itself said (load notes), not in its place.
+            let before = self.status.message().map(|m| m.text.clone());
+            self.status.set(crate::status::together(before.into_iter().chain(std::iter::once(said))));
+        }
     }
 
     /// Once a frame: the view of the open session as it is now, into the preferences.
     pub(crate) fn keep_project_view(&mut self) {
         let Some(path) = self.project_view.showing.clone() else { return };
         let s = self.engine.session_arc();
+        let mut armed: Vec<TrackId> = s.tracks.iter().filter(|t| t.mixer.record_arm).map(|t| t.id).collect();
+        // The remembered arms stand until any arm changes.
+        if armed.is_empty() {
+            armed.clone_from(&self.project_view.rearm);
+        } else {
+            self.project_view.rearm.clear();
+        }
         let view = ProjectView {
             path,
             file_modified: self.project_view.file_modified,
@@ -177,7 +205,19 @@ impl StudioApp {
             scroll: s.edit.zoom.scroll,
             vscroll: self.arrange.vscroll,
             collapsed: self.ui.collapsed.clone(),
+            armed,
         };
         self.ui.keep_project_view(view);
+    }
+
+    /// `mix.rearm`: Track > Re-arm Tracks, the tracks armed when the session was last open.
+    pub(crate) fn rearm_tracks(&mut self) -> Result<Value, String> {
+        let tracks: Vec<u64> = self.project_view.rearm.iter().map(|t| t.0).collect();
+        if tracks.is_empty() {
+            return Err("No tracks to re-arm: none were armed when this session was last open.".into());
+        }
+        let v = self.run("mix.record_arm", json!({"tracks": tracks, "value": true}))?;
+        self.project_view.rearm.clear();
+        Ok(json!({"armed": tracks, "result": v}))
     }
 }

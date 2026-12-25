@@ -43,6 +43,12 @@ you collapsed. That view is kept per machine, not in the session file, for the t
 you opened last. A file that was changed elsewhere since (another computer, another program)
 opens with the view it was saved with.
 
+Record arm is never restored by opening a session: an armed track opens a live input, and a
+session that armed itself could feed back through the speakers with nobody at the desk. Instead,
+when tracks were armed the last time the session was open, the status line says how many and
+**Track > Re-arm Tracks** arms them again in one step. The offer stays until you arm or disarm a
+track.
+
 ## Typing a value
 
 Every value you can type (a knob's value, the Sampler's Start note, a mixer readout, the tempo)

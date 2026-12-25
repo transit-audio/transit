@@ -11,3 +11,9 @@ text = "Resume processing on the selected tracks, or this track in a context men
 id = "track_menu.make_inactive"
 name = "Make Inactive"
 text = "Stop processing on the selected tracks, or this track in a context menu, while keeping them visible. Make Active resumes processing; clips and mute settings stay as they were. An inactive VCA applies nothing to its tracks until Make Active."
+
+[[entry]]
+id = "track_menu.rearm"
+name = "Re-arm Tracks"
+link = "user-guide.md#the-window-between-runs"
+text = "Record-arm the tracks that were armed when this session was last open on this machine. Opening a session never arms a track by itself, since an armed track opens a live input; the status line says when there are tracks to re-arm, and the offer ends when you arm or disarm a track."

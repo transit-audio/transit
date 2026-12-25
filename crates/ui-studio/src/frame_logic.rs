@@ -105,6 +105,9 @@ impl StudioApp {
         if id == "options.reopen_last" {
             return self.set_reopen_last(&params);
         }
+        if id == "mix.rearm" {
+            return self.rearm_tracks();
+        }
         if id == "query.path_latency" {
             self.poll_low_latency();
         }

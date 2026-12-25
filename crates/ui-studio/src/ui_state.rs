@@ -31,8 +31,8 @@ pub struct UiState {
     /// A per-machine preference; never part of the document or its undo history.
     pub recent_files: Vec<recent::RecentFile>,
     /// Each session's view as it was last open here, by file (`project_view`): the focused and
-    /// selected tracks, zoom, scroll and collapsed groups. Per machine, never in the document; the
-    /// most recent [`project_view::MAX_VIEWS`].
+    /// selected tracks, zoom, scroll, collapsed groups and the tracks that were armed. Per
+    /// machine, never in the document; the most recent [`project_view::MAX_VIEWS`].
     pub project_views: Vec<project_view::ProjectView>,
     /// Options > Reopen Last Session on Launch (on by default): a launch that names no file opens
     /// the first Open Recent entry (`recent::launch_open`). Per machine.
@@ -402,6 +402,7 @@ mod round_trip_tests {
             focus_track: Some(transit_model::TrackId(2)),
             selected_tracks: vec![transit_model::TrackId(2)],
             collapsed: vec![transit_model::TrackId(3)],
+            armed: vec![transit_model::TrackId(2)],
             ..Default::default()
         });
         let mut v = save(&ui);

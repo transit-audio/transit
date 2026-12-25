@@ -117,6 +117,7 @@ fn handle(app: &mut SoundApp, ctx: &egui::Context, req: &ControlRequest) -> Opti
         | "options.monitor_armed"
         | "options.middle_c"
         | "options.reopen_last"
+        | "mix.rearm"
         | "query.path_latency"
         | "midi.sync"
         | "midi.sync_output"
