@@ -92,7 +92,8 @@ sends it at `H + destination offset`.
 - **Stop** (the audio thread's transition, plus a direct panic from `Player::stop`): scheduled
   playback is dropped; every held note gets a note-off, held pedals go up, then Sustain off
   (CC 64 = 0) and All Notes Off (CC 123) on every channel the port was used on. Notes that waited for an opening's
-  state (up to 6 ms of them) are dropped with the rest and not reported: Stop ends every note, so none is missed. A
+  state (up to 6 ms of them) are dropped with the rest and not reported: Stop ends every note, so none is missed. Playback notes queued behind
+  a bank select or program can have waited as long as a state's reading: those are reported (`forget_openings`). A
   loop wrap reports them, because playing goes on.
 - **Loop wrap and locate** (#47's rule): at the jump instant (plus A on a bare MIDI-out
   destination, as its notes carry it, plus each destination's offset) the notes playback holds end; events scheduled at or after it are dropped (a locate discards its
@@ -115,11 +116,19 @@ sends it at `H + destination offset`.
   earlier group. On DIN (320 us a byte; a full group is 14 bytes): 5.44 ms for a message and a group, 6.40 ms with one such
   note, 8.32 ms with three, 10.88 ms with two groups and one note; 3.52 ms with the usual group of 8 bytes and no note. What
   other channels have due meanwhile adds its time. So a neighbor's program can go more than 6 ms late: it is late, not
-  withheld. While the audio side is still reading the state, the group has not come: `Kind::Banks` (`player/audio/external_banks.rs`)
-  names the channels, and a bank select or program waits there as behind a group owed. The opened track's own note that would start more than 6 ms late is withheld and adds nothing.
+  withheld, except at a limit (below). While the audio side is still reading the state, the group has not come: `Kind::Banks`
+  (`player/audio/external_banks.rs`) names the channels, and a bank select or program waits there as behind a group owed. It names a
+  jump's channels too, for live input only: the chase keeps the clips' programs (`hold_program`), and a clip's own bank select
+  ends the wait, with what live input had waiting withheld and reported (`clip_selects`). A loop shorter than a port's reading takes it up
+  again in the next lap (`mix/src/chase_aside.rs`). The opened track's own note that would start more than 6 ms late is withheld and adds nothing.
   Each value is owed once, at most 4,096 on a port. Past that the notes that keep older values are withheld, then the oldest
   groups are given up together with the programs that need them and the notes behind those (`shed`, `give_up_groups`), reported:
-  no program goes on another bank. A track that leaves the port hands on what another opened track waits
+  no program goes on another bank at that limit. What the output refuses with 16,384 events scheduled or waiting is remembered for
+  the channel (`midi_out/refused.rs`): a program without its bank and a note without its program are withheld and reported until the next
+  one, or a jump. A clip's bank select or program the ring refuses holds its track back to the end of the block's part, and it is opened
+  again (`Banks::miss`). Two limits remain, each with an ignored test in `external_unmute_bank_tests.rs`: with the ring full to its last
+  slot, live input is not held back, for the output cannot be told; and a program of a track earlier in the session may be in the ring
+  before the bank select due ahead of it is refused. A track that leaves the port hands on what another opened track waits
   for, never a held pedal (CC 64, 66, 67, 69 at 64 or more), which nobody would lift.
   At its old place the note-offs and pedal-ups go at the instant it leaves, on a saturated port too, and a press owed or waiting
   goes nowhere (`vacate`). A note that waits there is withheld and reported. The entry stays only for a waiting bank select or
