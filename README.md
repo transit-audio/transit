@@ -380,7 +380,7 @@ Render settings are read once at startup; restart transit after changing them.
 
 ## Status and known issues
 
-- Alpha; the session format and UI change freely.
+- Alpha: the UI changes freely. The session format can still change, but not without need: a change that breaks older sessions is documented in the release notes, and none may silently corrupt or destroy session data. The guarantee that older sessions keep loading begins at [beta](docs/roadmap.md#beta).
 - A heavy plug-in can still block the UI for the duration of its single create call.
 - Approximate record alignment on devices whose clock never validates can differ by up to one input block (K14); Freeze renders a fixed 2 second tail.
 - The Windows release is one download (zip and MSI) with native WASAPI and native ASIO. It is unsigned: SmartScreen shows "More info", then "Run anyway".
