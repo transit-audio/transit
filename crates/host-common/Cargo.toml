@@ -19,7 +19,10 @@ log.workspace = true
 test-hooks = []
 
 [dev-dependencies]
+serde = { workspace = true, features = ["alloc"] }
 transit-test-support.workspace = true
+# The system bindings as every other test build has them; not its `testing`: it is tested here as it ships.
+transit-rt = { workspace = true, features = ["test-bindings"] }
 
 [lints]
 workspace = true

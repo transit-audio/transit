@@ -70,7 +70,8 @@ impl Transport {
             // so a take stays on its linear clock (section 5, step 3).
             #[cfg(any(test, feature = "test-hooks"))]
             FENCE_BREACHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            #[cfg(not(any(test, feature = "test-hooks")))]
+            // Not in this crate's own unit tests: one of them brings the defect about.
+            #[cfg(not(test))]
             debug_assert!(false, "a plan with another tempo map was adopted while a take, count-in or waiting start holds the transport");
             // The heard record names the plan from here; this path is not exact (ADR 0072 rule 2.10).
             let s = self.timeline.next_output();

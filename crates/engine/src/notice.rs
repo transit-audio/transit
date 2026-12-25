@@ -62,12 +62,13 @@ pub struct Class {
 }
 
 /// When it happened: the recording pass (its identity, or an ordinal its owner gave a pass
-/// without one) or a device occurrence. Part of the event's identity.
+/// without one), a device occurrence or one load of a session. Part of the event's identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Occurrence {
     Pass(PassId),
     LocalPass(u64),
     Device(u64),
+    Load(u64),
 }
 
 /// What it happened to: exactly one per event. A track keeps the name it had when it was said.

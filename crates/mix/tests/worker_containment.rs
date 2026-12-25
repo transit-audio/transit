@@ -15,6 +15,7 @@
 //! deadline a worker the host delays past the strip budget makes the strip `Late` in that block,
 //! as it should (its note reaches the instrument when the worker finishes): that is an overload
 //! outcome, not one this test asserts.
+// Its own test binary: it turns on the process-wide task graph and relies on the serial switch's default.
 // timing: held-worker the instrument waits on an atomic released by the test (a handshake with a
 // hang watchdog, `common::stall`), never on elapsed time
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

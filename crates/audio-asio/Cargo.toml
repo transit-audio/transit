@@ -23,7 +23,13 @@ windows = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[dev-dependencies]
+# The shared dependencies' features as every other test build has them.
+transit-test-support.workspace = true
+
 [target.'cfg(all(windows, target_pointer_width = "64"))'.dev-dependencies]
+# The Windows bindings as every other test build has them.
+transit-audio-wasapi = { workspace = true, features = ["testing"] }
 transit-rt = { workspace = true, features = ["testing"] }
 
 # ADR 0013 and the draft native-ASIO amendment: this crate may contain `unsafe` for COM, the

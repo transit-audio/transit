@@ -285,6 +285,17 @@ impl SyncHost {
         }
     }
 
+    /// What control writes of each issued plan of the runtime.
+    pub(super) fn book(&self) -> Option<Arc<MapBook>> {
+        self.book.clone()
+    }
+
+    /// [`Self::book`] without a runtime.
+    #[cfg(test)]
+    pub(super) fn set_book(&mut self, book: Arc<MapBook>) {
+        self.book = Some(book);
+    }
+
     /// The worker port `port` carries sync and is kept open (or opened): a hosted slot with
     /// Transport on, or draining an owed Stop.
     pub(super) fn uses(&self, port: usize) -> bool {

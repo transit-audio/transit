@@ -7,6 +7,31 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[features]
+# Test builds only; no code of this crate depends on it. The `windows` bindings the app's graphics and
+# accessibility libraries turn on in a workspace test run: named here, every test build shares one
+# build of `windows` and of the audio backends.
+testing = [
+    "windows/Win32_Devices_DeviceAndDriverInstallation",
+    "windows/Win32_Devices_Display",
+    "windows/Win32_Globalization",
+    "windows/Win32_Graphics_Direct3D12",
+    "windows/Win32_Graphics_Direct3D_Dxc",
+    "windows/Win32_Graphics_Direct3D_Fxc",
+    "windows/Win32_Graphics_DirectComposition",
+    "windows/Win32_Graphics_Dxgi_Common",
+    "windows/Win32_Graphics_Gdi",
+    "windows/Win32_Graphics_OpenGL",
+    "windows/Win32_System_Diagnostics_Debug",
+    "windows/Win32_System_Kernel",
+    "windows/Win32_System_LibraryLoader",
+    "windows/Win32_System_Ole",
+    "windows/Win32_System_Registry",
+    "windows/Win32_UI_Accessibility",
+    "windows/Win32_UI_Input_KeyboardAndMouse",
+    "windows/Win32_UI_WindowsAndMessaging",
+]
+
 [target.'cfg(windows)'.dependencies]
 transit-audio-backend.workspace = true
 transit-audio-pcm.workspace = true
@@ -26,7 +51,13 @@ windows = { workspace = true, features = [
     "Win32_System_Variant",
 ] }
 
+[dev-dependencies]
+# The shared dependencies' features as every other test build has them.
+transit-test-support.workspace = true
+
 [target.'cfg(windows)'.dev-dependencies]
+# The Windows bindings as every other test build has them.
+transit-audio-wasapi = { path = ".", features = ["testing"] }
 transit-rt = { workspace = true, features = ["testing"] }
 
 # ADR 0013, second amendment: this crate may contain `unsafe` for COM and WASAPI through the

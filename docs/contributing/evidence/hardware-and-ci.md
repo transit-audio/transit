@@ -3,22 +3,31 @@
 ## CI
 
 `.github/workflows/ci.yml` runs on every pull request and on every push to `main` (except changes
-to Markdown and `docs/` only), on demand through `workflow_dispatch`, and cancels a superseded run.
+only to the files listed in [`ci-path-filters.md`](ci-path-filters.md)), on demand through `workflow_dispatch`, and cancels a superseded run.
 A component branch is qualified on it before hand-off: push the branch as `gate/<name>` and start the
-workflow on it, because a push to a gate branch starts nothing by itself. Landings do not wait for it:
+workflow on it, because a push to a gate branch does not start it (only `gate/arm64-fences*` starts a
+workflow by itself, `arm64-fences.yml`). Landings do not wait for it:
 a landing stack passes the full gates on dedicated hardware (Windows and Linux), pushes, and then CI's
 result is checked. A red `main` stops every landing until it is fixed, and a release tag and an
-external pull request merge need green CI. Jobs:
+external pull request merge need green CI.
+
+**Follow-up pushes wait for the landing commit's CI and Realtime runs to finish.** A newer push to
+`main` that starts either workflow cancels its run in progress (one run per ref), so the landed commit
+would be left without its own verdict. For CI this includes documentation pushes that it does not
+skip, such as the user guide or the README; a push of release notes or news entries alone starts
+neither.
+
+Jobs:
 
 - `windows` (native WASAPI and native ASIO in every Windows build; no feature, ADR 0046): the tooling
-  script checks (`xtask/tests/tooling.ps1`), `cargo xtask layers` (which includes the file-size
+  script checks (`xtask/tests/tooling.ps1`), `cargo xtask feature-leaks`, `cargo xtask layers` (which includes the file-size
   ratchet), `assets`, `timing`, `help` and `indexes --validate`, a library check of the CLAP and VST3
   hosts, the workspace clippy (`--all-targets`, `-D warnings`), the library-only clippy of
-  `transit-mix`, `transit-plugin-host`, `transit-dsp` and `transit-rt` (#215), and the workspace tests.
+  `transit-mix`, `transit-plugin-host`, `transit-dsp`, `transit-rt` and `transit-playback` (#215), and the workspace tests.
 - `linux`: the packaging version checks (`xtask/tests/packaging-version.sh`), `cargo fmt --check`,
   `cargo xtask timing`, the device-free `audio-bench` run (the fake backend for two seconds), the
-  bare-metal checks of `transit-instrument-core`, `transit-sampler-core` (ADR 0037 Tier B),
-  `transit-math` (ADR 0055), `transit-parametric-eq` (ADR 0054) and `transit-resample`, the host library check, both clippy runs as on Windows, the native JACK clippy and
+  bare-metal check of each enrolled crate (ADR 0037 Tier B; the step "Bare-metal library check" is the
+  list), the host library check, both clippy runs as on Windows, the native JACK clippy and
   tests, the workspace tests (the UI tests on Mesa's CPU Vulkan driver), and the plug-in editor window
   tests under Xvfb. It is the Linux compile proof.
 - `macos`: the host library check, the workspace clippy and the workspace tests (`crates/au-host`
@@ -46,11 +55,14 @@ report, never a gate: a new advisory changes its result with no change in the re
 
 `.github/workflows/indexes.yml` carries the generated-index checks (ADR 0050): every pull request,
 including one that touches only an entry file, runs `cargo xtask indexes --validate`, and a push to
-`main` that touches the entry folders or `xtask/` regenerates the three tables, commits them back
-when they changed and runs `--check`.
+`main` that touches a path in the workflow's `paths` list (the entry folders, `xtask/` and what entries
+can link to unseen by CI) regenerates the three tables, commits them back when they changed and runs
+`--check`. Both jobs also run `cargo xtask ci-filters`, the gate that guards the path filters
+([`ci-path-filters.md`](ci-path-filters.md#the-gate-that-guards-the-filters)).
 
-`rt.yml` (the realtime-crate platform matrix) runs on pushes and pull requests that touch `crates/rt`,
-`crates/mix` or the workspace manifest, and on tags. `release.yml` runs only on release tags and
+`rt.yml` (the realtime-crate platform matrix) runs on pushes and pull requests that touch anything its
+jobs build or read (`transit-rt`, `transit-mix`, their path dependencies, `xtask` and the build
+settings; see [`ci-path-filters.md`](ci-path-filters.md)), and on tags. `release.yml` runs only on release tags and
 manual dispatch. The gate does not call `cargo xtask ci` as a whole: `rt-targets` is covered by
 `rt.yml`, and its device-free bench step (`audio-bench-fake`) runs in the `linux` job. Cargo calls use `--locked`, so a stale `Cargo.lock` (which
 also pins the patched cpal revision) fails the build.

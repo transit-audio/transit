@@ -589,6 +589,13 @@ impl Audio {
         self.external = Some(external::External::new(out));
     }
 
+    /// The MIDI output follows the plans this callback plays ([`external::External::announce_plans`]).
+    pub(super) fn announce_plans(&mut self) {
+        if let Some(external) = &mut self.external {
+            external.announce_plans();
+        }
+    }
+
     pub(super) fn set_probe(&mut self, probe: Arc<crate::hardware_probe::HwProbe>) {
         self.probe = Some(probe);
     }

@@ -20,6 +20,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use transit_midi_io::{Direction, MidiIo, OutputHandle, PortInfo, PortKey, PortWatcher};
+use transit_mix::WithheldWhy;
 use transit_model::{MidiOutChannel, MidiOutPort, Session, TrackId};
 
 /// Events each ring holds. At 3125 messages a second (a saturated DIN link) this is over a
@@ -97,10 +98,19 @@ pub enum Kind {
     RestorePatch { quiet: bool, group: transit_mix::BankProgram },
     /// A note-on for `track` (in `bytes`) the audio side did not push: its channel's chase was still
     /// continuing in later blocks, beyond the bound ([`RESTORE_BOUND_NS`]). Reported, never sent; its
-    /// note-off is not pushed either. With `reading`, the port's state was still being read from
-    /// the session (transit's own work, not the restoration's length).
-    Withheld { reading: bool },
+    /// note-off is not pushed either.
+    Withheld { why: WithheldWhy },
+    /// The state pushed so far for `track`, which became heard while playing (#888), is what its notes
+    /// wait for; other tracks' do not.
+    Opened,
+    /// From `at_ns` on (as a `Release`'s) the audio side plays this plan: every event before this one
+    /// in the ring is for the destinations of the plan before, every one after it for this plan's
+    /// ([`crate::plan_bridge::MapBook::destinations`], #888).
+    Plan(transit_mix::PlanGeneration),
 }
+
+/// [`OutEvent::delay_ns`] of a restoration for a track that became heard while playing.
+pub const YIELDS: u64 = 1;
 
 impl Kind {
     /// A message for a track (playback's own, or the chase's restoration of it), as opposed to a
@@ -117,12 +127,12 @@ pub struct WithheldOn {
     /// The playing run, counted by the output thread from its first event after a Stop.
     pub run: u64,
     pub track: TrackId,
-    /// The port's index at the output thread (part of the report's identity) and its name.
+    /// The port's index at the output thread (part of the report's identity) and its name; the name
+    /// is empty for a track past the [`MAX_DESTINATIONS`] served, which has no port there.
     pub port: usize,
     pub label: String,
-    /// The first withheld note's reason here: the session was still being read (else restoring the
-    /// synth's state would have taken longer than the bound).
-    pub reading: bool,
+    /// The first withheld note's reason here.
+    pub why: WithheldWhy,
 }
 
 /// One entry of either ring. Copy and fixed size, so pushing never allocates.
@@ -142,6 +152,7 @@ pub struct OutEvent {
     /// (ADR 0020 decision 2). On an echo `Message` the same word is its route generation
     /// ([`Producer::echo_generation`], read before the route check): nonzero, and the output
     /// thread drops it when that track's echo was released since. 0 means untagged, always sent.
+    /// On a restoration, [`YIELDS`]: it goes out behind everything else due on its port.
     pub delay_ns: u64,
 }
 
@@ -150,8 +161,12 @@ impl OutEvent {
     pub fn message(&self) -> &[u8] {
         self.bytes.get(..usize::from(self.len).min(3)).unwrap_or(&[])
     }
+    /// A restoration for a track that became heard while playing.
+    fn yields(&self) -> bool {
+        matches!(self.kind, Kind::Restore { .. } | Kind::RestorePatch { .. }) && self.delay_ns == YIELDS
+    }
     fn protected(&self) -> bool {
-        matches!(self.kind, Kind::Release | Kind::Stop) || (self.kind == Kind::Message && transit_midi_io::is_release(self.message()))
+        matches!(self.kind, Kind::Release | Kind::Stop | Kind::Plan(_)) || (self.kind == Kind::Message && transit_midi_io::is_release(self.message()))
     }
 }
 
@@ -187,6 +202,9 @@ struct Counters {
 pub struct Producer {
     tx: rtrb::Producer<OutEvent>,
     counters: Arc<Counters>,
+    /// Test seam: this many of the next restorations find the ring full, and room is there again after.
+    #[cfg(test)]
+    pub(in crate::player) refuse: usize,
 }
 
 impl Producer {
@@ -194,6 +212,13 @@ impl Producer {
     pub fn push(&mut self, event: OutEvent) -> bool {
         let free = self.tx.slots();
         let room = if event.protected() { free > 0 } else { free > RELEASE_RESERVE };
+        #[cfg(test)]
+        let room = if self.refuse > 0 && matches!(event.kind, Kind::Restore { .. } | Kind::RestorePatch { .. }) {
+            self.refuse -= 1;
+            false
+        } else {
+            room
+        };
         if room && self.tx.push(event).is_ok() {
             return true;
         }
@@ -230,15 +255,22 @@ pub struct Destination {
     /// Live input is echoed (the track is armed or monitored). Going false ends what the echo
     /// holds; while false, echoed note-ons and pedal-downs are not sent.
     pub echo: bool,
+    /// The mix silences the track (muted, in a muted group or on a muted VCA, or soloed out:
+    /// [`transit_mix::external_silent_at`], the rule its clips follow, at the playhead): live input
+    /// starts nothing on the port, while the key-ups and pedal-ups of what already sounds, and a
+    /// controller's return to rest, still pass (ADR 0022 decision 2).
+    pub silent: bool,
     /// The track holds an External Instrument: its playback is stamped without the mix's delay
     /// compensation, and so are its releases (ADR 0020 decision 2).
     pub device: bool,
 }
 
 impl Destination {
-    /// Every active MIDI track of `session` with an external destination.
+    /// Every active MIDI track of `session` with an external destination, as it is with the playhead at
+    /// `at` (a Mute lane that reaches a track silences its live input while it is muted there).
     #[must_use]
-    pub fn of_session(session: &Session) -> Vec<Self> {
+    pub fn of_session(session: &Session, at: transit_time::Samples) -> Vec<Self> {
+        let any_solo = transit_mix::any_solo(session);
         session
             .tracks
             .iter()
@@ -251,6 +283,7 @@ impl Destination {
                     // Held at 0 on an External Instrument track (ADR 0020 decision 1).
                     offset_ns: (f64::from(t.midi_out_offset_ms()) * 1e6) as i64,
                     echo: t.mixer.record_arm || t.mixer.input_monitor,
+                    silent: transit_mix::external_silent_at(session, t, any_solo, at),
                     device: t.external_instrument().is_some(),
                 }),
                 transit_model::MidiOutput::Internal => None,
@@ -438,8 +471,18 @@ impl Out {
                 error: None,
                 monitor: None,
             },
-            Producer { tx: playback_tx, counters: Arc::clone(&counters) },
-            Producer { tx: echo_tx, counters },
+            Producer {
+                tx: playback_tx,
+                counters: Arc::clone(&counters),
+                #[cfg(test)]
+                refuse: 0,
+            },
+            Producer {
+                tx: echo_tx,
+                counters,
+                #[cfg(test)]
+                refuse: 0,
+            },
         )
     }
 
@@ -694,24 +737,49 @@ struct Port {
     /// Per channel, the estimated instant the latest restoration message sent there has left the
     /// port: a note-on due before it waits for it, within [`RESTORE_BOUND_NS`].
     ready: [u64; 16],
+    /// For each of [`PEDALS`] the channels the device was last sent it down on. Kept when the port is
+    /// lost, for a synth behind it may go on holding it: it goes up when the port opens again.
+    down: [u16; PEDALS.len()],
 }
 
 /// A destination's held state, per origin: the open note-ons per channel and key (an off closes
-/// one, so a key struck twice before its first off still counts one open note, #292), pedals per
-/// channel.
+/// one, so a key struck twice before its first off still counts one open note, #292), and for each of
+/// [`PEDALS`] the channels it is down on.
 #[derive(Clone, Copy)]
 struct Held {
     notes: [[[u8; 128]; 16]; 2],
-    sustain: [u16; 2],
+    pedals: [[u16; PEDALS.len()]; 2],
 }
 
 impl Default for Held {
     fn default() -> Self {
-        Held { notes: [[[0; 128]; 16]; 2], sustain: [0; 2] }
+        Held { notes: [[[0; 128]; 16]; 2], pedals: [[0; PEDALS.len()]; 2] }
+    }
+}
+
+/// The controllers that stay down until their writer lifts them: sustain, sostenuto, soft and hold 2.
+pub(in crate::player) const PEDALS: [u8; 4] = [64, 66, 67, 69];
+
+/// Which of [`PEDALS`] `message` moves.
+pub(in crate::player) fn pedal(message: &[u8]) -> Option<usize> {
+    match *message {
+        [status, number, _] if status & 0xF0 == 0xB0 => PEDALS.iter().position(|p| *p == number),
+        _ => None,
+    }
+}
+
+impl Held {
+    /// Whether what came from `origin` holds the pedal `message` moves down on `channel`.
+    fn holds_pedal(&self, origin: usize, message: &[u8], channel: usize) -> bool {
+        let down = self.pedals.get(origin).zip(pedal(message)).and_then(|(of, p)| of.get(p));
+        down.is_some_and(|on| on & (1 << channel) != 0)
     }
 }
 
 struct Track {
+    /// What events name it by: the track's id, or for the place it left while playing a key of its own
+    /// ([`Worker::leave`]).
+    key: u64,
     destination: Destination,
     port: usize,
     held: Held,
@@ -735,6 +803,10 @@ struct Track {
     /// Playback note-ons withheld (beyond [`RESTORE_BOUND_NS`]) per channel and key whose note-off
     /// has not come yet: that note-off is dropped. Cleared with what playback holds.
     withheld: [[u8; 128]; 16],
+    /// The arrival of the latest restoration its notes wait for ([`Kind::Opened`]).
+    opened: u64,
+    /// As [`Port::ready`], for what this track's openings restored.
+    ready: [u64; 16],
 }
 
 struct Worker {
@@ -750,7 +822,17 @@ struct Worker {
     ports: Vec<Port>,
     tracks: Vec<Track>,
     pending: Vec<Pending>,
+    /// Restorations that yield, due and not sent yet, and the playback that waits for them, each in
+    /// order ([`opening`]).
+    owed: Vec<opening::Owed>,
+    waiting: Vec<opening::Waiting>,
     seq: u64,
+    /// The destinations control asked for last, and the plan whose destinations `tracks` holds
+    /// (`None`: no plan was announced, `tracks` follows control; [`table`]).
+    requested: Option<Vec<Destination>>,
+    plan: Option<transit_mix::PlanGeneration>,
+    /// Places left while playing, so far: each gets its own key.
+    left: u64,
     error: Option<String>,
     dirty: bool,
     /// Preallocated stand-in for `Shared::releases`, swapped with it so honoring a pending
@@ -769,18 +851,20 @@ struct Worker {
     sync: sync_host::SyncHost,
     /// The wire rate of each port named by control ([`Control::WireRates`]).
     rates: Vec<(MidiOutPort, WireRate)>,
-    /// (run, track, port index, reading) with a withheld note, one entry each per run: the current
+    /// (run, track, port index, reason) with a withheld note, one entry each per run: the current
     /// run's and the one before it ([`OutputStatus::withheld_on`]).
-    withheld_on: Vec<(u64, u64, usize, bool)>,
+    withheld_on: Vec<(u64, u64, usize, WithheldWhy)>,
     /// The playing run (see [`WithheldOn::run`]), and whether a Stop ended it.
     run: u64,
     stopped: bool,
 }
 
+mod opening;
 mod restore;
 pub mod sync;
 pub mod sync_host;
 mod sync_link;
+mod table;
 mod worker;
 
 /// A playback ring with no thread behind it, for tests of what the audio thread pushes. Note-ons
@@ -788,7 +872,7 @@ mod worker;
 #[cfg(test)]
 pub(super) fn test_ring(capacity: usize) -> (Producer, rtrb::Consumer<OutEvent>) {
     let (tx, rx) = rtrb::RingBuffer::new(capacity);
-    (Producer { tx, counters: Arc::default() }, rx)
+    (Producer { tx, counters: Arc::default(), refuse: 0 }, rx)
 }
 
 #[cfg(any(test, feature = "test-hooks"))]

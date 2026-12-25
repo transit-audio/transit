@@ -3,6 +3,7 @@
 //! Clip starts are stored in samples, so every command that changes the tempo map has to move the
 //! clips (and automation, markers, key changes and the selection) of ticks-timebase tracks to the
 //! sample positions their bars now fall on. Samples-timebase tracks never move.
+// Its own test binary: its measurement is run by name.
 
 use serde_json::{Value, json};
 use transit_engine::Engine;

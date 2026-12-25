@@ -47,7 +47,11 @@ transit-audio-jack = { workspace = true, optional = true }
 [features]
 # Device-free callback probes used only by dependent crates' tests (with the shared stall bound
 # their stepped MIDI clock waits on).
-test-hooks = ["transit-rt/testing"]
+# `transit-resample/default` (it is `std`, which this crate asks for anyway) gives the reader the
+# feature list a workspace test run builds it with, so that both share one build of it and of the
+# crates above.
+# `transit-audio-wasapi/testing` does the same for the Windows bindings.
+test-hooks = ["transit-rt/testing", "transit-resample/default", "transit-audio-wasapi/testing"]
 # The native JACK backend (ADR 0021; JACK 2 or PipeWire's libjack, loaded at run time): the
 # "Native JACK" choice in Audio Devices on the JACK system. Linux only; off by default; without it
 # the JACK system is not listed and `Backend::NativeJack` opens cpal. The build needs no JACK
@@ -55,7 +59,12 @@ test-hooks = ["transit-rt/testing"]
 native-jack = ["dep:transit-audio-jack", "transit-audio-jack/libjack"]
 
 [dev-dependencies]
+# This crate's own `test-hooks` stay off here, unlike its dependencies' test features: this crate's test
+# run is the one that tests the shipped configuration of playback (a workspace run has the hooks on).
+transit-resample = { workspace = true, features = ["default"] }
 transit-test-support.workspace = true
+# As every other test build has it (the MIDI and graphics libraries).
+smallvec = { version = "1", features = ["const_generics", "const_new", "union"] }
 # The converter's quality test generates and measures tones with the portable math (ADR 0055).
 transit-math = { path = "../math" }
 transit-midi.workspace = true
@@ -63,11 +72,20 @@ transit-plugin-host = { workspace = true, features = ["testing"] }
 transit-rt = { workspace = true, features = ["testing"] }
 # The test-only MIDI effect fixtures (`midi_test_generator`, ADR 0057 slice P2).
 transit-dsp = { workspace = true, features = ["testing"] }
+# Not the mix's `testing` or `oracle`: these tests play through the mix as it ships, with its test seams
+# compiled out of the render path (xtask/src/feature_leaks.rs, ALLOWED). What its `testing` turns on in
+# other crates is named here, so that only the mix and this crate are built again after a workspace run.
+bytemuck = { version = "1", features = ["aarch64_simd", "derive", "extern_crate_alloc", "min_const_generics"] }
+either = { version = "1", features = ["use_std"] }
 serde_json.workspace = true
 transit-midi-io = { workspace = true, features = ["fake"] }
 # A test never scans the machine's plug-in folders (the hosts' test default, #365).
 transit-clap-host = { workspace = true, features = ["test-hooks"] }
 transit-vst3-host = { workspace = true, features = ["test-hooks"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# The Windows bindings as every other test build has them.
+transit-audio-wasapi = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

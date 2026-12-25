@@ -1,5 +1,6 @@
 //! Random command sequences against the demo session: nothing panics, invariants hold, and
 //! undoing everything restores the original document.
+// Its own test binary: proptest looks for its saved failures beside this file only while no `main.rs` sits in its folder.
 
 use proptest::prelude::*;
 use serde_json::{Value, json};

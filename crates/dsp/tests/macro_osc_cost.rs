@@ -8,6 +8,7 @@
 //! (a chord of N notes, retriggered so no voice goes idle), divided by N; the realtime share is
 //! that time over the block's 5.33 ms. `timing_shaper_and_full_matrix_at_128` (#243) measures 16
 //! held voices per 128-frame block with and without the shaper and all sixteen matrix rows.
+// Its own test binary: a timing measurement, run by name with nothing else in the process.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::time::Instant;

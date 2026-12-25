@@ -2,7 +2,7 @@
 //! injected; no sleeps, elapsed-time thresholds or scheduling assertions): Gate 1's frames through
 //! the event conversion and the plug-in's buffers, block-size invariance, the handoff's credit and
 //! retirement rules, the slot parameter ids, the event queue's reserve and what the transport sends.
-//! The allocation and free probe is the integration test `tests/sampler_core_alloc.rs`.
+//! The allocation and free probe is the integration test `tests/audio_thread_budget/sampler_core_alloc.rs`.
 
 use super::*;
 use crate::event::{Message, NoteId};

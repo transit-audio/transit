@@ -1,4 +1,5 @@
 //! A document restore must not inherit a matching previous project's live plug-in state.
+// Its own test binary: it registers plug-in fixtures in the process-wide host registry (`add_search_dir`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::Path;

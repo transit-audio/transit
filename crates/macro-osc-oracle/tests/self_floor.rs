@@ -7,6 +7,9 @@
 
 #![forbid(unsafe_code)]
 
+mod child;
+
+use child::beside_the_child;
 use transit_macro_osc_oracle::residual::{residual_f32, residual_i16};
 use transit_macro_osc_oracle::sweep::{self, engine_points, render_engine_point, render_voice_point, voice_points};
 use transit_macro_osc_oracle::{Model, Session};
@@ -42,16 +45,10 @@ fn same_seed_twice_is_bit_identical() {
 
 #[test]
 fn a_second_process_renders_the_same_bits() {
-    let here = {
+    let (here, output) = beside_the_child(CHILD_ENV, || {
         let session = Session::lock();
         sweep::digest_lines(&session).unwrap()
-    };
-    let exe = std::env::current_exe().unwrap();
-    let output = std::process::Command::new(exe)
-        .args(["child_prints_the_sweep_digests", "--exact", "--ignored", "--nocapture", "--test-threads=1"])
-        .env(CHILD_ENV, "1")
-        .output()
-        .unwrap();
+    });
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "child failed ({}):\n{stdout}\n{}", output.status, String::from_utf8_lossy(&output.stderr));
     // libtest prints `test <name> ... ` without a newline before a captured-off test's output, so

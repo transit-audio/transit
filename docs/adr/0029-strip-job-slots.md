@@ -259,7 +259,7 @@ Each slice ships on its own, behind the gates in section 8.
 
 Before each slice lands, and again before the graph path becomes the default for keyed plans:
 
-- **Equivalence.** Serial and graph renders of the corpus sessions (`crates/model/tests/corpus`) and of the keyed sessions in `crates/mix/tests/sidechain.rs` are bit-exact, as gate 2 already requires of the strips. The mixdown's order does not change, so no tolerance is stated; a slice that needs one states it in this ADR first.
+- **Equivalence.** Serial and graph renders of the corpus sessions (`crates/model/tests/corpus`) and of the keyed sessions in `crates/mix/tests/render_equivalence/sidechain.rs` are bit-exact, as gate 2 already requires of the strips. The mixdown's order does not change, so no tolerance is stated; a slice that needs one states it in this ADR first.
 - **Sidechain impulse alignment.** An impulse on a key source and on the keyed strip reaches the keyed insert on the same sample under the graph as on the serial path, with an early key, a late key, and plug-in latency on either side.
 - **Allocation-free callback.** Zero allocations and frees on the callback over a keyed plan with stalls, upstream-missed skips and inline renders (the allocation-armed helper).
 - **Deterministic late workers.** A worker held on a barrier, never a clock: a key source that is late, busy or unstarted gives its dependents upstream-missed and nothing else; a graph change while a worker owns an old task waits until it is home, then the old result is retired unread and no dependent under the new graph reads it; a forced identity mismatch is retired unread and counted; zero stuck notes through the continuity instrument across upstream-missed skips.
@@ -590,7 +590,7 @@ State behind a trait object is visited as concrete fields wherever the owner hol
 
 ### 14. The mix's strip state, and the window rule
 
-**The mix-state gate.** `crates/mix/tests/strip_state_completeness.rs` is a recursive inventory, a logical-state comparison and targeted omission controls. It does no restoration. Plug-in internals are not its subject: they stay with each entry's declaration and its fallback window.
+**The mix-state gate.** `crates/mix/tests/strip_state/strip_state_completeness.rs` is a recursive inventory, a logical-state comparison and targeted omission controls. It does no restoration. Plug-in internals are not its subject: they stay with each entry's declaration and its fallback window.
 - **Inventory.** The strip's record functions destructure, exhaustively: `Strip`, `PluginSlot`, `InstrumentEvents` (with `Queued`, `NoteEntry`, `PedalEntry`), `MidiFxHost`, `NoteDelay`, `NoteView`, `KeyIn`, the key bank entries, the mix `DelayLine`, `EdgeTap`, `TouchRamps`, `ClipFxTable`, `ClipFx` and `Applied`.
 - The strip print gains a fourth digest part, `strip`, for the slot and strip fields. The field treatment, checked against the code:
 

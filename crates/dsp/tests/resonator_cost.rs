@@ -15,6 +15,7 @@
 //! Each figure is the median of 9 runs of 400 host blocks of 256 frames after a strum on every
 //! voice (the part renders every voice every block whether it rings or not, so the cost does not
 //! depend on the notes); the realtime share is that time over the block's duration.
+// Its own test binary: a timing measurement, run by name with nothing else in the process.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::time::Instant;

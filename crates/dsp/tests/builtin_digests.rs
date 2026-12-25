@@ -41,6 +41,7 @@
 //!   renders go through the standard library's `sin`, `tan` and `exp2` (instrument-core's math
 //!   under `std`, the resampling kernel's `f64::sin`), whose results are not pinned across
 //!   platforms or library versions, so a default comparison could fail with no defect.
+// Its own test binary: its driver is run by name on two checkouts whose outputs are compared.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // The scenario list is kept as captured at the baseline (one push per scenario).
 #![allow(clippy::vec_init_then_push)]

@@ -7,6 +7,9 @@
 
 #![forbid(unsafe_code)]
 
+mod child;
+
+use child::beside_the_child;
 use transit_macro_osc_oracle::granular::{
     FIRMWARE_LARGE_BUFFER, FIRMWARE_SMALL_BUFFER, GRANULAR_BLOCK_SIZE, MAX_DRY_WET, MAX_LARGE_BUFFER, MAX_SIZE, PITCH_RANGE, Parameters, Quality,
 };
@@ -42,7 +45,7 @@ fn the_firmware_constants_match() {
 /// the center points' repeat is the same-seed-twice check in this process.
 #[test]
 fn a_second_process_renders_the_same_bits() {
-    let (repeats, here) = {
+    let ((repeats, here), output) = beside_the_child(CHILD_ENV, || {
         let session = Session::lock();
         let input = input_signal(longest_point_frames());
         let mut repeats = Vec::new();
@@ -53,13 +56,7 @@ fn a_second_process_renders_the_same_bits() {
             }
         }
         (repeats, granular_sweep::digest_lines(&session).unwrap())
-    };
-    let exe = std::env::current_exe().unwrap();
-    let output = std::process::Command::new(exe)
-        .args(["child_prints_the_sweep_digests", "--exact", "--ignored", "--nocapture", "--test-threads=1"])
-        .env(CHILD_ENV, "1")
-        .output()
-        .unwrap();
+    });
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "child failed ({}):\n{stdout}\n{}", output.status, String::from_utf8_lossy(&output.stderr));
     // libtest prints `test <name> ... ` without a newline before a captured-off test's output, so

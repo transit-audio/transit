@@ -145,6 +145,8 @@ pub(super) fn measure(
     bytes = add(bytes, super::gain_index::bytes(s)?)?;
     // Each track's resolved fader lanes, and the shared header the active plan holds them in (G1).
     bytes = add(bytes, super::gain_index::track_bytes(s)?)?;
+    // The Mute lanes merged for the tracks a group's or VCA's lane reaches (#818), at most.
+    bytes = add(bytes, super::mute_lanes::bytes(s)?)?;
     // The write path table (#614 design d.1) at most, computed without allocating.
     bytes =
         add(bytes, crate::write_paths::bytes(s).ok_or(CompileError::ResourceLimit { what: "prepared_bytes", need: usize::MAX, limit: usize::MAX })?)?;

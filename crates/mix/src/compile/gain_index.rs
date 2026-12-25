@@ -9,6 +9,7 @@
 //! strip's lanes up by its track index and never searches. The active plan holds the table beside its
 //! session and the two are swapped together at adoption. Clip envelope indexes are read from G3 on.
 
+use super::mute_lanes::{MergedMute, MuteLanes};
 use super::*;
 use transit_model::gain_lane::{fill_group_index, group_index_bytes};
 use transit_model::{AutomationLane, ClipId};
@@ -50,13 +51,21 @@ pub(crate) struct TrackGain {
     pub(crate) trim: Option<LaneIx>,
     pub(crate) vca: Option<usize>,
     pub(crate) mute: Option<LaneIx>,
+    /// The Mute lanes that reach the track, merged, when any is not its own (#818): the gate reads it
+    /// in place of [`Self::mute`].
+    pub(crate) merged_mute: Option<MergedMute>,
     pub(crate) pan: [Option<LaneIx>; 2],
     pub(crate) sends: [SendLanes; SEND_SLOTS],
     /// Implied solo (ADR 0058 decision 6, amended 2026-12-10 for #658 and 2026-12-13 for #818): the
     /// track sits inside an active soloed routing folder, is on an active soloed VCA, or lies on the downstream audio path of an
-    /// active soloed track or of such a folder's or VCA's member, so solo does not close its gate. The fader's
-    /// gate reads it; see [`implied_solo`] for the rule.
+    /// active soloed track or of such a folder's or VCA's member, or is solo-safe, sits inside an active
+    /// solo-safe folder, or lies on the output path of such a track (amended 2026-12-22), so solo does
+    /// not close its gate. The fader's gate reads it; see [`implied_solo`] for the rule.
     pub(crate) implied_solo: bool,
+    /// The track sits inside a muted routing folder, by the folder's own Mute or its active VCA's
+    /// (`Session::inside_muted_folder`): its gate is closed whatever its routing, its Solo and its
+    /// solo-safe (ADR 0058 decision 6, amended 2026-12-22).
+    pub(crate) folder_muted: bool,
 }
 
 /// One send's resolved lanes (ADR 0058, decision 11).
@@ -74,6 +83,8 @@ pub(crate) struct GainIndexes {
     pub(crate) data: Box<[u32]>,
     pub(crate) entries: Box<[IndexEntry]>,
     pub(crate) tracks: Box<[TrackGain]>,
+    /// The merged Mute lanes [`TrackGain::merged_mute`] names.
+    pub(crate) mutes: MuteLanes,
     /// The generation of the plan the table belongs to (0 before the first plan): a strip's hand ramps
     /// (ADR 0058, decision 7) look for a changed target only when it differs from the one they last
     /// rendered with, since every published snapshot is compiled into a plan of its own.
@@ -179,6 +190,7 @@ pub(super) fn build(s: &Session) -> GainIndexes {
     let mut tracks = Vec::with_capacity(s.tracks.len());
     let mut start = 0usize;
     let implied = implied_solo(s);
+    let (mutes, merged) = super::mute_lanes::build(s);
     for (ti, t) in s.tracks.iter().enumerate() {
         let first_entry = entries.len();
         for (i, l) in lanes(t) {
@@ -197,7 +209,9 @@ pub(super) fn build(s: &Session) -> GainIndexes {
             lane,
             index: entries.get(first_entry..).unwrap_or_default().iter().find(|e| e.owner == IndexOwner::Lane(lane)).map(|e| (e.start, e.len)),
         };
-        let vca = t.mixer.vca.and_then(|vid| s.tracks.iter().position(|x| x.id.0 == vid && x.kind == TrackKind::Vca));
+        // Only an active VCA controls its members (ADR 0058 decision 6, amended 2026-12-14): an
+        // inactive one adds no level and no mute; its assignment stays in the session.
+        let vca = t.mixer.vca.and_then(|vid| s.tracks.iter().position(|x| x.id.0 == vid && x.kind == TrackKind::Vca && !x.inactive));
         let of = |param: AutoParam| first_lane(t, |p| *p == param).map(resolve);
         let mut sends = [SendLanes::default(); SEND_SLOTS];
         for (i, x) in sends.iter_mut().enumerate() {
@@ -209,12 +223,14 @@ pub(super) fn build(s: &Session) -> GainIndexes {
             trim: first_lane(t, AutoParam::is_trim_lane).map(resolve),
             vca,
             mute: of(AutoParam::Mute),
+            merged_mute: merged.get(ti).copied().flatten(),
             pan: [of(AutoParam::Pan(0)), of(AutoParam::Pan(1))],
             sends,
             implied_solo: implied.get(ti).copied().unwrap_or(false),
+            folder_muted: s.inside_muted_folder(t),
         });
     }
-    GainIndexes { data: data.into_boxed_slice(), entries: entries.into_boxed_slice(), tracks: tracks.into_boxed_slice(), snapshot: 0 }
+    GainIndexes { data: data.into_boxed_slice(), entries: entries.into_boxed_slice(), tracks: tracks.into_boxed_slice(), mutes, snapshot: 0 }
 }
 
 /// Per track of `s`: whether implied solo hears it. The solo rule (ADR 0058 decision 6, as amended
@@ -229,8 +245,14 @@ pub(super) fn build(s: &Session) -> GainIndexes {
 /// loop edges the render drops are skipped, the walk ends at an inactive track). Every other strip
 /// is soloed out. A folder's solo opens the tracks inside it because they are its members; an aux
 /// has sources, not members, so implied solo runs downstream only from an aux: a soloed aux does
-/// not open its sources. Solo-safe implies nothing. A mute beats solo (the gate closes on a mute
-/// whatever this says). No member's own solo is read or written for this.
+/// not open its sources. A solo-safe track is protected from the solo of another (the maintainer's
+/// ruling of 2026-12-22), so the strips its main output runs through stay open for it
+/// (`RouteGraph::output_path`: every aux and routing folder on the way to the main mix, no send, no
+/// instrument output); every other source of those strips has its own gate, so nothing else is heard
+/// through them. A solo-safe group or rack protects every track inside it the same way, while it is
+/// active and at any depth (`Session::inside_solo_safe_folder`). Solo-safe solos nothing, a solo-safe
+/// aux opens no source, and no send inherits it: a return keeps its own solo-safe. A mute beats solo
+/// and solo-safe (the gate closes on a mute whatever this says). No member's own solo is read or written for this.
 ///
 /// Computed once per plan on the control thread, from the plan's own session, and read per block
 /// from [`TrackGain`]; the audio thread never walks the graph.
@@ -241,9 +263,13 @@ pub(crate) fn implied_solo(s: &Session) -> Vec<bool> {
     }
     let inside: Vec<bool> = s.tracks.iter().map(|t| !t.inactive && (s.inside_soloed_folder(t) || s.on_soloed_vca(t))).collect();
     let from = |i: usize| active_solo(i) || inside.get(i).copied().unwrap_or(false);
-    let mut heard = s.route_graph().downstream(from, |i| s.tracks.get(i).is_some_and(|t| !t.inactive));
-    for (h, i) in heard.iter_mut().zip(&inside) {
-        *h |= *i;
+    let active = |i: usize| s.tracks.get(i).is_some_and(|t| !t.inactive);
+    let graph = s.route_graph();
+    let mut heard = graph.downstream(from, active);
+    let protected: Vec<bool> = s.tracks.iter().map(|t| !t.inactive && (t.mixer.solo_safe || s.inside_solo_safe_folder(t))).collect();
+    let safe_path = graph.output_path(|i| protected.get(i).copied().unwrap_or(false), active);
+    for (((h, i), p), path) in heard.iter_mut().zip(&inside).zip(&protected).zip(&safe_path) {
+        *h |= *i || *p || *path;
     }
     heard
 }

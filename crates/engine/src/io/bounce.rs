@@ -271,7 +271,9 @@ pub(crate) fn stem_track(t: &transit_model::Track) -> bool {
 /// Sets `copy` (a render copy of `s`) up for the stem of `id` (ADR 0068 decision 5.5): only `id`
 /// soloed, solo-safe cleared on every track (b), and the tracks that take `id`'s instrument outputs
 /// muted (c), so a source's stem is its main output alone and a receiving track's stem leaves its
-/// source soloed out at its fader, its instrument still running. Every other mute is the session's.
+/// source soloed out at its fader, its instrument still running. Every other mute is the session's: a
+/// group's or a VCA's silences its members whatever is soloed (ADR 0058 decision 6), so a stem holds
+/// what its track adds to the mix as heard with nothing soloed.
 pub(crate) fn isolate_stem(s: &Session, copy: &mut Session, id: TrackId) {
     let receivers: Vec<TrackId> = transit_model::audio_from::receivers(s, id).map(|t| t.id).collect();
     for (t, orig) in copy.tracks.iter_mut().zip(&s.tracks) {

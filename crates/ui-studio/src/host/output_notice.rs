@@ -32,7 +32,7 @@ impl StudioApp {
         let bound_ms = transit_playback::player::midi_out::RESTORE_BOUND_NS / 1_000_000;
         let mark = self.engine.notices().mark();
         for w in &new {
-            self.engine.say_output_withheld(w.run, w.port, w.track, &w.label, w.reading, bound_ms);
+            self.engine.say_output_withheld(w.run, w.port, w.track, &w.label, w.why, bound_ms);
             self.withheld.said.push(id(w));
         }
         let text = transit_engine::output_notice::sentences(self.engine.notices().since(mark)).join(" ");

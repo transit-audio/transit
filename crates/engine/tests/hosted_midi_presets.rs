@@ -9,6 +9,7 @@
 //! (`create_instance_for`); the instrument is a recorder of what reaches it on the timeline. The
 //! fixtures' own records (their kept script, read through the state reader) show their state.
 //! Expected values are written from the record.
+// Its own test binary: it registers plug-in fixtures in the process-wide host registry (`add_search_dir`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use serde_json::{Value, json};

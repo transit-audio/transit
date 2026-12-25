@@ -44,6 +44,7 @@ type Sent = Arc<Mutex<Vec<FakeSend>>>;
 struct Gate {
     held: bool,
     waiting: usize,
+    failing: bool,
 }
 type Hold = Arc<(Mutex<Gate>, Condvar)>;
 
@@ -272,6 +273,11 @@ impl Fake {
         released.notify_all();
     }
 
+    /// While `failing`, every output send of this fake fails, as at a device that is gone.
+    pub fn fail_sends(&self, failing: bool) {
+        lock(&self.hold.0).failing = failing;
+    }
+
     /// Output sends waiting inside the driver now ([`Fake::hold_sends`]).
     #[must_use]
     pub fn sends_waiting(&self) -> usize {
@@ -321,6 +327,9 @@ impl OutputConnection for FakeOutput {
             held = released.wait(held).unwrap_or_else(PoisonError::into_inner);
         }
         held.waiting -= 1;
+        if held.failing {
+            return Err(MidiIoError::Send("the device is gone".into()));
+        }
         drop(held);
         lock(&self.0).push(FakeSend { message: message.to_vec(), at: std::time::Instant::now(), thread: std::thread::current().id() });
         Ok(())

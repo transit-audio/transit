@@ -1,9 +1,12 @@
-# The generated-index checks (ADR 0050). ci.yml skips pull requests that touch only markdown or docs/, which is
-# what an entry-only pull request is, so this small workflow carries the checks for them.
+# The generated-index checks (ADR 0050): a small workflow that validates the entry files of every pull
+# request in seconds and regenerates the tables on main.
 #
 # - Pull requests (all of them): validate the entry files only. A pull request never touches the generated README blocks,
 #   so it can never conflict in them and never fails because the base moved.
 # - Pushes to main: regenerate the blocks and commit them back when they changed, then check them.
+# - Both: check the path filters of the workflows against what reads each file. The check runs here because this
+#   workflow runs on every pull request and on every push of a file ci.yml skips. What it cannot see is listed in
+#   docs/contributing/evidence/ci-path-filters.md.
 name: indexes
 
 on:
@@ -14,8 +17,22 @@ on:
       - 'docs/adr/**'
       - 'docs/escapes/**'
       - 'xtask/**'
-  # No path filter: this is a required check, and a required check that a path filter skips stays pending
-  # forever. Validation takes seconds and passes when no entry changed.
+      # A change to a filter must not skip the check that judges it.
+      - '.github/workflows/**'
+      # What the links in the three folders point at today outside those folders: the link check
+      # resolves them, so deleting one must run it (docs/contributing/evidence/ci-path-filters.md).
+      - 'docs/benchmarks/**'
+      - 'docs/contributing/knowledge/**'
+      - 'docs/user-guide.md'
+      # Everything else ci.yml skips: a link may point there too, and no other workflow would check it.
+      - 'docs/releases/**'
+      - 'docs/news.toml'
+      - 'docs/contributing/evidence/**'
+      - 'docs/design/**'
+      - '.github/ISSUE_TEMPLATE/**'
+  # No path filter: it runs on every pull request, so it can judge changes that the filtered workflows
+  # skip. The check is required by decision (ADR 0050, rule 6); repository settings do not enforce it
+  # yet, so whoever merges enforces it by hand.
   pull_request:
   workflow_dispatch:
 
@@ -46,6 +63,7 @@ jobs:
         with:
           key: indexes
       - run: cargo xtask indexes --validate
+      - run: cargo xtask ci-filters
 
   regenerate:
     name: indexes regenerate on main
@@ -84,3 +102,4 @@ jobs:
             fi
           fi
       - run: cargo xtask indexes --check
+      - run: cargo xtask ci-filters

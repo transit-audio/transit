@@ -5,6 +5,7 @@
 //! only at a drained render-ahead boundary, and shares one [`CallbackBudget`] across every
 //! conversion chunk of an actual device callback. Device/rate transitions need a new pair.
 
+use crate::player::midi_out::Destination;
 use crate::{MeterSnapshot, fold_gains, publication, record::InputRing, session_has_hosted};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -400,6 +401,9 @@ pub struct MapBook {
     maps: std::sync::Mutex<Vec<(PlanGeneration, Arc<transit_time::TempoMap>)>>,
     /// Each reader's watermark (a plan generation), [`NO_MARK`] for a free slot.
     marks: [AtomicU64; MAP_BOOK_READERS],
+    /// The hardware MIDI destinations of issued plans, for the same output worker (#888): each entry
+    /// holds from its plan on, until the next.
+    destinations: std::sync::Mutex<Vec<(PlanGeneration, Arc<[Destination]>)>>,
 }
 
 impl Default for MapBook {
@@ -409,6 +413,7 @@ impl Default for MapBook {
             // them never reallocates.
             maps: std::sync::Mutex::new(Vec::with_capacity(MAP_BOOK_BOUND + 2)),
             marks: std::array::from_fn(|_| AtomicU64::new(NO_MARK)),
+            destinations: std::sync::Mutex::default(),
         }
     }
 }
@@ -462,6 +467,34 @@ impl MapBook {
             }
             maps.remove(oldest);
         }
+    }
+
+    /// The plan `plan` was issued for a session with these hardware MIDI destinations. Kept only when
+    /// they change, until the output worker has played a later plan ([`Self::destinations`]): as many
+    /// entries as destination edits it has not caught up with.
+    pub fn issue_destinations(&self, plan: PlanGeneration, table: Vec<Destination>) {
+        let mut all = self.destinations.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A plan that was not published is issued again under its number.
+        all.retain(|(from, _)| *from != plan);
+        if all.last().is_none_or(|(_, last)| **last != *table) {
+            all.push((plan, table.into()));
+        }
+    }
+
+    /// Whether the newest entry is for `plan` or one before it and holds `table`: what an output that
+    /// played `plan` now would find. Drops nothing.
+    pub(crate) fn names(&self, plan: PlanGeneration, table: &[Destination]) -> bool {
+        let all = self.destinations.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        all.last().is_some_and(|(from, last)| *from <= plan && **last == *table)
+    }
+
+    /// The destinations of the plan `plan`, which the callback plays from now on: those of the plans
+    /// before it are dropped. `None` only for a plan never issued here.
+    pub fn destinations(&self, plan: PlanGeneration) -> Option<Arc<[Destination]>> {
+        let mut all = self.destinations.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let at = all.iter().rposition(|(from, _)| *from <= plan)?;
+        all.drain(..at);
+        all.first().map(|(_, table)| Arc::clone(table))
     }
 
     /// The map of the plan `plan`, if the book keeps it.
@@ -702,15 +735,23 @@ impl Control {
         self.compiler.set_low_latency(self.low_latency_limit);
         self.compiler.set_monitor_armed(self.monitor_armed);
         let tempo = Arc::new(request.session.tempo.clone());
+        // The places only: whether live input is echoed, and silent at the playhead, is what control asked
+        // for last (`midi_out/table.rs`), so the position given here decides nothing.
+        let destinations = self.map_book.is_some().then(|| Destination::of_session(&request.session, 0));
+        let named = destinations.clone().filter(|_| cfg!(debug_assertions));
         let plan = self.compiler.compile_with_mode(request.session, self.compiler.active(), next, request.mode, make)?;
         self.issued = next;
         // Before the publication: a record of this plan cannot exist before its map is in the book.
         if let Some(book) = &self.map_book {
             book.issue(next, tempo, self.compiler.active());
+            book.issue_destinations(next, destinations.unwrap_or_default());
         }
         self.pending_meters = Some(Arc::clone(&buffers.meters));
         let previous = self.counters.published.load(Ordering::Relaxed);
         self.counters.published.store(next.get(), Ordering::Release);
+        if let (Some(book), Some(named)) = (&self.map_book, &named) {
+            debug_assert!(book.names(next, named), "plan {} is published before its destinations are in the book", next.get());
+        }
         if let Err(env) = self.port.try_publish(Envelope { plan, buffers, looped: self.plan_loop }) {
             // Defensive invariant failure: ownership remains on control; no overflow queue.
             self.pending_meters.take();

@@ -1503,7 +1503,7 @@ of `a_legacy_instance_never_touches_the_core_and_a_core_instance_ignores_the_leg
 `slot_ids_are_stable_and_unprefixed_ids_keep_their_legacy_meaning` (`core_tests.rs`; the slot id
 half stays), the `set_sample` assertion in `crates/dsp/src/lib.rs`,
 `a_sampler_sample_swap_allocates_and_frees_nothing` and the test wrappers' `set_sample`
-forwarders (`crates/mix/tests/plan_alloc_probe.rs`, `crates/mix/src/plan_tests.rs`,
+forwarders (`crates/mix/tests/audio_thread_budget/plan_alloc_probe.rs`, `crates/mix/src/plan_tests.rs`,
 `crates/playback/src/plan_bridge/tests.rs`), the tests in `cmd/sampler.rs`, the one-sample
 refusals in `tests_sampler_patch.rs`, `legacy_one_sample_patch_refused` in
 `tests_sampler_kit.rs`, `sampler_panel/legacy_tests.rs`,

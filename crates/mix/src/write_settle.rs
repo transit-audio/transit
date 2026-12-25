@@ -252,20 +252,21 @@ fn storage(paths: &[Path], s: &Session, i: usize) -> usize {
 
 impl StampWriter {
     /// Audio thread, after the strip pass: each VCA's delay through its least delayed steady live
-    /// member (`main` less the member's fader offset), and which VCAs have live members at all.
+    /// member (`main` less the member's fader offset), and which VCAs have live members at all. An
+    /// inactive VCA controls no member (ADR 0058 decision 6, amended 2026-12-14), so it has none.
     pub(super) fn settle_vcas(&mut self, s: &Session, main: i64) {
         for (i, t) in s.tracks.iter().enumerate() {
-            let Some(v) = t.mixer.vca.filter(|_| !t.inactive) else { continue };
+            let Some(v) = s.active_vca_of(t).filter(|_| !t.inactive).map(|v| v.id) else { continue };
             let Some(delta) = self.buses.2.get(i).filter(|p| p.id == t.id && p.edge != Edge::Absent).map(|p| p.delta) else { continue };
             let (r, moved) = reach(&self.buses.2, s, i, false);
-            if let Some(j) = s.tracks.iter().position(|x| x.id == TrackId(v))
-                && let Some(p) = self.buses.path(j, TrackId(v))
+            if let Some(j) = s.tracks.iter().position(|x| x.id == v)
+                && let Some(p) = self.buses.path(j, v)
             {
                 p.members |= if r == Reach::Moving || moved { 3 } else { 1 };
             }
             if r == Reach::Steady && !moved {
                 let d = main.saturating_sub(i64::try_from(delta).unwrap_or(i64::MAX));
-                self.buses.set_after(TrackId(v), |a| a.min(d));
+                self.buses.set_after(v, |a| a.min(d));
             }
         }
     }

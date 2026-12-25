@@ -17,31 +17,40 @@ Before you open one, read the contributor docs and run the gates:
 
 ## Gate commands
 
-The full list, as CI runs it. CI pins Rust 1.99.1; run the gates on the same version (`rustc --version`).
+The local gates. `ci.yml` runs the same commands except where a line says otherwise, and it adds a few
+that are named below the list. CI pins Rust 1.99.1; run the gates on the same version (`rustc --version`).
 See [the toolchain rule](docs/contributing/evidence/hardware-and-ci.md#rust-toolchain).
-
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo clippy --locked -p transit-mix -p transit-plugin-host -p transit-dsp -p transit-rt -- -D warnings   # lib targets only: the `testing` feature stays off (#215)
-cargo test --locked --workspace --no-fail-fast
-cargo test -p transit-rt --release
-cargo xtask layers
-cargo xtask assets
-cargo xtask timing
-cargo xtask file-size
-cargo xtask temp-dirs   # rejects a direct system temp directory call in tests
+cargo clippy --locked -p transit-mix -p transit-plugin-host -p transit-dsp -p transit-rt -p transit-playback -- -D warnings   # lib targets only: the `testing` feature stays off (#215)
+cargo test --locked --workspace --no-fail-fast   # CI leaves out --no-fail-fast, so it stops at the first test binary that fails
+cargo test -p transit-rt --release   # no CI workflow runs this one
+cargo xtask layers      # crate layering and the no-UI-below-L6 rule; includes file-size and temp-dirs
+cargo xtask feature-leaks   # part of the workspace never builds a dependency again with other features
+cargo xtask assets      # every bundled asset has a row in ATTRIBUTION.md
+cargo xtask timing      # timing assertions in tests that depend on the clock or the scheduler
+cargo xtask file-size   # no Rust file over 1500 lines; CI runs it as part of layers
+cargo xtask temp-dirs   # rejects a direct system temp directory call in tests; CI runs it as part of layers
+cargo xtask ci-filters  # CI skips only files that nothing reads and another workflow checks (docs/contributing/evidence/ci-path-filters.md); run by indexes.yml, not ci.yml
 cargo xtask help        # the in-app help catalog matches docs/help (`cargo xtask help --write` refreshes the generated sections)
-cargo xtask indexes --validate   # the known-issue and escape entry files are well formed (ADR 0050)
-cargo xtask indexes --check      # the generated tables match the entry files; a pull request that only adds an entry file skips this (main regenerates)
-cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-instrument-core   # Tier B bare-metal check (ADR 0037); `rustup target add thumbv7em-none-eabihf` once
-cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-sampler-core      # Tier B bare-metal check (ADR 0041)
-cargo check --locked --target thumbv7em-none-eabihf -p transit-math                                     # Tier B bare-metal check (ADR 0055)
-cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-parametric-eq     # Tier B bare-metal check (ADR 0054)
-cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-resample
-cargo xtask rt-targets   # only when crates/rt or crates/mix changed
+cargo xtask indexes --validate   # the known-issue and escape entry files are well formed, and links into and out of the index folders resolve (ADR 0050)
+cargo xtask indexes --check      # the generated tables match the entry files; a pull request that only adds an entry file skips this (main regenerates); CI runs it only on main, in indexes.yml
+cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-instrument-core   # Tier B bare-metal check (ADR 0037), shown for one crate as the example: run every command of the step "Bare-metal library check" in ci.yml; `rustup target add thumbv7em-none-eabihf` once
+cargo xtask rt-targets   # only when crates/rt or crates/mix changed; run by rt.yml, not ci.yml
 ```
+
+CI also runs these, which the list leaves out:
+
+- on Windows, Linux and macOS, `cargo check --locked -p transit-clap-host -p transit-vst3-host --lib`;
+- on Windows, the tooling script checks (`xtask/tests/tooling.ps1`);
+- on Linux, the packaging version checks (`xtask/tests/packaging-version.sh`), two seconds of
+  `audio-bench` on the fake backend, and the native JACK and Xvfb steps described below;
+- the license check (`cargo deny check licenses`);
+- in `rt.yml`, for a change its path list covers, on four runners: clippy with all targets and the tests for
+  `transit-rt` and `transit-mix`, and both again for `transit-rt` with `force-fallback`; and on Linux the
+  `transit-rt` tests under SCHED_FIFO.
 
 The native-backend features need no SDK. The Linux job of `.github/workflows/ci.yml` is the Linux
 compile proof. It needs `libasound2-dev` and `pkg-config`, adds the native JACK clippy and tests, and
@@ -99,6 +108,8 @@ Rules:
 - No Rust file over 1500 lines (`cargo xtask file-size`); split by concern before adding to a file near the budget. A data table (a file that only holds a lookup table, kept whole) is exempt through a reviewed row in `DATA_TABLES` in `xtask/src/file_size.rs`; the gate checks the file holds data only.
 - Tests do not assert scheduling or real-clock outcomes, and a failing test is never rerun to make it pass
   ([`gates.md`](docs/contributing/evidence/gates.md), [escapes](docs/escapes/)).
+- A change under `.github/workflows/` or to the path-filter gate (`xtask/src/ci_path_filters*`, and how it is started) needs an
+  independent review ([`ci-path-filters.md`](docs/contributing/evidence/ci-path-filters.md#changes-that-need-independent-review)).
 - Use American English in code, comments, UI strings and docs.
 - Do not add assets without a row in `ATTRIBUTION.md`.
 - Crates are named `transit-*`. The settings folder is `transit` (`TRANSIT_CONFIG_DIR` overrides it).

@@ -8,20 +8,20 @@ use super::*;
 use transit_midi::{CtrlEvent, Sequence};
 use transit_model::{ClipId, MidiOutChannel, MidiOutPort};
 
-const BEAT: i64 = 24_000;
+pub(super) const BEAT: i64 = 24_000;
 
-fn ctrl(tick: i64, channel: u8, kind: CtrlKind, value: i32) -> CtrlEvent {
+pub(super) fn ctrl(tick: i64, channel: u8, kind: CtrlKind, value: i32) -> CtrlEvent {
     CtrlEvent { tick, channel, kind, value }
 }
 
-fn add_clip(s: &mut Session, t: TrackId, start: i64, length: i64, ctrls: Vec<CtrlEvent>) -> ClipId {
+pub(super) fn add_clip(s: &mut Session, t: TrackId, start: i64, length: i64, ctrls: Vec<CtrlEvent>) -> ClipId {
     let id = s.new_clip_id();
     let seq = Sequence { ctrls, ..Sequence::default() };
     s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "c", start, length, seq));
     id
 }
 
-fn ext_track_on(s: &mut Session, port: &str, channel: MidiOutChannel) -> TrackId {
+pub(super) fn ext_track_on(s: &mut Session, port: &str, channel: MidiOutChannel) -> TrackId {
     let t = s.add_track(TrackKind::Midi, ChannelFormat::Stereo, None);
     let port = MidiOutPort { name: port.into(), ..MidiOutPort::default() };
     s.track_mut(t).unwrap().midi_output = MidiOutput::External { port, channel, offset_ms: 0.0 };
@@ -45,7 +45,7 @@ fn expand(t: &Track, r: Restore, out: &mut Vec<(TrackId, Vec<u8>)>) {
 }
 
 /// One block of the chase from `pos`: each message with the track it travels with.
-fn ext_block(chase: &mut ExternalChase, s: &Session, own: &mut [(TrackId, MidiOwnership)], pos: i64) -> Vec<(TrackId, Vec<u8>)> {
+pub(super) fn ext_block(chase: &mut ExternalChase, s: &Session, own: &mut [(TrackId, MidiOwnership)], pos: i64) -> Vec<(TrackId, Vec<u8>)> {
     let mut out = Vec::new();
     chase.block(s, &mut ExternalOwnership::for_chase_tests(own), pos, 512, |t, _, r| {
         expand(t, r, &mut out);
@@ -54,7 +54,7 @@ fn ext_block(chase: &mut ExternalChase, s: &Session, own: &mut [(TrackId, MidiOw
     out
 }
 
-fn messages(out: Vec<(TrackId, Vec<u8>)>) -> Vec<Vec<u8>> {
+pub(super) fn messages(out: Vec<(TrackId, Vec<u8>)>) -> Vec<Vec<u8>> {
     out.into_iter().map(|(_, m)| m).collect()
 }
 
@@ -241,6 +241,28 @@ fn a_track_the_mix_silences_on_its_external_output_contributes_nothing_to_the_ch
         }),
         alone
     );
+    // The same VCA inactive: it controls nothing (ADR 0058 decision 6, amended 2026-12-14).
+    assert_eq!(
+        silenced_case(|s, _, b| {
+            let v = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, None);
+            let vca = s.track_mut(v).unwrap();
+            vca.mixer.mute = true;
+            vca.inactive = true;
+            s.track_mut(b).unwrap().mixer.vca = Some(v.0);
+        }),
+        heard
+    );
+    // A group's Mute lane, read at the jump's position; muted elsewhere only, it silences nothing here.
+    for (points, want) in [([(0, 0.0), (BEAT, 1.0), (3 * BEAT, 0.0)], &alone), ([(0, 1.0), (BEAT, 0.0), (3 * BEAT, 1.0)], &heard)] {
+        let got = silenced_case(|s, _, b| {
+            let g = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, None);
+            s.track_mut(g).unwrap().automation.push(crate::fader_tests::lane(AutoParam::Mute, &points));
+            s.track_mut(b).unwrap().folder = Some(g);
+        });
+        assert_eq!(&got, want, "{points:?}");
+        let own = silenced_case(|s, _, b| s.track_mut(b).unwrap().automation.push(crate::fader_tests::lane(AutoParam::Mute, &points)));
+        assert_eq!(&own, want, "its own lane, {points:?}");
+    }
     // An inactive track's solo solos nothing.
     assert_eq!(
         silenced_case(|s, _, _| {

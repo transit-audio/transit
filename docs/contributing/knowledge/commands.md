@@ -26,7 +26,7 @@ Of the original 146 candidates, 27 remain because they have actual consumers, di
 behavior, query results, or a user-facing API contract requiring a ruling. The original control-only
 and orphan commands retain their behavior. Old session fields and serde remain readable; there is
 no migration. `clip.loop` still creates copies with shared loop identifiers. The engine's
-`tests/retired_commands.rs` checks retirement and legacy settings round trips.
+`tests/older_sessions/retired_commands.rs` checks retirement and legacy settings round trips.
 
 Vertical track zoom slice 1 ([ADR 0044](../../adr/0044-vertical-track-zoom.md), #314) retains
 `track.height {tracks?, height: points | preset}` and its `{"height": <TrackHeight serde value>}`

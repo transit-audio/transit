@@ -58,22 +58,26 @@ struct Render {
 
 /// Renders `blocks` from a fresh oracle voice and a fresh port voice, both seeded with [`SEED`].
 fn render_both(blocks: &[Block]) -> (Render, Render) {
-    let session = Session::lock();
-    session.seed(SEED);
-    let mut oracle_voice = session.voice(SAMPLE_RATE).expect("oracle voice");
+    let mut oracle = Render { out: Vec::new(), aux: Vec::new() };
+    {
+        let session = Session::lock();
+        session.seed(SEED);
+        let mut oracle_voice = session.voice(SAMPLE_RATE).expect("oracle voice");
+        let mut oracle_frames = [oracle::Frame::default(); MAX_BLOCK_SIZE];
+        for (size, p, m) in blocks {
+            oracle_voice.render(p, m, &mut oracle_frames[..*size]).expect("oracle render");
+            oracle.out.extend(oracle_frames[..*size].iter().map(|f| f.out));
+            oracle.aux.extend(oracle_frames[..*size].iter().map(|f| f.aux));
+        }
+    }
+
     let mut port_voice = Voice::new(SampleRate::Hz48000);
     port_voice.seed(SEED);
     port_voice.init();
-
     let mut port = Render { out: Vec::new(), aux: Vec::new() };
-    let mut oracle = Render { out: Vec::new(), aux: Vec::new() };
-    let mut oracle_frames = [oracle::Frame::default(); MAX_BLOCK_SIZE];
     let mut port_frames = [Frame::default(); MAX_BLOCK_SIZE];
     for (size, p, m) in blocks {
-        oracle_voice.render(p, m, &mut oracle_frames[..*size]).expect("oracle render");
         port_voice.render(&patch(p), &modulations(m), &mut port_frames[..*size]);
-        oracle.out.extend(oracle_frames[..*size].iter().map(|f| f.out));
-        oracle.aux.extend(oracle_frames[..*size].iter().map(|f| f.aux));
         port.out.extend(port_frames[..*size].iter().map(|f| f.out));
         port.aux.extend(port_frames[..*size].iter().map(|f| f.aux));
     }
@@ -364,10 +368,11 @@ fn reinitialized_voice_matches_a_fresh_one() {
 /// Long silences after a trigger, so the voice's own states (the decay envelope, the low-pass gate's
 /// vactrol, its filter, the limiter's peak) decay into the subnormal range, which the firmware
 /// flushes to zero. The internal envelope drives timbre and morph from 0, so a decayed envelope
-/// reaches the engine's parameters too.
-#[test]
-fn long_decays_reach_subnormals() {
-    for (model, seconds) in [(Model::VirtualAnalog, 20), (Model::Fm, 20), (Model::FilteredNoise, 100), (Model::ModalResonator, 100)] {
+/// reaches the engine's parameters too. One test per engine.
+mod long_decays_reach_subnormals {
+    use super::*;
+
+    fn long_decay(model: Model, seconds: usize) {
         let mut blocks = Vec::new();
         for b in 0..seconds * 4000 {
             let p = oracle::Patch {
@@ -384,5 +389,25 @@ fn long_decays_reach_subnormals() {
             blocks.push((12, p, triggered(if b < 10 { 1.0 } else { 0.0 })));
         }
         null_scenario(&format!("long decay, {}", model.label()), &blocks);
+    }
+
+    #[test]
+    fn virtual_analog_20_s() {
+        long_decay(Model::VirtualAnalog, 20);
+    }
+
+    #[test]
+    fn fm_20_s() {
+        long_decay(Model::Fm, 20);
+    }
+
+    #[test]
+    fn filtered_noise_100_s() {
+        long_decay(Model::FilteredNoise, 100);
+    }
+
+    #[test]
+    fn modal_resonator_100_s() {
+        long_decay(Model::ModalResonator, 100);
     }
 }

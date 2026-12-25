@@ -87,15 +87,17 @@ fn first_diff(port: &[f32], oracle: &[f32]) -> String {
 
 /// Renders the whole sweep of `model` at `polyphony` on both sides and asserts the bound.
 fn null_model(model: OracleModel, polyphony: usize) {
-    let session = Session::lock();
     let bound = bound_dbfs();
     let filter = std::env::var("RESONATOR_NULL_POINTS").ok();
     let (mut worst_out, mut worst_aux) = (None, None);
     let mut failing = 0usize;
     let points = points();
     for point in &points {
-        let oracle = render_point(&session, model, polyphony, point).expect("oracle render");
-        let oracle_rng_state = session.rng_state();
+        let (oracle, oracle_rng_state) = {
+            let session = Session::lock();
+            let render = render_point(&session, model, polyphony, point).expect("oracle render");
+            (render, session.rng_state())
+        };
         let port = render_port_point(model, polyphony, point);
         if port.rng_state != oracle_rng_state {
             failing += 1;

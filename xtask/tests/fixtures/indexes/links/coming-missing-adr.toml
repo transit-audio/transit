@@ -1,0 +1,10 @@
+[[item]]
+title = "Decided"
+adr = "docs/adr/0901-links-that-are-fine.md"
+
+[[item]]
+title = "No record"
+
+[[item]]
+title = "Its record is gone"
+adr = "docs/adr/0899-gone.md"

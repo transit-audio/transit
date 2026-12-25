@@ -380,21 +380,35 @@ pub(crate) fn track_print_is_mono(s: &Session, track: TrackId) -> bool {
 
 /// The session a print of `track` through its inserts (pre-fader) renders: the track alone at
 /// unity into a main mix of its own format, with the tracks and busses that feed it a sidechain key
-/// still running.
+/// still running at the levels they have live, their VCAs' included, and as silent as live under the
+/// Mutes of the folders around them.
 pub(crate) fn track_solo_session(s: &Session, track: TrackId) -> Session {
     let mut solo = s.clone();
+    // The Mutes that reach the track through the groups around it apply live to the printed audio, as
+    // its own does, so printed they would hold silence (Mute follows membership, ADR 0058 decision 6).
+    // What else such a group's VCA is on (a track or another group that feeds the print a key) keeps it.
+    if let Some(t) = s.track(track) {
+        solo.release_group_mutes(&s.enclosing_folders(t));
+    }
     // Multichannel tracks render into a main mix of their own format (straight through).
     let fmt = s.track(track).map_or(ChannelFormat::Stereo, |t| if t.channels() > 2 { t.format } else { ChannelFormat::Stereo });
     solo.outputs = vec![transit_model::OutputPath { name: "Out".into(), first_channel: 0, format: fmt }];
     // The tracks and busses that feed the track a sidechain key keep running, so a keyed insert
     // detects as it does live; their audio goes nowhere else (outputs and other sends are cut).
     let (feeding_tracks, feeding_busses) = key_feeders(s, track);
+    // The folders around a feeder pass their Mutes on to it (button and lane, their own and their
+    // VCAs'), so they stay active, carrying nothing: only an inactive folder has no say over its members.
+    let feeders = s.tracks.iter().zip(&feeding_tracks).filter(|(_, feeds)| **feeds).map(|(t, _)| t);
+    let around: std::collections::BTreeSet<TrackId> = feeders.flat_map(|t| s.enclosing_folders(t)).collect();
     let feeds_bus = |r: &Route| matches!(r, Route::Bus(b) if s.busses.iter().position(|x| x.id == *b).is_some_and(|i| feeding_busses.get(i).copied().unwrap_or(false)));
     for (i, t) in solo.tracks.iter_mut().enumerate() {
         if t.id == track {
             t.mixer.volume_db = 0.0;
             t.mixer.mute = false;
             t.mixer.solo = false;
+            // Its own VCA's level and Mute apply live to the printed audio, as its fader's do:
+            // printed too, they would apply twice.
+            t.mixer.vca = None;
             t.mixer.output = Route::Main;
             // Hard left for a mono track: the pan law gives exactly unity there, so the left
             // channel is the strip's output unchanged (#332).
@@ -415,6 +429,15 @@ pub(crate) fn track_solo_session(s: &Session, track: TrackId) -> Session {
                     *send = None;
                 }
             }
+        } else if t.kind == TrackKind::Vca {
+            // An active VCA controls the feeders on it, so the key is heard at its live level (an
+            // inactive one controls nothing). It carries no audio, and nothing is soloed here.
+            t.mixer.solo = false;
+        } else if around.contains(&t.id) {
+            t.mixer.solo = false;
+            t.mixer.output = Route::None;
+            t.mixer.sends.iter_mut().for_each(|x| *x = None);
+            t.mixer.inserts.iter_mut().for_each(|x| *x = None);
         } else {
             t.inactive = true;
         }

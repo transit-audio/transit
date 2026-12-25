@@ -10,7 +10,10 @@ A second reviewer, with fresh context, tries to break the change before it merge
 - The diff and the base it applies to.
 - The authority documents: plug-in format headers (CLAP, VST3, AU), the cpal source at the pinned
   version, OS API docs.
-- Not the author's conclusion or hypotheses. Those bias the review.
+- The builder's facts: the list of tests with their controls, and the gate results. They are claims to
+  check, and the reviewer reads them after the diff.
+- Not the author's conclusion, rationale or hypotheses. Those bias the review. A builder's report that
+  holds both is split, and the explanation is held back until the first findings are written.
 
 ## Attack list
 
@@ -22,7 +25,30 @@ The brief states the claim to falsify in one sentence, then covers at least:
 - Lock order, and callbacks that take a lock the caller holds.
 - Reentrancy: a callback or drop that calls back into the engine.
 - Tests that can pass while the claim is false (they never reach the path in question).
-- Format compatibility: old sessions load; new files load on the previous build.
+- Format compatibility, both ways. Old loads: a session that a record still supports must load. While
+  transit is alpha there is no migration guarantee between releases. New loads on the previous build: a file
+  written by a newer build still loads on the previous one, which ignores what it does not know
+  ([ADR 0023](../../adr/0023-session-compatibility-markers.md)).
+
+## Classes only a reviewer catches
+
+No automated gate finds a new case of these, though some have tests for the known one. Each comes from an escape whose record names a review rule; the full rules
+are in [gates.md](gates.md#rules), and the last two in its table [by area](gates.md#by-area).
+
+- An assertion that one measured stretch was longer than another, without injected instants
+  ([E70](../../escapes/E70-the-phase-marker-test-compared-wall-clock-stretches.md)).
+- A bounded join or wait whose bound decides the fate of a thread that only needs to be scheduled
+  ([E76](../../escapes/E76-a-shutdown-test-let-the-bound-decide-an-idle-worker.md)).
+- An assertion on state from several threads that waits for only one of them
+  ([E77](../../escapes/E77-a-diagnostics-test-assumed-the-output-poll-had-run.md)).
+- A test whose pass depends on which way a race went, or on a real-clock instant arriving
+  ([E81](../../escapes/issue-436.md)).
+- A header or toolbar test that measures against the layout row, not the painted band
+  ([E78](../../escapes/issue-412.md)).
+- A test of the I/O table or its page that covers only a duplex device
+  ([E80](../../escapes/issue-429-b.md)).
+- A command that silences content as a side effect, whose notice or test covers only what was selected
+  ([#713](../../escapes/issue-713.md)).
 
 ## Verdict shape
 
@@ -38,3 +64,9 @@ audio-thread allocation or locks, crashes in normal use. Everything else becomes
 (`../../known-issues/README.md`) with a follow-up. Exotic edge cases are known issues, not blockers.
 
 Changes to `crates/rt` always get a review that quotes each `unsafe` block in full.
+
+## Two unsuccessful rounds
+
+Two unsuccessful review rounds on a change require a decision before a further round: rescope the
+change, split it or redesign it. This is not a review cap, and it never permits a landing with an
+unresolved blocking finding. Every material correction is still reviewed independently.

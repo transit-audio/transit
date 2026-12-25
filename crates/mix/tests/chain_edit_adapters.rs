@@ -26,6 +26,7 @@
 //! sounds afterwards.
 //!
 //! Expected results are written by hand from 2.13 and ADR 0059 3b.
+// Its own test binary: it registers plug-in fixtures in the process-wide host registry (`add_search_dir`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -79,34 +79,48 @@ fn long_run(media: Media, mono: bool) {
     for f in &mut input[40 * rate..50 * rate] {
         *f = [0.0; 2];
     }
+    // Each block's inputs, made once and given to both sides.
+    let mut previous_gate = false;
+    let mut flags = vec![0_u8; frames];
+    let blocks: Vec<(Controls, bool, bool)> = flags
+        .chunks_mut(block)
+        .enumerate()
+        .map(|(b, flags)| {
+            let t = (b * block) as f32 / rate as f32;
+            let (c, frozen, _) = schedule(t);
+            for (k, f) in flags.iter_mut().enumerate() {
+                let (_, _, gate) = schedule((b * block + k) as f32 / rate as f32);
+                *f = transit_texture::stmlib::extract_gate_flags(u8::from(previous_gate), gate);
+                previous_gate = gate;
+            }
+            let patched = (25.0..35.0).contains(&t) || t >= 56.0;
+            (c, frozen, patched)
+        })
+        .collect();
+    let mut freeze = vec![false; block];
+    let mut expected = vec![[0.0_f32; 2]; frames];
+    let oracle_rng_state = {
+        let session = Session::lock();
+        session.seed(SEED);
+        let mut oracle = session.texture(media, mono).unwrap();
+        for (((c, frozen, patched), flags), (i, e)) in blocks.iter().zip(flags.chunks(block)).zip(input.chunks(block).zip(expected.chunks_mut(block)))
+        {
+            freeze.fill(*frozen);
+            oracle.process(c, &freeze, patched.then_some(flags), i, e).unwrap();
+        }
+        session.rng_state()
+    };
     let mut port = Texture::new(BufferSize::FIRMWARE, common::media(media), mono);
     port.seed(SEED);
-    let session = Session::lock();
-    session.seed(SEED);
-    let mut oracle = session.texture(media, mono).unwrap();
-    let mut expected = vec![[0.0_f32; 2]; frames];
     let mut got = vec![[0.0_f32; 2]; frames];
-    let mut previous_gate = false;
-    let mut flags = vec![0_u8; block];
-    let mut freeze = vec![false; block];
-    for (b, ((i, e), g)) in input.chunks(block).zip(expected.chunks_mut(block)).zip(got.chunks_mut(block)).enumerate() {
-        let t = (b * block) as f32 / rate as f32;
-        let (c, frozen, _) = schedule(t);
-        for (k, f) in flags.iter_mut().enumerate() {
-            let (_, _, gate) = schedule((b * block + k) as f32 / rate as f32);
-            *f = transit_texture::stmlib::extract_gate_flags(u8::from(previous_gate), gate);
-            previous_gate = gate;
-        }
-        let patched = (25.0..35.0).contains(&t) || t >= 56.0;
-        freeze.fill(frozen);
-        let seed = patched.then_some(&flags[..]);
-        oracle.process(&c, &freeze, seed, i, e).unwrap();
-        port.process(&common::controls(&c), &freeze, seed, i, g);
+    for (((c, frozen, patched), flags), (i, g)) in blocks.iter().zip(flags.chunks(block)).zip(input.chunks(block).zip(got.chunks_mut(block))) {
+        freeze.fill(*frozen);
+        port.process(&common::controls(c), &freeze, patched.then_some(flags), i, g);
     }
     let r = common::residual(&expected, &got);
     assert!(r.is_exact(), "{} over {SECONDS} s: {r}", quality.label());
     assert!(common::sounds(&expected, 0), "{}: the run sounds", quality.label());
-    assert_eq!(port.rng_state(), session.rng_state(), "{}: the random generators end in the same state", quality.label());
+    assert_eq!(port.rng_state(), oracle_rng_state, "{}: the random generators end in the same state", quality.label());
 }
 
 #[test]

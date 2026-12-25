@@ -53,19 +53,18 @@ impl TakeCache {
 }
 
 impl StudioApp {
-    /// A session replacement clears lane view state and reports its take migration, if any.
-    pub(crate) fn reset_take_lanes_for_session(&mut self) {
+    /// A session replacement clears lane view state; returns the line of its take migration, if any.
+    pub(crate) fn reset_take_lanes_for_session(&mut self) -> Option<String> {
         self.ui.takes_open.clear();
-        if self.engine.undo_label() == Some("Migrate takes")
-            && let Some(note) = self
-                .engine
-                .messages
-                .iter()
-                .rev()
-                .find(|m| m.ends_with(transit_engine::takes::migration::NOTE) || m.ends_with(transit_engine::takes::migration::NOTE_ONE))
-        {
-            self.status.set(note);
+        if self.engine.undo_label() != Some("Migrate takes") {
+            return None;
         }
+        self.engine
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.ends_with(transit_engine::takes::migration::NOTE) || m.ends_with(transit_engine::takes::migration::NOTE_ONE))
+            .cloned()
     }
 
     /// `t`'s take stacks and lane numbers, from the cache while the document is unchanged.

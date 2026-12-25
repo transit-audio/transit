@@ -40,6 +40,7 @@
 //!
 //! A continuation runs A and B in lockstep (each block's records are compared and dropped), so a
 //! large record costs time, not memory.
+// Its own test binary: the release workflow runs it by name, and its omission control is a process-wide switch.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::hash::Hasher;

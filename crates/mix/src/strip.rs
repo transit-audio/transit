@@ -499,29 +499,36 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     let gains: &crate::compile::GainIndexes = live.gains;
     let track = usize::from(strip.track);
     // Solo (ADR 0058 decision 6, amended for #658 and #818): heard when soloed, solo-safe, inside an
-    // active soloed routing folder, or on the downstream path of an active soloed track or such a
-    // folder's member, resolved once per plan (`compile::gain_index::implied_solo`). A strip past
-    // the plan's table (none in a compiled plan) has no implied solo.
+    // active soloed routing folder, on the downstream path of an active soloed track or such a
+    // folder's member, or on the output path of an active solo-safe track, resolved once per plan
+    // (`compile::gain_index::implied_solo`). A strip past the plan's table (none in a compiled plan)
+    // has no implied solo.
+    // Mute follows membership (the rulings of 2026-12-22): a track inside a muted folder, by the
+    // folder's own Mute or its active VCA's, is closed whatever its routing, soloed or not. No Solo
+    // opens it, and no solo-safe, which protects from solo exclusion and not from a Mute. The external
+    // MIDI output asks the same (`chase::external_silent`).
     let implied = gains.track(track).is_some_and(|e| e.implied_solo);
-    let soloed_out = any_solo && !t.mixer.solo && !t.mixer.solo_safe && !implied;
+    let folder_muted = gains.track(track).map_or_else(|| s.inside_muted_folder(t), |e| e.folder_muted);
+    let soloed_out = any_solo && !(t.mixer.solo || t.mixer.solo_safe || implied);
     if strip.key_pre || t.mixer.sends.iter().flatten().any(|x| x.pre_fader) {
         for (d, src) in strip.pre.iter_mut().zip(strip.buf.iter()) {
             d.clear();
             d.extend_from_slice(src.get(..frames.min(d.capacity())).unwrap_or(&[]));
         }
     }
-    // VCA master: its fader offsets the member's (a term of the fader's dB sum), and its mute mutes
-    // the member. The VCA's return ramp lives on its own strip, so a released VCA fader goes back to
+    // VCA master, while active (an inactive VCA controls nothing, amended 2026-12-14): its fader
+    // offsets the member's (a term of the fader's dB sum), and its mute mutes the member. The VCA's return ramp lives on its own strip, so a released VCA fader goes back to
     // its lane without one here.
     let vca = match gains.track(track) {
         Some(e) => e.vca.and_then(|i| s.tracks.get(i)),
-        None => t.mixer.vca.and_then(|vid| s.tracks.iter().find(|x| x.id.0 == vid && x.kind == TrackKind::Vca)),
+        None => s.active_vca_of(t),
     };
     // The gate (ADR 0058, decision 6): the hand gate steps toward closed while the track is muted by
-    // hand, soloed out or behind a muted VCA, and the Mute lane's gate counts its window, each over
-    // the 5 ms switch ramp; the fader multiplies its level by their ratio.
+    // hand, inside a muted folder, soloed out or behind a muted VCA, and the gate of the Mute lanes
+    // that reach the track, its own and those of the folders and VCAs whose buttons do, counts
+    // its window, each over the 5 ms switch ramp; the fader multiplies its level by their ratio.
     let n = switch_samples(s.sample_rate.hz());
-    let open = !(t.mixer.mute || soloed_out || vca.is_some_and(|v| v.mixer.mute));
+    let open = !(t.mixer.mute || folder_muted || soloed_out || vca.is_some_and(|v| v.mixer.mute));
     let hand = strip.gains.begin(t, open, n, frames, live.monitor_only);
     strip.gains.nc = crate::hand::control_samples(s.sample_rate.hz());
     // While following, every lane at its musical place (`crate::pace`); the routing reads it too.
@@ -537,9 +544,22 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     #[cfg(test)]
     let reads = if crate::read_pos::PLAIN.with(std::cell::Cell::get) { crate::read_pos::Reads::plain(pos, live.monitor_only) } else { reads };
     let reads = reads.paced(pace);
-    let lane = crate::gate::step_lane(t, crate::fader::mixer_lane(t, gains, track, crate::fader::MixerLane::Mute), &AutoParam::Mute);
+    let lane = crate::gate::mute_lane(t, gains, track);
     let gate = crate::gate::GateRun::new(hand, lane, n, reads.at(0), frames, pace);
     let gate = if reads.straight(frames) { gate } else { gate.across_pieces() };
+    // Another plan's lanes move the gate as the button does, over the switch ramp, and open nothing that
+    // is muted before and after.
+    strip.gains.before = strip.ramps.gate.value();
+    let gate = strip.ramps.gate.resume(gate, gains.snapshot, None);
+    let mut seg_end = reads.segment(0, frames).1;
+    strip.ramps.gate.rendered(gate, gains.snapshot, frames, reads.at(frames.saturating_sub(1)), |i| {
+        if i < seg_end {
+            return None;
+        }
+        let (x, end) = reads.segment(i, frames);
+        seg_end = end;
+        Some(x)
+    });
     // The fader stage per sample (ADR 0058, decisions 4 and 5): constant blocks take one gain; a hand
     // change of its target glides over 20 ms before the gate (decision 7).
     // A relative grab takes its origin from the Volume in force here (ADR 0058 P.8 and P.11).

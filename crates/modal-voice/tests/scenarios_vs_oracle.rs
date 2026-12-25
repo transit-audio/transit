@@ -25,6 +25,14 @@ struct Step {
     inputs: bool,
 }
 
+impl Step {
+    /// The blow and strike inputs of this block, which starts at frame `at`.
+    fn input_signals(&self, at: usize) -> (Vec<f32>, Vec<f32>) {
+        let signal = |salt| (at..at + self.size).map(|n| if self.inputs { input_sample(n, salt) } else { 0.0 }).collect();
+        (signal(0x51), signal(0xA7))
+    }
+}
+
 fn port_patch(p: &ModalVoicePatch) -> Patch {
     Patch {
         exciter_envelope_shape: p.envelope_shape,
@@ -72,40 +80,51 @@ fn input_sample(n: usize, salt: u32) -> f32 {
 /// Runs `steps` through the oracle and the port from fresh parts seeded alike and compares
 /// everything.
 fn compare(name: &str, seed: u32, serial: Option<[u32; 3]>, first: Configuration, steps: &[Step]) {
-    let session = Session::lock();
-    session.seed(seed);
-    let mut oracle = session.modal_voice().unwrap();
-    let mut port = ModalVoice::new();
-    port.set_random_state(seed);
-    match first {
-        Configuration::Model(m) => oracle.set_model(m),
-        Configuration::EasterEgg => oracle.set_easter_egg(true),
-    }
-    port_configure(&mut port, first);
-    if let Some(words) = serial {
-        oracle.seed(words);
-        port.seed(&words);
-    }
     let total: usize = steps.iter().map(|s| s.size).sum();
     let (mut om, mut oa, mut pm, mut pa) = (vec![0.0; total], vec![0.0; total], vec![0.0; total], vec![0.0; total]);
-    let mut at = 0;
-    for step in steps {
-        if let Some(c) = step.configuration {
-            match c {
-                Configuration::Model(m) => {
+    let oracle_state = {
+        let session = Session::lock();
+        session.seed(seed);
+        let mut oracle = session.modal_voice().unwrap();
+        match first {
+            Configuration::Model(m) => oracle.set_model(m),
+            Configuration::EasterEgg => oracle.set_easter_egg(true),
+        }
+        if let Some(words) = serial {
+            oracle.seed(words);
+        }
+        let mut at = 0;
+        for step in steps {
+            match step.configuration {
+                Some(Configuration::Model(m)) => {
                     oracle.set_easter_egg(false);
                     oracle.set_model(m);
                 }
-                Configuration::EasterEgg => oracle.set_easter_egg(true),
+                Some(Configuration::EasterEgg) => oracle.set_easter_egg(true),
+                None => {}
             }
+            oracle.set_bypass(step.bypass);
+            let r = at..at + step.size;
+            let (blow, strike) = step.input_signals(at);
+            oracle.process(&step.performance, &step.patch, &blow, &strike, &mut om[r.clone()], &mut oa[r]).unwrap();
+            at += step.size;
+        }
+        session.rng_state()
+    };
+    let mut port = ModalVoice::new();
+    port.set_random_state(seed);
+    port_configure(&mut port, first);
+    if let Some(words) = serial {
+        port.seed(&words);
+    }
+    let mut at = 0;
+    for step in steps {
+        if let Some(c) = step.configuration {
             port_configure(&mut port, c);
         }
-        oracle.set_bypass(step.bypass);
         port.set_bypass(step.bypass);
         let r = at..at + step.size;
-        let blow: Vec<f32> = r.clone().map(|n| if step.inputs { input_sample(n, 0x51) } else { 0.0 }).collect();
-        let strike: Vec<f32> = r.clone().map(|n| if step.inputs { input_sample(n, 0xA7) } else { 0.0 }).collect();
-        oracle.process(&step.performance, &step.patch, &blow, &strike, &mut om[r.clone()], &mut oa[r.clone()]).unwrap();
+        let (blow, strike) = step.input_signals(at);
         *port.patch_mut() = port_patch(&step.patch);
         let p = step.performance;
         let performance = PerformanceState { gate: p.gate, note: p.note, modulation: p.modulation, strength: p.strength };
@@ -117,7 +136,7 @@ fn compare(name: &str, seed: u32, serial: Option<[u32; 3]>, first: Configuration
         let first = x.iter().zip(y.iter()).position(|(a, b)| a.to_bits() != b.to_bits());
         assert!(r.is_exact(), "{name} {which}: {r}, first differing frame {first:?} of {total}");
     }
-    assert_eq!(port.random_state(), session.rng_state(), "{name}: random state");
+    assert_eq!(port.random_state(), oracle_state, "{name}: random state");
     let peak = om.iter().chain(&oa).fold(0.0_f32, |m, s| m.max(s.abs()));
     assert!(peak > 1e-3, "{name}: the scenario must sound (peak {peak})");
 }

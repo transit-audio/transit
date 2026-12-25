@@ -146,5 +146,6 @@ hand-written file for it (`v0.3.2-video.transit`, loaded by its own test, not th
 trip), and `RETIRED_KEYS` in `tests/corpus.rs` names the key the older corpus files have and a save
 no longer writes. Add a retired feature to the same pre-pass, with a fixture and a note.
 
-A format change is reviewed like an engine change: the refutation attack list includes "old loads,
-new loads on previous build" (`../evidence/refutation-review.md`).
+A format change is reviewed like an engine change: the refutation attack list includes format
+compatibility both ways. A session that a record still supports must load, and a file written by a newer
+build still loads on the previous one (`../evidence/refutation-review.md`).

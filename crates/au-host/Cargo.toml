@@ -13,6 +13,16 @@ serde.workspace = true
 thiserror.workspace = true
 log.workspace = true
 
+[dev-dependencies]
+# This package's own test run has our crates as they ship, without their test features (a workspace run has
+# them on; xtask/src/feature_leaks.rs, ALLOWED). What those turn on in other crates is named here, so that
+# only our crates are built again after a workspace run.
+num-traits = { version = "0.2", features = ["libm"] }
+serde = { workspace = true, features = ["alloc"] }
+# The shared dependencies' features as every other test build has them.
+transit-test-support.workspace = true
+log = { workspace = true, features = ["std"] }
+
 # An isolated unsafe helper crate (craftrules never-crash), like transit-vst3-host: this crate
 # opts out of the workspace `unsafe_code = "forbid"` for itself only. It denies unsafe everywhere
 # and allows it solely on the FFI module (`src/ffi.rs`). The rest mirrors `[workspace.lints]`.

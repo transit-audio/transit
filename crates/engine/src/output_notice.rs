@@ -7,6 +7,7 @@
 
 use crate::Engine;
 use crate::notice::{Class, ClassId, Event, Kind, Occurrence, Subject, Tier};
+use transit_mix::WithheldWhy;
 use transit_model::TrackId;
 
 /// Notes withheld at a MIDI output: something was not played (rank 1, as a loss).
@@ -19,15 +20,21 @@ pub const WITHHELD: Class = Class {
     plural: "runs",
 };
 
-/// The sentence for notes withheld at `port` with the bound `bound_ms`, no final period: the
-/// restoration would have taken longer than the bound, or (`reading`) transit was still reading the
-/// state from a large session.
-pub fn withheld_text(port: &str, bound_ms: u64, reading: bool) -> String {
-    if reading {
-        format!("Some notes at the start were not sent to {port}: transit was still reading the synth's state from this large session")
-    } else {
-        format!("Some notes at the start were not sent to {port}: restoring the synth's state took longer than {bound_ms} ms")
+/// The sentence for notes withheld at `port` for the reason `why`, no final period; `bound_ms` is how
+/// late a note may be behind its synth's state. An empty `port`: the track is past those the MIDI
+/// output serves.
+pub fn withheld_text(port: &str, bound_ms: u64, why: WithheldWhy) -> String {
+    if port.is_empty() {
+        return "Notes were not sent: the session has more hardware MIDI tracks than transit can send to".to_string();
     }
+    let because = match why {
+        WithheldWhy::Restoring => format!("restoring the synth's state took longer than {bound_ms} ms"),
+        WithheldWhy::Reading => "transit was still reading the synth's state from this large session".to_string(),
+        WithheldWhy::NoRoom => "transit was still restoring the synths on other MIDI ports".to_string(),
+        WithheldWhy::Toggled => "Mute automation changed too many times across the tracks in one audio buffer".to_string(),
+        WithheldWhy::Busy => "too many MIDI messages were waiting to be sent".to_string(),
+    };
+    format!("Some notes were not sent to {port}: {because}")
 }
 
 /// Is `e` a MIDI output outcome?
@@ -58,7 +65,7 @@ pub fn sentences<'a>(events: impl IntoIterator<Item = &'a Event>) -> Vec<String>
 
 impl Engine {
     /// Say that notes on `track` were withheld at the port `port` (its index `port_index` at the
-    /// output) in the playing run `run`, for the reason `reading` ([`withheld_text`]). The occurrence
+    /// output) in the playing run `run`, for the reason `why` ([`withheld_text`]). The occurrence
     /// is the run and the port: the same track and port in one run is one event, however many notes,
     /// and another port of the same track in that run is another event (its reason kept apart).
     pub fn say_output_withheld(
@@ -67,13 +74,13 @@ impl Engine {
         port_index: usize,
         track: TrackId,
         port: &str,
-        reading: bool,
+        why: WithheldWhy,
         bound_ms: u64,
     ) -> crate::notice::EventId {
         let name = self.session().track(track).map_or_else(|| crate::recording_notice::DELETED_TRACK.to_string(), |t| t.name.clone());
         let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
         let occurrence = Occurrence::Device((run << 16) | (port_index as u64 & 0xFFFF));
-        self.notices.say(WITHHELD, occurrence, Subject::Track { id: track, name }, withheld_text(port, bound_ms, reading), at)
+        self.notices.say(WITHHELD, occurrence, Subject::Track { id: track, name }, withheld_text(port, bound_ms, why), at)
     }
 }
 
@@ -88,23 +95,20 @@ mod tests {
         let bass = e.session_mut().add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Bass"));
         let lead = e.session_mut().add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Lead"));
         let mark = e.notices().mark();
-        let first = e.say_output_withheld(1, 0, bass, "Synth OUT", false, 6);
-        assert_eq!(e.say_output_withheld(1, 0, bass, "Synth OUT", false, 6), first, "the same track, port and run is one event");
-        e.say_output_withheld(1, 0, lead, "Synth OUT", false, 6);
+        let first = e.say_output_withheld(1, 0, bass, "Synth OUT", WithheldWhy::Restoring, 6);
+        assert_eq!(e.say_output_withheld(1, 0, bass, "Synth OUT", WithheldWhy::Restoring, 6), first, "the same track, port and run is one event");
+        e.say_output_withheld(1, 0, lead, "Synth OUT", WithheldWhy::Restoring, 6);
         let said = sentences(e.notices().since(mark));
-        assert_eq!(
-            said,
-            ["Some notes at the start were not sent to Synth OUT: restoring the synth's state took longer than 6 ms. Tracks: Bass, Lead."]
-        );
+        assert_eq!(said, ["Some notes were not sent to Synth OUT: restoring the synth's state took longer than 6 ms. Tracks: Bass, Lead."]);
         // The next run is another occurrence; another port is its own sentence.
         let next = e.notices().mark();
-        assert_ne!(e.say_output_withheld(2, 0, bass, "Synth OUT", false, 6), first);
-        e.say_output_withheld(2, 1, lead, "Drums", false, 6);
+        assert_ne!(e.say_output_withheld(2, 0, bass, "Synth OUT", WithheldWhy::Restoring, 6), first);
+        e.say_output_withheld(2, 1, lead, "Drums", WithheldWhy::Restoring, 6);
         assert_eq!(
             sentences(e.notices().since(next)),
             [
-                "Some notes at the start were not sent to Synth OUT: restoring the synth's state took longer than 6 ms. Track: Bass.",
-                "Some notes at the start were not sent to Drums: restoring the synth's state took longer than 6 ms. Track: Lead.",
+                "Some notes were not sent to Synth OUT: restoring the synth's state took longer than 6 ms. Track: Bass.",
+                "Some notes were not sent to Drums: restoring the synth's state took longer than 6 ms. Track: Lead.",
             ]
         );
         assert!(e.notices().events().all(|ev| is_output(ev) && !crate::recording_notice::is_recording(ev)));
@@ -117,14 +121,46 @@ mod tests {
         let mut e = Engine::default();
         let bass = e.session_mut().add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Bass"));
         let mark = e.notices().mark();
-        let first = e.say_output_withheld(1, 0, bass, "Synth OUT", false, 6);
-        assert_ne!(e.say_output_withheld(1, 1, bass, "Drums", true, 6), first);
+        let first = e.say_output_withheld(1, 0, bass, "Synth OUT", WithheldWhy::Restoring, 6);
+        assert_ne!(e.say_output_withheld(1, 1, bass, "Drums", WithheldWhy::Reading, 6), first);
         assert_eq!(
             sentences(e.notices().since(mark)),
             [
-                "Some notes at the start were not sent to Synth OUT: restoring the synth's state took longer than 6 ms. Track: Bass.",
-                "Some notes at the start were not sent to Drums: transit was still reading the synth's state from this large session. Track: Bass.",
+                "Some notes were not sent to Synth OUT: restoring the synth's state took longer than 6 ms. Track: Bass.",
+                "Some notes were not sent to Drums: transit was still reading the synth's state from this large session. Track: Bass.",
             ]
+        );
+    }
+
+    /// Each reason is its own sentence, true for a start, a locate and a track unmuted mid-song alike.
+    #[test]
+    fn each_reason_has_its_own_sentence() {
+        let all = [WithheldWhy::Restoring, WithheldWhy::Reading, WithheldWhy::NoRoom, WithheldWhy::Toggled, WithheldWhy::Busy];
+        let said: std::collections::BTreeSet<String> = all.iter().map(|&why| withheld_text("Synth", 6, why)).collect();
+        assert_eq!(said.len(), all.len());
+        assert!(said.iter().all(|t| t.starts_with("Some notes were not sent to Synth: ") && !t.contains("start")), "{said:?}");
+    }
+
+    /// The limit is one for every track in an audio buffer, so the sentence blames no single track: the
+    /// one named may have changed once.
+    #[test]
+    fn too_many_mute_changes_in_a_buffer_are_said_of_the_tracks_together() {
+        assert_eq!(
+            withheld_text("Synth", 6, WithheldWhy::Toggled),
+            "Some notes were not sent to Synth: Mute automation changed too many times across the tracks in one audio buffer"
+        );
+    }
+
+    /// A track past those the output serves has no port to name.
+    #[test]
+    fn a_track_past_those_served_is_said_without_a_port() {
+        let mut e = Engine::default();
+        let bass = e.session_mut().add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Bass"));
+        let mark = e.notices().mark();
+        e.say_output_withheld(1, usize::MAX, bass, "", WithheldWhy::Restoring, 6);
+        assert_eq!(
+            sentences(e.notices().since(mark)),
+            ["Notes were not sent: the session has more hardware MIDI tracks than transit can send to. Track: Bass."]
         );
     }
 }

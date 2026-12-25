@@ -13,6 +13,7 @@
 //!
 //! The binary installs `transit_rt::testing::CountingAlloc` and a panic hook silent for the
 //! instruments' panics.
+// Its own test binary: it replaces the process's panic hook.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::any::Any;

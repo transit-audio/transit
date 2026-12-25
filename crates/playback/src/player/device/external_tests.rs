@@ -394,6 +394,62 @@ fn without_midi_an_external_instrument_is_left_out_of_the_plan() {
     });
 }
 
+/// A track moved to another port while it plays, through the Player (#888): control hands the output
+/// the new destinations while the blocks of the old plan are still on their way out. Those go to the
+/// old port, the held note ends there, and the new port gets the program before its first note.
+#[test]
+fn a_track_moved_while_playing_keeps_each_plans_notes_on_that_plans_port() {
+    use transit_midi::{CtrlEvent, CtrlKind, Note, Sequence};
+    let fake = Fake::default();
+    let (mut s, track, key) = session(&fake);
+    let drums = fake.add_output("Drums OUT");
+    let ppq = transit_time::TICKS_PER_QUARTER;
+    let note = |pitch, start, length| Note { pitch, velocity: 100, release_velocity: 64, channel: 0, start, length };
+    let notes = vec![note(60, 0, ppq / 2), note(64, ppq / 2, ppq), note(67, 2 * ppq, ppq / 2)];
+    let ctrls = vec![CtrlEvent { tick: 0, channel: 0, kind: CtrlKind::Program, value: 5 }];
+    s.track_mut(track).unwrap().playlist_mut().unwrap().clips =
+        vec![Clip::midi(ClipId(1), "phrase", 0, 4 * QUARTER, Sequence { notes: notes.into(), ctrls })];
+    let mut moved = s.clone();
+    moved.track_mut(track).unwrap().midi_output = MidiOutput::External {
+        port: MidiOutPort { backend: drums.backend.as_str().into(), name: drums.name.clone(), ordinal: drums.ordinal, id: drums.id.clone() },
+        channel: MidiOutChannel::AsRecorded,
+        offset_ms: 0.0,
+    };
+    let (mut player, access, _clock) = Player::prepare(Arc::new(s), 48_000, transit_model::IoMap::default()).unwrap();
+    let clock = enable_stepped(&mut player, &fake);
+    let mut callback = DeviceOutput::new(access, &player, 2);
+    until("the destination opens", || {
+        player.service().unwrap();
+        player.midi_status().unwrap().output.track(track) == Some(&crate::player::midi_out::DestinationState::Connected)
+    });
+    let mut block = [0.0f32; 1024];
+    frame_clock();
+    callback.fill_f32(&mut block);
+    player.play(0, None, None).unwrap();
+    // To about 20,000: E sounds from 12,000 on. The output's clock has not moved, so all of it waits.
+    for _ in 0..40 {
+        callback.fill_f32(&mut block);
+    }
+    player.update_session(Arc::new(moved)).unwrap();
+    player.service().unwrap();
+    clock.settle();
+    // Past G, at 48,000 to 60,000.
+    for _ in 0..90 {
+        callback.fill_f32(&mut block);
+        player.service().unwrap();
+    }
+    clock.settle();
+    for _ in 0..1_000 {
+        let Some(due) = clock.next_due() else { break };
+        clock.step_to(due.max(clock.now_ns() + 1));
+    }
+    real_clock();
+    let old = [vec![0xC0, 5], vec![0x90, 60, 100], vec![0x80, 60, 64], vec![0x90, 64, 100], vec![0x80, 64, 64]];
+    assert_eq!(fake.sent(&key), old, "the old plan's notes, and the held one's end");
+    assert_eq!(fake.sent(&drums), [vec![0xC0, 5], vec![0x90, 67, 100], vec![0x80, 67, 64]], "the program, then the new plan's");
+    assert_eq!(player.midi_status().unwrap().output.withheld, 0);
+}
+
 /// #81: Cycle turned on while E already sounds (no loop at Play). The wrap the new loop brings ends
 /// E at the loop end and lap 2 starts C again, as a loop set before Play does: no stuck note.
 #[test]

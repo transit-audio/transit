@@ -30,7 +30,7 @@
    preserves an ongoing tail. No shared envelope or allocator changes are needed.
 6. **Protocol change, owner, blind spot.** Instrument maintainers keep the event-order and
    toggle cases in the DSP test gate, plus the allocation probe in
-   `crates/dsp/tests/macro_osc_release_alloc.rs`. All time is injected sample counts. The
+   `crates/dsp/tests/audio_thread_budget/macro_osc_release_alloc.rs`. All time is injected sample counts. The
    hunt stopped at the instrument-alone failure as requested: it does not prove that the
    exact reported sequencer settings produce this collision through the MIDI effect slot.
    The sequencer and slot were not changed, and their delivery guarantees are separate gates.

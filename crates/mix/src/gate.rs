@@ -10,6 +10,18 @@
 //! - **The hand gate** `c_h` is a counter kept with the strip (or the send), stepping by one per
 //!   rendered sample toward its target: 0 while muted by hand, soloed out or behind a muted VCA (a
 //!   send: muted by hand), else `N_s`. A strip or send without state yet takes its target at once.
+//! - **The follower** ([`GateState`]): `c_h · c_a` is what the gate gives while nothing but the lane
+//!   moves it. A new plan can change it in one sample (another lane rules: a group or VCA deactivated,
+//!   its automation Off, its Mute held in Touch, a lane edited under the playhead) or turn both counts
+//!   at once (a Mute handed from the button to a lane), and then neither the product nor a line between
+//!   its two ends is safe: both bump open between two closed ends. So from such a change on, and
+//!   whenever the hand gate moves, the gate follows the product instead, one count of `N_s` a sample at
+//!   most, and rises only at a sample where the hand's target and the lane, read where this gate reads
+//!   it, are both audible. A gate that is closed therefore stays closed for as long as either says
+//!   muted, however they change hands. It takes the product again where it meets it. Each reader of a
+//!   gate keeps its own follower, because each reads the lane at its own position; the hand counter they
+//!   share is never altered. With one of the two counts at rest the follower equals the product, bit
+//!   for bit.
 //! - **The value** `gate64(n) = (c_h · c_a) as f64 / (N_s · N_s) as f64`, never rounded on its way:
 //!   the fader stage multiplies its level by it, a pre-fader send multiplies its gain by it.
 //!
@@ -90,6 +102,11 @@ pub(crate) struct StepLane<'a> {
     pub(crate) index: Option<&'a [u32]>,
 }
 
+/// `c_a(at)`: the audible samples of `lane` in the window of `n` that ends at `at` (`n` with no lane).
+fn count_at(lane: StepLane<'_>, n: u32, at: Samples) -> u32 {
+    if lane.points.is_empty() { n } else { audible_in(lane.points, lane.index, at.saturating_sub(Samples::from(n).saturating_sub(1)), at) }
+}
+
 /// The lane gate over one block, sample by sample (see the module docs).
 #[derive(Clone, Copy)]
 pub(crate) struct LaneGate<'a> {
@@ -145,13 +162,16 @@ impl<'a> LaneGate<'a> {
         let last = if stopped { pos } else { pos.saturating_sub(1) };
         let count = audible_in(points, index, last.saturating_sub(w - 1), last);
         let run = (true, Samples::MIN);
+        let mut enter = GainCursor::seek(points, pos);
+        // Stopped, no sample enters the window: the lane reads as it does where it is parked.
+        let enter_run = if stopped { run_at(points, index, &mut enter, pos) } else { run };
         LaneGate {
             lane,
             n,
             count,
-            enter: GainCursor::seek(points, pos),
+            enter,
             leave: GainCursor::seek(points, pos.saturating_sub(w)),
-            enter_run: run,
+            enter_run,
             leave_run: run,
             next: pos,
             stopped,
@@ -191,6 +211,12 @@ impl<'a> LaneGate<'a> {
             self.step();
         }
         self.count
+    }
+
+    /// Whether the lane reads audible at the last sample counted.
+    #[inline]
+    fn open(&self) -> bool {
+        self.enter_run.0
     }
 
     /// Moves the window on by one session sample.
@@ -273,11 +299,143 @@ impl HandGate {
     }
 }
 
-/// A gate over one block: its hand run and its lane gate, `gate64` sample by sample.
+/// The live state of one reader of a gate (the fader, a pre-fader send's strip gate, a send's own): what
+/// it gave at the last sample it rendered, and whether it follows the product from there (see the module
+/// docs). A gate without state starts at its value. A jump of the read position (a Locate, a loop wrap)
+/// takes the product there at once, as a lane read there always did, except while the gate moves: the
+/// move goes on across it toward the product there. Allocation-free.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct GateState {
+    valid: bool,
+    held: bool,
+    /// The plan it last rendered with, and the ramp length it counts in.
+    snapshot: u64,
+    n: u32,
+    /// The value given at the last sample, in `1 / N_s²`, and the position the lane was read at there.
+    v: u32,
+    p: Samples,
+}
+
+impl GateState {
+    /// The value given at the last rendered sample, in counts of `1 / N_s²`; none before the first.
+    pub(crate) fn value(&self) -> Option<u32> {
+        self.valid.then_some(self.v)
+    }
+
+    /// `run` going on from this state: following when the plan `snapshot` changes the product at the
+    /// last rendered sample. Without state, or counted in another length, `run` starts at its product,
+    /// but at no more than `cap`.
+    pub(crate) fn resume<'a>(&self, mut run: GateRun<'a>, snapshot: u64, cap: Option<u32>) -> GateRun<'a> {
+        let (lane, n, h0) = (run.arm.lane.lane, run.arm.lane.n, run.arm.hand.h0);
+        if self.valid && self.n == n {
+            run.arm.v = self.v;
+            run.arm.held = self.held || (self.snapshot != snapshot && h0 * count_at(lane, n, self.p) != self.v);
+        } else if let Some(cap) = cap
+            && cap < run.arm.v
+        {
+            (run.arm.v, run.arm.held) = (cap, true);
+        }
+        if run.arm.held {
+            run.fixed = None;
+        }
+        run
+    }
+
+    /// The gate renders `frames` samples of `run`, the last read at `p`: keeps what it gives there.
+    /// `jump(i)`, asked for each sample in order, is the read position of sample `i` when a piece starts
+    /// there (see [`GateRun::seek`]).
+    pub(crate) fn rendered(
+        &mut self,
+        mut run: GateRun<'_>,
+        snapshot: u64,
+        frames: usize,
+        p: Samples,
+        mut jump: impl FnMut(usize) -> Option<Samples>,
+    ) {
+        let Some(last) = frames.checked_sub(1) else { return };
+        let (lane, n) = (run.arm.lane.lane, run.arm.lane.n);
+        if run.fixed.is_none() && (run.arm.follows() || run.beside.is_some()) {
+            for i in 0..frames {
+                if let Some(x) = jump(i) {
+                    run.seek(x);
+                }
+                run.next();
+            }
+        } else {
+            (run.arm.v, run.arm.held) = (run.arm.hand.at(last) * count_at(lane, n, p), false);
+        }
+        *self = GateState { valid: true, held: run.arm.held, snapshot, n, v: run.arm.v, p };
+    }
+
+    /// Test seam (#742's state record).
+    #[cfg(feature = "testing")]
+    pub(crate) fn record(&self, w: &mut transit_state_record::Writer<'_>) {
+        w.bool(self.valid);
+        w.bool(self.held);
+        w.u64(self.snapshot);
+        w.u32(self.n);
+        w.u32(self.v);
+        w.i64(self.p);
+    }
+}
+
+/// One gate's two counts and its follower over a block.
 #[derive(Clone, Copy)]
-pub(crate) struct GateRun<'a> {
+struct Arm<'a> {
     hand: HandRun,
     lane: LaneGate<'a>,
+    /// The value at the sample before the next, in `1 / N_s²`, and whether it is off the product.
+    v: u32,
+    held: bool,
+}
+
+/// What a gate reads at one sample: the product, whether its hand's target and its lane are both
+/// audible, and whether its hand gate moves there.
+#[derive(Clone, Copy)]
+struct Step {
+    product: u32,
+    open: bool,
+    moving: bool,
+}
+
+impl Arm<'_> {
+    /// Whether the gate follows from the block's first sample.
+    fn follows(&self) -> bool {
+        self.held || !self.hand.at_rest()
+    }
+
+    #[inline]
+    fn read(&mut self, i: usize) -> Step {
+        let before = i.checked_sub(1).map_or(self.hand.h0, |k| self.hand.at(k));
+        let product = self.hand.at(i) * self.lane.next();
+        Step { product, open: self.hand.target > 0 && self.lane.open(), moving: before != self.hand.target }
+    }
+
+    /// One count of `N_s` toward the product at most; up only where `s` is open and not `barred`.
+    #[inline]
+    fn follow(&mut self, s: Step, barred: bool) {
+        let n = self.lane.n;
+        if s.product < self.v {
+            self.v = s.product.max(self.v.saturating_sub(n));
+        } else if s.open && !barred {
+            self.v = s.product.min(self.v.saturating_add(n));
+        }
+        self.held = self.v != s.product;
+    }
+
+    #[inline]
+    fn take(&mut self, s: Step) {
+        (self.v, self.held) = (s.product, false);
+    }
+}
+
+/// A gate over one block: its hand run, its lane gate and its follower, `gate64` sample by sample.
+#[derive(Clone, Copy)]
+pub(crate) struct GateRun<'a> {
+    arm: Arm<'a>,
+    /// The other gate the same signal passes (a pre-fader send's strip gate beside its own), stepped
+    /// along while either follows: see [`GateRun::join`].
+    beside: Option<Arm<'a>>,
     /// `Some(value)` when the gate is one value over the block.
     fixed: Option<f64>,
     nn: f64,
@@ -287,7 +445,8 @@ pub(crate) struct GateRun<'a> {
 impl<'a> GateRun<'a> {
     /// A gate that is `value` at every sample (the master's 1.0, a post-fader send's strip factor).
     pub(crate) fn fixed(value: f64) -> Self {
-        GateRun { hand: HandRun::default(), lane: LaneGate::new(StepLane::default(), 1, 0, true), fixed: Some(value), nn: 1.0, i: 0 }
+        let arm = Arm { hand: HandRun::default(), lane: LaneGate::new(StepLane::default(), 1, 0, true), v: 0, held: false };
+        GateRun { arm, beside: None, fixed: Some(value), nn: 1.0, i: 0 }
     }
 
     /// The gate of `hand` and `lane` over the block of `frames` from `pos` (`stopped`: every sample at
@@ -299,14 +458,32 @@ impl<'a> GateRun<'a> {
         let n = n.max(1);
         let nn = f64::from(n) * f64::from(n);
         let fixed = if hand.at_rest() { LaneGate::constant(lane, n, pos, frames, pace).map(|c| f64::from(hand.h0 * c) / nn) } else { None };
-        // `c_h · c_a` stays below 2^53 through 768 kHz (`N_s` 3,840), so the ratio is one division.
-        GateRun { hand, lane: LaneGate::new(lane, n, pos, pace), fixed, nn, i: 0 }
+        // `c_h · c_a` stays below 2^32 through 768 kHz (`N_s` 3,840): exact, and the ratio one division.
+        let lane = LaneGate::new(lane, n, pos, pace);
+        // The count is the one at the sample before the block: where a gate without state starts.
+        GateRun { arm: Arm { hand, lane, v: hand.h0 * lane.count, held: false }, beside: None, fixed, nn, i: 0 }
+    }
+
+    /// Joins the two gates one signal passes, while either follows: neither rises at a sample where the
+    /// other says muted, unless the other is at 0 already, so a Mute handed from one to the other lets
+    /// nothing through both.
+    pub(crate) fn join(a: &mut Self, b: &mut Self) {
+        if !a.arm.follows() && !b.arm.follows() {
+            return;
+        }
+        (a.beside, b.beside) = (Some(b.arm), Some(a.arm));
+        for x in [a, b] {
+            // One value over the block, but not the one the gate stands at (after a jump): it moves there.
+            if x.fixed.is_some_and(|f| f != f64::from(x.arm.v) / x.nn) {
+                x.fixed = None;
+            }
+        }
     }
 
     /// The gate of a block whose read positions jump inside it (a piece boundary, #614 P.6): one
     /// value over the block only when the lane gate cannot move (no ruling lane).
     pub(crate) fn across_pieces(mut self) -> Self {
-        if !self.lane.lane.points.is_empty() {
+        if !self.arm.lane.lane.points.is_empty() {
             self.fixed = None;
         }
         self
@@ -316,7 +493,8 @@ impl<'a> GateRun<'a> {
     /// the new read position `x`, as at a block's first sample; the hand gate goes on.
     pub(crate) fn seek(&mut self, x: Samples) {
         if self.fixed.is_none() {
-            self.lane = LaneGate::new(self.lane.lane, self.lane.n, x, self.lane.stopped);
+            let lane = &mut self.arm.lane;
+            *lane = LaneGate::new(lane.lane, lane.n, x, lane.stopped);
         }
     }
 
@@ -341,10 +519,26 @@ impl<'a> GateRun<'a> {
         if let Some(v) = self.fixed {
             return v;
         }
-        let ca = self.lane.next();
-        let ch = self.hand.at(self.i);
+        let i = self.i;
         self.i += 1;
-        f64::from(ch * ca) / self.nn
+        let a = self.arm.read(i);
+        let following = self.arm.held || a.moving;
+        match &mut self.beside {
+            None if following => self.arm.follow(a, false),
+            None => self.arm.take(a),
+            Some(other) => {
+                let b = other.read(i);
+                if following || other.held || b.moving {
+                    let (bars_a, bars_b) = (!b.open && other.v > 0, !a.open && self.arm.v > 0);
+                    self.arm.follow(a, bars_a);
+                    other.follow(b, bars_b);
+                } else {
+                    self.arm.take(a);
+                    other.take(b);
+                }
+            }
+        }
+        f64::from(self.arm.v) / self.nn
     }
 }
 
@@ -358,6 +552,8 @@ pub(crate) struct StripGains {
     /// The block's strip gate as the fader used it: its hand run and whether it was stopped, and each
     /// send's hand run. Written by every render before the routing that reads it.
     pub(crate) block: HandRun,
+    /// What the fader's gate gave at the last sample before the block, in counts ([`GateState::value`]).
+    pub(crate) before: Option<u32>,
     pub(crate) send_block: [HandRun; SEND_SLOTS],
     pub(crate) stopped: bool,
     /// The block's pace (stopped, playing, or following), for the routing's lanes.
@@ -445,6 +641,16 @@ pub(crate) fn route_key(r: &Route) -> u64 {
         Route::None => eat(&[4]),
     }
     h.max(1)
+}
+
+/// The lane a strip's gate reads for `t` (the track at `track` in the plan's session): the Mute lanes
+/// that reach it from its VCA and the groups around it, merged with its own when the plan holds that
+/// (`compile::mute_lanes`), else its own. The fader and the pre-fader sends both read it here.
+pub(crate) fn mute_lane<'a>(t: &'a Track, gains: &'a crate::compile::GainIndexes, track: usize) -> StepLane<'a> {
+    match gains.track(track).and_then(|e| e.merged_mute) {
+        Some(at) => gains.mutes.get(at),
+        None => step_lane(t, crate::fader::mixer_lane(t, gains, track, crate::fader::MixerLane::Mute), &AutoParam::Mute),
+    }
 }
 
 /// The ruling step lane of `param` on `t` (Mute or SendMute): the track reads automation, the lane has

@@ -140,6 +140,15 @@ impl Rig {
         self.clock.step_to(at);
     }
 
+    /// One audio block with no host step, the host being busy.
+    pub(super) fn block_alone(&mut self) {
+        self.app.player.as_ref().unwrap().step_device_free_frames(self.block as usize);
+        self.frames += self.block;
+        self.clock.settle();
+        let at = host(self.frames).max(self.clock.now_ns());
+        self.clock.step_to(at);
+    }
+
     /// [`Self::step`], with the output thread's clock stepped through every deadline due up to the
     /// next frame's presentation time, so each message goes out at its own deadline.
     pub(super) fn step_through(&mut self) {

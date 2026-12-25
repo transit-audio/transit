@@ -1,6 +1,7 @@
 //! A hosted CLAP plugin through the whole stack: `mix.insert` / `mix.insert_param` accept a
 //! `clap:` id and the mix engine renders through it. Uses the test plugin built from
 //! `crates/clap-host/tests/fixture` (a gain whose param "7" is linear gain).
+// Its own test binary: it registers plug-in fixtures in the process-wide host registry (`add_search_dir`).
 
 use serde_json::json;
 use std::path::Path;

@@ -673,11 +673,11 @@ impl Worker {
     /// Tests: the passes the worker has completed, and a wake for its next one. A pass counted
     /// after the count read at `n` began after that read, so once the count reaches `n + 2` the
     /// worker has scanned, followed and published everything the inputs held when `n` was read.
-    #[cfg(any(test, feature = "test-hooks"))]
+    #[cfg(feature = "test-hooks")]
     pub(super) fn passes(&self) -> u64 {
         self.shared.passes.load(Ordering::Acquire)
     }
-    #[cfg(any(test, feature = "test-hooks"))]
+    #[cfg(feature = "test-hooks")]
     pub(super) fn wake(&self) {
         self.thread.thread().unpark();
     }

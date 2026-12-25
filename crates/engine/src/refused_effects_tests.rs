@@ -1,7 +1,7 @@
 //! A refused command leaves what it touched outside the document as it was (#819): the clipboard
 //! a Cut would have filled. A frozen track is the refusal here: it comes from the checks after the
 //! command ran, so the command has already done its work by then. (A staged import:
-//! tests/async_import.rs.)
+//! tests/timeline_edits/async_import.rs.)
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

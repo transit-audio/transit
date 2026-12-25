@@ -18,6 +18,10 @@ thiserror.workspace = true
 fake = []
 
 [dev-dependencies]
+# The shared dependencies' features as every other test build has them.
+transit-test-support.workspace = true
+# As every other test build has it (the MIDI and graphics libraries).
+smallvec = { version = "1", features = ["const_generics", "const_new", "union"] }
 # Dev-only: the counting global allocator for the push-path allocation test (xtask allows dev edges).
 transit-rt = { workspace = true, features = ["testing"] }
 

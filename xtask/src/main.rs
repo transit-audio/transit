@@ -1,7 +1,10 @@
-//! `cargo xtask <ci|layers|file-size|temp-dirs|assets|timing|rt-targets|audio-bench|ico|help|indexes>` — repository gates.
+//! `cargo xtask <ci|layers|file-size|temp-dirs|assets|timing|rt-targets|audio-bench|ico|help|indexes|feature-leaks|ci-filters>` — repository gates.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod ci_path_filters;
+mod doc_links;
+mod feature_leaks;
 mod file_size;
 mod help;
 mod ico;
@@ -48,6 +51,14 @@ fn cargo_command() -> Command {
     let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     command.current_dir(root());
     command
+}
+
+/// `cargo`, for a command whose output this program reads: it says how to print and what to resolve,
+/// instead of what the caller's environment asks for. CI colors the output of every Cargo command
+/// (`CARGO_TERM_COLOR`), tree lines and `(*)` marks included, and `CARGO_BUILD_TARGET` changes what
+/// `cargo tree --target all` lists.
+fn for_reading(cargo: &mut Command) -> &mut Command {
+    cargo.env("CARGO_TERM_COLOR", "never").env_remove("CARGO_BUILD_TARGET")
 }
 
 fn cargo(args: &[&str]) -> Result<(), String> {
@@ -287,9 +298,20 @@ fn unsafe_modules(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The workspace's packages, with their manifests' dependencies.
+fn workspace_metadata() -> Result<Metadata, String> {
+    let out =
+        for_reading(&mut cargo_command()).args(["metadata", "--locked", "--format-version", "1", "--no-deps"]).output().map_err(|e| e.to_string())?;
+    metadata_output(out)
+}
+
+fn feature_leaks() -> Result<(), String> {
+    let packages: Vec<String> = workspace_metadata()?.packages.into_iter().map(|p| p.name).collect();
+    feature_leaks::run(&packages, cargo_command)
+}
+
 fn layers() -> Result<(), String> {
-    let out = cargo_command().args(["metadata", "--locked", "--format-version", "1", "--no-deps"]).output().map_err(|e| e.to_string())?;
-    let metadata = metadata_output(out)?;
+    let metadata = workspace_metadata()?;
     check_layers(&metadata, |path| std::fs::read_to_string(path).map_err(|e| e.to_string()))?;
     unsafe_modules(&root())?;
     file_size::run(&root())?;
@@ -363,16 +385,29 @@ fn audio_bench_fake() -> Result<(), String> {
     cargo(&["run", "-q", "-p", "audio-bench", "--", "--backend", "fake", "--seconds", "2", "--loopback"])
 }
 
+/// The test step of `ci`, over `selection`.
+fn test_step(selection: &[&str]) -> Result<(), String> {
+    cargo(&[&["test"], selection].concat())
+}
+
+/// Not a gate, and not in the usage: `xtask/tests/cargo_xtask.rs` has the running program start the test step of `ci`
+/// with it, as far as that step can replace the program.
+const BUILD_OWN_TESTS: &str = "build-own-tests";
+
 fn ci() -> Result<(), String> {
     let steps: Vec<(&str, Box<dyn Fn() -> Result<(), String>>)> = vec![
         ("fmt", Box::new(|| cargo(&["fmt", "--all", "--", "--check"]))),
         ("clippy", Box::new(|| cargo(&["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]))),
-        ("test", Box::new(|| cargo(&["test", "--workspace"]))),
+        // Before the test run: a feature that only the test build of this program has makes that run fail on Windows
+        // with no more than "Access is denied". This gate names the crate and the feature.
+        ("feature-leaks", Box::new(feature_leaks)),
+        ("test", Box::new(|| test_step(&["--workspace"]))),
         ("assets", Box::new(assets)),
         ("layers", Box::new(layers)),
         ("timing", Box::new(|| timing::run(&root()))),
         ("help", Box::new(|| help::run(&root(), &[]))),
         ("indexes", Box::new(|| indexes::run(&root(), &["--check".to_string()]))),
+        ("ci-filters", Box::new(|| ci_path_filters::run(&root()))),
         ("rt-targets", Box::new(rt_targets)),
         ("audio-bench-fake", Box::new(audio_bench_fake)),
     ];
@@ -393,26 +428,52 @@ fn ci() -> Result<(), String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(gate) = args
-        .first()
-        .map(String::as_str)
-        .filter(|g| ["ci", "layers", "file-size", "temp-dirs", "assets", "timing", "rt-targets", "audio-bench", "ico", "help", "indexes"].contains(g))
-    {
+    if let Ok(platform) = std::env::var(feature_leaks::HOST) {
+        return match feature_leaks::answer_as_rustc(&platform, &args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Some(gate) = args.first().map(String::as_str).filter(|g| {
+        [
+            "ci",
+            "layers",
+            "file-size",
+            "temp-dirs",
+            "assets",
+            "timing",
+            "rt-targets",
+            "audio-bench",
+            "ico",
+            "help",
+            "indexes",
+            "feature-leaks",
+            "ci-filters",
+        ]
+        .contains(g)
+    }) {
         announce(gate);
     }
     let r = match args.first().map(String::as_str) {
         Some("ci") => ci(),
+        Some(BUILD_OWN_TESTS) => test_step(&["--package", "xtask", "--no-run"]),
         Some("layers") => layers(),
         Some("file-size") => file_size::run(&root()),
         Some("temp-dirs") => temp_dirs::run(&root()),
         Some("help") => help::run(&root(), args.get(1..).unwrap_or(&[])),
         Some("indexes") => indexes::run(&root(), args.get(1..).unwrap_or(&[])),
+        Some("ci-filters") => ci_path_filters::run(&root()),
         Some("assets") => assets(),
         Some("timing") => timing::run(&root()),
         Some("rt-targets") => rt_targets(),
         Some("audio-bench") => audio_bench(args.get(1..).unwrap_or(&[])),
+        Some("feature-leaks") => feature_leaks(),
         Some("ico") => ico::run(args.get(1..).unwrap_or(&[])),
-        _ => Err("usage: cargo xtask <ci|layers|file-size|temp-dirs|assets|timing|rt-targets|audio-bench|ico|help|indexes>".into()),
+        _ => Err("usage: cargo xtask <ci|layers|file-size|temp-dirs|assets|timing|rt-targets|audio-bench|ico|help|indexes|feature-leaks|ci-filters>"
+            .into()),
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,
@@ -423,5 +484,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[cfg(test)]
+mod cargo_environment_tests;
 #[cfg(test)]
 mod tests;

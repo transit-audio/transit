@@ -305,6 +305,11 @@ fn inactive_tracks_are_omitted_and_solo_safe_is_translated() {
     s.track_mut(controller).unwrap().mixer.solo = true;
     let safe = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Safe"));
     s.track_mut(safe).unwrap().mixer.solo_safe = true;
+    // Protected by its group's solo-safe; the group itself is not in the file.
+    let folder = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Safe group"));
+    s.track_mut(folder).unwrap().mixer.solo_safe = true;
+    let member = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Safe member"));
+    s.track_mut(member).unwrap().folder = Some(folder);
     let master = s.add_track(TrackKind::Master, ChannelFormat::Stereo, Some("Inactive master"));
     s.track_mut(master).unwrap().inactive = true;
     s.track_mut(master).unwrap().mixer.mute = true;
@@ -317,13 +322,43 @@ fn inactive_tracks_are_omitted_and_solo_safe_is_translated() {
     let xml = project_xml(&s, &stems);
     let doc = roxmltree::Document::parse(&xml).unwrap();
     assert!(!xml.contains("Inactive master") && !xml.contains("Inactive MIDI"), "{xml}");
-    for (name, expected) in [("Solo", "false"), ("Safe", "true")] {
+    for (name, expected) in [("Solo", "false"), ("Safe", "true"), ("Safe member", "true")] {
         let track = doc.descendants().find(|n| n.has_tag_name("Track") && n.attribute("name") == Some(name)).unwrap();
         let channel = track.children().find(|n| n.has_tag_name("Channel")).unwrap();
         assert_eq!(channel.attribute("solo"), Some(expected), "{name} under a VCA-only solo");
     }
     let notes = export_notes(&s, 2, &[]);
     assert!(notes.iter().any(|n| n.contains("2 inactive tracks")), "{notes:?}");
+}
+
+/// DAWproject's `solo` is one channel's own button: it has no place for a group's or VCA's Solo on
+/// the tracks it plays, and the export writes neither groups nor VCAs. So the members keep their own
+/// solo state, in the file and read back, and the report says whose Solo stayed behind.
+#[test]
+fn a_soloed_group_or_vca_is_named_and_its_members_keep_their_own_solo() {
+    let mut s = Session::default();
+    let g = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Drums"));
+    let v = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("Band VCA"));
+    let kick = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Kick"));
+    let snare = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Snare"));
+    s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Keys"));
+    s.track_mut(kick).unwrap().folder = Some(g);
+    s.track_mut(snare).unwrap().folder = Some(g);
+    s.track_mut(snare).unwrap().mixer.solo = true;
+    let about_solo = |s: &Session| export_notes(s, 0, &[]).into_iter().filter(|n| n.contains("Solo")).collect::<Vec<_>>();
+    assert_eq!(about_solo(&s), Vec::<String>::new(), "a track's own Solo is exported");
+    s.track_mut(g).unwrap().mixer.solo = true;
+    s.track_mut(v).unwrap().mixer.solo = true;
+    let notes = about_solo(&s);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("Drums") && notes[0].contains("Band VCA"), "{notes:?}");
+    let (back, _) = read(&project_xml(&s, &[]));
+    let solos: Vec<_> = back.tracks.iter().map(|t| (t.name.as_str(), t.mixer.solo)).collect();
+    assert_eq!(solos, [("Kick", false), ("Snare", true), ("Keys", false)]);
+    // An inactive group's or VCA's Solo plays nothing, so nothing stayed behind.
+    s.track_mut(g).unwrap().inactive = true;
+    s.track_mut(v).unwrap().inactive = true;
+    assert_eq!(about_solo(&s), Vec::<String>::new());
 }
 
 #[test]

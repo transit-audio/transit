@@ -38,7 +38,7 @@ pub(crate) const EXCEPTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "crates/playback/src/system_audio_tests.rs",
-        "simulate_with",
+        "simulate_as",
         "no wait: the Instant is the origin of simulated stamps and the loop steps simulated time",
     ),
     ("crates/plugin-host/tests/host_thread.rs", "finish", "a state job on the host thread under test; the shared stall bound"),

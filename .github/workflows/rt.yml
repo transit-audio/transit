@@ -2,14 +2,94 @@
 # linted and tested on every platform it has code for, with and without the portable fallback.
 name: Realtime (rt)
 
-# Runs for release tags, on demand, and for pushes and pull requests that touch the realtime crates.
+# Runs for release tags, on demand, and for pushes and pull requests that touch anything its jobs build
+# or read: transit-rt, transit-mix, their path dependencies (the mix tests also read
+# crates/model/tests/corpus and the hosts' fixture crates), xtask and the cargo and clippy settings.
+# The two lists are identical. A new path dependency of those crates must be added to both
+# (docs/contributing/evidence/ci-path-filters.md).
 on:
   push:
     branches: [main]
     tags: ["v*"]
-    paths: ["crates/rt/**", "crates/mix/**", "Cargo.toml", "Cargo.lock", ".github/workflows/rt.yml"]
+    paths:
+      - 'crates/au-host/**'
+      - 'crates/audio-io/**'
+      - 'crates/clap-host/**'
+      - 'crates/dsp/**'
+      - 'crates/granular/**'
+      - 'crates/host-common/**'
+      - 'crates/instrument-core/**'
+      - 'crates/macro-osc/**'
+      - 'crates/math/**'
+      - 'crates/midi/**'
+      - 'crates/mix/**'
+      - 'crates/modal-voice/**'
+      - 'crates/model/**'
+      - 'crates/modulator/**'
+      - 'crates/multiband-dynamics/**'
+      - 'crates/opus/**'
+      - 'crates/parametric-eq/**'
+      - 'crates/random-sequencer/**'
+      - 'crates/resample/**'
+      - 'crates/resonator/**'
+      - 'crates/rt/**'
+      - 'crates/sampler-core/**'
+      - 'crates/state-record/**'
+      - 'crates/test-support/**'
+      - 'crates/texture/**'
+      - 'crates/time/**'
+      - 'crates/vst3-host/**'
+      - 'xtask/**'
+      - 'Cargo.toml'
+      # Cargo loads every workspace member's manifest to run `-p transit-mix`.
+      - '**/Cargo.toml'
+      - 'Cargo.lock'
+      # Sets the checkout bytes of the mix offline goldens and the vendored libopus.
+      - '.gitattributes'
+      - '.cargo/**'
+      - 'clippy.toml'
+      - 'rust-toolchain*'
+      - '.github/workflows/rt.yml'
   pull_request:
-    paths: ["crates/rt/**", "crates/mix/**", "Cargo.toml", "Cargo.lock", ".github/workflows/rt.yml"]
+    paths:
+      - 'crates/au-host/**'
+      - 'crates/audio-io/**'
+      - 'crates/clap-host/**'
+      - 'crates/dsp/**'
+      - 'crates/granular/**'
+      - 'crates/host-common/**'
+      - 'crates/instrument-core/**'
+      - 'crates/macro-osc/**'
+      - 'crates/math/**'
+      - 'crates/midi/**'
+      - 'crates/mix/**'
+      - 'crates/modal-voice/**'
+      - 'crates/model/**'
+      - 'crates/modulator/**'
+      - 'crates/multiband-dynamics/**'
+      - 'crates/opus/**'
+      - 'crates/parametric-eq/**'
+      - 'crates/random-sequencer/**'
+      - 'crates/resample/**'
+      - 'crates/resonator/**'
+      - 'crates/rt/**'
+      - 'crates/sampler-core/**'
+      - 'crates/state-record/**'
+      - 'crates/test-support/**'
+      - 'crates/texture/**'
+      - 'crates/time/**'
+      - 'crates/vst3-host/**'
+      - 'xtask/**'
+      - 'Cargo.toml'
+      # Cargo loads every workspace member's manifest to run `-p transit-mix`.
+      - '**/Cargo.toml'
+      - 'Cargo.lock'
+      # Sets the checkout bytes of the mix offline goldens and the vendored libopus.
+      - '.gitattributes'
+      - '.cargo/**'
+      - 'clippy.toml'
+      - 'rust-toolchain*'
+      - '.github/workflows/rt.yml'
   workflow_dispatch:
 
 permissions:

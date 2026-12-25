@@ -339,6 +339,30 @@ fn a_vca_with_no_live_member_keeps_its_own_position_and_omits_nothing() {
     assert_eq!(p.rx.unsettled() + p.rx.unrouted() + p.rx.omitted(), 0);
 }
 
+/// An inactive VCA controls no member (ADR 0058 decision 6, amended 2026-12-14), so its ride is that
+/// of a VCA with no live member whatever its members' routes: `q = k`, heard, no omission.
+#[test]
+fn an_inactive_vca_keeps_its_own_position_whatever_its_members_routes() {
+    for output in [Route::Main, Route::None] {
+        let mut v = TrackId(0);
+        let mut p = Pass::new(960, |s, a| {
+            v = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, None);
+            s.track_mut(v).unwrap().mixer.writing = vec![AutoParam::Volume];
+            s.track_mut(v).unwrap().inactive = true;
+            let member = s.track_mut(a).unwrap();
+            member.mixer.writing.clear();
+            member.mixer.output = output.clone();
+            member.mixer.vca = Some(v.0);
+        });
+        p.blocks(3);
+        p.stop();
+        let want = vec![(Applied, 0, H), (Applied, 512, H), (Applied, 1_024, H), (End, 1_535, H)];
+        assert_eq!(p.of(v), want, "{output:?}");
+        assert!(p.got.iter().filter(|x| x.track == v).all(|x| x.output == OutputOrd::new(x.ordinal.get())), "q = k, {output:?}");
+        assert_eq!(p.rx.unsettled() + p.rx.unrouted() + p.rx.omitted(), 0, "{output:?}");
+    }
+}
+
 /// A VCA's lane is proven through a settled member path only: with one member routed to Main and
 /// one not routed, its reports go through the routed member; with only the unrouted member, the
 /// VCA has members but no proven path, so its reports arrive unheard and one omission is counted

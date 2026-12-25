@@ -1,6 +1,7 @@
 //! Audio Units on a Mac: `mix.insert` names one of Apple's own, which ship with every Mac. This is an
 //! integration test because the engine's unit tests never reach the real plug-in hosts (they treat
 //! every third-party id as unknown), so the lookup only works in a build without `cfg(test)`.
+// Its own test binary: it reads the machine's Audio Units through the process-wide host registry.
 #![cfg(target_os = "macos")]
 
 use serde_json::json;

@@ -440,7 +440,7 @@ impl<'a> Level<'a> {
         let entry = gains.track(track);
         let vca = match entry {
             Some(e) => e.vca.and_then(|i| s.tracks.get(i)),
-            None => t.mixer.vca.and_then(|vid| s.tracks.iter().find(|x| x.id.0 == vid && x.kind == TrackKind::Vca)),
+            None => s.active_vca_of(t),
         };
         let vca_term = vca.map_or(Term::Static(0.0), |v| {
             let ve = entry.and_then(|e| e.vca).and_then(|i| gains.track(i));

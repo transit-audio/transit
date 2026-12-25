@@ -1,0 +1,189 @@
+//! The chase of a track that becomes heard while playing ([`ExternalChase::start_heard`], #888),
+//! driven directly: which channels it restores, whose notes wait on it, the pending chase it takes
+//! over, and the one allowance of a block played in parts.
+#![allow(clippy::unwrap_used)]
+
+use super::super::tests::{BEAT, add_clip, ctrl, ext_block, ext_track_on, messages};
+use super::*;
+use transit_midi::CtrlEvent;
+
+fn channel(c: u8) -> MidiOutChannel {
+    MidiOutChannel::Channel(c)
+}
+
+/// `n` writes of CC 74 over the first beats, on `c`.
+fn dense(n: i64, c: u8) -> Vec<CtrlEvent> {
+    (0..n).map(|k| ctrl(k % 3_000, c, CtrlKind::Cc(74), (k % 128) as i32)).collect()
+}
+
+fn index(s: &Session, t: TrackId) -> u32 {
+    s.tracks.iter().position(|x| x.id == t).unwrap() as u32
+}
+
+fn open(chase: &mut ExternalChase, s: &Session, t: TrackId, at: i64) {
+    chase.start_heard(index(s, t), s.track(t).unwrap(), at);
+}
+
+/// Tracks A (channel 1) and B (channel 2) on one port, with a program each; `more` writes on A.
+fn two(more: i64) -> (Session, TrackId, TrackId, u64) {
+    let mut s = Session::default();
+    let a = ext_track_on(&mut s, "Synth", channel(0));
+    let b = ext_track_on(&mut s, "Synth", channel(1));
+    let mut ctrls = dense(more, 0);
+    ctrls.push(ctrl(0, 0, CtrlKind::Program, 9));
+    add_clip(&mut s, a, 0, 16 * BEAT, ctrls);
+    add_clip(&mut s, b, 0, 16 * BEAT, vec![ctrl(0, 1, CtrlKind::Program, 3)]);
+    let key = port_key(&s.track(a).unwrap().midi_output).unwrap();
+    (s, a, b, key)
+}
+
+#[test]
+fn only_the_channels_the_opened_track_wrote_are_restored() {
+    let (s, a, _, _) = two(0);
+    let mut chase = ExternalChase::new();
+    open(&mut chase, &s, a, 6 * BEAT);
+    assert_eq!(messages(ext_block(&mut chase, &s, &mut [], 6 * BEAT)), [vec![0xC0, 9]]);
+    assert!(!chase.pending());
+    // On recorded channels: the channels its clips wrote, not every one it could write.
+    let mut s = s;
+    let r = ext_track_on(&mut s, "Synth", MidiOutChannel::AsRecorded);
+    add_clip(&mut s, r, 0, 16 * BEAT, vec![ctrl(0, 4, CtrlKind::Cc(1), 7)]);
+    open(&mut chase, &s, r, 6 * BEAT);
+    assert_eq!(messages(ext_block(&mut chase, &s, &mut [], 6 * BEAT)), [vec![0xB4, 1, 7]]);
+    // Nothing written in any clip: nothing to chase, and nothing waits.
+    let n = ext_track_on(&mut s, "Synth", channel(0));
+    add_clip(&mut s, n, 0, 16 * BEAT, Vec::new());
+    open(&mut chase, &s, n, 6 * BEAT);
+    assert!(!chase.pending());
+}
+
+#[test]
+fn while_the_port_is_read_only_the_opened_tracks_notes_wait() {
+    let (s, a, b, key) = two(20_000);
+    let mut chase = ExternalChase::new();
+    open(&mut chase, &s, a, 6 * BEAT);
+    assert!(ext_block(&mut chase, &s, &mut [], 6 * BEAT).is_empty(), "the reading spans blocks");
+    assert!(chase.reading(key) && chase.waits(key, 0, a.0), "A waits for its state");
+    assert!(!chase.waits(key, 0, b.0) && !chase.waits(key, 1, b.0), "B does not, on either channel");
+    let mut pos = 6 * BEAT;
+    let mut sent = Vec::new();
+    while chase.pending() {
+        pos += 512;
+        sent.extend(messages(ext_block(&mut chase, &s, &mut [], pos)));
+    }
+    assert_eq!(sent.len(), 2, "the program and the filter, once: {sent:?}");
+    assert!(!chase.waits(key, 0, a.0));
+}
+
+/// More state than a block's allowance: from its first message to its last only the opened track's
+/// notes wait; a track beside it on the same channel plays on.
+#[test]
+fn while_the_state_goes_out_over_several_blocks_only_the_opened_tracks_notes_wait() {
+    let mut s = Session::default();
+    let a = ext_track_on(&mut s, "Synth", MidiOutChannel::AsRecorded);
+    let b = ext_track_on(&mut s, "Synth", channel(15));
+    let numbers = (7..32u8).chain(64..80).filter(|n| *n != 32);
+    let ctrls: Vec<CtrlEvent> = numbers.flat_map(|n| (0..16).map(move |c| ctrl(0, c, CtrlKind::Cc(n), 9))).collect();
+    let all = ctrls.len();
+    assert!(all > CHASE_PER_BLOCK, "{all} messages");
+    add_clip(&mut s, a, 0, 16 * BEAT, ctrls);
+    add_clip(&mut s, b, 0, 16 * BEAT, vec![ctrl(0, 15, CtrlKind::Program, 3)]);
+    let key = port_key(&s.track(a).unwrap().midi_output).unwrap();
+    let mut chase = ExternalChase::new();
+    open(&mut chase, &s, a, 6 * BEAT);
+    let first = messages(ext_block(&mut chase, &s, &mut [], 6 * BEAT)).len();
+    assert_eq!(first, CHASE_PER_BLOCK);
+    assert!(chase.pending() && chase.waits(key, 15, a.0), "A waits for the rest");
+    assert!(!chase.waits(key, 15, b.0), "B does not");
+    // Another track opened meanwhile takes the chase over; B still depends on none of it.
+    let c = ext_track_on(&mut s, "Synth", channel(3));
+    add_clip(&mut s, c, 0, 16 * BEAT, vec![ctrl(0, 3, CtrlKind::Program, 4)]);
+    open(&mut chase, &s, c, 6 * BEAT + 512);
+    assert!(chase.waits(key, 15, a.0) && chase.waits(key, 3, c.0));
+    assert!(!chase.waits(key, 15, b.0), "B does not after the takeover either");
+}
+
+/// The output refuses one message and takes the rest: the port is named, for the opened track alone or,
+/// at a jump, for all its tracks; a part in which all was taken names none.
+#[test]
+fn a_refused_restoration_names_its_port_until_the_next_part() {
+    let (s, a, _, key) = two(3);
+    let refusing = |chase: &mut ExternalChase, refuse: usize| {
+        let mut offered = 0;
+        chase.block(&s, &mut ExternalOwnership::for_chase_tests(&mut []), 6 * BEAT, 512, |_, _, _| {
+            offered += 1;
+            offered > refuse
+        });
+        offered
+    };
+    let mut chase = ExternalChase::new();
+    open(&mut chase, &s, a, 6 * BEAT);
+    assert_eq!(refusing(&mut chase, 1), 2, "the program and the filter");
+    assert_eq!((chase.refusals(), chase.opened()), (&[(key, false)][..], &[a.0][..]));
+    open(&mut chase, &s, a, 6 * BEAT);
+    assert_eq!(refusing(&mut chase, 0), 2);
+    assert!(chase.refusals().is_empty());
+    chase.start(&s, Jump::Locate, 6 * BEAT);
+    assert!(refusing(&mut chase, 1) > 1);
+    assert_eq!(chase.refusals(), [(key, true)]);
+}
+
+/// Silenced again before its state was read: nothing of it goes, and nothing stays pending.
+#[test]
+fn a_track_silenced_again_while_its_port_is_read_sends_nothing() {
+    let (mut s, a, _, _) = two(20_000);
+    let mut chase = ExternalChase::new();
+    open(&mut chase, &s, a, 6 * BEAT);
+    assert!(ext_block(&mut chase, &s, &mut [], 6 * BEAT).is_empty());
+    s.track_mut(a).unwrap().mixer.mute = true;
+    chase.stop_heard(a.0);
+    assert!(!chase.pending());
+}
+
+/// A locate's chase still owes channel 2 its state (its reading spans blocks) when the muted track A
+/// on channel 1 is opened: the one chase restores both, from the new position.
+#[test]
+fn an_opening_takes_over_what_a_pending_jump_still_owes_its_port() {
+    let (mut s, a, b, key) = two(0);
+    add_clip(&mut s, b, 0, 16 * BEAT, dense(20_000, 1));
+    s.track_mut(a).unwrap().mixer.mute = true;
+    let mut chase = ExternalChase::new();
+    chase.start(&s, Jump::Start, 6 * BEAT);
+    assert!(ext_block(&mut chase, &s, &mut [], 6 * BEAT).is_empty(), "still reading");
+    s.track_mut(a).unwrap().mixer.mute = false;
+    open(&mut chase, &s, a, 6 * BEAT + 512);
+    assert!(chase.waits(key, 1, b.0), "B's channel is still owed the jump's state");
+    let mut got = Vec::new();
+    let mut pos = 6 * BEAT + 512;
+    while chase.pending() {
+        chase.block(&s, &mut ExternalOwnership::for_chase_tests(&mut []), pos, 512, |_, jump, r| {
+            assert_eq!(jump, Jump::Locate, "playback runs: at the block's instant, not at once");
+            got.push(r);
+            true
+        });
+        pos += 512;
+    }
+    assert_eq!(got.len(), 3, "A's program, B's program and filter: {got:?}");
+}
+
+/// A block played in parts has one allowance of reading and of messages, whatever is opened in it.
+#[test]
+fn the_parts_of_a_block_share_its_allowance() {
+    let mut s = Session::default();
+    let mut tracks = Vec::new();
+    for p in 0..8 {
+        let t = ext_track_on(&mut s, &format!("P{p}"), channel(0));
+        add_clip(&mut s, t, 0, 16 * BEAT, dense(3_000, 0));
+        tracks.push(t);
+    }
+    let mut chase = ExternalChase::new();
+    let before = chase_scanned_events();
+    chase.next_block();
+    for (k, &t) in tracks.iter().enumerate() {
+        let at = 6 * BEAT + 64 * k as i64;
+        open(&mut chase, &s, t, at);
+        chase.part(&s, &mut ExternalOwnership::for_chase_tests(&mut []), at, 64, |_, _, _| true);
+    }
+    assert!(chase_scanned_events() - before <= CHASE_SCAN_PER_BLOCK as u64);
+    assert!(chase.pending(), "the rest goes in later blocks");
+}

@@ -8,6 +8,7 @@
 //!
 //! The strips' deadline is far: `finish` waits for every worker, so every strip is sent and
 //! mixed in every block whatever the host's speed. The allocation count does not depend on it.
+// Its own test binary: it measures the first block after the workers start, which other tests in the process could warm up.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 #[allow(dead_code)]

@@ -17,7 +17,7 @@ fn port_of(key: &PortKey) -> MidiOutPort {
 }
 
 fn destination(track: u64, key: &PortKey, channel: MidiOutChannel, offset_ms: i64) -> Destination {
-    Destination { track: TrackId(track), port: port_of(key), channel, offset_ns: offset_ms * 1_000_000, echo: true, device: false }
+    Destination { track: TrackId(track), port: port_of(key), channel, offset_ns: offset_ms * 1_000_000, echo: true, silent: false, device: false }
 }
 
 fn message(track: u64, at_ns: u64, bytes: [u8; 3]) -> OutEvent {
@@ -312,8 +312,8 @@ fn a_port_absent_at_load_is_missing_and_sends_nothing_until_it_appears() {
     let absent = MidiOutPort { backend: "fake".into(), name: "Synth OUT".into(), ordinal: 0, id: "usb-synth".into() };
     let foreign = MidiOutPort { backend: "coremidi".into(), name: "Synth OUT".into(), ordinal: 0, id: String::new() };
     out.configure(vec![
-        Destination { track: TrackId(1), port: absent, channel: MidiOutChannel::AsRecorded, offset_ns: 0, echo: true, device: false },
-        Destination { track: TrackId(2), port: foreign, channel: MidiOutChannel::AsRecorded, offset_ns: 0, echo: true, device: false },
+        Destination { track: TrackId(1), port: absent, channel: MidiOutChannel::AsRecorded, offset_ns: 0, echo: true, silent: false, device: false },
+        Destination { track: TrackId(2), port: foreign, channel: MidiOutChannel::AsRecorded, offset_ns: 0, echo: true, silent: false, device: false },
     ]);
     until("both are missing", || {
         let s = out.status();
@@ -410,6 +410,125 @@ fn disarming_ends_what_the_echo_holds_and_a_late_echo_cannot_start_a_note() {
     assert_eq!(rig.sent()[4..], [vec![0x80, 60, 0]], "a late echo started a note: {:x?}", rig.sent());
 }
 
+/// Live input follows a Mute lane as it follows the button (the maintainer's ruling of 2026-12-22,
+/// #818): the destination is silent while the lane of the track's group, or its own, is muted at the
+/// playhead, and not before or after.
+#[test]
+fn live_input_is_silent_while_a_groups_or_its_own_mute_lane_is_muted_at_the_playhead() {
+    use transit_model::{AutoParam, AutomationLane, AutomationPoint, ChannelFormat, MidiOutput, TrackKind};
+    let mut s = Session::default();
+    let g = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("G"));
+    let t = s.add_track(TrackKind::Midi, ChannelFormat::Stereo, Some("Hardware"));
+    let track = s.track_mut(t).unwrap();
+    track.midi_output = MidiOutput::External { port: MidiOutPort::default(), channel: MidiOutChannel::AsRecorded, offset_ms: 0.0 };
+    track.folder = Some(g);
+    let mut lane = AutomationLane::new(AutoParam::Mute);
+    lane.points = [(0, 0.0), (1000, 1.0), (3000, 0.0)].map(|(at, value)| AutomationPoint { at, value }).to_vec();
+    for on in [g, t] {
+        let mut s = s.clone();
+        s.track_mut(on).unwrap().automation.push(lane.clone());
+        let silent = |at: i64| Destination::of_session(&s, at)[0].silent;
+        assert_eq!([0, 999, 1000, 2999, 3000].map(silent), [false, false, true, true, false], "the lane on {on:?}");
+    }
+}
+
+/// Track mute and solo silence the port for live input too (ADR 0022 decision 2; the rule of
+/// ADR 0058 decision 6): a monitored track that is muted, in a muted group, on a muted VCA or soloed
+/// out echoes no new note and no controller; what it held before ends by its own key-up and
+/// pedal-up, and it echoes again once it is heard. A soloed group's member still echoes.
+#[test]
+fn live_input_on_a_muted_or_soloed_out_track_is_not_echoed_and_its_releases_pass() {
+    use transit_model::{ChannelFormat, MidiOutput, TrackKind};
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Midi, ChannelFormat::Stereo, Some("Hardware"));
+    let other = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Other"));
+    let g = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("G"));
+    let v = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("V"));
+    let mut rig = Rig::new(|key| {
+        let track = s.track_mut(t).unwrap();
+        track.midi_output = MidiOutput::External { port: port_of(key), channel: MidiOutChannel::AsRecorded, offset_ms: 0.0 };
+        track.mixer.input_monitor = true;
+        track.mixer.vca = Some(v.0);
+        track.folder = Some(g);
+        Destination::of_session(&s, 0)
+    });
+    type Edit = fn(&mut Session, [TrackId; 4]);
+    let silenced: [(&str, Edit); 4] = [
+        ("muted", |s, [t, ..]| s.track_mut(t).unwrap().mixer.mute = true),
+        ("its group muted", |s, [_, _, g, _]| s.track_mut(g).unwrap().mixer.mute = true),
+        ("its VCA muted", |s, [.., v]| s.track_mut(v).unwrap().mixer.mute = true),
+        ("another track soloed", |s, [_, other, ..]| s.track_mut(other).unwrap().mixer.solo = true),
+    ];
+    for (what, silence) in silenced {
+        // A key and the pedal go down while the track is heard.
+        let n = rig.sent().len();
+        assert!(rig.echo.push(message(t.0, 0, [0x90, 60, 100])));
+        assert!(rig.echo.push(message(t.0, 0, [0xB0, 64, 127])));
+        rig.clock.settle();
+        assert_eq!(rig.sent()[n..], [vec![0x90, 60, 100], vec![0xB0, 64, 127]], "{what}: heard before");
+        let mut quiet = s.clone();
+        silence(&mut quiet, [t, other, g, v]);
+        rig.out.configure(Destination::of_session(&quiet, 0));
+        rig.clock.settle();
+        rig.clock.step_to(rig.now() + 100 * MS);
+        let n = rig.sent().len();
+        assert!(rig.echo.push(message(t.0, 0, [0x90, 62, 100])));
+        assert!(rig.echo.push(message(t.0, 0, [0xB0, 1, 90])));
+        assert!(rig.echo.push(message(t.0, 0, [0x80, 60, 0])));
+        assert!(rig.echo.push(message(t.0, 0, [0xB0, 64, 0])));
+        rig.clock.settle();
+        assert_eq!(rig.sent()[n..], [vec![0x80, 60, 0], vec![0xB0, 64, 0]], "{what}: only the releases pass");
+        rig.clock.step_to(rig.now() + 100 * MS);
+        // Heard again: the next key goes out.
+        rig.out.configure(Destination::of_session(&s, 0));
+        rig.clock.settle();
+        let n = rig.sent().len();
+        assert!(rig.echo.push(message(t.0, 0, [0x90, 64, 100])));
+        assert!(rig.echo.push(message(t.0, 0, [0x80, 64, 0])));
+        rig.clock.settle();
+        assert_eq!(rig.sent()[n..], [vec![0x90, 64, 100], vec![0x80, 64, 0]], "{what}: heard after");
+        rig.clock.step_to(rig.now() + 100 * MS);
+    }
+    // Its group soloed: the member is heard, so it echoes.
+    let mut soloed = s.clone();
+    soloed.track_mut(g).unwrap().mixer.solo = true;
+    rig.out.configure(Destination::of_session(&soloed, 0));
+    rig.clock.settle();
+    let n = rig.sent().len();
+    assert!(rig.echo.push(message(t.0, 0, [0x90, 65, 100])));
+    rig.clock.settle();
+    assert_eq!(rig.sent()[n..], [vec![0x90, 65, 100]], "its group soloed");
+}
+
+/// A controller held while the track is silenced can still come home: its resting value (pitch bend
+/// at center, mod wheel, channel and poly pressure at 0) passes, as a pedal-up does, so the device is
+/// not left bent or modulated. Every other value is held back, before and after.
+#[test]
+fn a_silenced_tracks_controllers_can_return_to_rest_and_not_leave_it() {
+    let silenced = |key: &PortKey| vec![Destination { silent: true, ..destination(1, key, MidiOutChannel::AsRecorded, 0) }];
+    let mut rig = Rig::new(|key| vec![destination(1, key, MidiOutChannel::AsRecorded, 0)]);
+    let pressure = |value: u8| OutEvent { len: 2, ..message(1, 0, [0xD0, value, 0]) };
+    let away =
+        [message(1, 0, [0xE0, 0, 96]), message(1, 0, [0xB0, 1, 90]), pressure(70), message(1, 0, [0xA0, 60, 50]), message(1, 0, [0xB0, 66, 127])];
+    for event in away {
+        assert!(rig.echo.push(event));
+    }
+    rig.clock.settle();
+    assert_eq!(rig.sent().len(), away.len(), "heard: every controller is echoed");
+    rig.out.configure(silenced(&rig.key));
+    rig.clock.settle();
+    rig.clock.step_to(rig.now() + 100 * MS);
+    let n = rig.sent().len();
+    // On the way back: a half-returned bend and wheel are not sent; the resting values are.
+    let home = [message(1, 0, [0xE0, 0, 64]), message(1, 0, [0xB0, 1, 0]), pressure(0), message(1, 0, [0xA0, 60, 0]), message(1, 0, [0xB0, 66, 0])];
+    for event in [message(1, 0, [0xE0, 0, 80]), message(1, 0, [0xE0, 1, 64]), message(1, 0, [0xB0, 1, 45])].into_iter().chain(home).chain(away) {
+        assert!(rig.echo.push(event));
+    }
+    rig.clock.settle();
+    let want = [vec![0xE0, 0, 64], vec![0xB0, 1, 0], vec![0xD0, 0], vec![0xA0, 60, 0], vec![0xB0, 66, 0]];
+    assert_eq!(rig.sent()[n..], want, "silenced: only the returns to rest pass");
+}
+
 #[test]
 fn a_revoked_echo_route_releases_its_notes_and_pedal_even_when_the_destination_is_unchanged() {
     // Input change, channel filter change or the controller unplugged: still armed.
@@ -433,9 +552,9 @@ fn an_external_instrument_tracks_destination_has_no_offset() {
     let track = s.track_mut(t).unwrap();
     // A hand-edited file with an offset beside the device: the device's latency is the one knob.
     track.midi_output = MidiOutput::External { port: MidiOutPort::default(), channel: MidiOutChannel::AsRecorded, offset_ms: 12.0 };
-    assert_eq!(Destination::of_session(&s)[0].offset_ns, 12_000_000);
+    assert_eq!(Destination::of_session(&s, 0)[0].offset_ns, 12_000_000);
     s.track_mut(t).unwrap().instrument = Some(Insert::external("In 1"));
-    assert_eq!(Destination::of_session(&s)[0].offset_ns, 0, "ADR 0020: the offset is held at 0");
+    assert_eq!(Destination::of_session(&s, 0)[0].offset_ns, 0, "ADR 0020: the offset is held at 0");
 }
 
 /// B2 of the ADR 0020 slice 1 review: the plan latency A drops mid-note (a latent insert
@@ -730,5 +849,43 @@ mod sent_tests;
 #[path = "chase_wire_tests.rs"]
 mod chase_wire_tests;
 
+#[path = "opening_tests.rs"]
+mod opening_tests;
+
+#[path = "leaving_tests.rs"]
+mod leaving_tests;
+#[path = "live_tests.rs"]
+mod live_tests;
+
 #[path = "chase_order_tests.rs"]
 mod chase_order_tests;
+
+/// While a plan plays, a Mute (the button, or a lane at the playhead) reaches live input when control
+/// says so, with no plan in between, and a plan adopted meanwhile does not undo it (#818, #888).
+#[test]
+fn live_input_follows_control_into_and_out_of_a_silence_while_a_plan_plays() {
+    let place = |key: &PortKey| destination(1, key, MidiOutChannel::AsRecorded, 0);
+    let mut s = Scheduler::new(|key| vec![place(key)]);
+    let (heard, silent) = (vec![place(&s.key)], vec![Destination { silent: true, ..place(&s.key) }]);
+    let book = Arc::new(crate::plan_bridge::MapBook::default());
+    let plan = transit_mix::PlanGeneration::from_raw;
+    // A plan is issued with no playhead: its table never says the track is silent.
+    (1..=2).for_each(|n| book.issue_destinations(plan(n), heard.clone()));
+    s.worker.sync.set_book(book);
+    let mut at = 1_000_000_000;
+    let mut key = |s: &mut Scheduler, k: u8| -> Vec<Vec<u8>> {
+        let n = s.fake.sent(&s.key).len();
+        assert!(s.echo.push(message(1, 0, [0x90, k, 100])));
+        at += 100 * MS;
+        s.at(at).split_off(n)
+    };
+    s.worker.request(heard.clone());
+    assert!(s.playback.push(OutEvent { kind: Kind::Plan(plan(1)), at_ns: 1, ..OutEvent::default() }));
+    assert_eq!(key(&mut s, 60), [vec![0x90, 60, 100]], "heard");
+    s.worker.request(silent);
+    assert!(key(&mut s, 61).is_empty(), "silent from control's word on");
+    assert!(s.playback.push(OutEvent { kind: Kind::Plan(plan(2)), at_ns: 1, ..OutEvent::default() }));
+    assert!(key(&mut s, 62).is_empty(), "still, in the next plan");
+    s.worker.request(heard);
+    assert_eq!(key(&mut s, 63), [vec![0x90, 63, 100]], "heard again");
+}

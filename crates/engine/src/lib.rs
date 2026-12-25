@@ -24,6 +24,8 @@ pub mod inspect;
 pub mod io;
 pub mod kept;
 pub mod kept_pass;
+/// What loading a session changed in it, said to the musician as notices (#877).
+pub mod load_notice;
 pub mod locks;
 pub mod midi_journal;
 pub mod midi_take;
@@ -288,6 +290,8 @@ pub struct Engine {
     notices: notice::NoticeLog,
     /// Documents opened so far ([`Engine::document_number`]).
     documents: u64,
+    /// What loading the open session said ([`Engine::load_notes`]).
+    load_notes: Vec<String>,
     /// Ordinals given to recording passes without an identity, for their notices' occurrence.
     local_passes: u64,
     /// The edit selection (range, tracks) before the last change, for Restore Last Selection.
@@ -374,6 +378,7 @@ impl Engine {
             message_pushes: 0,
             short_laps: 0,
             notices: notice::NoticeLog::default(),
+            load_notes: Vec::new(),
             local_passes: 0,
             documents: 0,
             history_limit: 200,
@@ -676,6 +681,7 @@ impl Engine {
         // 2026-12-08, O.4.6); its next save or autosave writes it.
         io::give_identity(&mut s);
         let disabled = transit_model::disable_hardware_conflicts(&mut s);
+        self.load_notes.clone_from(&disabled);
         self.messages.extend(disabled);
         self.doc = Arc::new(s);
         self.saved = Arc::clone(&self.doc);

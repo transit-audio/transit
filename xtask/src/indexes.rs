@@ -2,7 +2,8 @@
 //! indexes are generated from one file per entry, so a contributor never edits a shared table.
 //!
 //! - `cargo xtask indexes` validates the entries, then rewrites the generated block of each README.
-//! - `--validate` only validates the entry files (what a pull request is checked with).
+//! - `--validate` only validates the entry files and the links into and out of the three folders (`doc_links`): what
+//!   a pull request is checked with.
 //! - `--check` validates, then fails when a committed block differs from what the entries produce (the gate on
 //!   `main` and in the landing chain).
 //! - `--split-legacy` is the one-shot converter that made the entry files from the old hand-edited tables.
@@ -24,10 +25,11 @@ pub const END: &str = "<!-- indexes:end -->";
 const META_OPEN: &str = "<!-- transit-index\n";
 const META_CLOSE: &str = "-->";
 
+pub(crate) const KNOWN_DIR: &str = "docs/known-issues";
 const KNOWN_README: &str = "docs/known-issues/README.md";
 const KNOWN_ENTRIES: &str = "docs/known-issues/entries";
-const ADR_DIR: &str = "docs/adr";
-const ESCAPES_DIR: &str = "docs/escapes";
+pub(crate) const ADR_DIR: &str = "docs/adr";
+pub(crate) const ESCAPES_DIR: &str = "docs/escapes";
 const KNOWN_HEADER: [&str; 2] = ["| Id | Issue | Status | Gate or follow-up |", "|---|---|---|---|"];
 const ADR_HEADER: [&str; 2] = ["| # | Decision | Status |", "|---|---|---|"];
 
@@ -166,7 +168,7 @@ fn escape_id(stem: &str) -> String {
 
 // ---- relative links ----
 
-fn is_relative(target: &str) -> bool {
+pub(crate) fn is_relative(target: &str) -> bool {
     !(target.is_empty() || target.starts_with('#') || target.starts_with('/') || target.contains(':'))
 }
 
@@ -199,25 +201,9 @@ pub fn to_entry_target(target: &str) -> String {
     target.strip_prefix("entries/").map_or_else(|| format!("../{target}"), str::to_string)
 }
 
-/// Every relative link in the entry must resolve from the entry's own folder.
+/// Every link into and out of the index folders must resolve (the rules are in `doc_links`).
 pub fn check_links(root: &Path) -> Result<(), String> {
-    let dir = root.join(KNOWN_ENTRIES);
-    let mut problems = Vec::new();
-    for (name, text) in md_files(&dir)? {
-        for part in text.split("](").skip(1) {
-            let Some(target) = part.split(')').next() else { continue };
-            if !is_relative(target) {
-                continue;
-            }
-            let path = target.split(['#', '?']).next().unwrap_or_default();
-            if !path.is_empty() && !dir.join(path).exists() {
-                problems.push(format!(
-                    "{name}: the link `{target}` does not resolve from {KNOWN_ENTRIES}/ (links are written from the entry's own folder)"
-                ));
-            }
-        }
-    }
-    if problems.is_empty() { Ok(()) } else { Err(problems.join("\n")) }
+    crate::doc_links::check(root)
 }
 
 // ---- the three blocks ----
@@ -485,7 +471,8 @@ pub fn generate(root: &Path) -> Result<Vec<(PathBuf, String, String)>, String> {
     Ok(out)
 }
 
-/// `--validate`: the entry files parse and follow the id and link rules; no README is read or written.
+/// `--validate`: the entry files parse and follow the id rules, and the links resolve; no README is written, and no
+/// generated block is read.
 pub fn run_validate(root: &Path) -> Result<(), String> {
     kinds(root)?;
     check_links(root)?;

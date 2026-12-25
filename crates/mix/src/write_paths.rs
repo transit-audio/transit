@@ -422,7 +422,8 @@ pub(crate) fn build(s: &Session, rows: &[usize], sink: &dyn Fn(&str) -> Option<S
             stages.push(StageRow { track: t.id, stage, class, keyed, overflow, paths: mine.into(), members: Box::new([]), storage, links });
         }
     }
-    // Masters: one path each, Main after the masters that follow it. VCAs: their live members.
+    // Masters: one path each, Main after the masters that follow it. VCAs: their live members (none
+    // while the VCA is inactive: it controls nothing).
     for (n, m) in g.masters.iter().enumerate() {
         let content = PathContent { hops: Vec::new(), masters: g.masters.get(n..).map(<[TrackId]>::to_vec).unwrap_or_default() };
         let id = intern(&content, &mut ids, interner);
@@ -445,7 +446,7 @@ pub(crate) fn build(s: &Session, rows: &[usize], sink: &dyn Fn(&str) -> Option<S
         let members: Vec<u32> = s
             .tracks
             .iter()
-            .filter(|t| !t.inactive && t.mixer.vca == Some(v.id.0))
+            .filter(|t| !v.inactive && !t.inactive && t.mixer.vca == Some(v.id.0))
             .filter_map(|t| fader_of.get(&t.id).and_then(|&k| u32::try_from(k).ok()))
             .collect();
         let of = |c: Class| members.iter().any(|&k| stages.get(k as usize).is_some_and(|r: &StageRow| r.class == c));

@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::VecDeque;
+use std::ops::Range;
 use transit_audio_backend::fake::{FakeBackend, SliceSource};
 use transit_rt::testing::measure;
 
@@ -246,6 +247,7 @@ fn a_resync_starts_with_the_streams_frames_behind_the_position() {
 fn a_15_khz_tone_keeps_its_level_in_every_window_at_any_drift() {
     for ppm in [0.0, 50.0, 1_000.0] {
         let run = simulate_with(&|_| ppm, 128, 0.0, 10.0, Opts { tone_hz: Some(15_000.0), ..Opts::default() });
+        run.print_hash(&format!("15 kHz at {ppm} ppm"));
         assert_eq!((run.dry, run.zeros, run.discarded), (0, 0, 0), "{ppm} ppm: the ring ran dry or resynchronized");
         let start = run.output.iter().position(|x| *x != 0.0).expect("the reader primed") + 48_000;
         let windows: Vec<f64> = run.output[start..]
@@ -338,6 +340,117 @@ struct Run {
     over_s: f64,
     /// The left side of every output frame, with [`Opts::tone_hz`].
     output: Vec<f32>,
+    /// The reader's state after every [`Resampler::begin`] and every [`Resampler::pull`], hashed in
+    /// order ([`trace`]).
+    trace: Fnv,
+}
+
+/// FNV-1a over 64-bit words, low byte first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Fnv(u64);
+
+impl Default for Fnv {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Fnv {
+    fn word(&mut self, word: u64) {
+        for byte in word.to_le_bytes() {
+            self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    fn float(&mut self, x: f64) {
+        self.word(x.to_bits());
+    }
+}
+
+/// Everything the reader carries between output frames, and the ring's fill: the exact bits.
+fn trace(hash: &mut Fnv, resampler: &Resampler, queue: &rtrb::Consumer<f32>) {
+    // No `..`: a new field is hashed here, or named below with the reason it is not.
+    let Resampler {
+        anchor,
+        fraction,
+        n,
+        consumed,
+        primed,
+        started,
+        target,
+        fill,
+        integral,
+        trim,
+        step,
+        // Never written by the pull. Fixed when the reader is made or retuned:
+        nominal: _,
+        device_rate: _,
+        behind: _,
+        base: _,
+        table: _,
+        // Written by `begin` alone after that, which no reader is part of: `packet` and `callback`
+        // go into `target`, and `device_frames` through `rate` into `trim` and `step`, all hashed.
+        packet: _,
+        callback: _,
+        device_frames: _,
+        rate: _,
+    } = resampler;
+    hash.word(*anchor as u64);
+    hash.float(*fraction);
+    hash.word(*n);
+    hash.word(*consumed);
+    hash.word(u64::from(*primed) | u64::from(*started) << 1);
+    hash.word(*target as u64);
+    for x in [fill, integral, trim, step] {
+        hash.float(*x);
+    }
+    hash.word(queue.slots() as u64);
+}
+
+impl Run {
+    /// A hash of the exact bits of every field.
+    fn hash(&self) -> u64 {
+        // No `..`: a new field has to be hashed too.
+        let Run {
+            dry,
+            zeros,
+            discarded,
+            late_fill,
+            trim_excess,
+            max_trim,
+            reported,
+            reported_settled,
+            fill_settled,
+            target,
+            worst_error,
+            over_s,
+            output,
+            trace,
+        } = self;
+        let mut hash = Fnv::default();
+        for word in [*dry, *zeros, *discarded, *target as u64] {
+            hash.word(word);
+        }
+        for (low, high) in [late_fill, reported, reported_settled, fill_settled] {
+            hash.float(*low);
+            hash.float(*high);
+        }
+        for x in [trim_excess, max_trim, worst_error, over_s] {
+            hash.float(*x);
+        }
+        hash.word(output.len() as u64);
+        for x in output {
+            hash.word(u64::from(x.to_bits()));
+        }
+        hash.word(trace.0);
+        hash.0
+    }
+
+    /// Print the row's hash (`--nocapture` or `--show-output`): two builds whose lines agree saw
+    /// the same run, bit for bit. Compared between builds on one machine, never pinned.
+    fn print_hash(&self, label: &str) {
+        println!("hash | {label} | {:016x}", self.hash());
+    }
 }
 
 /// Run the reader for `seconds` of simulated device time against an endpoint whose clock runs
@@ -380,7 +493,26 @@ struct Opts<'a> {
     tone_hz: Option<f64>,
 }
 
+/// The simulation's stand-in for [`BandLimited`]: it computes no samples (the frame stays zeros).
+/// Positions, the dry check, the ring's commits and the servo are the shipped code either way; the
+/// tests in `system_audio_reader_tests.rs` hold the two to the same run, bit for bit.
+struct PositionsOnly;
+
+impl FrameReader for PositionsOnly {
+    fn read(_: &band_limited::SincTable, _: &Pairs<'_>, _: f64, _: f64, _: &mut [f32; 2]) {}
+}
+
+/// [`simulate_as`] with the shipped reader where the run keeps its output ([`Opts::tone_hz`]), and
+/// without the sample calculation where the output is dropped unread.
 fn simulate_with(ppm: &dyn Fn(f64) -> f64, cb: usize, jitter_ms: f64, seconds: f64, opts: Opts) -> Run {
+    if opts.tone_hz.is_some() {
+        simulate_as::<BandLimited>(ppm, cb, jitter_ms, seconds, opts)
+    } else {
+        simulate_as::<PositionsOnly>(ppm, cb, jitter_ms, seconds, opts)
+    }
+}
+
+fn simulate_as<R: FrameReader>(ppm: &dyn Fn(f64) -> f64, cb: usize, jitter_ms: f64, seconds: f64, opts: Opts) -> Run {
     const RATE: f64 = 48_000.0;
     const PACKET: u64 = 480;
     const SETTLE_S: f64 = 30.0;
@@ -471,6 +603,7 @@ fn simulate_with(ppm: &dyn Fn(f64) -> f64, cb: usize, jitter_ms: f64, seconds: f
             discontinuity: false,
         };
         resampler.begin(&mut source, cb, callback_time(stamp, origin));
+        trace(&mut run.trace, &resampler, &source.queue);
         let primed_now = resampler.primed;
         if primed_now && primed_discard.is_none() {
             primed_discard = Some(status.discarded.load(Ordering::Relaxed));
@@ -478,7 +611,8 @@ fn simulate_with(ppm: &dyn Fn(f64) -> f64, cb: usize, jitter_ms: f64, seconds: f
         let mut left = cb;
         while left > 0 {
             let n = left.min(PIECE);
-            resampler.pull(&mut source.queue, &mut out[..2 * n], &status);
+            resampler.pull_with::<R>(&mut source.queue, &mut out[..2 * n], &status);
+            trace(&mut run.trace, &resampler, &source.queue);
             if opts.tone_hz.is_some() {
                 run.output.extend(out[..2 * n].as_chunks::<2>().0.iter().map(|f| f[0]));
             }
@@ -542,141 +676,143 @@ fn sizes(all: &[usize]) -> Vec<usize> {
     all.iter().copied().filter(|cb| release_sweeps() || DEFAULT_SIZES.contains(cb)).collect()
 }
 
+/// One test per group of a suite's rows, so the rows run in parallel: `module` holds the tests,
+/// each of which runs `rows(from..to)`. The groups have to cover the rows once, in order (checked
+/// at compile time). With `release "what"` the module runs in release qualification only.
+macro_rules! in_groups {
+    ($module:ident $(, release $what:literal)?: $rows:expr, $len:expr; $($name:ident = $from:literal..$to:literal),+ $(,)?) => {
+        mod $module {
+            use super::*;
+
+            const _: () = {
+                let mut next = 0;
+                $(
+                    assert!($from == next && $to > $from, "the groups follow one another");
+                    next = $to;
+                )+
+                assert!(next == $len, "the groups hold every row");
+            };
+
+            fn skipped() -> bool {
+                [$(release_only($what))?].contains(&true)
+            }
+
+            $(
+                #[test]
+                fn $name() {
+                    if !skipped() {
+                        ($rows)($from..$to);
+                    }
+                }
+            )+
+        }
+    };
+}
+
 /// The drifts every callback size is run at, in ppm (constant), plus the step from 0 to -900 ppm
 /// at two minutes (`None`).
 const DRIFTS: [Option<f64>; 10] =
     [Some(0.0), Some(50.0), Some(-50.0), Some(200.0), Some(-200.0), Some(500.0), Some(-500.0), Some(1_000.0), Some(-1_000.0), None];
+
+/// The rows of [`assert_drifts_at`]: every drift without packet jitter, then with it.
+const DRIFT_ROWS: usize = 2 * DRIFTS.len();
+
+fn drift_rows() -> Vec<(f64, Option<f64>)> {
+    [0.0, 3.0].into_iter().flat_map(|jitter_ms| DRIFTS.map(|drift| (jitter_ms, drift))).collect()
+}
 
 /// Run every drift at callback size `cb`, with and without 0 to 3 ms of packet jitter, for ten
 /// simulated minutes (twelve for the step), and assert: no dry event and no frame of zeros after
 /// priming, the fill at callback start inside 0.6 to 1.4 of the target over the late half, the
 /// trim inside 1.3 times the true drift plus 100 ppm after 30 s, and the reported drift within 5 %
 /// of the true figure or 20 ppm, whichever is larger, over the late half.
-fn assert_drifts_at(cb: usize) {
-    for jitter_ms in [0.0, 3.0] {
-        for drift in DRIFTS {
-            let (ppm, seconds, label): (Box<dyn Fn(f64) -> f64>, f64, String) = match drift {
-                Some(p) => (Box::new(move |_| p), 600.0, format!("cb {cb}, {p:+} ppm, jitter {jitter_ms} ms")),
-                None => {
-                    (Box::new(|t| if t < 120.0 { 0.0 } else { -900.0 }), 720.0, format!("cb {cb}, 0 to -900 ppm at 120 s, jitter {jitter_ms} ms"))
-                }
-            };
-            let end = ppm(seconds);
-            let run = simulate(&*ppm, cb, jitter_ms, seconds);
-            assert_eq!((run.dry, run.zeros), (0, 0), "{label}: ran dry after priming: {run:?}");
-            assert_eq!(run.discarded, 0, "{label}: resynchronized: {run:?}");
-            assert!(run.late_fill.0 > 0.6 && run.late_fill.1 < 1.4, "{label}: the fill wanders: {run:?}");
-            assert!(run.trim_excess <= 0.0, "{label}: the trim exceeds 1.3 x the drift + 100 ppm: {run:?}");
-            let tolerance = (end.abs() * 0.05).max(20.0);
-            assert!(run.reported.0 >= end - tolerance && run.reported.1 <= end + tolerance, "{label}: reported drift off: {run:?}");
+fn assert_drifts_at(cb: usize, rows: Range<usize>) {
+    for &(jitter_ms, drift) in &drift_rows()[rows] {
+        let (ppm, seconds, label): (Box<dyn Fn(f64) -> f64>, f64, String) = match drift {
+            Some(p) => (Box::new(move |_| p), 600.0, format!("cb {cb}, {p:+} ppm, jitter {jitter_ms} ms")),
+            None => (Box::new(|t| if t < 120.0 { 0.0 } else { -900.0 }), 720.0, format!("cb {cb}, 0 to -900 ppm at 120 s, jitter {jitter_ms} ms")),
+        };
+        let end = ppm(seconds);
+        let run = simulate(&*ppm, cb, jitter_ms, seconds);
+        run.print_hash(&label);
+        assert_eq!((run.dry, run.zeros), (0, 0), "{label}: ran dry after priming: {run:?}");
+        assert_eq!(run.discarded, 0, "{label}: resynchronized: {run:?}");
+        assert!(run.late_fill.0 > 0.6 && run.late_fill.1 < 1.4, "{label}: the fill wanders: {run:?}");
+        assert!(run.trim_excess <= 0.0, "{label}: the trim exceeds 1.3 x the drift + 100 ppm: {run:?}");
+        let tolerance = (end.abs() * 0.05).max(20.0);
+        assert!(run.reported.0 >= end - tolerance && run.reported.1 <= end + tolerance, "{label}: reported drift off: {run:?}");
+    }
+}
+
+macro_rules! drifts {
+    ($($module:ident: $cb:literal $(, release $what:literal)?;)+) => {$(
+        in_groups! {
+            $module $(, release $what)?: |rows| assert_drifts_at($cb, rows), DRIFT_ROWS;
+            no_packet_jitter_up_to_200_ppm = 0..5,
+            no_packet_jitter_500_ppm_and_beyond = 5..10,
+            packet_jitter_of_3_ms_up_to_200_ppm = 10..15,
+            packet_jitter_of_3_ms_500_ppm_and_beyond = 15..20,
         }
-    }
+    )+};
 }
 
-#[test]
-fn drift_at_128_frame_callbacks() {
-    assert_drifts_at(128);
+// 1440 frames are in the push gate: three packets per callback, the only size that caught the fill
+// loop's gain raised to 450 ppm (the trim left its bound at 0 ppm).
+drifts! {
+    drift_at_128_frame_callbacks: 128;
+    drift_at_256_frame_callbacks: 256, release "drift at 256-frame callbacks";
+    drift_at_480_frame_callbacks_lined_up_with_the_packets: 480;
+    drift_at_512_frame_callbacks: 512, release "drift at 512-frame callbacks";
+    drift_at_960_frame_callbacks_lined_up_with_the_packets: 960, release "drift at 960-frame callbacks";
+    drift_at_1024_frame_callbacks: 1_024, release "drift at 1024-frame callbacks";
+    drift_at_1440_frame_callbacks: 1_440;
+    drift_at_2048_frame_callbacks: 2_048, release "drift at 2048-frame callbacks";
+    drift_at_4096_frame_callbacks: 4_096;
 }
 
-#[test]
-fn drift_at_256_frame_callbacks() {
-    if release_only("drift at 256-frame callbacks") {
-        return;
-    }
-    assert_drifts_at(256);
-}
-
-#[test]
-fn drift_at_480_frame_callbacks_lined_up_with_the_packets() {
-    assert_drifts_at(480);
-}
-
-#[test]
-fn drift_at_512_frame_callbacks() {
-    if release_only("drift at 512-frame callbacks") {
-        return;
-    }
-    assert_drifts_at(512);
-}
-
-#[test]
-fn drift_at_960_frame_callbacks_lined_up_with_the_packets() {
-    if release_only("drift at 960-frame callbacks") {
-        return;
-    }
-    assert_drifts_at(960);
-}
-
-#[test]
-fn drift_at_1024_frame_callbacks() {
-    if release_only("drift at 1024-frame callbacks") {
-        return;
-    }
-    assert_drifts_at(1_024);
-}
-
-#[test]
-fn drift_at_1440_frame_callbacks() {
-    // In the push gate: three packets per callback, the only size that caught the fill loop's
-    // gain raised to 450 ppm (the trim left its bound at 0 ppm).
-    assert_drifts_at(1_440);
-}
-
-#[test]
-fn drift_at_2048_frame_callbacks() {
-    if release_only("drift at 2048-frame callbacks") {
-        return;
-    }
-    assert_drifts_at(2_048);
-}
-
-#[test]
-fn drift_at_4096_frame_callbacks() {
-    assert_drifts_at(4_096);
-}
+/// QPC against the device, and the endpoint's true drift, in ppm: the rows of
+/// [`assert_qpc_skew_at`].
+const SKEWS: [f64; 6] = [50.0, -50.0, 300.0, -300.0, 1_000.0, -1_000.0];
+const SKEW_ENDPOINTS: [f64; 3] = [0.0, 200.0, -200.0];
 
 /// ASIO-style device stamps (the position at the nominal rate, exactly) while QPC runs against the
 /// interface by `qpc_ppm`: the estimate must time the input by QPC (the host callback time), the
 /// clock the loopback packets are on, so the endpoint's true drift reads whatever QPC does. The
 /// true drifts here are 0 and +-200 ppm; each runs five simulated minutes.
-fn assert_qpc_skew_at(cb: usize) {
-    for qpc_ppm in [50.0, -50.0, 300.0, -300.0, 1_000.0, -1_000.0] {
-        for true_ppm in [0.0, 200.0, -200.0] {
-            let label = format!("cb {cb}, QPC {qpc_ppm:+} ppm against the device, endpoint {true_ppm:+} ppm");
-            let run = simulate_with(&|_| true_ppm, cb, 0.0, 300.0, Opts { qpc_ppm, ..Opts::default() });
-            println!(
-                "row | {label} | worst error {:.1} ppm | reported after 30 s {:.1}..{:.1} | max trim {:.0} | trim excess {:+.0} | dry {} zeros {} discarded {}",
-                run.worst_error, run.reported_settled.0, run.reported_settled.1, run.max_trim, run.trim_excess, run.dry, run.zeros, run.discarded
-            );
-            assert_eq!((run.dry, run.zeros), (0, 0), "{label}: ran dry after priming: {run:?}");
-            assert_eq!(run.discarded, 0, "{label}: resynchronized: {run:?}");
-            assert!(run.late_fill.0 > 0.6 && run.late_fill.1 < 1.4, "{label}: the fill wanders: {run:?}");
-            assert!(run.trim_excess <= 0.0, "{label}: the trim exceeds 1.3 x the drift + 100 ppm: {run:?}");
-            let tolerance = (true_ppm.abs() * 0.05).max(20.0);
-            assert!(run.reported.0 >= true_ppm - tolerance && run.reported.1 <= true_ppm + tolerance, "{label}: reported drift off: {run:?}");
+fn assert_qpc_skew_at(cb: usize, rows: Range<usize>) {
+    let all = SKEWS.map(|qpc_ppm| SKEW_ENDPOINTS.map(|true_ppm| (qpc_ppm, true_ppm)));
+    for &(qpc_ppm, true_ppm) in &all.as_flattened()[rows] {
+        let label = format!("cb {cb}, QPC {qpc_ppm:+} ppm against the device, endpoint {true_ppm:+} ppm");
+        let run = simulate_with(&|_| true_ppm, cb, 0.0, 300.0, Opts { qpc_ppm, ..Opts::default() });
+        run.print_hash(&label);
+        println!(
+            "row | {label} | worst error {:.1} ppm | reported after 30 s {:.1}..{:.1} | max trim {:.0} | trim excess {:+.0} | dry {} zeros {} discarded {}",
+            run.worst_error, run.reported_settled.0, run.reported_settled.1, run.max_trim, run.trim_excess, run.dry, run.zeros, run.discarded
+        );
+        assert_eq!((run.dry, run.zeros), (0, 0), "{label}: ran dry after priming: {run:?}");
+        assert_eq!(run.discarded, 0, "{label}: resynchronized: {run:?}");
+        assert!(run.late_fill.0 > 0.6 && run.late_fill.1 < 1.4, "{label}: the fill wanders: {run:?}");
+        assert!(run.trim_excess <= 0.0, "{label}: the trim exceeds 1.3 x the drift + 100 ppm: {run:?}");
+        let tolerance = (true_ppm.abs() * 0.05).max(20.0);
+        assert!(run.reported.0 >= true_ppm - tolerance && run.reported.1 <= true_ppm + tolerance, "{label}: reported drift off: {run:?}");
+    }
+}
+
+macro_rules! qpc_skews {
+    ($($module:ident: $cb:literal $(, release $what:literal)?;)+) => {$(
+        in_groups! {
+            $module $(, release $what)?: |rows| assert_qpc_skew_at($cb, rows), SKEWS.len() * SKEW_ENDPOINTS.len();
+            qpc_50_ppm_off = 0..6,
+            qpc_300_ppm_off = 6..12,
+            qpc_1000_ppm_off = 12..18,
         }
-    }
+    )+};
 }
 
-#[test]
-fn asio_position_stamps_with_qpc_skewed_against_the_device_at_128_frame_callbacks() {
-    assert_qpc_skew_at(128);
-}
-
-#[test]
-fn asio_position_stamps_with_qpc_skewed_against_the_device_at_512_frame_callbacks() {
-    if release_only("QPC skew at 512-frame callbacks") {
-        return;
-    }
-    assert_qpc_skew_at(512);
-}
-
-#[test]
-fn asio_position_stamps_with_qpc_skewed_against_the_device_at_2048_frame_callbacks() {
-    if release_only("QPC skew at 2048-frame callbacks") {
-        return;
-    }
-    assert_qpc_skew_at(2_048);
+qpc_skews! {
+    asio_position_stamps_with_qpc_skewed_against_the_device_at_128_frame_callbacks: 128;
+    asio_position_stamps_with_qpc_skewed_against_the_device_at_512_frame_callbacks: 512, release "QPC skew at 512-frame callbacks";
+    asio_position_stamps_with_qpc_skewed_against_the_device_at_2048_frame_callbacks: 2_048, release "QPC skew at 2048-frame callbacks";
 }
 
 /// A loopback that pauses and resumes without a discontinuity flag: a step in time with no frames
@@ -689,6 +825,7 @@ fn a_stalled_endpoint_without_a_discontinuity_flag_neither_moves_the_reading_nor
             for true_ppm in [0.0, -200.0] {
                 let label = format!("cb {cb}, stall {stall_s} s, endpoint {true_ppm:+} ppm");
                 let run = simulate_with(&|_| true_ppm, cb, 0.0, 200.0, Opts { stall: Some((60.003, stall_s)), ..Opts::default() });
+                run.print_hash(&label);
                 println!(
                     "row | {label} | worst error {:.1} ppm | reported after 30 s {:.1}..{:.1} | max trim {:.0} | trim excess {:+.0} | dry {} zeros {} discarded {}",
                     run.worst_error, run.reported_settled.0, run.reported_settled.1, run.max_trim, run.trim_excess, run.dry, run.zeros, run.discarded
@@ -711,6 +848,12 @@ fn a_stalled_endpoint_without_a_discontinuity_flag_neither_moves_the_reading_nor
     }
 }
 
+/// The late events `(label, first, every)`, the lateness in ms and the endpoint's true drift in
+/// ppm: the rows of [`assert_late_callbacks_at`].
+const LATE_PATTERNS: [(&str, f64, f64); 3] = [("once at 60 s", 60.0, f64::MAX), ("every 5 s", 1.0, 5.0), ("every 1.5 s", 1.0, 1.5)];
+const LATE_MS: [f64; 3] = [45.0, 60.0, 120.0];
+const LATE_ENDPOINTS: [f64; 2] = [0.0, -1_000.0];
+
 /// Late input callbacks: one block arrives `delay` late and the blocks due inside the delay arrive
 /// with it, then the line is back on time (the device's clock never stopped, so nothing is lost).
 /// Once at 60 s, and from the start every 5 s and every 1.5 s, at 45 ms (under the 50 ms stall
@@ -720,62 +863,45 @@ fn a_stalled_endpoint_without_a_discontinuity_flag_neither_moves_the_reading_nor
 /// The trim's bound here is 1.3 x the drift + 300 ppm after 30 s, not + 100: the fill loop sees
 /// the ring a late block found (up to 3.8 targets for one callback) and its proportional term
 /// answers it for a moment (at most 263 ppm at 0 ppm, 8192-frame callbacks, 120 ms late).
-fn assert_late_callbacks_at(cb: usize) {
-    for (pattern, first, every) in [("once at 60 s", 60.0, f64::MAX), ("every 5 s", 1.0, 5.0), ("every 1.5 s", 1.0, 1.5)] {
-        for delay_ms in [45.0, 60.0, 120.0] {
-            for true_ppm in [0.0, -1_000.0] {
-                let label = format!("cb {cb}, {delay_ms} ms late {pattern}, endpoint {true_ppm:+} ppm");
-                let run = simulate_with(&|_| true_ppm, cb, 0.0, 200.0, Opts { late: Some((first, every, delay_ms * 1e-3)), ..Opts::default() });
-                println!(
-                    "row | {label} | worst error {:.1} ppm | reported after 30 s {:.1}..{:.1} | max trim {:.0} | trim excess {:+.0} | dry {} zeros {} discarded {}",
-                    run.worst_error, run.reported_settled.0, run.reported_settled.1, run.max_trim, run.trim_excess, run.dry, run.zeros, run.discarded
-                );
-                assert_eq!((run.dry, run.zeros), (0, 0), "{label}: ran dry after priming: {run:?}");
-                assert_eq!(run.discarded, 0, "{label}: resynchronized: {run:?}");
-                assert!(run.max_trim < MAX_TRIM_PPM, "{label}: the trim reached its clamp: {run:?}");
-                assert!(run.trim_excess <= 200.0, "{label}: the trim exceeds 1.3 x the drift + 300 ppm: {run:?}");
-                let tolerance = (true_ppm.abs() * 0.05).max(20.0);
-                assert!(
-                    run.reported_settled.0 >= true_ppm - tolerance && run.reported_settled.1 <= true_ppm + tolerance,
-                    "{label}: the reading moved: {run:?}"
-                );
-            }
+fn assert_late_callbacks_at(cb: usize, rows: Range<usize>) {
+    let all = LATE_PATTERNS.map(|pattern| LATE_MS.map(|delay_ms| LATE_ENDPOINTS.map(|true_ppm| (pattern, delay_ms, true_ppm))));
+    for &((pattern, first, every), delay_ms, true_ppm) in &all.as_flattened().as_flattened()[rows] {
+        let label = format!("cb {cb}, {delay_ms} ms late {pattern}, endpoint {true_ppm:+} ppm");
+        let run = simulate_with(&|_| true_ppm, cb, 0.0, 200.0, Opts { late: Some((first, every, delay_ms * 1e-3)), ..Opts::default() });
+        run.print_hash(&label);
+        println!(
+            "row | {label} | worst error {:.1} ppm | reported after 30 s {:.1}..{:.1} | max trim {:.0} | trim excess {:+.0} | dry {} zeros {} discarded {}",
+            run.worst_error, run.reported_settled.0, run.reported_settled.1, run.max_trim, run.trim_excess, run.dry, run.zeros, run.discarded
+        );
+        assert_eq!((run.dry, run.zeros), (0, 0), "{label}: ran dry after priming: {run:?}");
+        assert_eq!(run.discarded, 0, "{label}: resynchronized: {run:?}");
+        assert!(run.max_trim < MAX_TRIM_PPM, "{label}: the trim reached its clamp: {run:?}");
+        assert!(run.trim_excess <= 200.0, "{label}: the trim exceeds 1.3 x the drift + 300 ppm: {run:?}");
+        let tolerance = (true_ppm.abs() * 0.05).max(20.0);
+        assert!(
+            run.reported_settled.0 >= true_ppm - tolerance && run.reported_settled.1 <= true_ppm + tolerance,
+            "{label}: the reading moved: {run:?}"
+        );
+    }
+}
+
+macro_rules! late_callbacks {
+    ($($module:ident: $cb:literal $(, release $what:literal)?;)+) => {$(
+        in_groups! {
+            $module $(, release $what)?: |rows| assert_late_callbacks_at($cb, rows), LATE_PATTERNS.len() * LATE_MS.len() * LATE_ENDPOINTS.len();
+            once_at_60_s = 0..6,
+            every_5_s = 6..12,
+            every_1500_ms = 12..18,
         }
-    }
+    )+};
 }
 
-#[test]
-fn late_input_callbacks_at_128_frames_neither_move_the_reading_nor_pin_the_trim() {
-    if release_only("late callbacks at 128 frames") {
-        return;
-    }
-    assert_late_callbacks_at(128);
-}
-
-#[test]
-fn late_input_callbacks_at_480_frames_neither_move_the_reading_nor_pin_the_trim() {
-    assert_late_callbacks_at(480);
-}
-
-#[test]
-fn late_input_callbacks_at_960_frames_neither_move_the_reading_nor_pin_the_trim() {
-    if release_only("late callbacks at 960 frames") {
-        return;
-    }
-    assert_late_callbacks_at(960);
-}
-
-#[test]
-fn late_input_callbacks_at_2048_frames_neither_move_the_reading_nor_pin_the_trim() {
-    if release_only("late callbacks at 2048 frames") {
-        return;
-    }
-    assert_late_callbacks_at(2_048);
-}
-
-#[test]
-fn late_input_callbacks_at_8192_frames_neither_move_the_reading_nor_pin_the_trim() {
-    assert_late_callbacks_at(8_192);
+late_callbacks! {
+    late_input_callbacks_at_128_frames_neither_move_the_reading_nor_pin_the_trim: 128, release "late callbacks at 128 frames";
+    late_input_callbacks_at_480_frames_neither_move_the_reading_nor_pin_the_trim: 480;
+    late_input_callbacks_at_960_frames_neither_move_the_reading_nor_pin_the_trim: 960, release "late callbacks at 960 frames";
+    late_input_callbacks_at_2048_frames_neither_move_the_reading_nor_pin_the_trim: 2_048, release "late callbacks at 2048 frames";
+    late_input_callbacks_at_8192_frames_neither_move_the_reading_nor_pin_the_trim: 8_192;
 }
 
 /// Spells of lateness that last 300 ms or more and then end, 200 simulated seconds, endpoint 0 and
@@ -795,6 +921,7 @@ fn assert_spells_at(cb: usize, spells: &[(&str, f64, f64, f64)]) {
             let label = format!("cb {cb}, {pattern}, endpoint {true_ppm:+} ppm");
             let opts = Opts { late: Some((60.0, every, delay_ms * 1e-3)), late_stop: Some(60.0 + length), ..Opts::default() };
             let run = simulate_with(&|_| true_ppm, cb, 0.0, 200.0, opts);
+            run.print_hash(&label);
             println!(
                 "row | {label} | worst error {:.1} ppm | reported after 30 s {:.1}..{:.1} | max trim {:.0} | trim excess {:+.0} | dry {} zeros {} discarded {}",
                 run.worst_error, run.reported_settled.0, run.reported_settled.1, run.max_trim, run.trim_excess, run.dry, run.zeros, run.discarded
@@ -856,6 +983,7 @@ fn assert_device_jitter_at(cb: usize, jitter_ms: f64, bound_ppm: f64) {
     for true_ppm in [0.0, 200.0, -1_000.0] {
         let label = format!("cb {cb}, device arrival jitter {jitter_ms} ms, endpoint {true_ppm:+} ppm");
         let run = simulate_with(&|_| true_ppm, cb, 3.0, 300.0, Opts { device_jitter_ms: jitter_ms, ..Opts::default() });
+        run.print_hash(&label);
         println!(
             "row | {label} | worst error {:.1} ppm | reported after 30 s {:.1}..{:.1} | max trim {:.0} | trim excess {:+.0} | dry {} zeros {} discarded {}",
             run.worst_error, run.reported_settled.0, run.reported_settled.1, run.max_trim, run.trim_excess, run.dry, run.zeros, run.discarded
@@ -906,8 +1034,10 @@ fn the_status_figure_is_the_estimate_clamped_to_the_trim_limit() {
 #[test]
 fn the_target_covers_one_callback_one_packet_and_the_margin() {
     let run = simulate(&|_| 0.0, 2_048, 0.0, 5.0);
+    run.print_hash("target at 2048 frames");
     assert_eq!(run.target, 1_440 + 2_048 + 480);
     let run = simulate(&|_| 0.0, 128, 0.0, 5.0);
+    run.print_hash("target at 128 frames");
     assert_eq!(run.target, 1_440 + 128 + 480);
 }
 
@@ -1046,3 +1176,6 @@ fn a_refused_loopback_leaves_the_pair_silent_and_the_input_running() {
 
 #[path = "system_audio_spell_tests.rs"]
 mod spells;
+
+#[path = "system_audio_reader_tests.rs"]
+mod reader;

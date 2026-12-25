@@ -1,6 +1,7 @@
 //! ADR 0015 slice (c): a sidechain key reaches a hosted plug-in. The bass track's insert is the
 //! CLAP fixture's sidechain plug-in (its output is the bass times the key's RMS over the block,
 //! and 0.125 when the key is unrouted), keyed from a kick track that is not in the mix.
+// Its own test binary: it registers plug-in fixtures in the process-wide host registry (`add_search_dir`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::Path;

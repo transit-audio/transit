@@ -43,13 +43,16 @@ impl StudioApp {
     }
 
     /// Save chosen in the question before `id`, which runs once the session is saved. True: it was.
-    /// A save that kept plug-in states stored before says so again after New and Open, which take the
-    /// line (#846), and what those say follows it.
+    /// What the save reported stays beside what the command says after it (#877). A save that kept plug-in
+    /// states stored before says so after New and Open whatever they answer (#846): on the same dead output
+    /// they replace the session and are refused all the same.
     pub(crate) fn save_then(&mut self, id: &str, params: serde_json::Value) -> bool {
+        let mark = self.engine.message_pushes();
         if !self.save() {
             return false;
         }
         let (note, saved) = (self.player_requests.save_note.take(), self.status.message_rev());
+        let report = self.save_notes_line(mark).map(|_| self.status.shown().to_string());
         let refused = self.run(id, params).err();
         if let Some(note) = note
             && matches!(id, "session.new" | "session.open")
@@ -57,10 +60,15 @@ impl StudioApp {
             let said = (self.status.message_rev() != saved).then(|| self.status.last_text());
             let line = match self.player_requests.hold_errors().0.or(refused).or(said) {
                 Some(said) if said.contains(&note) => said,
-                Some(said) => format!("{note} {said}"),
-                None => note,
+                said => crate::status::together([note].into_iter().chain(said)),
             };
             self.status.set(line);
+        } else if refused.is_none()
+            && let Some(report) = report
+            && self.status.shown() != report
+        {
+            let said = crate::status::together([report, self.status.shown().to_string()]);
+            self.status.set(said);
         }
         true
     }
@@ -554,7 +562,23 @@ pub fn status_bar(app: &mut StudioApp, ui: &mut egui::Ui) {
         .frame(egui::Frame::NONE.fill(TOKENS.panel).inner_margin(egui::Margin::symmetric(crate::theme::SPACE as i8, 2)))
         .show(ui, |ui| {
             ui.horizontal_centered(|ui| {
-                ui.label(egui::RichText::new(app.status.shown()).color(TOKENS.text_dim).size(11.5));
+                let c = app.cursor();
+                let readout = format!("Cursor {}  ·  {}", crate::transport::bars_beats(app, c).trim(), crate::transport::min_sec(app, c));
+                let readout = egui::RichText::new(readout).color(TOKENS.text_dim).size(11.5).monospace();
+                // The line gives way to what is beside it: cut to the room left, whole on hover.
+                let gap = ui.spacing().item_spacing.x;
+                let mut beside = gap + text_width(ui, readout.clone());
+                if let Some(n) = &app.update.notice {
+                    beside += crate::theme::SPACE + gap + crate::update::notice_width(ui, n);
+                }
+                if let Some(w) = app.io_warning() {
+                    beside += crate::theme::SPACE + crate::icons::ICON + 2.0 * gap + text_width(ui, egui::RichText::new(w).size(11.5));
+                }
+                ui.scope(|ui| {
+                    ui.set_max_width((ui.available_width() - beside).max(0.0));
+                    let line = egui::RichText::new(app.status.shown()).color(TOKENS.text_dim).size(11.5);
+                    ui.add(egui::Label::new(line).truncate());
+                });
                 if let Some(n) = app.update.notice.clone() {
                     ui.add_space(crate::theme::SPACE);
                     crate::update::notice_line(ui, &n);
@@ -571,12 +595,15 @@ pub fn status_bar(app: &mut StudioApp, ui: &mut egui::Ui) {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let c = app.cursor();
-                    let text = format!("Cursor {}  ·  {}", crate::transport::bars_beats(app, c).trim(), crate::transport::min_sec(app, c));
-                    ui.label(egui::RichText::new(text).color(TOKENS.text_dim).size(11.5).monospace());
+                    ui.label(readout);
                 });
             });
         });
+}
+
+/// The width `text` takes on one line.
+pub(crate) fn text_width(ui: &egui::Ui, text: impl Into<egui::WidgetText>) -> f32 {
+    text.into().into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x
 }
 
 /// Both history actions share the recording refusal used by shortcuts and control requests.

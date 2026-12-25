@@ -73,7 +73,7 @@ In `crates/engine/src/loop_edit_tests.rs` (item 4):
 
 Elsewhere: `the_player_wraps_the_kick_loop_with_one_kick_per_beat_per_pass` (`crates/playback/src/player/audio/tests/loop_wrap.rs`); `the_latest_cycle_before_a_position_is_found_for_chase` (`crates/mix/src/clip_loop_tests.rs`); `an_unlooped_clip_ending_between_ticks_sounds_its_grid_points_once` (`crates/mix`, item 4): an unlooped clip whose end falls between ticks sounds its points up to its grid end (What a listener sees).
 
-`a_visit_takes_each_clips_grid_end_once_per_pass_not_per_note` (`crates/mix/src/grid_end_tests.rs`): a visit computes a clip's grid end at most twice, not once per note; `a_pedal_event_another_clip_does_not_sound_does_not_cancel_the_release` (`crates/mix/tests/instrument_event_clips.rs`): a pedal-up on another clip's rounded-down end tick does not cancel this clip's release.
+`a_visit_takes_each_clips_grid_end_once_per_pass_not_per_note` (`crates/mix/src/grid_end_tests.rs`): a visit computes a clip's grid end at most twice, not once per note; `a_pedal_event_another_clip_does_not_sound_does_not_cancel_the_release` (`crates/mix/tests/note_delivery/instrument_event_clips.rs`): a pedal-up on another clip's rounded-down end tick does not cancel this clip's release.
 
 **Alternatives rejected.**
 - A correction term on sample stepping: a second conversion that must agree with `tick_to_samples` at every k, and a tempo change still drifts.

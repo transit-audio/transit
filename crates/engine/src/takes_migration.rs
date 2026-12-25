@@ -45,9 +45,9 @@ pub(crate) fn on_open(e: &mut Engine) {
         for (id, name, base, stack) in &candidates {
             if let Err(why) = migrate(&mut migrated, *id, *base, stack) {
                 // Publish nothing on an unexpected refusal: keep every track as loaded.
-                e.message(format!("takes were not migrated: track \"{name}\": {why}"));
+                e.load_note(format!("takes were not migrated: track \"{name}\": {why}"));
                 for note in notes {
-                    e.message(note);
+                    e.load_note(note);
                 }
                 return;
             }
@@ -58,6 +58,6 @@ pub(crate) fn on_open(e: &mut Engine) {
         notes.push(format!("{} {}", transit_model::counted(candidates.len(), "track"), if candidates.len() == 1 { NOTE_ONE } else { NOTE }));
     }
     for note in notes {
-        e.message(note);
+        e.load_note(note);
     }
 }

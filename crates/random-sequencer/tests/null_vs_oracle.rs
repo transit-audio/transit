@@ -107,23 +107,25 @@ fn every_point_nulls() {
 /// held, so the block size is all that changes).
 #[test]
 fn shorter_blocks_null_too() {
-    let session = Session::lock();
     for point in
         points().iter().filter(|p| p.motion == transit_macro_osc_oracle::sequencer_sweep::Motion::Static && p.reset_every.is_none()).step_by(23)
     {
         for block in [1, 2, 3, 4] {
-            let mut s = session.sequencer(SEED).unwrap();
-            if let Some((slot, scale)) = &point.scale {
-                s.load_scale(*slot, scale).unwrap();
-            }
-            let (t_clock, xy_clock) = point.clocks();
             let frames = 30_000;
             let mut expected = Render { gates: vec![[0; 3]; frames], voltages: vec![[0.0; 4]; frames] };
-            for (k, (g, v)) in expected.gates.chunks_mut(block).zip(expected.voltages.chunks_mut(block)).enumerate() {
-                let at = k * block;
-                let t = t_clock.as_ref().map(|f| &f[at..at + g.len()]);
-                let x = xy_clock.as_ref().map(|f| &f[at..at + g.len()]);
-                s.process(&point.base, t, x, g, v).unwrap();
+            {
+                let session = Session::lock();
+                let mut s = session.sequencer(SEED).unwrap();
+                if let Some((slot, scale)) = &point.scale {
+                    s.load_scale(*slot, scale).unwrap();
+                }
+                let (t_clock, xy_clock) = point.clocks();
+                for (k, (g, v)) in expected.gates.chunks_mut(block).zip(expected.voltages.chunks_mut(block)).enumerate() {
+                    let at = k * block;
+                    let t = t_clock.as_ref().map(|f| &f[at..at + g.len()]);
+                    let x = xy_clock.as_ref().map(|f| &f[at..at + g.len()]);
+                    s.process(&point.base, t, x, g, v).unwrap();
+                }
             }
             let mut got = render_port(point, block);
             got.gates.truncate(frames);

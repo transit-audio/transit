@@ -119,17 +119,19 @@ fn worse(a: Option<(Residual, String)>, r: Residual, label: String) -> Option<(R
 
 /// Renders the whole engine-level sweep of `model` on both sides and asserts the bound.
 fn null_engine(model: Model) {
-    let session = Session::lock();
     let bound = bound_dbfs();
     let filter = std::env::var("MACRO_OSC_NULL_POINTS").ok();
     let (mut worst_out, mut worst_aux) = (None, None);
     let mut failing = 0usize;
     let points = engine_points();
     for point in &points {
-        let oracle = render_engine_point(&session, model, point).expect("oracle render");
         // The generator is shared by every engine of a voice, so an engine must draw exactly as
         // often as the firmware's, even where a draw does not reach the output.
-        let oracle_rng_state = session.rng_state();
+        let (oracle, oracle_rng_state) = {
+            let session = Session::lock();
+            let render = render_engine_point(&session, model, point).expect("oracle render");
+            (render, session.rng_state())
+        };
         let port = render_port_point(model, point);
         if port.rng_state != oracle_rng_state {
             failing += 1;

@@ -12,7 +12,71 @@ repository.workspace = true
 # scheduling). `promote_audio_thread` then always returns `Promotion::Unsupported`.
 force-fallback = []
 # Test support: `transit_rt::testing::promotion_calls()`. Off in release builds.
-testing = []
+testing = ["test-bindings"]
+# Test builds only; no code of this crate depends on it. What a workspace test run turns on in the
+# system bindings and `log` (the app's window, clipboard, dialog and accessibility libraries, `tempfile`),
+# so that every test build shares one build of them and of the crates above. A feature of its own, so
+# that this crate's own test run has it without `testing`.
+test-bindings = [
+    "log/std",
+    # Windows
+    "windows-sys/Win32_Storage_FileSystem",
+    "windows-sys/Win32_System_Com",
+    "windows-sys/Win32_UI_Shell_Common",
+    # Linux and macOS
+    "libc/extra_traits",
+    # Linux
+    "dep:rustix",
+    "x11rb/allow-unsafe-code",
+    "x11rb/dl-libxcb",
+    "x11rb/randr",
+    "x11rb/render",
+    "x11rb/resource_manager",
+    "x11rb/shape",
+    "x11rb/xfixes",
+    "x11rb/xinput",
+    "x11rb/xkb",
+    # macOS
+    "dep:block2",
+    "dep:objc2-core-foundation",
+    "dep:objc2-core-graphics",
+    "objc2-app-kit/NSAlert",
+    "objc2-app-kit/NSBitmapImageRep",
+    "objc2-app-kit/NSButton",
+    "objc2-app-kit/NSControl",
+    "objc2-app-kit/NSImage",
+    "objc2-app-kit/NSImageRep",
+    "objc2-app-kit/NSMenu",
+    "objc2-app-kit/NSMenuItem",
+    "objc2-app-kit/NSOpenPanel",
+    "objc2-app-kit/NSPanel",
+    "objc2-app-kit/NSPasteboard",
+    "objc2-app-kit/NSPasteboardItem",
+    "objc2-app-kit/NSRunningApplication",
+    "objc2-app-kit/NSSavePanel",
+    "objc2-app-kit/NSWorkspace",
+    "objc2-app-kit/block2",
+    "objc2-app-kit/objc2-core-graphics",
+    "objc2-foundation/NSAppleEventDescriptor",
+    "objc2-foundation/NSBundle",
+    "objc2-foundation/NSEnumerator",
+    "objc2-foundation/NSException",
+    "objc2-foundation/NSFileManager",
+    "objc2-foundation/NSFileWrapper",
+    "objc2-foundation/NSFormatter",
+    "objc2-foundation/NSItemProvider",
+    "objc2-foundation/NSKeyValueObserving",
+    "objc2-foundation/NSLocale",
+    "objc2-foundation/NSNull",
+    "objc2-foundation/NSObjCRuntime",
+    "objc2-foundation/NSProcessInfo",
+    "objc2-foundation/NSSet",
+    "objc2-foundation/NSThread",
+    "objc2-foundation/NSUndoManager",
+    "objc2-foundation/NSUserActivity",
+    "objc2-foundation/NSZone",
+    "objc2-foundation/block2",
+]
 
 [dependencies]
 log.workspace = true
@@ -30,13 +94,20 @@ libc = "=0.2.190"
 objc2 = "=0.6.5"
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSGeometry", "NSString"] }
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSView", "NSWindow", "NSGraphics"] }
+# Only for `test-bindings` (features that other bindings' own features do not reach); already in the tree.
+block2 = { version = "0.6", optional = true }
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFBase", "CFString", "CFUserNotification"], optional = true }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["std", "CGDataProvider"], optional = true }
 
 # Linux plug-in editor windows (issue #147): the pure-Rust X11 client already in the tree (winit),
 # no default features (no libxcb, no unsafe of its own).
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "=0.13.2", default-features = false }
+# Only for `test-bindings`, as above; `tempfile` and `x11rb` bring it.
+rustix = { version = "1", features = ["event", "net", "pipe", "process", "shm", "system", "time"], optional = true }
 
 [dev-dependencies]
+transit-rt = { path = ".", features = ["test-bindings"] }
 # The private Xvfb the `editor_x11` runner re-runs itself on (#697, shared with clap-host).
 transit-test-support.workspace = true
 

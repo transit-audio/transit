@@ -448,6 +448,9 @@ static LOCK: Mutex<()> = Mutex::new(());
 /// around each call into the vendored code, as the firmware's desktop test harness does, and restores
 /// it before returning, so Rust code always runs in its default mode. Taking a second session on a
 /// thread that already holds one blocks forever (or panics).
+///
+/// Hold a session only while the oracle renders: a test that keeps it while its port renders makes
+/// every other test of the binary wait for that render too.
 pub struct Session {
     _guard: MutexGuard<'static, ()>,
     _not_send_or_sync: PhantomData<*const Cell<()>>,

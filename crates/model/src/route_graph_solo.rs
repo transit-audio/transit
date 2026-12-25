@@ -1,6 +1,8 @@
 //! The downstream audio path of a set of tracks: every aux and routing folder their audio reaches
 //! through outputs, sends and bus inputs, at any depth. Implied solo reads it (a track on the path of
 //! a soloed track is heard, #658), and so do the stem renders that isolate one track with its busses.
+//! The output path is the part of it that main outputs alone make: a solo-safe track keeps that open
+//! (#818).
 //!
 //! The walk follows exactly the audio the render plays: the edges of [`EdgeKind::Output`],
 //! [`EdgeKind::Send`] (pre- and post-fader alike), [`EdgeKind::Input`] and
@@ -27,6 +29,27 @@ impl RouteGraph {
     /// Linear in the graph; control thread (it allocates the result and its queue).
     #[must_use]
     pub fn downstream(&self, from: impl Fn(usize) -> bool, through: impl Fn(usize) -> bool) -> Vec<bool> {
+        self.walk(from, through, |kind| match kind {
+            // An instrument output carries its source's audio to the receiving track (ADR 0068
+            // decision 5.2: the source's solo includes its receiving tracks and their busses).
+            EdgeKind::Output | EdgeKind::Send { .. } | EdgeKind::Input | EdgeKind::InstrumentOutput => true,
+            EdgeKind::Key { .. } | EdgeKind::Midi => false,
+        })
+    }
+
+    /// [`Self::downstream`] along main outputs only: the auxes and routing folders a picked track's
+    /// output runs through on its way to the main mix. Sends and instrument outputs are not
+    /// followed, so what only they reach is not marked.
+    #[must_use]
+    pub fn output_path(&self, from: impl Fn(usize) -> bool, through: impl Fn(usize) -> bool) -> Vec<bool> {
+        self.walk(from, through, |kind| match kind {
+            EdgeKind::Output | EdgeKind::Input => true,
+            EdgeKind::Send { .. } | EdgeKind::InstrumentOutput | EdgeKind::Key { .. } | EdgeKind::Midi => false,
+        })
+    }
+
+    /// The walk of [`Self::downstream`] along the edges whose kind `follow` accepts.
+    fn walk(&self, from: impl Fn(usize) -> bool, through: impl Fn(usize) -> bool, follow: impl Fn(EdgeKind) -> bool) -> Vec<bool> {
         let sc = &self.scratch;
         let (tracks, nodes) = (sc.tracks, sc.nodes());
         let mut dropped = vec![false; sc.edges.len()];
@@ -42,14 +65,9 @@ impl RouteGraph {
             head += 1;
             let (Some(&lo), Some(&hi)) = (sc.off.get(v), sc.off.get(v + 1)) else { continue };
             for &e in sc.adj.get(lo..hi).unwrap_or_default() {
-                let audio = match sc.edges.get(e).map(|x| x.kind) {
-                    // An instrument output carries its source's audio to the receiving track (ADR 0068
-                    // decision 5.2: the source's solo includes its receiving tracks and their busses).
-                    Some(EdgeKind::Output | EdgeKind::Send { .. } | EdgeKind::Input | EdgeKind::InstrumentOutput) => true,
-                    Some(EdgeKind::Key { .. } | EdgeKind::Midi) | None => false,
-                };
+                let followed = sc.edges.get(e).is_some_and(|x| follow(x.kind));
                 let Some(&w) = sc.to.get(e) else { continue };
-                if !audio || dropped.get(e).copied().unwrap_or(true) || seen.get(w).copied().unwrap_or(true) {
+                if !followed || dropped.get(e).copied().unwrap_or(true) || seen.get(w).copied().unwrap_or(true) {
                     continue;
                 }
                 seen[w] = true;
@@ -91,6 +109,13 @@ mod tests {
         s.tracks.iter().zip(on).filter(|(_, on)| *on).map(|(t, _)| t.name.clone()).collect()
     }
 
+    /// The tracks on the output path of `from`, by name, in track order.
+    fn output_path(s: &Session, from: TrackId) -> Vec<String> {
+        let src = s.track_index(from).unwrap();
+        let on = s.route_graph().output_path(|i| i == src, |i| !s.tracks[i].inactive);
+        s.tracks.iter().zip(on).filter(|(_, on)| *on).map(|(t, _)| t.name.clone()).collect()
+    }
+
     #[test]
     fn the_path_follows_outputs_and_sends_through_every_aux_at_any_depth() {
         let mut s = Session::default();
@@ -105,6 +130,10 @@ mod tests {
         let a = track(&mut s, TrackKind::Audio, "A", Route::Bus(b1));
         s.track_mut(a).unwrap().mixer.sends[1] = Some(SendSlot::new(Route::Bus(rb)));
         assert_eq!(path(&s, a), ["Aux 3", "Aux 2", "Aux 1", "Reverb"]);
+        // By main outputs alone: Aux 1's output goes nowhere, and no send is followed.
+        assert_eq!(output_path(&s, a), ["Aux 1"]);
+        s.track_mut(a1).unwrap().mixer.output = Route::Bus(b2);
+        assert_eq!(output_path(&s, a), ["Aux 3", "Aux 2", "Aux 1"]);
         // A track is not on its own path, and the path of the last aux is empty.
         assert_eq!(path(&s, s.tracks[0].id), Vec::<String>::new());
     }

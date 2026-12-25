@@ -5,6 +5,7 @@
 //! through the same `save_session` the app uses, so the JSON is what this version writes. The audio
 //! the save also produces is discarded: a corpus file carries no media. Set `TRANSIT_CORPUS_DIR`
 //! to write somewhere else.
+// Its own test binary: the release steps run it by name.
 
 use std::path::{Path, PathBuf};
 use transit_audio_io::{AudioBuffer, FileFormat};

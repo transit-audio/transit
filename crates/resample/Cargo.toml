@@ -20,6 +20,8 @@ std = []
 transit-math.workspace = true
 
 [dev-dependencies]
+# The shared dependencies' features as every other test build has them.
+transit-test-support.workspace = true
 # The allocation probe (`tests/realtime.rs`) counts heap use on the test thread.
 transit-rt = { workspace = true, features = ["testing"] }
 

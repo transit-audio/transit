@@ -4,6 +4,7 @@
 //! parameter point slab included), allocates and frees nothing on the calling thread.
 //!
 //! The binary installs `transit_rt::testing::CountingAlloc` and counts the test thread only.
+// Its own test binary: it registers plug-in fixtures in the process-wide host registry (`add_search_dir`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};

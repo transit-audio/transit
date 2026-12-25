@@ -94,6 +94,7 @@ mod disk_tests;
 mod events;
 mod external;
 mod external_midi;
+mod external_mute;
 /// The fader stage per sample (ADR 0058, slice G1).
 mod fader;
 #[cfg(test)]
@@ -135,6 +136,10 @@ mod key;
 #[cfg(test)]
 mod loop_wrap_tests;
 mod low_latency;
+#[cfg(test)]
+mod membership_mute_tests;
+#[cfg(test)]
+mod mute_lane_tests;
 mod pace;
 #[cfg(test)]
 mod pan_tests;
@@ -144,9 +149,13 @@ mod send_tests;
 #[cfg(test)]
 mod solo_group_tests;
 #[cfg(test)]
+mod solo_safe_tests;
+#[cfg(test)]
 mod solo_tests;
 #[cfg(test)]
 mod solo_vca_tests;
+#[cfg(test)]
+mod vca_control_tests;
 pub use low_latency::{SlotLatencies, low_latency_bypass, low_latency_frames};
 mod matrix;
 mod meter_rms;
@@ -244,8 +253,8 @@ use automation::apply_params;
 #[cfg(test)]
 use automation::transport_at;
 pub use chase::{
-    BankProgram, BankProgramSent, CHANNEL_COST, CHASE_PER_BLOCK, CHASE_PORTS, CHASE_SCAN_PER_BLOCK, ControllerKind, ExternalChase, GROUP_PLACES,
-    HISTORY_LOOKS, Jump, PASSES_PER_UNIT, Restore, SCAN_COST, SentState, TRACK_COST, any_solo, external_silent, port_key,
+    BankProgram, BankProgramSent, CHANNEL_COST, CHASE_PER_BLOCK, CHASE_PORTS, CHASE_SCAN_PER_BLOCK, CHASE_TRACKS, ControllerKind, ExternalChase,
+    GROUP_PLACES, HISTORY_LOOKS, Jump, PASSES_PER_UNIT, Restore, SCAN_COST, SentState, TRACK_COST, WithheldWhy, any_solo, external_silent, port_key,
 };
 #[cfg(feature = "testing")]
 pub use chase::{chase_history_clips, chase_passed_events, chase_scanned_events};
@@ -265,7 +274,10 @@ pub use events::{
     PluginEvent, QUEUE_CAP, RenderFrame, Shed, ShedCounts, Source, TapRecord, TransportEpoch,
 };
 pub use external::{ExternalReport, ExternalState, external_report};
-pub use external_midi::{ExternalMidi, external_midi_events, external_midi_events_owned, external_notes_across, external_notes_across_owned};
+pub use external_midi::{
+    ExternalMidi, external_midi_events, external_midi_events_owned, external_notes_across, external_notes_across_owned, external_notes_at,
+};
+pub use external_mute::{MuteLanesOf, external_silent_at};
 #[cfg(feature = "testing")]
 pub use fingerprint::{AudioFact, MidiFact, Nudge, Poison, PrintHasher, StripFacts, StripPrint};
 #[cfg(feature = "testing")]
@@ -280,7 +292,7 @@ pub use instance::{
 use key::{KeyBank, KeyEnd, KeyIn, KeySpec};
 use matrix::{PanSpec, apply_matrix, build_matrix, identity_matrix};
 pub use matrix::{fold_down_stereo, itu_stereo_fold};
-use midi::{ClipEvent, chase_controllers, notes_across, release_edited_clip_notes, schedule_notes};
+use midi::{ClipEvent, chase_controllers, notes_across, notes_at, release_edited_clip_notes, schedule_notes};
 #[cfg(test)]
 use midi::{GRID_ENDS, PEDAL_SCANS, midi_loop_frame, sorted_clip_events, visit_clip_events};
 pub use midi::{LoopFrame, clip_as_played, clip_note_ons, loop_frame, loop_frame_in, playback_content_end, sequence_as_played, unroll_midi_loop};

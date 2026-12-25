@@ -51,7 +51,7 @@ that ADR 0038's #332 amendment makes the contract (see item 6).
      (`crates/mix/src/offline_prime_tests.rs`, stereo and mono, 0.5 then a step to -0.25)
      checks the print bit for bit. So does
      `a_plain_bounce_of_a_take_stack_prints_the_active_take_bit_for_bit_from_frame_zero`
-     (`crates/engine/tests/bounce_in_place.rs`, a mono two-take stack through `track.bounce`).
+     (`crates/engine/tests/prints/bounce_in_place.rs`, a mono two-take stack through `track.bounce`).
      Both fail on 7cc65268 with 0.50059325.
    - **Warm-up.** `an_automated_gain_insert_prints_its_lane_value_from_frame_zero` and
      `a_hosted_plug_in_warm_up_settles_before_the_first_printed_frame` fail on 7cc65268 with
@@ -75,12 +75,12 @@ that ADR 0038's #332 amendment makes the contract (see item 6).
      engine's first block as the live reference now play live from a stop or expect the settled
      value:
      - `time_zero_points_and_ramps_are_applied_after_preparation`
-       (`crates/mix/tests/prepared_params.rs`)
+       (`crates/mix/tests/render_equivalence/prepared_params.rs`)
      - `changing_latency_keeps_both_impulse_tracks_on_the_timeline` and
        `every_retained_sample_equals_live_with_exactly_the_documented_splice`
-       (`crates/mix/tests/offline_latency.rs`)
+       (`crates/mix/tests/delay_compensation/offline_latency.rs`)
      - `the_live_path_at_64_and_512_frames_puts_out_the_bounce`
-       (`crates/engine/tests/time_stretcher_insert.rs`)
+       (`crates/engine/tests/devices_in_session/time_stretcher_insert.rs`)
      - `a_learned_controller_moves_a_hosted_instruments_parameter_in_the_plug_in_and_its_editor`
        (`crates/ui-studio/src/midi_learn_hosted_tests.rs`), which now reads the hosted parameter
        delivery from a fresh chain's first block and expects none in the first printed block

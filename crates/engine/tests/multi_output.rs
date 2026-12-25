@@ -11,6 +11,7 @@
 //! left, stereo straight), and the source likewise, so a stem's left channel is exactly the levels
 //! summed into it. Values are read past the host's fade-in at the start (its main output and its
 //! taken outputs ramp in alike over its first blocks).
+// Its own test binary: it registers plug-in fixtures in the process-wide host registry (`add_search_dir`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::path::{Path, PathBuf};

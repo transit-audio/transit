@@ -83,6 +83,8 @@ Not covered:
 - A VCA master's fader read from a member strip is suspended while held but has no return ramp
   there (its ramp table lives on the VCA's own strip).
 - Mute lanes are not suspended (no mixer control holds them).
+- A Mute lane on a group or a VCA reaches every track its button reaches (ADR 0058 decision 6): the
+  plan holds the lanes that reach each track merged into one (`crates/mix/src/compile/mute_lanes.rs`).
 - Past 8 parameters held at once on one track, the extra ones are still not read while held but
   return without a ramp.
 - The UI's control shows the lane's value again as soon as it is released, while the audio returns
