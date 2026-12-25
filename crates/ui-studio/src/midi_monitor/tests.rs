@@ -438,6 +438,7 @@ fn an_unlit_led_asks_for_no_redraw_sooner_than_the_idle_midi_poll() {
     let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay).unwrap();
     // egui takes its predicted frame time (1/60 s here) off every requested delay.
     let poll = crate::midi_learn::IDLE_POLL.saturating_sub(std::time::Duration::from_secs_f32(1.0 / 60.0));
+    // timing: value the repaint delay the app requests (a computed interval), not a measured duration
     assert!(delay + std::time::Duration::from_millis(1) >= poll, "idle and unlit: the next redraw in {delay:?}, not sooner than {poll:?}");
 }
 
