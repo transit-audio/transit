@@ -59,9 +59,28 @@ get a one-line reason so nobody raises them again unknowingly.
 
 ## Merge bar
 
-Only critical findings block a merge: stuck notes or sound, lost takes or data, timing errors,
-audio-thread allocation or locks, crashes in normal use. Everything else becomes a known issue
-(`../../known-issues/README.md`) with a follow-up. Exotic edge cases are known issues, not blockers.
+Only a critical finding blocks a merge. This is the one definition of "critical", or "blocking", for a
+finding on a change; every other page points here. A finding is critical when it is one of these:
+
+- a reachable violation of an accepted product requirement;
+- silent data loss or corruption;
+- a regression in supported behavior;
+- a violation of the real-time constraints;
+- material disruption during ordinary operation or a realistic failure recovery.
+
+For each critical finding the reviewer establishes which accepted requirement is violated, how the
+condition is reached, what the musician experiences, and whether the code already on `main` does the same.
+
+Examples: stuck notes or sound, a lost take, a timing error, allocation, a lock or blocking on the audio
+thread, a crash or a hang in normal use. Two findings block because they violate a requirement on the change
+itself: `unsafe` that is unsound ([ADR 0013](../../adr/0013-unsafe-only-in-transit-rt.md)), and a new test
+that cannot fail for the reason it claims, because the change is then without its
+[evidence](tests-as-evidence.md).
+
+These do not block: a known and disclosed limitation, a weak recovery under exceptional conditions, a
+defensive improvement without a demonstrated effect on the product, a maintainability concern that does not
+compromise correctness, and a failure sequence whose reachability is not established. Such a finding becomes
+a known issue (`../../known-issues/README.md`) or a follow-up issue where it is worth keeping.
 
 Changes to `crates/rt` always get a review that quotes each `unsafe` block in full.
 

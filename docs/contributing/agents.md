@@ -9,10 +9,9 @@ that has worked, so you can reproduce it with any agent or model. Nothing here i
   takes decisions to the project owner. It writes no code itself.
 - **Builders.** Each works in its own git worktree on its own branch, with a narrow scope.
 - **An independent reviewer for every change** ([ADR 0009](../adr/0009-refutation-review-before-every-push.md)).
-  A fresh agent with no context on the change tries to break it before it merges. The bar is
-  critical-only: crash, data loss, hang, allocation or blocking on the audio thread, unsound `unsafe`,
-  or a test that does not test what it claims. Anything else becomes a known issue or a follow-up issue.
-  See [Design and review](#design-and-review) for how findings are classified.
+  A fresh agent with no context on the change tries to break it before it merges. Only a critical
+  finding blocks; what "critical" means is defined once, in the
+  [merge bar](evidence/refutation-review.md#merge-bar). Anything else becomes a known issue or a follow-up issue.
 - **An independent judge for designs and records.** An ADR, an amendment or a design is judged by
   someone who did not write it, over rounds until settled.
 - **A gate runner.** It runs the full gates on dedicated hardware and reports each result by commit.
@@ -144,10 +143,11 @@ Why: a per-crate lint passed locally and failed on all three CI platforms. The c
 - **Design before build for architectural repairs.** The design is written to be attacked, is judged by
   someone who did not write it, and states which properties hold by construction and which by a bounded
   check. Why: a repair built on an unexamined design repeats the defect in a new place.
-- **Findings are classified.** Safety (asserting something there is no evidence for) and proportion (a
+- **Findings on a design are classified.** Safety (asserting something there is no evidence for) and proportion (a
   recovery more disruptive than the fault) block. Completeness alone (not reconstructing information the
   source did not deliver) is documented as a known limitation and does not block. Why: a recovery that
-  invents data or disrupts more than the fault does harm, while a documented gap does not.
+  invents data or disrupts more than the fault does harm, while a documented gap does not. Findings on a
+  change are measured against the [merge bar](evidence/refutation-review.md#merge-bar) instead.
 
 ## Working practices
 
@@ -159,7 +159,7 @@ Why: a per-crate lint passed locally and failed on all three CI platforms. The c
 - **Related defects become task lines; landing and closing are separate decisions.** A defect in the same
   code path or with the same cause, found during a fix, is added to that issue as a task line and governs
   when the issue closes. It blocks the landing only when it independently meets the
-  blocking criteria for a change. Fix it in the same branch when it is small.
+  [merge bar](evidence/refutation-review.md#merge-bar). Fix it in the same branch when it is small.
   Why: a separate issue lets the parent close with the defect still live, and a landing held for a defect
   that does not block keeps a finished fix from its users.
 - **Hand back before the context is two-thirds used,** at a commit boundary, with the exact state
