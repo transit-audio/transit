@@ -543,8 +543,9 @@ fn open_session_as(e: &mut Engine, path: &str, links: &Path, name_file: bool, pl
         e.revision = e.revision.wrapping_add(1);
     }
     e.path = Some(path.to_string());
+    e.notice_load(&notes);
     for n in notes {
-        e.message(n);
+        e.load_note(n);
     }
     for m in &missing {
         e.message(format!("missing media: {m}"));
@@ -807,8 +808,9 @@ pub fn open_session_bytes(e: &mut Engine, name: &str, bytes: &[u8]) -> Result<Ve
         e.dirty = true;
         e.revision = e.revision.wrapping_add(1);
     }
+    e.notice_load(&notes);
     for n in notes {
-        e.message(n);
+        e.load_note(n);
     }
     e.path = Some(format!("{}.{BUNDLE_EXTENSION}", sanitize_name(&stem)));
     for m in &missing {

@@ -824,6 +824,32 @@ fn low_latency_status_from_another_device_is_discarded() {
     control.retire(audio);
 }
 
+/// Each plan's hardware MIDI destinations are kept until the output has played a later plan, however
+/// many plans were issued or skipped between; plans that change none share an entry (#888).
+#[test]
+fn a_plans_destinations_are_found_until_a_later_plan_plays() {
+    let table = |channel: u8| {
+        vec![crate::player::midi_out::Destination {
+            track: transit_model::TrackId(1),
+            port: transit_model::MidiOutPort::default(),
+            channel: transit_model::MidiOutChannel::Channel(channel),
+            offset_ns: 0,
+            echo: false,
+            silent: false,
+            device: false,
+        }]
+    };
+    let plan = PlanGeneration::from_raw;
+    let book = plan_bridge::MapBook::default();
+    assert!(book.destinations(plan(1)).is_none());
+    for (generation, channel) in [(1, 0), (2, 0), (3, 1), (4, 2), (5, 2), (6, 3)] {
+        book.issue_destinations(plan(generation), table(channel));
+    }
+    for (generation, channel) in [(1, 0), (2, 0), (3, 1), (5, 2), (5, 2), (6, 3), (9, 3)] {
+        assert_eq!(book.destinations(plan(generation)).as_deref(), Some(&table(channel)[..]), "plan {generation}");
+    }
+}
+
 /// ADR 0043 section 5 (installment 1d part 2, the part 1 review's finding 7): an issued plan's tempo
 /// map is in the map book before the plan is published, so the callback can never adopt a plan (and
 /// publish a record naming it) whose map the transport sender cannot find.
@@ -842,6 +868,34 @@ fn an_issued_plans_tempo_map_is_in_the_book_before_the_callback_can_adopt_it() {
     assert_eq!(map.tempo_at_tick(0), 90.0);
     adopt(&mut audio);
     assert_eq!(audio.engine().active().generation, issued);
+    control.retire(audio);
+}
+
+/// A plan's hardware MIDI destinations are in the book before the plan is published (#888), so the
+/// output finds them however soon the callback plays it: `Control::prepare` checks it at the
+/// publication itself, for a first plan and for one that changes them.
+#[test]
+fn an_issued_plans_destinations_are_in_the_book_before_it_is_published() {
+    let (mut control, mut audio) = plan_bridge::pair(target(), PlanLimits::default());
+    let book = Arc::new(plan_bridge::MapBook::default());
+    control.set_map_book(Arc::clone(&book));
+    let mut s = session(ChannelFormat::Stereo);
+    let t = s.add_track(TrackKind::Midi, ChannelFormat::Stereo, None);
+    for channel in [0, 4] {
+        s.track_mut(t).unwrap().midi_output = transit_model::MidiOutput::External {
+            port: transit_model::MidiOutPort::default(),
+            channel: transit_model::MidiOutChannel::Channel(channel),
+            offset_ms: 0.0,
+        };
+        control.request(Arc::new(s.clone()), None);
+        assert!(control.prepare(&mut make).unwrap());
+        assert_ne!(audio.engine().active().generation, control.issued, "not adopted yet");
+        let table = crate::player::midi_out::Destination::of_session(&s, 0);
+        assert_eq!(table.len(), 1);
+        assert!(book.names(control.issued, &table), "channel {channel}");
+        adopt(&mut audio);
+        control.poll();
+    }
     control.retire(audio);
 }
 

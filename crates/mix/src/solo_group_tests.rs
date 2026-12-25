@@ -122,9 +122,9 @@ fn a_member_soloed_with_its_group_and_the_group_released() {
     same("A soloed after G released", &bounce(&with(&s, |s| solo(s, &[a]))), &bounce(&with(&s, |s| mute(s, &[x, b]))));
 }
 
-/// Solo-safe keeps its own strip open and implies nothing (ADR 0058 decision 6, unchanged): a
-/// solo-safe track outside a soloed group plays; a solo-safe group header while another track is
-/// soloed opens its own strip only, so its members stay soloed out.
+/// Solo-safe solos nothing: a solo-safe track outside a soloed group plays beside it. On a group's
+/// header it protects every member from another track's Solo (the maintainer's ruling of 2026-12-22,
+/// ADR 0058 decision 6).
 #[test]
 fn solo_safe_with_groups() {
     let (s, [g, a, b, x]) = band();
@@ -144,8 +144,18 @@ fn solo_safe_with_groups() {
             solo(s, &[y]);
             safe(s, &[g]);
         })),
-        &bounce(&with(&s, |s| mute(s, &[a, b, x]))),
+        &bounce(&with(&s, |s| mute(s, &[x]))),
     );
+    same(
+        "Y soloed, G solo-safe, A muted",
+        &bounce(&with(&s, |s| {
+            solo(s, &[y]);
+            safe(s, &[g]);
+            mute(s, &[a]);
+        })),
+        &bounce(&with(&s, |s| mute(s, &[a, x]))),
+    );
+    same("Y soloed, G not solo-safe", &bounce(&with(&s, |s| solo(s, &[y]))), &bounce(&with(&s, |s| mute(s, &[a, b, x]))));
 }
 
 /// A mute beats solo: a muted member of a soloed group stays silent, and a muted group header
@@ -267,28 +277,27 @@ fn a_group_solo_is_identical_at_every_block_size_and_pressed_while_playing() {
     same("after the group solo's ramp", &tail(&got), &tail(&want));
 }
 
-/// Membership solo and routing mute side by side (#818 ruling): a group soloed and muted at once.
-/// Its mute closes its own strip, so a member's main output through the group is silent; the same
-/// member's independent send to an aux outside the group still plays (its own strip is open under
-/// the group's solo), and so does a member routed around the group.
+/// Membership solo and membership mute side by side (the maintainer's ruling of 2026-12-22): a group
+/// soloed and muted at once is silent whole. Its Mute silences a member routed through it, that
+/// member's independent send to an aux outside the group, and a member routed around the group.
 #[test]
-fn a_soloed_and_muted_group_silences_its_bus_but_not_a_bypassing_member_or_an_independent_send() {
+fn a_soloed_and_muted_group_silences_a_bypassing_member_and_an_independent_send() {
     let (mut s, [g, a, b, x]) = band();
     let (_, rb) = aux(&mut s, "Reverb", Route::Main);
     send(&mut s, a, 0, rb, false);
     s.track_mut(b).unwrap().mixer.output = Route::Main;
-    let want = bounce(&with(&s, |s| mute(s, &[g, x])));
+    let soloed = bounce(&with(&s, |s| solo(s, &[g])));
     let without_send = bounce(&with(&s, |s| {
-        mute(s, &[g, x]);
+        solo(s, &[g]);
         s.track_mut(a).unwrap().mixer.sends[0] = None;
     }));
-    assert!(peak(&want) > peak(&without_send) + 0.1, "A's send plays: {} against {}", peak(&want), peak(&without_send));
-    same(
-        "G soloed and muted",
-        &bounce(&with(&s, |s| {
-            solo(s, &[g]);
-            mute(s, &[g]);
-        })),
-        &want,
-    );
+    assert!(peak(&soloed) > peak(&without_send) + 0.1, "A's send plays under G's solo: {} against {}", peak(&soloed), peak(&without_send));
+    let got = bounce(&with(&s, |s| {
+        solo(s, &[g]);
+        mute(s, &[g]);
+    }));
+    assert!(got.iter().flatten().all(|v| v.to_bits() == 0), "G soloed and muted: silence, got a peak of {}", peak(&got));
+    let outside = bounce(&with(&s, |s| mute(s, &[a, b])));
+    assert!(peak(&outside) > 0.15 && peak(&bounce(&with(&s, |s| mute(s, &[a, b, x])))) == 0.0, "X alone plays with A and B muted");
+    same("G muted: X alone", &bounce(&with(&s, |s| mute(s, &[g]))), &outside);
 }

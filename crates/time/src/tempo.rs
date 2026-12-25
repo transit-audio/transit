@@ -1,5 +1,6 @@
 //! Tempo and meter maps: the conversion between musical time (ticks) and samples.
 
+use crate::meter_repair::{MeterRepair, MeterRepairs};
 use crate::{SampleRate, Samples, TimeError, to_samples};
 
 /// Ticks per quarter note (Pro Tools' resolution).
@@ -57,6 +58,12 @@ fn valid_bpm(bpm: f64) -> Result<f64, TimeError> {
 
 fn valid_meter(numerator: u32, denominator: u32) -> bool {
     (1..=64).contains(&numerator) && [1, 2, 4, 8, 16, 32, 64].contains(&denominator)
+}
+
+/// How many bars of `per_bar` ticks it takes to cover `ticks`, a part of a bar counted whole. Holds
+/// up to the last tick, which a file can name.
+fn bars_covering(ticks: i64, per_bar: i64) -> i64 {
+    ticks / per_bar + i64::from(ticks % per_bar != 0)
 }
 
 impl TempoMap {
@@ -125,6 +132,14 @@ impl TempoMap {
     /// Repair a map read from a file: only valid tempos and meters, in tick order, with one of each
     /// at tick 0. Returns a note for each meter change that moved to a bar line or was dropped.
     pub fn sanitize(&mut self) -> Vec<String> {
+        self.sanitize_as_read().map(|r| r.repairs.iter().map(ToString::to_string).collect()).unwrap_or_default()
+    }
+
+    /// [`TempoMap::sanitize`], returning each correction as data and the map as the file had it
+    /// (`None`: no meter change was corrected), for a caller that tells the musician in bars and
+    /// compares the session with its file.
+    #[must_use]
+    pub fn sanitize_as_read(&mut self) -> Option<MeterRepairs> {
         self.tempos.retain(|e| e.tick >= 0 && valid_bpm(e.bpm).is_ok());
         self.tempos.sort_by_key(|e| e.tick);
         self.tempos.dedup_by_key(|e| e.tick);
@@ -134,36 +149,35 @@ impl TempoMap {
         }
         self.meters.retain(|m| m.tick >= 0 && valid_meter(m.numerator, m.denominator));
         self.meters.sort_by_key(|m| m.tick);
-        self.meters.dedup_by_key(|m| m.tick);
+        // One change written twice says nothing more; another at the same tick is a collision, noted below.
+        self.meters.dedup();
         if self.meters.first().is_none_or(|m| m.tick > 0) {
             let (numerator, denominator) = self.meters.first().map_or((4, 4), |m| (m.numerator, m.denominator));
             self.meters.insert(0, MeterEvent { tick: 0, numerator, denominator });
         }
         // A meter change off a bar line moves to the bar line at or before it, as `set_meter` does.
         // A change that lands on an earlier change's bar is dropped (the earlier one stays). Both are noted.
-        let mut notes = Vec::new();
+        let mut repairs = Vec::new();
+        let as_read = self.meters.clone();
         let mut probe = TempoMap { tempos: Vec::new(), meters: Vec::new() };
         for m in std::mem::take(&mut self.meters) {
             if probe.meters.is_empty() {
                 probe.meters.push(m);
                 continue;
             }
-            let tick = probe.bar_start_tick(probe.bar_beat_at_tick(m.tick).bar);
-            let (n, d) = (m.numerator, m.denominator);
-            if let Some(last) = probe.meters.last().filter(|last| last.tick >= tick) {
-                notes.push(format!(
-                    "the {n}/{d} meter change at tick {} collides with the meter change at tick {} and was dropped",
-                    m.tick, last.tick
-                ));
+            let from = probe.bar_beat_at_tick(m.tick);
+            let tick = probe.bar_start_tick(from.bar);
+            if let Some(&stays) = probe.meters.last().filter(|last| last.tick >= tick) {
+                repairs.push(MeterRepair::Conflict { stays, not_applied: m, from });
                 continue;
             }
             if tick != m.tick {
-                notes.push(format!("the {n}/{d} meter change at tick {} moved to the bar line at tick {tick}", m.tick));
+                repairs.push(MeterRepair::Moved { meter: m, from, to: tick });
             }
             probe.meters.push(MeterEvent { tick, ..m });
         }
         self.meters = probe.meters;
-        notes
+        (!repairs.is_empty()).then(|| MeterRepairs { as_read: TempoMap { tempos: self.tempos.clone(), meters: as_read }, repairs })
     }
 
     /// Insert or replace the tempo at `tick`.
@@ -373,7 +387,7 @@ impl TempoMap {
         for (i, m) in self.meters.iter().enumerate() {
             let next_tick = self.meters.get(i + 1).map(|n| n.tick);
             let tpb = m.ticks_per_bar();
-            let bars_in_seg = next_tick.map(|nt| ((nt - cur_tick) + tpb - 1) / tpb);
+            let bars_in_seg = next_tick.map(|nt| bars_covering(nt - cur_tick, tpb));
             match bars_in_seg {
                 Some(n) if bar >= cur_bar + n => {
                     cur_bar += n;
@@ -403,7 +417,7 @@ impl TempoMap {
             if let Some(n) = self.meters.get(i + 1)
                 && tick >= n.tick
             {
-                bar += ((n.tick - seg_tick) + tpb - 1) / tpb;
+                bar += bars_covering(n.tick - seg_tick, tpb);
                 seg_tick = n.tick;
                 continue;
             }
@@ -441,6 +455,10 @@ impl TempoMap {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "meter_repair_tests.rs"]
+mod meter_repair_tests;
 
 #[cfg(test)]
 mod tests {

@@ -5,7 +5,7 @@
 //! (ADR 0071 C1: offs, then controllers, then ons) all match what the hosted instrument would have
 //! played. Runs on the audio thread: no allocation, no lock.
 
-use super::{ClipEvent, MidiOwnership, notes_across};
+use super::{ClipEvent, MidiOwnership, notes_across, notes_at};
 use transit_model::{MidiOutChannel, MidiOutput, Session, Track};
 use transit_time::Samples;
 
@@ -18,6 +18,11 @@ pub struct ExternalMidi {
     pub bytes: [u8; 3],
     /// 2 or 3.
     pub len: u8,
+    /// A note that already sounds across the block's start, started again (a chase's note-on).
+    pub restarted: bool,
+    /// The session sample the event stands at where the track's events are read; of a note started
+    /// again, the sample it began at. What [`external_notes_at`] calls the same note by.
+    pub at: Samples,
 }
 
 impl ExternalMidi {
@@ -27,20 +32,26 @@ impl ExternalMidi {
         self.bytes.get(..usize::from(self.len).min(3)).unwrap_or(&[])
     }
 
-    fn of(offset: usize, event: ClipEvent, channel: MidiOutChannel) -> Self {
+    fn of(pos: Samples, offset: usize, event: ClipEvent, channel: MidiOutChannel) -> Self {
+        let at = pos.saturating_add(offset as Samples);
         match event {
             ClipEvent::On(pitch, velocity, _, recorded) => {
-                Self { offset, bytes: [0x90 | channel.resolve(recorded), pitch & 0x7F, velocity.clamp(1, 127)], len: 3 }
+                Self { offset, bytes: [0x90 | channel.resolve(recorded), pitch & 0x7F, velocity.clamp(1, 127)], len: 3, restarted: false, at }
             }
             ClipEvent::Off(pitch, release_velocity, recorded) => {
-                Self { offset, bytes: [0x80 | channel.resolve(recorded), pitch & 0x7F, release_velocity], len: 3 }
+                Self { offset, bytes: [0x80 | channel.resolve(recorded), pitch & 0x7F, release_velocity], len: 3, restarted: false, at }
             }
             ClipEvent::Control(msg, recorded) => {
                 let kind = msg[0] & 0xF0;
                 let len = if matches!(kind, 0xC0 | 0xD0) { 2 } else { 3 };
-                Self { offset, bytes: [kind | channel.resolve(recorded), msg[1] & 0x7F, if len == 3 { msg[2] & 0x7F } else { 0 }], len }
+                let bytes = [kind | channel.resolve(recorded), msg[1] & 0x7F, if len == 3 { msg[2] & 0x7F } else { 0 }];
+                Self { offset, bytes, len, restarted: false, at }
             }
         }
+    }
+
+    fn restart(began: Samples, pitch: u8, velocity: u8, release: u8, recorded: u8, channel: MidiOutChannel) -> Self {
+        Self { restarted: true, ..Self::of(began, 0, ClipEvent::On(pitch, velocity, release, recorded), channel) }
     }
 }
 
@@ -76,17 +87,27 @@ pub fn external_midi_events_owned(
     crate::midi_own::owned_events(s, t, own, pos, frames, frame, &mut |at, _, event| {
         if !chased && at > 0 {
             chased = true;
-            sounding_notes(s, t, pos, |pitch, velocity, release, recorded| {
-                visit(ExternalMidi::of(0, ClipEvent::On(pitch, velocity, release, recorded), channel));
+            sounding_notes(s, t, pos, |began, pitch, velocity, release, recorded| {
+                visit(ExternalMidi::restart(began, pitch, velocity, release, recorded, channel));
             });
         }
-        visit(ExternalMidi::of(at, event, channel));
+        visit(ExternalMidi::of(pos, at, event, channel));
     });
     if !chased {
-        sounding_notes(s, t, pos, |pitch, velocity, release, recorded| {
-            visit(ExternalMidi::of(0, ClipEvent::On(pitch, velocity, release, recorded), channel));
+        sounding_notes(s, t, pos, |began, pitch, velocity, release, recorded| {
+            visit(ExternalMidi::restart(began, pitch, velocity, release, recorded, channel));
         });
     }
+}
+
+/// The notes of `t` under way or ending at `at`, a sample as [`ExternalMidi::at`] gives it, on its
+/// external destination: each one's first and last sample, status-byte channel and key. What tells
+/// two notes of one pitch apart when one of them ends. Nothing for an internal destination. No
+/// allocation, no lock: runs on the audio thread, one look at each of the clips' notes.
+pub fn external_notes_at(s: &Session, t: &Track, at: Samples, mut visit: impl FnMut(Samples, Samples, u8, u8)) {
+    let MidiOutput::External { channel, .. } = &t.midi_output else { return };
+    let channel = *channel;
+    notes_at(s, t, at, |on, off, n| visit(on, off, channel.resolve(n.channel), n.pitch & 0x7F));
 }
 
 /// The notes `t` sounds across `pos` on its external destination, as (status-byte channel, key):
@@ -110,8 +131,12 @@ pub fn external_notes_across_owned(s: &Session, t: &Track, own: &MidiOwnership, 
 /// Notes of `t` that started before `pos` and are still sounding at it, as playback (loop cycles
 /// included) would have them. Runs where the chase does (the external driver, possibly the audio
 /// thread): no allocation, no lock.
-fn sounding_notes(s: &Session, t: &Track, pos: Samples, visit: impl FnMut(u8, u8, u8, u8)) {
-    notes_across(s, t, pos, false, visit);
+fn sounding_notes(s: &Session, t: &Track, pos: Samples, mut visit: impl FnMut(Samples, u8, u8, u8, u8)) {
+    notes_at(s, t, pos, |on, off, n| {
+        if on < pos && off > pos {
+            visit(on, n.pitch, n.velocity, n.release_velocity, n.channel);
+        }
+    });
 }
 
 #[cfg(test)]

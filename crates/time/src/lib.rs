@@ -8,11 +8,13 @@
 
 mod format;
 mod grid;
+mod meter_repair;
 mod tempo;
 mod timecode;
 
 pub use format::{TimeFormat, format_length, format_position, parse_position};
 pub use grid::{GridValue, NoteValue};
+pub use meter_repair::{MeterRepair, MeterRepairs};
 pub use tempo::{BarBeat, MeterEvent, TICKS_PER_QUARTER, TempoEvent, TempoMap};
 pub use timecode::{FrameRate, Timecode};
 

@@ -685,13 +685,9 @@ fn main() -> eframe::Result {
                         let rx = control_server::start(port, cc.egui_ctx.clone());
                         app = app.with_control(rx);
                     }
-                    for f in &files {
-                        transit_ui_studio::drops::open_path(&mut app, f);
-                    }
-                    // The graphics fell back to the platform default (#762): say so in the window.
-                    if let Some(notice) = notice {
-                        app.status.set(notice);
-                    }
+                    // `notice`: the graphics fell back to the platform default (#762), said in the
+                    // window with what opening the files says.
+                    transit_ui_studio::drops::open_named(&mut app, &files, notice);
                     let mut app = App::new(app, logger, device_watch);
                     app.5 = window_hwnd(cc);
                     Ok(Box::new(app))

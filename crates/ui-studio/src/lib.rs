@@ -1041,6 +1041,8 @@ mod slice5_tests;
 #[cfg(test)]
 mod slice6_tests;
 #[cfg(test)]
+mod status_bar_tests;
+#[cfg(test)]
 mod texture_panel_tests;
 #[cfg(test)]
 mod time_stretcher_panel_tests;

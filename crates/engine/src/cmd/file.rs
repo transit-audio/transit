@@ -13,10 +13,10 @@ pub fn specs() -> Vec<CommandSpec> {
             let path = str_param(p, "path").ok_or_else(|| bad("session.open", "`path` required"))?.to_string();
             if crate::io::is_dawproject(&path) {
                 let not_imported = crate::io::open_dawproject(e, &path)?;
-                return Ok(json!({"name": e.session().name, "tracks": e.session().tracks.len(), "missing": [], "not_imported": not_imported}));
+                return Ok(json!({"name": e.session().name, "tracks": e.session().tracks.len(), "missing": [], "notes": e.load_notes(), "not_imported": not_imported}));
             }
             let missing = crate::io::open_session(e, &path)?;
-            Ok(json!({"name": e.session().name, "tracks": e.session().tracks.len(), "missing": missing}))
+            Ok(json!({"name": e.session().name, "tracks": e.session().tracks.len(), "missing": missing, "notes": e.load_notes()}))
         }),
         cmd!(noundo "session.close", "Close Session", ["File"], Some("Cmd+Shift+W"), "{}", always, |e, _| { e.replace_session(Session::default()); e.path = None; Ok(json!({})) }),
         cmd!(noundo "session.save", "Save Session", ["File"], Some("Cmd+S"), "{path?, replace?: false}", always, |e, p| {
@@ -54,7 +54,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "session.revert", "Revert Session to Saved...", ["File"], None, "{}", |e| if e.path.is_some() { Ok(()) } else { Err("the session has not been saved".into()) }, |e, _| {
             let path = e.path.clone().ok_or_else(|| bad("session.revert", "the session has not been saved"))?;
             crate::io::open_session(e, &path)?;
-            Ok(json!({}))
+            Ok(json!({"notes": e.load_notes()}))
         }),
         cmd!(
             "file.import_audio",

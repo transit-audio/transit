@@ -94,7 +94,7 @@ impl Fixture {
         self.owner.service();
         self.ports.plans.service(&mut plan_bridge::callback_scope(), true);
         self.owner.service();
-        self.native.service(&mut self.owner, self.epoch);
+        self.native.service(&mut self.owner, self.epoch, 0);
     }
 
     #[track_caller]

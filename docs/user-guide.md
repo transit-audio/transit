@@ -827,7 +827,9 @@ same; the devices themselves, routing, groups and parameter automation are
 not exported separately, so opening the project elsewhere, or in transit again, does not rebuild that
 processing. Track and master volume/pan automation is omitted in favor of the static
 mixer values. Muted and empty tracks have no stem; inactive tracks are omitted. External Instrument
-audio cannot render offline; those tracks keep their MIDI and are named in the result. The confirmation
+audio cannot render offline; those tracks keep their MIDI and are named in the result. Solo is written
+for each exported track as its own button stands (a solo-safe track, or one in a solo-safe group, is written as soloed while anything is
+soloed); Solo on a group, VCA or aux is not carried, and the result names those tracks. The confirmation
 dialog states these limits before choosing a location.
 
 When the session has clips before bar 1 (the pre-count zone), the project starts at the bar line
@@ -865,7 +867,8 @@ start at bar 1, as before.
 
 The MIDI files of a consolidated export write each clip as it plays: a note that starts past the
 clip's end is left out, a note held over the end stops there, and a looped clip's repeats are
-written out. Muted tracks are included. Consolidated exports move markers before the export start to
+written out. Muted tracks are included, and so is what a Mute lane silences, whether the Mute is the
+track's own, its group's or its VCA's. Consolidated exports move markers before the export start to
 the start and say how many were moved.
 
 With Opus the bit depth row gives way to **Bitrate**: 96, 128, 160 (the default), 192 or 256 kb/s
@@ -897,7 +900,7 @@ been running for a few seconds, as live play from a stop does, so a plug-in's st
 land in a print.
 
 - **Destination:** **New track** creates **\<name> bounce** directly under the source and copies its
-  volume, output and sends. **Existing track** adds the print to the playing take of a visible,
+  volume, output, VCA and sends; the new track joins the source's group. **Existing track** adds the print to the playing take of a visible,
   unfrozen audio track other than the source. It overwrites material inside the printed range,
   preserving material outside it.
 - **Source:** **Leave** keeps it unchanged. **Mute** (the default) mutes it only: it stays active
