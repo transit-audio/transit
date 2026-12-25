@@ -43,12 +43,26 @@ impl StudioApp {
     }
 
     /// Save chosen in the question before `id`, which runs once the session is saved. True: it was.
+    /// A save that kept plug-in states stored before says so again after New and Open, which take the
+    /// line (#846), and what those say follows it.
     pub(crate) fn save_then(&mut self, id: &str, params: serde_json::Value) -> bool {
-        let saved = self.save();
-        if saved {
-            let _ = self.run(id, params);
+        if !self.save() {
+            return false;
         }
-        saved
+        let (note, saved) = (self.player_requests.save_note.take(), self.status.message_rev());
+        let refused = self.run(id, params).err();
+        if let Some(note) = note
+            && matches!(id, "session.new" | "session.open")
+        {
+            let said = (self.status.message_rev() != saved).then(|| self.status.last_text());
+            let line = match self.player_requests.hold_errors().0.or(refused).or(said) {
+                Some(said) if said.contains(&note) => said,
+                Some(said) => format!("{note} {said}"),
+                None => note,
+            };
+            self.status.set(line);
+        }
+        true
     }
 
     /// File > Save As: the dialog starts in the session's folder (#385, `crate::session_folder`).

@@ -380,6 +380,9 @@ pub(crate) struct PlayerRequests {
     /// The document that holds the plug-in states read on the dead output, and the one the audio side had,
     /// whose plug-ins those are ([`StudioApp::preserve_audio_state`]).
     pub(crate) captured: Option<(std::sync::Arc<transit_model::Session>, std::sync::Arc<transit_model::Session>)>,
+    /// What the last save said when it kept plug-in states stored before: said again after the command it
+    /// was made for ([`StudioApp::save_then`]).
+    pub(crate) save_note: Option<String>,
     /// The line that says why a recording ended, and what became of it: what is said of the same
     /// interface next, while the line still shows it, is said after it ([`StudioApp::ended_line`]).
     ended: Option<Ended>,
@@ -410,6 +413,7 @@ impl Default for PlayerRequests {
             fault_said: false,
             dead_output: None,
             captured: None,
+            save_note: None,
             ended: None,
             unheard: false,
             input_failed: None,
