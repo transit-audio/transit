@@ -184,3 +184,22 @@ fn a_half_pedal_that_was_never_a_full_press_goes_up_in_the_silence() {
         }
     }
 }
+
+/// One track on a channel of its own, heard throughout; its loop ends with the pedal down, fully (100)
+/// or easing up (40), and the lap begins before the clip's first pedal event. The wrap lifts it.
+#[test]
+#[ignore = "#818: a pedal between 1 and 63 is not lifted at a loop wrap"]
+fn a_wrap_lifts_a_pedal_that_is_easing_up() {
+    for pedal in PEDALS {
+        for last in [100, 40] {
+            let mut s = Session::default();
+            let ctrls = vec![cc(1.0, 0, pedal, 127), cc(2.0, 0, pedal, last), cc(3.0, 0, pedal, 0)];
+            add_track(&mut s, &port("Synth"), MidiOutChannel::Channel(0), ctrls, Vec::new());
+            let mut rig = Rig::new(s, 512);
+            rig.play(at(2.5));
+            rig.wrap(0, at(2.5));
+            rig.play(at(0.5));
+            assert_eq!(values(&mut rig, pedal), [127, last as u8, 0], "pedal {pedal} at {last} at the loop's end: up in the next lap");
+        }
+    }
+}
