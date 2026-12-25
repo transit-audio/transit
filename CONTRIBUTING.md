@@ -107,7 +107,7 @@ Rules:
 - No panics in non-test code; return errors.
 - No Rust file over 1500 lines (`cargo xtask file-size`); split by concern before adding to a file near the budget. A data table (a file that only holds a lookup table, kept whole) is exempt through a reviewed row in `DATA_TABLES` in `xtask/src/file_size.rs`; the gate checks the file holds data only.
 - Tests do not assert scheduling or real-clock outcomes, and a failing test is never rerun to make it pass
-  ([`gates.md`](docs/contributing/evidence/gates.md), [escapes](docs/escapes/)).
+  ([the rule on reruns](docs/contributing/evidence/gates.md#reruns), [escapes](docs/escapes/)).
 - A change under `.github/workflows/` or to the path-filter gate (`xtask/src/ci_path_filters*`, and how it is started) needs an
   independent review ([`ci-path-filters.md`](docs/contributing/evidence/ci-path-filters.md#changes-that-need-independent-review)).
 - Use American English in code, comments, UI strings and docs.

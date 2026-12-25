@@ -191,6 +191,31 @@ A gate class for ported DSP ([ADR 0033](../../adr/0033-built-in-instruments-muta
 - **The port gate** (#195) renders each point through the same sweep functions and sets its bound at the floor with margin: `crates/macro-osc/tests/null_vs_oracle.rs`, one test per engine, both outputs, at the engine level. The margin is zero: all 24 engines null bit-identical (Windows x86-64 MSVC, 2026-10-29; the crate README lists the corrections that got them there). The engine tests also require the random state after each point to equal the oracle's (a voice's engines share one generator).
 - **The voice gate** (#195): `crates/macro-osc/tests/null_vs_oracle_voice.rs`, one test per engine over the 84 voice-level points, compares the int16 frames, out and aux, exactly: 0 LSB, no tolerance. All 24 engines are identical (Windows x86-64 MSVC, 2026-10-30). `tests/voice_scenarios_vs_oracle.rs` holds the voice to the same rule where the sweep does not reach: engine changes by patch and CV, the level, frequency, timbre, morph and note inputs, the speech and chiptune cases, blocks of 1 to 24 frames, full-range macro ramps on every engine, long silences, re-initialization. One documented difference is pinned there to a single 12-frame block: the firmware's engines share one RAM arena and its six-op engine's accumulator is not reset, so returning to a six-op bank after one of six engines replays leftover memory for one block. Won't fix: on the module, the first 12-frame block (0.25 ms) after returning to a six-op bank from one of six engines adds that engine's leftover memory to the output, which can be a click; transit plays the six-op engine's own tail instead, as the module does after any other engine. Reproducing it would mean emulating every engine's byte layout and the host's pointer size to replay garbage. Recorded in [ADR 0033](../../adr/0033-built-in-instruments-mutable-instruments-port.md#oracle-deviation-note-2026-10-30-the-six-op-engine-after-shared-ram) and the crate README ("The one difference"). The oracle renders at 48 kHz only; `tests/voice_sample_rates.rs` checks that 44.1, 88.2 and 96 kHz keep the 48 kHz pitch within 1 cent on the two-operator FM engine, and `tests/voice_pitch.rs` checks the absolute pitch of every pitch path (the common `a0` path on eight engines, the six-op voices' reference, the LPC speech clock) at every rate under both tunings, within 1 cent. Rule ([E63](../../escapes/E63-the-speech-model-played-out-of-tune-away-from-48-khz.md)): a pitch test compares against the expected absolute frequency with a measurement that rejects octave and lag-multiple aliases (the peak searched near the expected period only, refused if the signal also repeats at a half or a third of it or if its spectrum near half the pitch is within 12 dB of the peak, the frequency read from the spectrum), and covers every engine with its own pitch path at every supported rate. The oracle switches flush-to-zero on only inside its C++ calls; the port runs in Rust's default floating-point mode and reproduces flush-to-zero explicitly in its own code where the reference (the C++ as the firmware's desktop test harness builds it; the hardware runs with flush-to-zero off) relies on it, never by changing the host's mode (Rust treats a changed mode as undefined behavior). Every ported module adds its own oracle crate.
 
+## Reruns
+
+The one rule on repeating a test in qualification. Every other page and record points here.
+
+- **A failed test is never rerun to make it pass,** and a chain never reruns one even to capture its message.
+  The failure blocks the merge: it is a defect in the product or in the test until its cause is found and
+  fixed. Read the output, report it verbatim and bug-hunt the root cause before any test change. "Passes
+  locally" or "passes on re-run elsewhere" proves nothing. Three test defects were found this way on
+  2026-10-29, and no product defect. The escape records are in [`docs/escapes`](../../escapes/), and the
+  process is in [`escape-record.md`](escape-record.md).
+- **The only repeats in qualification are for faults where no test ran:**
+  - a build-system fault: `os error 32`, `LNK1104`, a test binary "never executed", `E0463`;
+  - once per CI job, a runner or setup-step fault before any project code ran (checkout, toolchain install,
+    system packages, cache restore);
+  - a CI job that GitHub canceled for lack of a runner, with zero steps run: one immediate repeat, then at most
+    two more, each at least 30 minutes after the one before. After that the landing is held. A job that ran
+    any step and failed is never in this group.
+- **Diagnostic reproduction is permitted, and expected, outside qualification after a failure.** It is not a
+  rerun, and what clears a failure is unchanged by it. First save the original output, the commit, the
+  environment and the machine's load; the failure stays failed. Then reproduce it in a separate build
+  directory: by repeats, instrumentation, a forced ordering, an injected delay or deliberate load. Prefer a
+  control that forces the suspected ordering over repetition. A passing reproduction is never qualification
+  evidence, and a failure seen only under load is not excused by the load. **Diagnostic reproduction cannot
+  erase a gate failure.**
+
 ## Rules
 
 - A deferred instrument gate is tested with both note event orders inside one render quantum,
@@ -230,24 +255,9 @@ A gate class for ported DSP ([ADR 0033](../../adr/0033-built-in-instruments-muta
 - A test that marks the ASIO host stuck (`Host::set_stuck`) holds the host thread in a request
   meanwhile (`hold_host` in `crates/audio-asio/src/stream_tests.rs`): the flag alone leaves the
   thread free to tend and sweep before the test reads its state (E49 recurrence 2026-10-30).
-- A failing test is never rerun to make it pass, and a chain never reruns a failed test even to
-  capture its message: read the output, report it verbatim and bug-hunt the root cause before any test
-  change. Three test defects were found this way on 2026-10-29, and no product defect. The escape
-  records are in [`docs/escapes`](../../escapes/), and the process is in [`escape-record.md`](escape-record.md).
 - A default changes only on a measurement on the reference hardware. Benchmarks and the decisions
   they made are in [`docs/benchmarks/README.md`](../../benchmarks/README.md).
-- A test failure blocks a merge, and a failed test is never rerun as a suspected flake: it is a
-  defect in the product or in the test until its cause is found and fixed. "Passes locally" or
-  "passes on re-run elsewhere" proves nothing. The only reruns in qualification are for build-system faults where no
-  test ran (`os error 32`, `LNK1104`, a test binary "never executed", `E0463`), and, once per CI job,
-  a runner or setup-step fault before any project code ran (checkout, toolchain install, system
-  packages, cache restore).
-- **Diagnostic reproduction is permitted, and expected, outside qualification after a failure.** It is not a
-  rerun, and what clears a failure is unchanged by it. First save the original output, the commit, the
-  environment and the machine's load; the failure stays failed. Then reproduce it in a separate build
-  directory: by repeats, instrumentation, a forced ordering, an injected delay or deliberate load. Prefer a
-  control that forces the suspected ordering over repetition. A passing reproduction is never qualification
-  evidence and never clears a failure, and a failure seen only under load is not excused by the load.
+- What may be repeated after a failure, and what a repeat proves, is in [Reruns](#reruns).
 - GitHub CI is checked after the push, not waited for: a landing stack passes the full gates on
   dedicated hardware (Windows and Linux), pushes, and then reads CI's result. A red `main` stops every landing until it
   is explained and fixed; a release tag and an external pull request merge need green CI (E47,
