@@ -57,7 +57,7 @@ The current release is [v0.8.0](https://github.com/transit-audio/transit/release
 - **macOS (Apple silicon):** the `.dmg`; open it and drag `transit.app` to Applications.
 - **Linux (x86_64):** the tarball; unpack it and run `transit`. Each release also carries an `.AppImage`, a `.deb` and an `.rpm` (see [Linux](#linux)).
 
-The Windows builds are unsigned: SmartScreen shows "More info", then "Run anyway". The macOS build is signed with a Developer ID and notarized by Apple since v0.7.3 (a tester confirmed it opens on Apple silicon with only the standard first-launch prompt, #674). If it is still blocked, run `xattr -dr com.apple.quarantine /Applications/transit.app` or right-click it and choose Open.
+The Windows builds are signed. A new publisher has little reputation with SmartScreen yet: if it still warns, click "More info", then "Run anyway". The macOS build is signed with a Developer ID and notarized by Apple since v0.7.3 (a tester confirmed it opens on Apple silicon with only the standard first-launch prompt, #674). If it is still blocked, run `xattr -dr com.apple.quarantine /Applications/transit.app` or right-click it and choose Open.
 
 v0.7.0 is the Sampler release: one kit with three views (Pads, Slices and Instrument) and kit presets, shown here beside the Compressor in the new device design.
 
@@ -383,7 +383,7 @@ Render settings are read once at startup; restart transit after changing them.
 - Alpha: the UI changes freely. The session format can still change, but not without need: a change that breaks older sessions is documented in the release notes, and none may silently corrupt or destroy session data. The guarantee that older sessions keep loading begins at [beta](docs/roadmap.md#beta).
 - A heavy plug-in can still block the UI for the duration of its single create call.
 - Approximate record alignment on devices whose clock never validates can differ by up to one input block (K14); Freeze renders a fixed 2 second tail.
-- The Windows release is one download (zip and MSI) with native WASAPI and native ASIO. It is unsigned: SmartScreen shows "More info", then "Run anyway".
+- The Windows release is one download (zip and MSI) with native WASAPI and native ASIO. It is signed; if SmartScreen still warns, click "More info", then "Run anyway".
 
 What comes next, by milestone: [docs/roadmap.md](docs/roadmap.md).
 
