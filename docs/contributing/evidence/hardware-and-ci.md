@@ -89,7 +89,8 @@ manual dispatch. The gate does not call `cargo xtask ci` as a whole: `rt-targets
 also pins the patched cpal revision) fails the build.
 
 Not gated: FreeBSD, dependency advisories (the weekly report above), and every hardware test. Hardware tests are `#[ignore]`d and never CI
-gates: they need a real device and a person (see below).
+gates: they need a real device and a person (see below). All ignored tests are listed by group, with an
+owner for each, in [gates](gates.md#ignored-tests).
 
 The Windows release job builds one target, `windows-x86_64` (native WASAPI and native ASIO are in
 every Windows build, no SDK); the `windows` job in `ci.yml` builds and tests the same configuration.
