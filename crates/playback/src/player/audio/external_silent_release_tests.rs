@@ -216,3 +216,77 @@ fn a_half_pedal_kept_by_the_silence_lifts_nothing() {
         }
     }
 }
+
+/// What comes between a pedal at rest and its clip's 0, both in the silence.
+#[derive(Clone, Copy, Debug)]
+enum Then {
+    /// The loop wraps to the start.
+    Wrap,
+    /// A locate to this beat.
+    Locate(f64),
+    /// Stop, then Play from this beat.
+    Restart(f64),
+}
+
+/// One track on a channel of its own rests `pedal` at 40, never pressed fully or eased up from 127,
+/// and is muted at beat 1.5; `then` comes at 1.75, and the clip takes the pedal to 0 at beat 2. The
+/// values it was sent, to beat 4.
+fn resting(pedal: u8, first: i32, then: Then) -> Vec<u8> {
+    let mut s = Session::default();
+    let clip = vec![cc(1.0, 0, pedal, first), cc(1.25, 0, pedal, 40), cc(2.0, 0, pedal, 0)];
+    let a = add_track(&mut s, &port("Synth"), MidiOutChannel::Channel(0), clip, Vec::new());
+    let mut rig = Rig::new(s, 512);
+    rig.play(at(1.5));
+    rig.edit(|s| mute(s, a, true));
+    rig.play(at(1.75));
+    match then {
+        Then::Wrap => rig.wrap(0, at(1.75)),
+        Then::Locate(to) => rig.pos = at(to),
+        Then::Restart(from) => {
+            rig.stop();
+            rig.pos = at(from);
+        }
+    }
+    rig.play(at(4.0));
+    values(&mut rig, pedal)
+}
+
+/// A half pedal still down after a wrap or a locate made in the silence goes up where the clip lifts
+/// it: the jump lifted only what was pressed fully. A locate past the clip's 0 leaves it, as on a
+/// heard track.
+#[test]
+#[ignore = "#818: a jump in the silence forgets a pedal resting between 1 and 63"]
+fn a_half_pedal_goes_up_in_the_silence_after_a_jump() {
+    let mut wrong = Vec::new();
+    for pedal in PEDALS {
+        for first in [40, 127] {
+            for (then, up) in [(Then::Wrap, true), (Then::Locate(0.0), true), (Then::Locate(1.5), true), (Then::Locate(3.0), false)] {
+                let sent = resting(pedal, first, then);
+                if sent.last() != Some(if up { &0 } else { &40 }) {
+                    wrong.push((pedal, first, then, sent));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "the pedal ends in the wrong place (pedal, first value, then, sent): {wrong:?}");
+}
+
+/// The same after Stop and Play: Stop lifts sustain itself, whose 0 is not sent again, and leaves the
+/// other three where they rest.
+#[test]
+#[ignore = "#818: Stop in the silence forgets a pedal resting between 1 and 63"]
+fn a_half_pedal_goes_up_in_the_silence_after_stop_and_play() {
+    let mut wrong = Vec::new();
+    for pedal in PEDALS {
+        for first in [40, 127] {
+            for from in [0.0, 1.75] {
+                let sent = resting(pedal, first, Then::Restart(from));
+                let zeros = sent.iter().filter(|v| **v == 0).count();
+                if sent.last() != Some(&0) || zeros != 1 {
+                    wrong.push((pedal, first, from, sent));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "not lifted once (pedal, first value, Play from beat, sent): {wrong:?}");
+}
