@@ -203,3 +203,36 @@ fn a_wrap_lifts_a_pedal_that_is_easing_up() {
         }
     }
 }
+
+/// One armed track on a channel of its own. The player holds the pedal by hand from before the track is
+/// muted; its clip holds the pedal over beats 1 to 2, in the silence. Heard for a moment meanwhile
+/// (`opened`), the track sends nothing, for the port has the pedal down: the clip put no pedal on the
+/// wire, and its pedal-up in the silence does not lift the player's.
+#[test]
+#[ignore = "#818: a restored press the output skipped still counts as the clip's own"]
+fn a_silent_clip_does_not_lift_a_pedal_held_by_hand() {
+    for opened in [false, true] {
+        let mut s = Session::default();
+        let ctrls = vec![cc(1.0, 0, 64, 127), cc(2.0, 0, 64, 0)];
+        let a = add_track(&mut s, &port("Synth"), MidiOutChannel::Channel(0), ctrls, Vec::new());
+        s.track_mut(a).unwrap().mixer.record_arm = true;
+        let mut rig = Rig::planned(s, 512);
+        let set = |rig: &mut Rig, silent: bool| {
+            rig.edit(|s| mute(s, a, silent));
+            let asked = crate::player::midi_out::Destination::of_session(&rig.s, rig.pos);
+            rig.wire.request(asked);
+        };
+        rig.play(at(0.5));
+        rig.wire.live(a.0, [0xB0, 64, 127]);
+        rig.play(at(0.75));
+        set(&mut rig, true);
+        rig.play(at(1.25));
+        set(&mut rig, !opened);
+        rig.play(at(1.5));
+        set(&mut rig, true);
+        rig.play(at(1.75));
+        assert_eq!(values(&mut rig, 64), [127], "opened {opened}: the player's press alone");
+        rig.play(at(3.0));
+        assert_eq!(values(&mut rig, 64), [127], "opened {opened}: the silent clip lifts nothing");
+    }
+}

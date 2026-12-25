@@ -16,6 +16,7 @@ pub(in crate::player) struct Wire {
     fake: Fake,
     key: PortKey,
     worker: Worker,
+    echo: Producer,
     clock: MidiClock,
     book: Arc<crate::plan_bridge::MapBook>,
 }
@@ -27,7 +28,7 @@ impl Wire {
         let fake = Fake::default();
         let key = fake.add_output_anonymous(port);
         let (playback, receive_playback) = test_ring(QUEUE);
-        let (_echo, receive_echo) = test_ring(QUEUE);
+        let (echo, receive_echo) = test_ring(QUEUE);
         let (_control, receive) = mpsc::sync_channel(1);
         let mut worker = Worker::new(fake.io(), HostOrigin::default(), receive, receive_playback, receive_echo, Arc::default(), Arc::default());
         let clock = MidiClock::new(0);
@@ -50,7 +51,7 @@ impl Wire {
         // This harness checks order and state, not time on the wire (`chase_wire_tests` does): its port
         // takes the fast rate, so the stage 2 bound never withholds an attack the oracle requires.
         worker.ports.iter_mut().for_each(|p| p.rate = WireRate::Fast);
-        (Self { fake, key, worker, clock, book: Arc::default() }, playback)
+        (Self { fake, key, worker, echo, clock, book: Arc::default() }, playback)
     }
 
     /// The worker's drain and send of due messages at host time `now` (never earlier than the
@@ -64,6 +65,11 @@ impl Wire {
         self.clock.set(now.max(self.clock.now_ns()));
         self.worker.drain();
         self.worker.send_due();
+    }
+
+    /// Live input `bytes` echoed to `track`, sent at the next pass.
+    pub(in crate::player) fn live(&mut self, track: u64, bytes: [u8; 3]) {
+        assert!(self.echo.push(OutEvent { kind: Kind::Message, track, bytes, len: 3, ..OutEvent::default() }));
     }
 
     /// Every successful send so far, with the host instant it went out at.
