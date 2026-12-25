@@ -879,7 +879,8 @@ impl Session {
     /// change it (the retired Subtractive Synth became a Macro Oscillator, #234; the inherited
     /// effects retired in stage 1 were removed, #264; the one-sample Sampler became an empty kit,
     /// #455; the Macro
-    /// Oscillator's note-to-macro mapping became matrix rows, #243): a caller that
+    /// Oscillator's note-to-macro mapping became matrix rows, #243; a meter change inside a bar
+    /// went to its bar line, #877): a caller that
     /// tracks "modified" takes it as the saved state, so the open session reads as modified.
     pub fn from_json_as_saved(text: &str) -> Result<(Session, Option<Session>), SessionError> {
         let mut v: serde_json::Value = serde_json::from_str(text).map_err(|e| SessionError::Format(e.to_string()))?;
@@ -903,7 +904,8 @@ impl Session {
                 SessionError::Format(detail)
             }
         })?;
-        s.sanitize();
+        let meters = s.sanitize_as_saved();
+        s.load_notes.extend(meters.as_ref().map(|m| crate::meter_notes::status_note(&m.repairs)));
         if had_transport {
             s.load_notes.push(crate::midi_transport::MACHINE_ONLY.into());
         }
@@ -928,8 +930,15 @@ impl Session {
             || crate::legacy_synth::uses_retired_synth(&s)
             || crate::legacy_effects::uses_retired_effects(&s)
             || crate::legacy_sampler::uses_one_sample_sampler(&s)
-            || crate::legacy_mapping::migration_changes(&s);
-        let as_stored = changes.then(|| s.clone());
+            || crate::legacy_mapping::migration_changes(&s)
+            || meters.is_some();
+        let as_stored = changes.then(|| {
+            let mut stored = s.clone();
+            if let Some(m) = meters {
+                stored.tempo = m.as_read;
+            }
+            stored
+        });
         let repairs = crate::audio_from::repair_on_load(&mut s);
         s.load_notes.extend(repairs);
         s.load_notes.extend(crate::audio_from::audio_route_load_notes(&s));
@@ -942,6 +951,12 @@ impl Session {
 
     /// Repair invariants after loading untrusted data.
     pub fn sanitize(&mut self) {
+        self.sanitize_as_saved();
+    }
+
+    /// [`Session::sanitize`], returning what it corrected among the meter changes with the tempo map
+    /// as the file had it (#877): the session then reads as modified.
+    fn sanitize_as_saved(&mut self) -> Option<transit_time::MeterRepairs> {
         self.touch_return_ms = self.touch_return_ms.min(Self::MAX_TOUCH_RETURN_MS);
         let max_id = self
             .tracks
@@ -1025,8 +1040,9 @@ impl Session {
         if SampleRate::new(self.sample_rate.hz()).is_err() {
             self.sample_rate = SampleRate::default();
         }
-        let meter_notes = self.tempo.sanitize();
-        self.load_notes.extend(meter_notes);
+        let repairs = self.tempo.sanitize_as_read()?;
+        self.load_notes.extend(repairs.repairs.iter().map(ToString::to_string));
+        Some(repairs)
     }
 }
 

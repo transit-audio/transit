@@ -248,6 +248,15 @@ fn export_notes(s: &Session, stems: usize, left_out: &[String]) -> Vec<String> {
             "{non_media} aux, VCA and folder tracks are not exported separately; their audible contributions are included in the stems."
         ));
     }
+    // The file has one solo flag per channel, the channel's own button: a group's, VCA's or aux's
+    // Solo has nowhere to go when that track is not exported, and its members' own stay as they are.
+    let soloed: Vec<&str> = s.tracks.iter().filter(|t| t.mixer.solo && !t.inactive && !exported(s, t)).map(|t| t.name.as_str()).collect();
+    if !soloed.is_empty() {
+        notes.push(format!(
+            "Solo is on for tracks that are not exported ({}): the project does not carry it, so the tracks they play are not soloed there.",
+            soloed.join(", ")
+        ));
+    }
     let inactive = s.tracks.iter().filter(|t| t.inactive && exported_kind(t.kind)).count();
     if inactive > 0 {
         notes.push(format!("{inactive} inactive tracks are omitted and are not reactivated by the archive."));
@@ -404,7 +413,7 @@ fn project_xml(s: &Session, stems: &[Stem]) -> String {
             escaped(&t.name),
             color(t.color),
             by_track.get(&t.id).map_or(t.channels(), |stem| stem.declared),
-            t.mixer.solo || (any_solo && t.mixer.solo_safe)
+            t.mixer.solo || (any_solo && (t.mixer.solo_safe || s.inside_solo_safe_folder(t)))
         );
         line!(
             "      <Mute value=\"{}\" id=\"mute-{index}\"/><Pan unit=\"normalized\" min=\"0\" max=\"1\" value=\"{}\" id=\"pan-{index}\"/><Volume unit=\"decibel\" value=\"{}\" id=\"volume-{index}\"/></Channel></Track>",

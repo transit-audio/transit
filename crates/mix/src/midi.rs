@@ -445,10 +445,23 @@ pub(crate) fn note_spans(
 /// sent by the block that starts there). `visit` gets pitch, velocity, release velocity and recorded channel.
 /// No allocation, no lock: runs on the audio thread.
 pub(crate) fn notes_across(s: &Session, t: &Track, pos: Samples, ending: bool, mut visit: impl FnMut(u8, u8, u8, u8)) {
-    let pos = pos.saturating_sub(midi_offset(s, t));
+    notes_at(s, t, pos, |on, off, n| {
+        if on < pos && (off > pos || (ending && off == pos)) {
+            visit(n.pitch, n.velocity, n.release_velocity, n.channel);
+        }
+    });
+}
+
+/// The notes of `t` as playback plays them ([`notes_across`]) that began at `pos` or before it and end
+/// at it or after: `visit` gets each one's first and last sample and the note. No allocation, no lock:
+/// runs on the audio thread.
+pub(crate) fn notes_at(s: &Session, t: &Track, pos: Samples, mut visit: impl FnMut(Samples, Samples, &transit_midi::Note)) {
+    let o = midi_offset(s, t);
+    let pos = pos.saturating_sub(o);
     let rtp = Rtp::of(s, t);
     for clip in t.clips() {
-        if clip.muted || clip.start.min(grid_start(s, clip)) >= pos || clip.end() < pos || (!ending && clip.end() == pos) {
+        let start = clip.start.min(grid_start(s, clip));
+        if clip.muted || start > pos || clip.end() < pos {
             continue;
         }
         let ClipContent::Midi { sequence } = &clip.content else { continue };
@@ -460,8 +473,8 @@ pub(crate) fn notes_across(s: &Session, t: &Track, pos: Samples, ending: bool, m
             let Some((n, on, off)) = played_note(s, last, base, rtp, n0, hides) else { continue };
             // The same spans playback plays, looked up for the one sample `pos`.
             note_spans(s, last, looping, on, off, pos, pos.saturating_add(1), |on, off| {
-                if on < pos && (off > pos || (ending && off == pos)) {
-                    visit(n.pitch, n.velocity, n.release_velocity, n.channel);
+                if (on == pos || (on < pos && start < pos)) && off >= pos {
+                    visit(on.saturating_add(o), off.saturating_add(o), &n);
                 }
             });
         }

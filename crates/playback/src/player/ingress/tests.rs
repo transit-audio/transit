@@ -1041,6 +1041,7 @@ fn a_preempted_echo_push_after_a_revocation_is_dropped_by_route_generation() {
         channel: MidiOutChannel::AsRecorded,
         offset_ns: 0,
         echo: true,
+        silent: false,
         device: false,
     }]);
     transit_rt::testing::stall::until("the output thread connecting the destination", || {

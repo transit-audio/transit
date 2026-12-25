@@ -5,7 +5,7 @@ link = "user-guide.md#bounce-in-place"
 [[entry]]
 id = "bounce_in_place.destination"
 name = "Bounce destination"
-text = "Print to a new audio track under the source (one per source track when the selected clips span several tracks, where the existing-track choice is unavailable), or to an existing visible, unfrozen audio track. Existing material under the printed range is overwritten, with the material outside it preserved. Undo restores the whole bounce."
+text = "Print to a new audio track under the source, in the source's group (one per source track when the selected clips span several tracks, where the existing-track choice is unavailable), or to an existing visible, unfrozen audio track. Existing material under the printed range is overwritten, with the material outside it preserved. Undo restores the whole bounce."
 
 [[entry]]
 id = "bounce_in_place.source"

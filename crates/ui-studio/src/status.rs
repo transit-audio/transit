@@ -9,6 +9,19 @@ use crate::host::lifecycle::StatusLine;
 /// How long a status message stays, seconds of the frame clock.
 pub const STATUS_SECS: f64 = 8.0;
 
+/// `lines`, said by different things, as one status line in their order: a line that does not end a
+/// sentence gets its period before the next.
+pub fn together(lines: impl IntoIterator<Item = String>) -> String {
+    let mut said = String::new();
+    for line in lines.into_iter().filter(|l| !l.is_empty()) {
+        if !said.is_empty() {
+            said.push_str(if said.ends_with(['.', '!', '?']) { " " } else { ". " });
+        }
+        said.push_str(&line);
+    }
+    said
+}
+
 #[derive(Debug)]
 pub struct StatusAge {
     /// The line presented at the last tick, so a change is stamped for the report.

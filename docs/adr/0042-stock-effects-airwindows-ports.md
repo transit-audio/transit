@@ -561,6 +561,9 @@ These are implementation gates, not claims that this documentation change has ru
    feedback rule: GCC findings must reach the author before the reviewer or remote CI discovers
    them. Preserve failure output verbatim; never rerun a failed test to get a pass or its message.
    Investigate first and follow the loaded-host exception in the contributor gates.
+   **Note, 2026-12-25:** the contributor gates hold no loaded-host exception. A failure is a failure
+   whatever the host's load; the rule in force is
+   [gates, Reruns](../contributing/evidence/gates.md#reruns).
 6. **Cost control without coverage holes.** One oracle subset helper follows
    `TRANSIT_FULL_ORACLE=1`: full parameter sweep and its floor in release chains and before a
    new effect's first review on the three compiler families; ordinary CI runs fixed indices

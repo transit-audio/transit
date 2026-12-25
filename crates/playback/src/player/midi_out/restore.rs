@@ -6,7 +6,7 @@
 use super::*;
 
 /// A note-on with a velocity: what depends on its channel's restored state.
-fn note_on(message: &[u8]) -> bool {
+pub(super) fn note_on(message: &[u8]) -> bool {
     matches!(message, [status, _, velocity] if status & 0xF0 == 0x90 && *velocity > 0)
 }
 
@@ -24,13 +24,14 @@ impl Worker {
     /// behind it (a bank the chase sends before the landing block's program); channels with no note
     /// to come go last. A release (or Stop) keeps its place: each run of the batch between two of
     /// them is ordered on its own, so nothing due before a release moves after it and nothing due
-    /// after it moves before it (a note the release must end is sent before it). A batch with
-    /// nothing to restore is untouched.
+    /// after it moves before it (a note the release must end is sent before it). A channel restored a
+    /// second time in the batch (#888) begins a run too, so what was played on its first state stays
+    /// ahead of the second. A batch with nothing to restore is untouched.
     pub(super) fn order_restoration(&self, batch: &mut [Pending]) {
         if !batch.iter().any(restoring) {
             return;
         }
-        let port_of = |track: u64| self.tracks.iter().find(|t| t.destination.track.0 == track).map(|t| t.port);
+        let port_of = |track: u64| self.tracks.iter().find(|t| t.key == track).map(|t| t.port);
         let channel = |p: &Pending| usize::from(p.event.bytes[0] & 0x0F);
         // The earliest note-on per port and channel, and the channels restored in this batch.
         let mut first: Vec<[u64; 16]> = vec![[u64::MAX; 16]; self.ports.len()];
@@ -73,11 +74,26 @@ impl Worker {
         };
         let mut start = 0;
         while start < batch.len() {
-            let end = batch.get(start..).and_then(|rest| rest.iter().position(|p| !p.event.kind.for_track())).map_or(batch.len(), |k| start + k);
+            // Per port and channel of the run: restored, and the earliest arrival played after that.
+            let mut run: Vec<[Option<u64>; 16]> = vec![[None; 16]; self.ports.len()];
+            let mut again = |p: &Pending| {
+                let slot = port_of(p.event.track).and_then(|port| run.get_mut(port)?.get_mut(channel(p)));
+                let Some(slot) = slot.filter(|_| p.origin == Origin::Playback && p.event.kind.for_track()) else { return false };
+                if restoring(p) {
+                    return slot.replace(slot.unwrap_or(u64::MAX)).is_some_and(|played| played < p.arrival);
+                }
+                *slot = slot.map(|played| played.min(p.arrival));
+                false
+            };
+            let end = batch
+                .get(start..)
+                .and_then(|rest| rest.iter().position(|p| !p.event.kind.for_track() || again(p)))
+                .map_or(batch.len(), |k| start + k);
+            let release = batch.get(end).is_some_and(|p| !p.event.kind.for_track());
             if let Some(run) = batch.get_mut(start..end) {
                 run.sort_by_key(key);
             }
-            start = end + 1;
+            start = end + usize::from(release);
         }
     }
 
@@ -108,7 +124,8 @@ impl Worker {
         // Only a note whose channel's restoration is still leaving after its deadline depends on it;
         // its lateness is when it starts on the wire, behind what the port has before it.
         let Some(port) = self.ports.get(track.port) else { return false };
-        if port.ready.get(channel).is_none_or(|&ready| ready <= deadline) {
+        // An opening's restoration holds back only the track it was made for.
+        if port.ready.get(channel).is_none_or(|&ready| ready <= deadline) && track.ready.get(channel).is_none_or(|&ready| ready <= deadline) {
             return false;
         }
         let late = port.wire_free.saturating_sub(deadline);
@@ -117,11 +134,18 @@ impl Worker {
             self.counters.max_restore_late_ns.fetch_max(late, Ordering::Relaxed);
             return false;
         }
-        if let Some(w) = withheld {
+        self.keep_back(i, message, WithheldWhy::Restoring);
+        true
+    }
+
+    /// The note-on `message` of track `i` is not sent: its note-off is owed to nobody, and it is
+    /// counted and reported ([`Self::withhold`]).
+    pub(super) fn keep_back(&mut self, i: usize, message: &[u8], why: WithheldWhy) {
+        let &[status, key, ..] = message else { return };
+        if let Some(w) = self.tracks.get_mut(i).and_then(|t| t.withheld.get_mut(usize::from(status & 0x0F))?.get_mut(usize::from(key & 0x7F))) {
             *w = w.saturating_add(1);
         }
-        self.withhold(i, false);
-        true
+        self.withhold(i, why);
     }
 
     /// The outstanding restoration of track `i`'s playback note-on `p`: the latest deadline of a
@@ -134,17 +158,18 @@ impl Worker {
     /// definition with the pass's order ([`Self::order_restoration`]): a restoration sorted ahead of
     /// the note has gone by the time the note is reached, so only one due later (another track's
     /// output offset, or a deadline after the note's) is found here; one already sent is the port's
-    /// `ready` ([`Self::held_back`]). `None` when nothing is outstanding.
+    /// `ready` ([`Self::held_back`]). An opening's is waited for by its own track only
+    /// ([`Self::queues`]). `None` when nothing is outstanding.
     pub(super) fn restoration_ahead(&self, i: usize, p: &Pending, rest: &std::collections::VecDeque<Pending>) -> Option<u64> {
         if !note_on(p.event.message()) {
             return None;
         }
         let port = self.tracks.get(i)?.port;
         let channel = p.event.bytes[0] & 0x0F;
-        let port_of = |track: u64| self.tracks.iter().find(|t| t.destination.track.0 == track).map(|t| t.port);
+        let port_of = |track: u64| self.tracks.iter().find(|t| t.key == track).map(|t| t.port);
         rest.iter()
             .chain(&self.pending)
-            .filter(|q| restoring(q) && q.event.bytes[0] & 0x0F == channel && q.arrival < p.arrival)
+            .filter(|q| restoring(q) && !q.event.yields() && q.event.bytes[0] & 0x0F == channel && q.arrival < p.arrival)
             .filter(|q| port_of(q.event.track) == Some(port) && self.would_send(q, port))
             .map(|q| q.deadline)
             .max()
@@ -152,7 +177,7 @@ impl Worker {
 
     /// Whether restoration `q` on `port` will send something: a wrap's (quiet) sends nothing the
     /// port was last sent.
-    fn would_send(&self, q: &Pending, port: usize) -> bool {
+    pub(super) fn would_send(&self, q: &Pending, port: usize) -> bool {
         let Some(sent) = self.ports.get(port).map(|p| &p.sent) else { return false };
         match q.event.kind {
             Kind::Restore { quiet } => !quiet || !sent.holds(q.event.message()),
@@ -180,11 +205,7 @@ impl Worker {
         let release = |q: &Pending| follows(q) && q.event.kind == Kind::Release;
         let crosses = rest.iter().any(release) || self.pending.iter().any(|q| q.deadline <= until && release(q));
         if p.waited || crosses || until.saturating_sub(p.due) > RESTORE_BOUND_NS {
-            let &[status, key, ..] = p.event.message() else { return u64::MAX };
-            if let Some(w) = self.tracks.get_mut(i).and_then(|t| t.withheld.get_mut(usize::from(status & 0x0F))?.get_mut(usize::from(key & 0x7F))) {
-                *w = w.saturating_add(1);
-            }
-            self.withhold(i, false);
+            self.keep_back(i, p.event.message(), WithheldWhy::Restoring);
             return u64::MAX;
         }
         let mut moved = vec![Pending { deadline: until, waited: true, ..p }];
@@ -212,14 +233,29 @@ impl Worker {
     }
 
     /// A note-on of track `i` withheld (here, or by the audio side while its channel's chase was
-    /// still continuing, `reading` when the port's state was still being read): counted, and the
+    /// still continuing), for the reason `why`: counted, and the
     /// track and its port reported once in this playing run.
-    pub(super) fn withhold(&mut self, i: usize, reading: bool) {
-        self.counters.withheld.fetch_add(1, Ordering::Relaxed);
+    pub(super) fn withhold(&mut self, i: usize, why: WithheldWhy) {
         let Some((track, port)) = self.tracks.get(i).map(|t| (t.destination.track.0, t.port)) else { return };
+        self.withhold_on(track, port, why);
+    }
+
+    /// [`Self::withhold`] of `track` on `port`.
+    pub(super) fn withhold_on(&mut self, track: u64, port: usize, why: WithheldWhy) {
+        self.counters.withheld.fetch_add(1, Ordering::Relaxed);
+        self.report_withheld(track, port, why);
+    }
+
+    /// A note-on of a track past the [`MAX_DESTINATIONS`] served, reported on no port.
+    pub(super) fn unserved(&mut self, track: u64) {
+        self.counters.withheld.fetch_add(1, Ordering::Relaxed);
+        self.report_withheld(track, usize::MAX, WithheldWhy::NoRoom);
+    }
+
+    fn report_withheld(&mut self, track: u64, port: usize, why: WithheldWhy) {
         let run = self.run;
         if !self.withheld_on.iter().any(|w| (w.0, w.1, w.2) == (run, track, port)) && self.withheld_on.len() < self.withheld_on.capacity() {
-            self.withheld_on.push((run, track, port, reading));
+            self.withheld_on.push((run, track, port, why));
             self.dirty = true;
         }
     }

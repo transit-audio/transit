@@ -37,8 +37,9 @@ pub(crate) struct Router {
     /// A browser drag released on a Sampler view's empty well (#464): next frame's offer to that
     /// window, so the view takes it as it takes a dropped file.
     next: Option<((TrackId, usize), DropOffer)>,
-    /// The status line about a drop's files left out, while the save question its session raised
-    /// is up: cleared when that question ends without opening the session (#771).
+    /// The status line about a drop's files left out, while its session opens or the save question
+    /// that raised is up: said with what the load says ([`left_out`]), and cleared when that
+    /// question ends without opening the session (#771).
     left_out: Option<String>,
 }
 
@@ -136,16 +137,19 @@ pub(crate) fn route(app: &mut StudioApp, ctx: &egui::Context, offer: DropOffer) 
         if left > 0 {
             // Said first, so a session that fails to open replaces it with its own reason.
             let name = session.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            app.status.set(format!(
+            let line = format!(
                 "{left} file{} dropped with {name} {} not imported; drop {} on the session once it is open",
                 if left == 1 { "" } else { "s" },
                 if left == 1 { "was" } else { "were" },
                 if left == 1 { "it" } else { "them" }
-            ));
+            );
+            app.status.set(line.clone());
+            app.builtin_editor.drops.left_out = Some(line);
         }
         open_path(app, &session.to_string_lossy());
-        let asked = matches!(app.dialog, Some(crate::Dialog::SaveChanges { .. }));
-        app.builtin_editor.drops.left_out = (left > 0 && asked).then(|| app.status.last_text());
+        if !matches!(app.dialog, Some(crate::Dialog::SaveChanges { .. })) {
+            app.builtin_editor.drops.left_out = None;
+        }
         return;
     }
     let (midi, audio): (Vec<PathBuf>, Vec<PathBuf>) = offer.paths.iter().cloned().partition(|p| is_midi(&p.to_string_lossy()));
@@ -186,6 +190,12 @@ fn is_midi(p: &str) -> bool {
     lower.ends_with(".mid") || lower.ends_with(".midi") || lower.ends_with(".smf")
 }
 
+/// The line about the files left out of the drop whose session is opening, for the open to say
+/// after what the load says.
+pub(crate) fn left_out(app: &StudioApp) -> Option<String> {
+    app.builtin_editor.drops.left_out.clone()
+}
+
 /// The save question ended; `ran` says whether the command it held ran. When a drop's session
 /// raised it and the session was not opened (Cancel, or a save that did not happen), the line about
 /// the drop's files left out no longer holds: it is cleared, as a cancelled wait's line is, unless
@@ -209,6 +219,25 @@ pub(crate) fn offer_next(app: &mut StudioApp, key: (TrackId, usize), path: PathB
 pub(crate) fn take(app: &mut StudioApp, key: (TrackId, usize)) -> Option<DropOffer> {
     let r = &mut app.builtin_editor.drops;
     if r.offer.as_ref().is_some_and(|(k, _)| *k == key) { r.offer.take().map(|(_, o)| o) } else { None }
+}
+
+/// Open the files named on the command line in turn; `graphics` is what starting the window said of
+/// the graphics. Each keeps what it said on the status line, what a session said first: a file that
+/// fails does not hide that opening a session changed it (#877).
+pub fn open_named(app: &mut StudioApp, files: &[String], graphics: Option<String>) {
+    let mut sessions = Vec::new();
+    let mut others: Vec<String> = app.status.message().map(|m| m.text.clone()).into_iter().collect();
+    for f in files {
+        app.status.clear();
+        open_path(app, f);
+        if let Some(m) = app.status.message() {
+            if opens_session(f) { &mut sessions } else { &mut others }.push(m.text.clone());
+        }
+    }
+    let said = crate::status::together(sessions.into_iter().chain(graphics).chain(others));
+    if !said.is_empty() {
+        app.status.set(said);
+    }
 }
 
 /// The arrangement's claim: a `.transit` or `.dawproject` file opens as the session (asking to

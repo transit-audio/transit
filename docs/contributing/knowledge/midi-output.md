@@ -20,7 +20,14 @@ An external destination replaces the hosted instrument for that track. Clip note
 go to the port; the instrument receives only note-offs, so switching destination mid-note cannot
 leave a voice stuck. Live input on an armed or monitored track is echoed to the port and does not
 reach the instrument, but it is still captured for a MIDI recording, so a MIDI track with no
-instrument can record. Track mute and solo silence the port (note-offs still pass). Track
+instrument can record. Track mute and solo silence the port (note-offs still pass), for clips and
+for live input alike: both read `transit_mix::external_silent_at` (the track's own mute, an active
+muted group around it, a muted active VCA on it or on such a group, each by its button or its Mute
+lane at that position, or soloed out; the mix's gate gives the same answer for every track, ADR 0058
+decision 6), clips at each event's own sample and live input through `Destination::silent`, resolved
+at the playhead once per `Native::service`. Live input
+on a silenced track also passes a controller's return to rest (pitch bend at center; mod wheel,
+channel and poly pressure at 0); clips do not. Track
 automation lanes do not generate MIDI CCs today, so there is nothing of theirs to forward; clip
 controllers (CC, pitch bend, pressure, program) are sent.
 
@@ -84,11 +91,58 @@ sends it at `H + destination offset`.
 
 - **Stop** (the audio thread's transition, plus a direct panic from `Player::stop`): scheduled
   playback is dropped; every held note gets a note-off, held pedals go up, then Sustain off
-  (CC 64 = 0) and All Notes Off (CC 123) on every channel the port was used on.
+  (CC 64 = 0) and All Notes Off (CC 123) on every channel the port was used on. Notes that waited for an opening's
+  state (up to 6 ms of them) are dropped with the rest and not reported: Stop ends every note, so none is missed. A
+  loop wrap reports them, because playing goes on.
 - **Loop wrap and locate** (#47's rule): at the jump instant (plus A on a bare MIDI-out
   destination, as its notes carry it, plus each destination's offset) the notes playback holds end; events scheduled at or after it are dropped (a locate discards its
   rendered-ahead block); the new lap or position starts again every note that sounds across it
   (`chase`). The same chase runs at play start.
+- **A silent track becomes heard while playing** (#888: its Mute, a group's or a VCA's released, a Solo elsewhere
+  released, the track activated): its state is chased before its next note, on the channels its clips wrote, quietly (what
+  the port was last sent is not repeated). A note whose onset was silent stays silent when the track is heard midway through it,
+  and gets no note-off; only a locate, a start or a loop wrap starts the notes that sound across it. A note that began while
+  the track was heard goes on through the silence to its own end. When a sent and an unsent note share a pitch, an end goes to
+  the note that began where the ending one began (`Sent`, `ends` in `player/audio/external.rs`). One place decides it, for every cause: `player/audio/external_hearing.rs`. It compares each hardware track's
+  silence with the last part's; a Mute lane silences by position (`external_silent_at`, `mix/src/external_mute.rs`), and the block is
+  played in parts cut where the lanes change (`next_edge`). The chase is `ExternalChase::start_heard` (`mix/src/chase_heard.rs`).
+- **That track pays for its state, not its neighbors** (`midi_out/opening.rs`): its restorations carry `YIELDS`, go behind
+  everything else due on the port and one at a time, each only when nothing is on the wire. `Kind::Opened` names the track
+  whose notes wait for them. A value a neighbor wrote later replaces the owed one; a neighbor's bank select or program
+  waits for the owed bank and program group, whole, and everything of later arrival on that port and channel waits behind it,
+  whichever track it is of. That wait is bounded by what was already due ahead of the program on that wire: the
+  message leaving, every group owed on its channel, and each note of the opened track that was due before it and needs an
+  earlier group. On DIN (320 us a byte; a full group is 14 bytes): 5.44 ms for a message and a group, 6.40 ms with one such
+  note, 8.32 ms with three, 10.88 ms with two groups and one note; 3.52 ms with the usual group of 8 bytes and no note. What
+  other channels have due meanwhile adds its time. So a neighbor's program can go more than 6 ms late: it is late, not
+  withheld. The opened track's own note that would start more than 6 ms late is withheld and adds nothing.
+  Each value is owed once, at most 4,096 on a port. A track that leaves the port hands on what another opened track waits
+  for, never a held pedal (CC 64, 66, 67, 69 at 64 or more), which nobody would lift.
+  At its old place the note-offs and pedal-ups go at the instant it leaves, on a saturated port too, and a press owed or waiting
+  goes nowhere (`vacate`). A note that waits there is withheld and reported. The entry stays only for a waiting bank select or
+  program and the controllers that queued behind it (`still_queued`); one that waited ahead of it is dropped.
+  Other channels never wait for more than the message on the wire. A jump's restorations go as before, in one pass.
+- **A silent track's clips** end only what the track sent: a note-off if its note-on went out, a pedal-up (CC 64, 66, 67, 69) if
+  its press did, from the clips or a chase (`Held::pedals`, `holds_pedal` in `player/audio/external.rs`, by output channel). The
+  claim on a pedal ends at value 0, not at the first value below 64, so a half-pedaling instrument gets the whole way up. CC 120,
+  121 and 123 are not sent. Anything else would end what a neighbor on the port and channel holds, or cancel what it is owed.
+  Limits, both on a shared channel: a pedal at rest between 1 and 63 is still the track's, so the ups after a later, unsent press
+  go out; and so does the up of a chase's press the output skipped because the port already had that value.
+- **Live input on a silent track** (`Worker::echoes`, the one answer, in `midi_out/worker.rs`): sent are the key-up of a key the
+  echo holds, the up of a pedal it holds (`PEDALS`: CC 64, 66, 67 and 69, tracked for each origin and channel), and a controller's return
+  to rest. Every release (Stop, panic, jump, move, end of the live route) lifts the pedals it finds held. What is not sent does not wait, hold a note back or stand for an owed
+  value. The rule itself is `sends_live`; `end_echo` asks it of the input that waits when a live route ends. Limits: a
+  pedal pressed in the silence and let go after the unmute still sends its up; a program played in the silence is dropped;
+  live notes never wait for restored state (`owes` asks it of clips' notes only),
+  so a key played in the few milliseconds after an unmute can sound on the channel's earlier state; and a live bank select
+  already out when an opening's group leaves is replaced by the group's bank, which a live program after it then selects from.
+- **A block's cuts are shared** (`PARTS`, eight parts): what counts is the different samples in one audio buffer where any hardware track's
+  silence changes (many members of a group at one sample are one). Past the seventh a mute is still on time. A
+  track silent when that last part begins (also if it missed nothing), or with an event in a later silence, is held back to the
+  buffer's end: its notes that begin while it is heard are withheld, reported as `WithheldWhy::Toggled`, and the next buffer
+  restores the state (`missed` in `player/audio/external.rs`).
+- **Rig check, open:** does the synth cut, change or leave a sounding note when a program change or sustain-off reaches its
+  channel (an unmute on a channel another track is playing, and on a track that held a note through its silence)?
 - **Same-time order** (ADR 0071 C1): at one sample a track's clips send note-offs and clip-end releases, then controllers
   (bank select CC 0, then CC 32, then program, then the rest in stored order), then note-ons, then polyphonic key pressure
   (it belongs to a sounding note), to the instrument, the MIDI
@@ -102,10 +156,16 @@ sends it at `H + destination offset`.
   an external port. Live input is a separate source and the instrument's OR keeps its pedal. Limit: two clips writing at the
   same sample are not told apart.
 - **Destination change** (port or channel, or back to internal): the track's held notes end on the
-  old port, then Sustain off and All Notes Off on the channels that track used.
+  old port, then Sustain off and All Notes Off on the channels that track used. That is while stopped.
+- **Destination change while playing** (#888, `midi_out/table.rs`): the table follows the plan the audio side plays, not
+  control. `plan_bridge` writes each plan's destinations in the `MapBook` before it publishes the plan; `External` pushes
+  `Kind::Plan` at the first block of each plan; the output changes there. The place left keeps its own entry until the
+  instant of the change, then gets the note-offs and pedals it is owed and no All Notes Off. Live input alone follows
+  control at once: whether it is echoed, and whether a Mute (a lane's too, at the playhead) or a Solo silences it. Limit: with the transport playing and the device's callback stalled, a new port for live input waits
+  for the callback.
 - **Echo route revoked** (disarm, monitor off, a MIDI input or channel filter change, the input
   controller unplugged): the key-up can no longer be echoed, so the output thread ends every note
-  and pedal the echo holds for that track (note-offs, Sustain off), as revoking the source does for
+  and pedal the echo holds for that track (note-offs, and each of CC 64, 66, 67 and 69 up), as revoking the source does for
   an instrument. `Native::service` sends `release_echo` for each revoked echo route; the
   destination's `echo` flag (armed or monitored) also releases when it goes false, and while it is
   false a late echo may only end notes, never start them.
@@ -126,7 +186,9 @@ sends it at `H + destination offset`.
 - **Device loss**: any `PortWatcher` poll (the output thread polls every 250 ms) flags the handle;
   the port is closed and marked missing, held state is forgotten and sends are counted as unsent.
   When the port appears again it reopens and first gets Sustain off and All Notes Off on its used
-  channels. A used port that is missing or failed to open is retried on every poll, so a port an
+  channels, with every pedal it was last sent down (`Port::down`: CC 64, 66, 67, 69) going up before All Notes Off: a synth
+  behind an unplugged interface keeps its pedals. Limits: a pedal-up the driver took after the device had gone counts as sent,
+  and an output thread that ends while the device is gone (the app closed, the audio device reopened) takes what it knew with it. A used port that is missing or failed to open is retried on every poll, so a port an
   old output thread still held (stuck in a driver at a device reopen) opens once it lets go.
 - **Exit**: dropping the Player stops the thread, which releases everything on every open port; the
   drop waits up to 500 ms for that and never joins a stuck driver.

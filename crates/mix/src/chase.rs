@@ -24,7 +24,8 @@
 //!
 //! **Shared destinations:** two tracks on one port and resolved channel are one destination, sent
 //! the last write across both once. A track the mix silences on its external output (its mute, a
-//! muted group or VCA around it, another track's solo: [`external_silent`]) contributes nothing.
+//! muted group or VCA around it, each by its button or its Mute lane where playback is, another
+//! track's solo: [`crate::external_silent_at`]) contributes nothing.
 //! The bank and program group travels with the program's track (its timing).
 //!
 //! **The allowance:** at most [`CHASE_PER_BLOCK`] messages per block across every port, at the
@@ -611,7 +612,7 @@ fn step(
             return Step::Blocked;
         }
         let (bytes, len) = message(id, w.value, channel);
-        emit(w.track, Restore::Message(ExternalMidi { offset: 0, bytes, len }));
+        emit(w.track, Restore::Message(ExternalMidi { offset: 0, bytes, len, restarted: false, at: w.at }));
         *budget -= 1;
     }
     *cursor += 1;
@@ -727,6 +728,15 @@ fn reaches(t: &Track) -> Option<u64> {
     (t.kind.is_midi() && !t.inactive).then(|| port_key(&t.midi_output)).flatten()
 }
 
+/// The destination channels `t` can write, one bit each: its one channel when the output sets one,
+/// every channel when events keep the channel they were recorded on.
+fn channels_of(t: &Track) -> u16 {
+    match &t.midi_output {
+        MidiOutput::External { channel: MidiOutChannel::Channel(c), .. } => 1 << (c & 15),
+        _ => u16::MAX,
+    }
+}
+
 /// The destination channels `t`'s clips hold controller events for (bank, program, pedals, bend,
 /// pressure, controllers: anything the chase could restore), one bit each: its one channel when the
 /// output sets one, every channel when events keep the channel they were recorded on. One look at
@@ -734,10 +744,7 @@ fn reaches(t: &Track) -> Option<u64> {
 /// controller events is found, the channels the track can write (a clip not looked at may hold
 /// some).
 fn history(t: &Track, looks: &mut usize) -> u16 {
-    let channels = match &t.midi_output {
-        MidiOutput::External { channel: MidiOutChannel::Channel(c), .. } => 1 << (c & 15),
-        _ => u16::MAX,
-    };
+    let channels = channels_of(t);
     for c in t.clips() {
         if !take(looks, 1) {
             return channels;
@@ -767,15 +774,18 @@ pub fn any_solo(s: &Session) -> bool {
 }
 
 /// Whether the mix silences `t` on its external MIDI output (ADR 0058 decision 6 as amended
-/// 2026-12-13, #818): a mute beats solo, and the mutes that reach a hardware track are its own, a
-/// muted group (or a group on a muted VCA) around it at any depth and its VCA's; with a solo in
-/// force (`any_solo`, [`any_solo`]) a track that is not soloed, not solo safe, not inside a soloed
-/// group and not on a soloed VCA is silent. A silenced track still ends its notes, but sends no
-/// other event and contributes nothing to a chase. The walks allocate nothing.
+/// 2026-12-13 and 2026-12-14, #818): a mute beats solo, and the mutes that reach a hardware track
+/// are its own, those of the active groups around it at any depth (each group's own, or its active
+/// VCA's) and its active VCA's; an inactive group or VCA controls nothing. With a solo in force
+/// (`any_solo`, [`any_solo`]) a track is silent unless it is soloed, inside a soloed group, on a
+/// soloed VCA, solo-safe or inside a solo-safe group. A silenced track still ends its notes, but
+/// sends no other event and contributes nothing to a chase. The walks allocate nothing. The Mute lanes
+/// that reach the track silence it too, by position: [`crate::external_silent_at`].
 #[must_use]
 pub fn external_silent(s: &Session, t: &Track, any_solo: bool) -> bool {
-    let muted = t.mixer.mute || s.inside_muted_folder(t) || s.vca_of(t).is_some_and(|v| v.mixer.mute);
-    muted || (any_solo && !t.mixer.solo && !t.mixer.solo_safe && !s.inside_soloed_folder(t) && !s.on_soloed_vca(t))
+    let muted = t.mixer.mute || s.inside_muted_folder(t) || s.active_vca_of(t).is_some_and(|v| v.mixer.mute);
+    let safe = t.mixer.solo_safe || s.inside_solo_safe_folder(t);
+    muted || (any_solo && !t.mixer.solo && !safe && !s.inside_soloed_folder(t) && !s.on_soloed_vca(t))
 }
 
 /// What made a port's chase: the output treats each differently.
@@ -789,6 +799,9 @@ pub enum Jump {
     Locate,
     /// A loop wrap: at the wrap's instant, and quiet: the output skips what the port already has.
     Wrap,
+    /// A silenced track became heard while playing ([`ExternalChase::start_heard`]): at that
+    /// instant, only on the channels the track wrote, and quiet as a wrap's.
+    Heard,
 }
 
 /// One port's pending chase: what made it, the jump position and, per destination channel, the
@@ -822,6 +835,12 @@ struct PortChase {
     /// the bank in force ([`ExternalChase::hold_program`]).
     held: [u8; 16],
     held_track: [u32; 16],
+    /// The destination channels chased whoever wrote them: every one at a jump. A chase made for
+    /// tracks that became heard has none of its own, only those of a chase it took over.
+    scope: u16,
+    /// The destination channels the tracks that became heard wrote before the position, found by the
+    /// reading: chased besides `scope`.
+    wrote: u16,
 }
 
 /// No program held ([`PortChase::held`]).
@@ -843,6 +862,8 @@ impl PortChase {
             history,
             held: [NO_PROGRAM; 16],
             held_track: [0; 16],
+            scope: u16::MAX,
+            wrote: 0,
         }
     }
 
@@ -871,51 +892,6 @@ impl PortChase {
     }
 }
 
-/// Which scans of a port's values a [`Fill`] is in.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Pass {
-    /// Each reaching track in turn: its landing writes (at the landing block), what it wrote since
-    /// the jump (holding cursors), then its values at the jump position.
-    Values(Part),
-    /// Each reaching track in turn: the bank selects that selected the programs in force.
-    Banks,
-    /// The port's values are complete in the chase's table.
-    Done,
-}
-
-/// The scan of one track a [`Pass::Values`] is in.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Part {
-    Landing,
-    Holding,
-    Main,
-}
-
-/// The finding of one port's values in force, continued across blocks within the per-block budget
-/// ([`CHASE_SCAN_PER_BLOCK`]): the port, whether it marks the landing block's writes and whether
-/// it finds the values (or only marks), the scan it is in, the track (and whether it was found to
-/// reach the port) and where in that track's clips; once complete, the block it completed in (its
-/// values are taken anew at any later block).
-#[derive(Clone, Copy, Debug)]
-struct Fill {
-    key: u64,
-    landing: bool,
-    values: bool,
-    pass: Pass,
-    track: usize,
-    reaching: bool,
-    scan: ScanAt,
-    done_at: Samples,
-}
-
-impl Fill {
-    /// The next track, from its first scan.
-    fn next_track(self) -> Self {
-        let pass = if matches!(self.pass, Pass::Values(_)) { Pass::Values(Part::Landing) } else { self.pass };
-        Self { pass, track: self.track + 1, reaching: false, scan: ScanAt::default(), ..self }
-    }
-}
-
 /// What a track visited by a port's reading costs against [`CHASE_SCAN_PER_BLOCK`] (finding the
 /// port it plays to and whether the mix silences it).
 pub const TRACK_COST: usize = 2;
@@ -931,10 +907,21 @@ pub struct ExternalChase {
     last: LastTable,
     /// The port's values in force per destination channel (16 x `IDS`).
     table: Box<[Write]>,
+    /// The tracks that became heard and whose port's chase is not finished, as (port, track).
+    heard: Vec<(u64, u64)>,
+    /// Those of them whose port had its turn in the last part ([`Self::opened`]).
+    opened: Vec<u64>,
+    /// What the output refused in the last [`Self::part`] ([`Self::refusals`]).
+    refusals: Vec<(u64, bool)>,
+    /// What is left of this block's messages and reading ([`Self::next_block`]).
+    left: (usize, usize),
     /// The finding of the values in `table`: one port at a time.
     fill: Option<Fill>,
     /// Ports a jump found beyond [`CHASE_PORTS`] and did not chase, since this chase was made.
     not_chased: u64,
+    /// The ports still waiting for room, and the session tracks the output serves ([`Self::serve`]).
+    refused: Vec<u64>,
+    served: usize,
     /// What the jump at a position spent finding its ports' history ([`HISTORY_LOOKS`]), taken from
     /// the reading budget of the block at that position.
     spent: (Samples, usize),
@@ -960,8 +947,14 @@ impl ExternalChase {
             ports: Vec::with_capacity(CHASE_PORTS),
             last: LastTable::new(),
             table: vec![Write::NONE; 16 * IDS].into_boxed_slice(),
+            heard: Vec::with_capacity(heard::CHASE_TRACKS),
+            opened: Vec::with_capacity(heard::CHASE_TRACKS),
+            refusals: Vec::with_capacity(CHASE_PORTS),
+            left: (CHASE_PER_BLOCK, CHASE_SCAN_PER_BLOCK),
             fill: None,
             not_chased: 0,
+            refused: Vec::with_capacity(heard::CHASE_TRACKS),
+            served: usize::MAX,
             spent: (Samples::MIN, 0),
         }
     }
@@ -972,10 +965,12 @@ impl ExternalChase {
     /// the reading budget of the block at `at`.
     pub fn start(&mut self, s: &Session, jump: Jump, at: Samples) {
         self.ports.clear();
+        self.heard.clear();
+        self.refused.clear();
         self.fill = None;
         self.spent = (at, 0);
         let mut looks = self.looks(at);
-        for (index, t) in (0u32..).zip(&s.tracks) {
+        for (index, t) in (0u32..).zip(&s.tracks).take(self.served) {
             if let Some(key) = reaches(t) {
                 let history = history(t, &mut looks);
                 if history != 0 {
@@ -1019,7 +1014,7 @@ impl ExternalChase {
         } else if self.ports.len() < CHASE_PORTS {
             self.ports.push(PortChase { reference, ..PortChase::new(key, jump, at, history) });
         } else {
-            self.not_chased = self.not_chased.saturating_add(1);
+            self.refuse(key);
         }
     }
 
@@ -1035,13 +1030,15 @@ impl ExternalChase {
     pub fn restart(&mut self, at: Samples) {
         self.fill = None;
         for p in &mut self.ports {
-            *p = PortChase { reference: p.reference, ..PortChase::new(p.key, p.jump, at, p.history) };
+            *p = PortChase { reference: p.reference, scope: p.scope, ..PortChase::new(p.key, p.jump, at, p.history) };
         }
     }
 
     /// Stop: a pending chase is retired.
     pub fn retire(&mut self) {
         self.ports.clear();
+        self.heard.clear();
+        self.refused.clear();
         self.fill = None;
         self.spent = (Samples::MIN, 0);
     }
@@ -1121,13 +1118,44 @@ impl ExternalChase {
         own: &mut ExternalOwnership<'_>,
         pos: Samples,
         frames: usize,
-        mut emit: impl FnMut(&Track, Jump, Restore) -> bool,
+        emit: impl FnMut(&Track, Jump, Restore) -> bool,
     ) {
-        let mut budget = CHASE_PER_BLOCK;
-        // A jump at this block's position looked for its ports' history from the same budget.
+        self.next_block();
+        self.part(s, own, pos, frames, emit);
+    }
+
+    /// [`Self::block`] for the part `pos..pos + frames` of a block the caller plays in parts: every
+    /// part of the block draws on the one allowance [`Self::next_block`] gave it.
+    pub fn part(
+        &mut self,
+        s: &Session,
+        own: &mut ExternalOwnership<'_>,
+        pos: Samples,
+        frames: usize,
+        emit: impl FnMut(&Track, Jump, Restore) -> bool,
+    ) {
+        self.opened.clear();
+        self.refusals.clear();
+        let (mut budget, mut reading) = self.left;
+        // A jump at this position looked for its ports' history from the same budget.
         let spent = if self.spent.0 == pos { self.spent.1 } else { 0 };
         self.spent = (Samples::MIN, 0);
-        let mut reading = CHASE_SCAN_PER_BLOCK.saturating_sub(spent);
+        reading = reading.saturating_sub(spent);
+        self.send(s, own, pos, frames, &mut budget, &mut reading, emit);
+        self.left = (budget, reading);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn send(
+        &mut self,
+        s: &Session,
+        own: &mut ExternalOwnership<'_>,
+        pos: Samples,
+        frames: usize,
+        budget: &mut usize,
+        reading: &mut usize,
+        mut emit: impl FnMut(&Track, Jump, Restore) -> bool,
+    ) {
         let solo = any_solo(s);
         let end = pos.saturating_add(frames as Samples);
         // Every pending port at its landing block is marked before any allowance is spent, and a
@@ -1142,9 +1170,9 @@ impl ExternalChase {
                 continue;
             }
             // The landing block's writes first; the values only where a program lands there.
-            let mut filled = self.fill(s, own, &mut port, pos, end, solo, false, &mut reading);
+            let mut filled = self.fill(s, own, &mut port, pos, end, solo, false, reading);
             if filled && port.landing_program != 0 {
-                filled = self.fill(s, own, &mut port, pos, end, solo, true, &mut reading);
+                filled = self.fill(s, own, &mut port, pos, end, solo, true, reading);
             }
             if let Some(p) = self.ports.get_mut(i) {
                 *p = port;
@@ -1154,7 +1182,9 @@ impl ExternalChase {
             }
             for channel in 0u8..16 {
                 let c = usize::from(channel);
-                if port.landing_program & (1 << c) == 0 || [0, 32, PROGRAM].iter().any(|&id| port.sent.get(c).is_some_and(|sent| has(sent, id))) {
+                if port.landing_program & port.chased() & (1 << c) == 0
+                    || [0, 32, PROGRAM].iter().any(|&id| port.sent.get(c).is_some_and(|sent| has(sent, id)))
+                {
                     continue;
                 }
                 let values = self.table.get(c * IDS..(c + 1) * IDS).unwrap_or(&[]);
@@ -1176,21 +1206,30 @@ impl ExternalChase {
         }
         let mut i = 0;
         while let Some(mut port) = self.ports.get(i).copied() {
-            if !self.fill(s, own, &mut port, pos, end, solo, true, &mut reading) {
+            if !self.fill(s, own, &mut port, pos, end, solo, true, reading) {
                 if let Some(p) = self.ports.get_mut(i) {
                     *p = port;
                 }
                 break;
             }
+            port.pass_unchased();
             let jump = port.jump;
-            let blocked = send_port(&self.table, &mut port, &mut budget, &mut |track, restore| {
+            let mut taken = true;
+            let blocked = send_port(&self.table, &mut port, budget, &mut |track, restore| {
                 if let Some(t) = s.tracks.get(track as usize) {
-                    emit(t, jump, restore);
+                    taken &= emit(t, jump, restore);
                 }
             });
+            if !taken && self.refusals.len() < self.refusals.capacity() {
+                self.refusals.push((port.key, port.scope != 0));
+            }
             port.left = left_channels(&self.table, &port);
             port.turned = true;
+            if jump == Jump::Heard {
+                self.opened.extend(self.heard.iter().filter(|h| h.0 == port.key).map(|h| h.1));
+            }
             if port.done() {
+                self.heard.retain(|h| h.0 != port.key);
                 self.ports.remove(i);
             } else {
                 if let Some(p) = self.ports.get_mut(i) {
@@ -1202,158 +1241,6 @@ impl ExternalChase {
                 break;
             }
         }
-    }
-
-    /// The values in force for `port` at its jump position, into `self.table`: every reaching
-    /// track scanned (at its time offset), the landing block's own first-sample writes marked at
-    /// the landing block, and a cursor-holding track's writes since the jump left to playback.
-    /// With `values` false, only the landing marks. Within `budget`, continuing the port's reading
-    /// from an earlier block; values completed in this block (`pos`) are used again. True when
-    /// complete.
-    #[allow(clippy::too_many_arguments)]
-    fn fill(
-        &mut self,
-        s: &Session,
-        own: &mut ExternalOwnership<'_>,
-        port: &mut PortChase,
-        pos: Samples,
-        end: Samples,
-        solo: bool,
-        values: bool,
-        budget: &mut usize,
-    ) -> bool {
-        let landing = port.landing(pos) && !port.marked;
-        let mut f = match self.fill {
-            Some(f) if f.key == port.key && f.pass == Pass::Done && f.done_at == pos && (f.values || !values) && !landing => return true,
-            Some(f) if f.key == port.key && f.pass != Pass::Done && f.values == values => f,
-            _ => {
-                if !take(budget, SCAN_COST) {
-                    return false;
-                }
-                self.table.fill(Write::NONE);
-                let first = Pass::Values(Part::Landing);
-                Fill { key: port.key, landing, values, pass: first, track: 0, reaching: false, scan: ScanAt::default(), done_at: pos }
-            }
-        };
-        let done = self.read(s, own, port, &mut f, end, solo, budget);
-        if done {
-            port.marked |= f.landing;
-            f.pass = Pass::Done;
-            f.done_at = pos;
-        }
-        self.fill = Some(f);
-        done
-    }
-
-    /// [`Self::fill`]'s scans from where `f` stands, within `budget`; true when complete.
-    #[allow(clippy::too_many_arguments)]
-    fn read(
-        &mut self,
-        s: &Session,
-        own: &mut ExternalOwnership<'_>,
-        port: &mut PortChase,
-        f: &mut Fill,
-        end: Samples,
-        solo: bool,
-        budget: &mut usize,
-    ) -> bool {
-        // The reference track's port, if it still plays to the port (one hash a block).
-        let reference =
-            usize::try_from(port.reference).ok().and_then(|r| s.tracks.get(r)).filter(|r| reaches(r) == Some(port.key)).map(|r| &r.midi_output);
-        while let Pass::Values(part) = f.pass {
-            let Some(t) = s.tracks.get(f.track) else {
-                // No program in force: no bank selected one.
-                if !f.values || bank_cutoffs(&self.table, 0, 0).1 == Samples::MIN {
-                    return true;
-                }
-                *f = Fill { pass: Pass::Banks, track: 0, reaching: false, scan: ScanAt::default(), ..*f };
-                break;
-            };
-            let index = u32::try_from(f.track).unwrap_or(u32::MAX);
-            if !f.reaching {
-                if !take(budget, TRACK_COST) {
-                    return false;
-                }
-                if !plays_to(t, port.key, reference) || external_silent(s, t, solo) {
-                    *f = f.next_track();
-                    continue;
-                }
-                f.reaching = true;
-            }
-            let dest = Destination::of(t);
-            // A samples-timebase track's events are read where its sound is (ADR 0066 section 2):
-            // at the render position plus its time offset, as playback reads them.
-            let (shift, holding) = own.of(t.id).map_or((0, false), |o| (o.material(0), o.holding()));
-            let offset = midi_offset(s, t).saturating_sub(shift);
-            let next = match part {
-                // What the landing block writes on its first sample goes from playback there.
-                Part::Landing if f.landing => {
-                    let at = port.at.saturating_add(shift).saturating_add(1);
-                    if !scan_track(s, t, dest, at, &mut self.last, &mut f.scan, budget) {
-                        return false;
-                    }
-                    mark_landing(port.at, offset, &mut port.sent, &mut port.landing_program, &self.last);
-                    if !f.values {
-                        *f = f.next_track();
-                        continue;
-                    }
-                    Pass::Values(Part::Holding)
-                }
-                Part::Landing if !f.values => {
-                    *f = f.next_track();
-                    continue;
-                }
-                Part::Landing => Pass::Values(Part::Holding),
-                Part::Holding if holding => {
-                    if !scan_track(s, t, dest, end.saturating_add(shift), &mut self.last, &mut f.scan, budget) {
-                        return false;
-                    }
-                    for (k, l) in self.last.written() {
-                        if l.at.saturating_add(offset) >= port.at {
-                            mark(&mut port.sent, k / IDS, k % IDS);
-                        }
-                    }
-                    Pass::Values(Part::Main)
-                }
-                Part::Holding => Pass::Values(Part::Main),
-                Part::Main => {
-                    if !scan_track(s, t, dest, port.at.saturating_add(shift), &mut self.last, &mut f.scan, budget) {
-                        return false;
-                    }
-                    merge(&self.last, offset, port.at, index, &mut self.table);
-                    *f = f.next_track();
-                    continue;
-                }
-            };
-            *f = Fill { pass: next, scan: ScanAt::default(), ..*f };
-        }
-        // The banks that selected the programs in force, once every track's program is known.
-        while f.pass == Pass::Banks {
-            let Some(t) = s.tracks.get(f.track) else { return true };
-            let index = u32::try_from(f.track).unwrap_or(u32::MAX);
-            if !f.reaching {
-                if !take(budget, TRACK_COST) {
-                    return false;
-                }
-                if !plays_to(t, port.key, reference) || external_silent(s, t, solo) {
-                    *f = f.next_track();
-                    continue;
-                }
-                f.reaching = true;
-            }
-            let shift = own.of(t.id).map_or(0, |o| o.material(0));
-            let offset = midi_offset(s, t).saturating_sub(shift);
-            let (cutoff, most) = bank_cutoffs(&self.table, shift, index);
-            if most == Samples::MIN {
-                return true;
-            }
-            if !scan_banks(s, t, Destination::of(t), cutoff, most, &mut self.last, &mut f.scan, budget) {
-                return false;
-            }
-            merge(&self.last, offset, port.at, index, &mut self.table);
-            *f = f.next_track();
-        }
-        f.pass == Pass::Done
     }
 }
 
@@ -1403,6 +1290,14 @@ fn send_port(table: &[Write], port: &mut PortChase, budget: &mut usize, emit: &m
         }
     }
 }
+
+#[path = "chase_read.rs"]
+mod read;
+use read::Fill;
+
+#[path = "chase_heard.rs"]
+mod heard;
+pub use heard::{CHASE_TRACKS, WithheldWhy};
 
 #[path = "chase_sent.rs"]
 mod sent;
