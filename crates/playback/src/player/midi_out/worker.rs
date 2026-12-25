@@ -524,13 +524,15 @@ impl Worker {
                         // The next lap is queued after the release, never before it.
                         track.last = deadline;
                         track.hold = 0;
-                        self.pending.retain(|p| !(p.origin == Origin::Playback && p.event.track == id && p.deadline >= deadline));
+                        let gone = |p: &Pending| p.origin == Origin::Playback && p.event.track == id && p.deadline >= deadline;
+                        self.bank_taken_back(gone);
+                        self.pending.retain(|p| !gone(p));
                         let release = OutEvent { kind: Kind::Release, track: id, ..event };
                         self.schedule(deadline, Origin::Playback, release);
                     }
                 }
                 Kind::Plan(plan) => self.adopt(plan, &event),
-                Kind::Banks { port, channels } => self.await_banks(event.track, port, channels),
+                Kind::Banks { port, clips, live } => self.await_banks(event.track, port, clips, live),
                 Kind::Opened => {
                     let seq = self.seq;
                     if let Some(t) = self.tracks.iter_mut().find(|t| t.key == event.track) {
@@ -601,6 +603,7 @@ impl Worker {
                 break;
             }
         }
+        self.end_waits();
         self.send_openings(self.now());
     }
 
@@ -649,6 +652,7 @@ impl Worker {
                     }
                 }
                 Kind::Message => {
+                    self.clip_selects(i, &p);
                     if self.queues(i, &p) || self.meets_group_of(i, &p, &batch) {
                         self.wait_turn(i, p);
                     } else if p.origin == Origin::Echo {

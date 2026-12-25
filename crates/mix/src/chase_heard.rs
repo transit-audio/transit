@@ -53,6 +53,13 @@ impl PortChase {
         self.queued & self.banks_owed()
     }
 
+    /// The channels whose group playback canceled: it sent a bank select or program of its own there since
+    /// the jump ([`ExternalChase::played`]), and no program is held to go with the bank.
+    fn banks_cancelled(&self) -> u16 {
+        let cancelled = |(sent, held): (&Sent, &u8)| *held == NO_PROGRAM && [0, 32, PROGRAM].iter().any(|&id| has(sent, id));
+        (0..16).zip(self.sent.iter().zip(&self.held)).filter(|(_, c)| cancelled(*c)).fold(0, |channels, (c, _)| channels | 1 << c)
+    }
+
     /// Once the values are read: the channels not chased have nothing to go.
     pub(super) fn pass_unchased(&mut self) {
         let chased = self.chased();
@@ -174,15 +181,18 @@ impl ExternalChase {
     /// tracks that became heard: a bank select or program there, a neighbor's clip's or live, would
     /// select from a bank that is not in force. The caller has the output keep them behind the group
     /// (ADR 0071 C2: a program never lands on another bank). And every channel whose group is still to
-    /// come, a jump's too.
+    /// come, a jump's too: there clips need no such care, since this chase keeps their programs
+    /// ([`Self::hold_program`]) and drops the group where a clip selects a bank itself, but it does not
+    /// see live input.
     #[must_use]
     pub fn banks_to_come(&self, key: u64) -> (u16, u16) {
-        self.ports.iter().find(|p| p.key == key).map_or((0, 0), |p| (p.read_for(), p.banks_owed()))
+        let of = |p: &PortChase| (p.read_for(), p.banks_owed() & (p.read_for() | !p.banks_cancelled()));
+        self.ports.iter().find(|p| p.key == key).map_or((0, 0), of)
     }
 
-    /// The ports with any of [`Self::banks_to_come`] for tracks that became heard.
-    pub fn ports_with_banks_to_come(&self) -> impl Iterator<Item = u64> + '_ {
-        self.ports.iter().filter(|p| p.read_for() != 0).map(|p| p.key)
+    /// The ports being chased.
+    pub fn ports_chased(&self) -> impl Iterator<Item = u64> + '_ {
+        self.ports.iter().map(|p| p.key)
     }
 
     /// The tracks that became heard whose port had its turn in the last [`Self::part`], as an opening's

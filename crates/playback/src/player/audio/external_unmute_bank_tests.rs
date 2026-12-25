@@ -323,7 +323,6 @@ fn a_live_program_when_the_ring_had_no_room_to_say_a_bank_is_to_come() {
 
 /// A program played by hand while a locate's own state is being read, with nothing silenced or opened.
 #[test]
-#[ignore = "fails today: the output is not told of the bank a locate still has to restore (#888)"]
 fn a_live_program_during_a_locates_reading_waits_for_the_bank() {
     let mut s = Session::default();
     add_track(&mut s, &port("Synth"), CH1, patch(true), Vec::new());
@@ -403,7 +402,6 @@ fn a_neighbor_muted_while_its_program_waits_ends_every_note_it_starts() {
 /// The unmute comes while a locate's chase is still being read, and the program is played by hand on the opened
 /// track's channel after the unmute.
 #[test]
-#[ignore = "fails today: the output is not told of the bank a locate still has to restore (#888)"]
 fn a_live_program_at_an_unmute_during_a_locates_reading_waits_for_the_bank() {
     let mut s = Session::default();
     let a = add_track(&mut s, &port("Synth"), CH1, patch(false), Vec::new());
@@ -459,4 +457,71 @@ fn a_wait_begun_after_a_stop_holds_as_the_first() {
     rig.play(3 * BAR);
     let got = rig.received();
     assert_eq!(notes(&got)[0], (70, Some(40), RESTORED), "{before} {:?}", programs(&got, 0));
+}
+
+/// The clip of the armed second track selects bank 5/6 and program 40 just after a locate whose state is
+/// still being read, and plays note 71 a beat later: the track that wrote bank 1/2, the armed one, and the
+/// output.
+fn locate_beside_a_selecting_clip() -> (Rig, TrackId) {
+    let mut s = Session::default();
+    add_track(&mut s, &port("Synth"), CH1, patch(true), Vec::new());
+    let at = OPENS_T + 10;
+    let ctrls = vec![ctrl(at, 0, CtrlKind::Cc(0), 5), ctrl(at, 0, CtrlKind::Cc(32), 6), program(at, 0, 40)];
+    let b = add_track(&mut s, &port("Synth"), CH1, ctrls, vec![note(71, 0, OPENS_T + 960, 240)]);
+    s.track_mut(b).unwrap().mixer.record_arm = true;
+    let mut rig = Rig::planned(s, 512);
+    rig.ahead = 1024;
+    (rig, b)
+}
+
+/// The clip's own bank takes the place of the restored one, at its time. What was played by hand before
+/// it has no bank to go on any more: it is reported. What is played after it goes on the clip's bank.
+#[test]
+fn a_clip_that_selects_a_bank_while_live_input_waits_keeps_its_time() {
+    let run = |by_hand: bool| {
+        let (mut rig, b) = locate_beside_a_selecting_clip();
+        rig.pos = OPENS;
+        rig.play(OPENS + 512);
+        if by_hand {
+            rig.wire.live(b.0, [0xC0, 50, 0]);
+            rig.wire.live(b.0, [0x90, 60, 100]);
+        }
+        rig.play(OPENS + 4 * 512);
+        if by_hand {
+            rig.wire.live(b.0, [0xC0, 51, 0]);
+            rig.wire.live(b.0, [0x90, 61, 100]);
+        }
+        rig.play(OPENS + 8 * 512);
+        rig.wire.live(b.0, [0xC0, 40, 0]);
+        rig.play(3 * BAR);
+        let got = rig.received();
+        let clips: Vec<_> = rig.wire.log().into_iter().filter(|(_, m)| [&[0xB0, 0, 5][..], &[0xB0, 32, 6]].contains(&&m[..])).collect();
+        (notes(&got), programs(&got, 0), clips, rig.wire.withheld())
+    };
+    let own = [Some(5), Some(6)];
+    let (free, waited) = (run(false), run(true));
+    assert_eq!(free.0, [(71, Some(40), own)]);
+    assert_eq!((free.2.len(), free.3), (2, 0));
+    assert_eq!(waited.0, [(61, Some(51), own), (71, Some(40), own)]);
+    assert!(waited.1.iter().all(|p| p.1 == own), "{:?}", waited.1);
+    assert_eq!(waited.2, free.2, "the clip's bank keeps its time");
+    assert_eq!(waited.3, 2, "program 50 and its note are reported");
+}
+
+/// Playback jumps again right after the clip's own bank went out: that bank is not the one in force where
+/// it lands, and live input waits for the restored one again.
+#[test]
+fn live_input_waits_again_after_a_second_locate() {
+    let (mut rig, b) = locate_beside_a_selecting_clip();
+    rig.ahead = 0;
+    rig.pos = OPENS;
+    rig.play(OPENS + 512);
+    rig.pos = BAR;
+    rig.play(BAR + 1024);
+    assert!(rig.external.chase.pending(), "still being read");
+    assert_eq!(programs(&rig.received(), 0), [(40, [Some(5), Some(6)])]);
+    rig.wire.live(b.0, [0xC0, 50, 0]);
+    rig.wire.live(b.0, [0x90, 60, 100]);
+    rig.play(BAR + BAR / 2);
+    assert_eq!(notes(&rig.received()), [(60, Some(50), RESTORED)]);
 }

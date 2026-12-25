@@ -659,7 +659,7 @@ fn a_neighbors_program_waits_for_a_group_due_after_it() {
 fn a_program_that_waited_for_a_group_to_come_keeps_that_one() {
     let mut s = tracks([OPENED, BESIDE, APART]);
     push(&mut s, [note_on(APART, B, 9, 80)]);
-    let banks = |channels| OutEvent { kind: Kind::Banks { port: 7, channels }, track: OPENED, ..OutEvent::default() };
+    let banks = |channels| OutEvent { kind: Kind::Banks { port: 7, clips: channels, live: channels }, track: OPENED, ..OutEvent::default() };
     push(&mut s, [banks(1), program(B, 0), note_on(BESIDE, B, 0, 70)]);
     s.at(B);
     push(&mut s, opening(B, 1, Content::Full));
@@ -687,7 +687,7 @@ fn a_program_that_waited_for_a_group_to_come_keeps_that_one() {
 #[test]
 fn a_program_and_the_group_it_waited_for_in_one_late_pass_keep_their_order() {
     let mut s = port();
-    let banks = |channels| OutEvent { kind: Kind::Banks { port: 7, channels }, track: OPENED, ..OutEvent::default() };
+    let banks = |channels| OutEvent { kind: Kind::Banks { port: 7, clips: channels, live: channels }, track: OPENED, ..OutEvent::default() };
     let bank = [Some(1), Some(2)];
     let group = transit_mix::BankProgram { selecting: bank, program: Some(5), latch: bank };
     let state = OutEvent { kind: Kind::RestorePatch { quiet: false, group }, ..message(OPENED, B + MS, [0xB0, 0, 0]) };
@@ -711,7 +711,7 @@ fn fill_schedule(s: &mut Scheduler) {
 #[ignore = "fails today: the wait ends although the group was dropped (#888)"]
 fn a_group_refused_at_the_schedule_limit_puts_no_waiting_program_on_another_bank() {
     let mut s = tracks([OPENED, BESIDE, APART]);
-    let banks = |channels| OutEvent { kind: Kind::Banks { port: 7, channels }, track: OPENED, ..OutEvent::default() };
+    let banks = |channels| OutEvent { kind: Kind::Banks { port: 7, clips: channels, live: channels }, track: OPENED, ..OutEvent::default() };
     push(&mut s, [banks(1), program(B, 0), note_on(BESIDE, B, 0, 70)]);
     s.at(B);
     fill_schedule(&mut s);
@@ -805,7 +805,7 @@ fn the_key_up_of_a_live_note_withheld_at_the_limit_does_not_end_a_clips_note() {
 fn a_program_that_waited_keeps_its_group_when_a_newer_one_follows_at_once() {
     let mut s = tracks([OPENED, BESIDE, APART]);
     push(&mut s, [note_on(APART, B, 9, 80)]);
-    let banks = |channels| OutEvent { kind: Kind::Banks { port: 7, channels }, track: OPENED, ..OutEvent::default() };
+    let banks = |channels| OutEvent { kind: Kind::Banks { port: 7, clips: channels, live: channels }, track: OPENED, ..OutEvent::default() };
     push(&mut s, [banks(1), program(B, 0), note_on(BESIDE, B, 0, 70)]);
     s.at(B);
     push(&mut s, opening(B, 1, Content::Full));
@@ -821,4 +821,73 @@ fn a_program_that_waited_keeps_its_group_when_a_newer_one_follows_at_once() {
     );
     run(&mut s, B, B + 200 * MS);
     assert_eq!(patches(&on_wire(&s), 0), [(70, Some(40), [Some(1), Some(2)])]);
+}
+
+/// The bank and program groups of channel 1 are to come for live input alone, as after a jump, or not.
+fn live_banks(live: u16) -> OutEvent {
+    OutEvent { kind: Kind::Banks { port: 7, clips: 0, live }, track: OPENED, ..OutEvent::default() }
+}
+
+/// A locate's bank and program group for channel 1: bank `bank`, program 5.
+fn located(at_ns: u64, bank: [u8; 2]) -> OutEvent {
+    let bank = bank.map(Some);
+    let group = transit_mix::BankProgram { selecting: bank, program: Some(5), latch: bank };
+    OutEvent { kind: Kind::RestorePatch { quiet: false, group }, ..message(OPENED, at_ns, [0xB0, 0, 0]) }
+}
+
+fn by_hand(s: &mut Scheduler, program: u8, key: u8) {
+    assert!(s.echo.push(OutEvent { len: 2, ..message(BESIDE, 0, [0xC0, program, 0]) }));
+    assert!(s.echo.push(message(BESIDE, 0, [0x90, key, 101])));
+}
+
+/// The audio side no longer names the channel, but the clip's own bank select that takes the group's place
+/// is not due yet: live input played meanwhile does not go on the bank before it.
+#[test]
+fn live_input_waits_until_the_clips_own_bank_has_gone() {
+    let mut s = port();
+    push(&mut s, [live_banks(1), message(BESIDE, B + 10 * MS, [0xB0, 0, 9]), live_banks(0)]);
+    s.at(B);
+    by_hand(&mut s, 40, 70);
+    run(&mut s, B, B + 5 * MS);
+    assert_eq!(on_wire(&s), []);
+    run(&mut s, B + 5 * MS, B + 20 * MS);
+    by_hand(&mut s, 41, 71);
+    run(&mut s, B + 20 * MS, B + 50 * MS);
+    assert_eq!(patches(&on_wire(&s), 0), [(71, Some(41), [Some(9), None])]);
+    assert_eq!(withheld(&s), 2);
+}
+
+/// A locate drops the block rendered ahead, and with it the group live input waited for: it waits on for
+/// the one the locate restores.
+#[test]
+fn a_group_a_jump_takes_back_is_waited_for_still() {
+    let mut s = port();
+    push(&mut s, [live_banks(1)]);
+    s.at(B);
+    by_hand(&mut s, 40, 70);
+    push(&mut s, [located(B + 10 * MS, [1, 2]), live_banks(0)]);
+    s.at(B);
+    push(&mut s, [OutEvent { kind: Kind::Release, at_ns: B + 5 * MS, ..OutEvent::default() }]);
+    run(&mut s, B, B + 20 * MS);
+    assert_eq!(on_wire(&s), [], "neither bank has come");
+    push(&mut s, [live_banks(1), located(B + 30 * MS, [3, 4]), live_banks(0)]);
+    run(&mut s, B + 20 * MS, B + 60 * MS);
+    assert_eq!(patches(&on_wire(&s), 0), [(70, Some(40), [Some(3), Some(4)])]);
+}
+
+/// The live route ends while a program played by hand waits for a jump's bank: it goes behind that bank.
+#[test]
+fn a_program_whose_live_route_ended_waits_on_for_the_bank() {
+    let mut s = port();
+    push(&mut s, [live_banks(1)]);
+    s.at(B);
+    by_hand(&mut s, 40, 70);
+    s.at(B);
+    let i = s.worker.tracks.iter().position(|t| t.key == BESIDE).unwrap();
+    s.worker.set_echo(i, false);
+    run(&mut s, B, B + 10 * MS);
+    assert_eq!(on_wire(&s), []);
+    push(&mut s, [located(B + 20 * MS, [3, 4]), live_banks(0), note_on(BESIDE, B + 25 * MS, 0, 71)]);
+    run(&mut s, B + 10 * MS, B + 60 * MS);
+    assert_eq!(patches(&on_wire(&s), 0), [(71, Some(40), [Some(3), Some(4)])]);
 }

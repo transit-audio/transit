@@ -472,6 +472,7 @@ impl External {
         self.wrap_next = None;
         self.chase.serve(hardware(session).nth(MAX_DESTINATIONS).map_or(usize::MAX, |(i, _)| i as usize));
         if chase {
+            self.banks.jumped();
             // ADR 0071 C2: every port is chased from the jump's position (a jump while a chase
             // continues restarts it). From Stop nothing sounds yet, so it goes out at once; a wrap's
             // is quiet about what each port has.
@@ -547,6 +548,7 @@ impl External {
                 self.jumped.push(track.id.0);
             }
             self.chase.start_track(track, position);
+            self.banks.jumped();
             let host = block.host_for(track.external_instrument().is_some());
             if let Some(h) = self.held.iter_mut().find(|h| h.track == track.id.0) {
                 h.unsent = [[0; 128]; 16];
@@ -618,8 +620,9 @@ impl External {
                 }
             }
         }
-        // Ahead of the part's own bank selects and programs: which of them wait at the output for a bank
-        // still to come. A channel it could not be told of (the ring is full) sends none of them.
+        // Ahead of the part's own bank selects and programs: which of them, and of those played live, wait
+        // at the output for a bank still to come. Where it could not be told (the ring is full), the
+        // tracks whose clips would have waited send nothing in this part.
         if part.told {
             self.banks.tell(session, &self.chase, &mut self.out, &mut self.hearing);
         }

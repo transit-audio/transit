@@ -32,7 +32,10 @@
 //! The group can be waited for before it comes: while the audio side still reads the opened track's
 //! state, it names the channels ([`Kind::Banks`]), and a bank select or program that arrives there
 //! after that waits as behind a group owed ([`BankToCome`]), with what comes behind it. That takes as
-//! long as the reading does; on a channel not named nothing waits for it.
+//! long as the reading does; on a channel not named nothing waits for it. A jump's state is waited for
+//! in the same way by live input alone: the audio side keeps the clips' programs itself, and a clip's own
+//! bank select or program there means that the group will not come. What was played live before it can
+//! then not be given its bank: it is withheld and reported ([`Worker::clip_selects`]).
 //!
 //! What is owed is bounded: a newer value replaces the older one of its kind, unless something waiting
 //! between the two needs the older ([`Worker::merge_owed`]). Past [`MAX_OWED`] a bank and program group
@@ -147,6 +150,30 @@ pub(super) struct BankToCome {
     channel: u8,
     /// What arrived after this waits for the group.
     since: u64,
+    /// When the audio side last named the channel.
+    named: u64,
+    /// Playback's bank selects and programs that arrived before this wait too, not only live ones:
+    /// `u64::MAX` while the audio side names the channel for them.
+    clips: u64,
+    /// The audio side no longer names the channel, but what ends the wait is still scheduled.
+    ending: bool,
+}
+
+impl BankToCome {
+    /// Whether `p`, a bank select or program on the channel, waits for the group.
+    fn keeps(&self, p: &Pending) -> bool {
+        self.since < p.arrival && (p.arrival < self.clips || played_live(p))
+    }
+
+    /// Whether `p`, a bank select or program on the channel, is a clip's that takes the group's place.
+    fn replaced_by(&self, p: &Pending) -> bool {
+        self.named < p.arrival && self.clips <= p.arrival && !played_live(p)
+    }
+}
+
+/// Live input, its route still there or not ([`Worker::end_echo`]).
+fn played_live(p: &Pending) -> bool {
+    p.origin == Origin::Echo || (p.event.kind == Kind::Message && p.awaited != 0)
 }
 
 /// The most restorations owed on one port. The kinds of 16 channels are under half of it; more are
@@ -158,17 +185,75 @@ impl Worker {
         self.tracks.iter().position(|t| t.key == track)
     }
 
-    /// Of the port of `track`, which the audio side calls `key`, the groups of `channels` are still to
-    /// come, and of no other channel.
-    pub(super) fn await_banks(&mut self, track: u64, key: u64, channels: u16) {
-        self.banks.retain(|b| b.key != key || channels & (1 << b.channel) != 0);
+    /// Of the port of `track`, which the audio side calls `key`, the groups of the channels `live` are
+    /// still to come, and of no other channel; playback waits for those of `clips`.
+    pub(super) fn await_banks(&mut self, track: u64, key: u64, clips: u16, live: u16) {
         let known = self.banks.iter().find(|b| b.key == key).map(|b| b.port);
-        let Some(port) = known.or_else(|| self.place_of(track).and_then(|i| self.tracks.get(i)).map(|t| t.port)) else { return };
         self.seq += 1;
-        for channel in (0..16u8).filter(|c| channels & (1 << c) != 0) {
-            if !self.banks.iter().any(|b| b.key == key && b.channel == channel) {
-                self.banks.push(BankToCome { key, port, channel, since: self.seq });
+        let seq = self.seq;
+        for b in self.banks.iter_mut().filter(|b| b.key == key) {
+            let bit = 1 << b.channel;
+            b.ending = live & bit == 0;
+            if !b.ending {
+                b.named = seq;
+                b.clips = if clips & bit != 0 { u64::MAX } else { b.clips.min(seq) };
             }
+        }
+        self.end_waits();
+        let Some(port) = known.or_else(|| self.place_of(track).and_then(|i| self.tracks.get(i)).map(|t| t.port)) else { return };
+        for channel in (0..16u8).filter(|c| live & (1 << c) != 0) {
+            if !self.banks.iter().any(|b| b.key == key && b.channel == channel) {
+                let clips = if clips & (1 << channel) != 0 { u64::MAX } else { 0 };
+                self.banks.push(BankToCome { key, port, channel, since: seq, named: seq, clips, ending: false });
+            }
+        }
+    }
+
+    /// The channels no longer named are waited on until what ends the wait has gone out: the group that
+    /// came, or the clip's own bank select or program in its place. Runs behind each pass, so that is
+    /// never in the pass's batch.
+    pub(super) fn end_waits(&mut self) {
+        if !self.banks.iter().any(|b| b.ending) {
+            return;
+        }
+        let mut banks = std::mem::take(&mut self.banks);
+        banks.retain(|b| {
+            let ends = |p: &Pending| match p.event.kind {
+                Kind::RestorePatch { .. } => p.awaited != 0,
+                _ => changes_patch(p) && b.replaced_by(p),
+            };
+            !b.ending || self.pending.iter().any(|p| ends(p) && p.event.bytes[0] & 0x0F == b.channel && self.on_port(p, b.port).is_some())
+        });
+        self.banks = banks;
+    }
+
+    /// A jump takes back what of playback is `gone`: a group that was waited for among it is waited for
+    /// still, until the audio side says otherwise (it does, behind every jump).
+    pub(super) fn bank_taken_back(&mut self, gone: impl Fn(&Pending) -> bool) {
+        for k in 0..self.pending.len() {
+            let Some(p) = self.pending.get(k).filter(|p| p.awaited != 0 && matches!(p.event.kind, Kind::RestorePatch { .. }) && gone(p)) else {
+                continue;
+            };
+            let (since, channel, place) = (p.awaited, p.event.bytes[0] & 0x0F, self.place_of(p.event.track));
+            let port = place.and_then(|i| self.tracks.get(i)).map(|t| t.port);
+            for b in self.banks.iter_mut().filter(|b| Some(b.port) == port && b.channel == channel) {
+                (b.since, b.ending) = (b.since.min(since), false);
+            }
+        }
+    }
+
+    /// Playback's own `p` of track `i` is about to go. Where only live input waits for a group, a clip's
+    /// bank select or program means that the group does not come: `p` keeps its time, the wait is over,
+    /// and what was played live before it and waited has no bank to go on. That is withheld and reported,
+    /// with the notes behind it.
+    pub(super) fn clip_selects(&mut self, i: usize, p: &Pending) {
+        if !changes_patch(p) {
+            return;
+        }
+        let (channel, port) = (self.channel_of(i, p), self.tracks.get(i).map(|t| t.port));
+        let over = |b: &BankToCome| Some(b.port) == port && b.channel == channel && b.replaced_by(p);
+        if let Some(b) = self.banks.iter().position(over).map(|k| self.banks.swap_remove(k)) {
+            self.withhold_behind_patch(b.port, channel, b.since, u64::MAX, false);
         }
     }
 
@@ -300,7 +385,7 @@ impl Worker {
             given_up.extend(older.clone().find(|newer| newer.2 == group.2).map(|&newer| (group, newer)));
         }
         for &((from, since, channel), (to, until, _)) in &given_up {
-            self.withhold_behind_patch(port, channel, since, until);
+            self.withhold_behind_patch(port, channel, since, until, true);
             for t in self.tracks.iter_mut().filter(|t| t.port == port && (from..to).contains(&t.opened)) {
                 t.opened = to;
             }
@@ -309,8 +394,9 @@ impl Worker {
     }
 
     /// Of what arrived between `from` and `to` for `channel` of `port`, every bank select and program,
-    /// and each note-on from the first of those on, is withheld and reported.
-    fn withhold_behind_patch(&mut self, port: usize, channel: u8, from: u64, to: u64) {
+    /// and each note-on from the first of those on, is withheld and reported: of what waits, and with
+    /// `scheduled` also of what is not due yet.
+    fn withhold_behind_patch(&mut self, port: usize, channel: u8, from: u64, to: u64, scheduled: bool) {
         let depends = |p: &Pending| {
             let sent = |i: &usize| p.origin == Origin::Playback || self.echoes(*i, p.event.message());
             from < p.arrival
@@ -318,7 +404,8 @@ impl Worker {
                 && (changes_patch(p) || (p.event.kind == Kind::Message && note_on(p.event.message())))
                 && self.on_port(p, port).filter(sent).is_some_and(|i| self.channel_of(i, p) == channel)
         };
-        let mut gone: Vec<Pending> = self.waiting.iter().map(|w| w.item).chain(self.pending.iter().copied()).filter(depends).collect();
+        let later = self.pending.iter().copied().filter(|_| scheduled);
+        let mut gone: Vec<Pending> = self.waiting.iter().map(|w| w.item).chain(later).filter(depends).collect();
         let Some(first) = gone.iter().filter(|p| changes_patch(p)).map(|p| p.arrival).min() else { return };
         gone.retain(|p| p.arrival >= first);
         gone.sort_unstable_by_key(|p| p.arrival);
@@ -391,7 +478,7 @@ impl Worker {
         self.owed
             .iter()
             .any(|o| o.port == port && o.channel() == channel && o.patch() && o.item.since() < p.arrival && self.would_send(&o.item, port))
-            || self.banks.iter().any(|b| b.port == port && b.channel == channel && b.since < p.arrival)
+            || self.banks.iter().any(|b| b.port == port && b.channel == channel && b.keeps(p))
             || self.meets_group_of(i, p, &self.pending)
     }
 
@@ -508,6 +595,7 @@ impl Worker {
                 return false;
             }
             w.item.origin = Origin::Playback;
+            w.item.awaited = w.item.arrival;
             w.item.event.bytes[0] = status | w.channel;
             true
         });

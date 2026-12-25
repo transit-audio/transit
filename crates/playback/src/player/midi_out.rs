@@ -107,11 +107,12 @@ pub enum Kind {
     /// in the ring is for the destinations of the plan before, every one after it for this plan's
     /// ([`crate::plan_bridge::MapBook::destinations`], #888).
     Plan(transit_mix::PlanGeneration),
-    /// The bank and program groups of these zero-based `channels` (one bit each) of the port of `track`
-    /// are still to come, for a track that became heard: a bank select or program that arrives there
-    /// after this waits for the group ([`opening`], #888), until a later event for the same `port` (its
-    /// key at the audio side) no longer names the channel.
-    Banks { port: u64, channels: u16 },
+    /// The bank and program groups of the zero-based channels `live` (one bit each) of the port of `track`
+    /// are still to come, for a track that became heard or after a jump: a live bank select or program
+    /// that arrives there after this waits for the group ([`opening`], #888), on the channels `clips` (all
+    /// of them in `live` too) also playback's, until a later event for the same `port` (its key at the
+    /// audio side) no longer names the channel.
+    Banks { port: u64, clips: u16, live: u16 },
 }
 
 /// [`OutEvent::delay_ns`] of a restoration for a track that became heard while playing.
@@ -720,7 +721,8 @@ struct Pending {
     /// arrived from the rings in.
     arrival: u64,
     /// Of a bank and program group that was waited for before it came ([`Kind::Banks`]), since when; 0:
-    /// it was not ([`Pending::since`]).
+    /// it was not ([`Pending::since`]). Of a message, not 0: it was played live, and its route ended
+    /// while it waited ([`Worker::end_echo`]).
     awaited: u64,
     origin: Origin,
     event: OutEvent,
