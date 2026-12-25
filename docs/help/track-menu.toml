@@ -10,4 +10,4 @@ text = "Resume processing on the selected tracks, or this track in a context men
 [[entry]]
 id = "track_menu.make_inactive"
 name = "Make Inactive"
-text = "Stop processing on the selected tracks, or this track in a context menu, while keeping them visible. Make Active resumes processing; clips and mute settings stay as they were."
+text = "Stop processing on the selected tracks, or this track in a context menu, while keeping them visible. Make Active resumes processing; clips and mute settings stay as they were. An inactive VCA applies nothing to its tracks until Make Active."

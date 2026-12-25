@@ -17,7 +17,7 @@ key = "Delete"
 [[entry]]
 id = "mixer_strip.mute"
 name = "Mute (M)"
-text = "Silences the track without changing its fader. Right-click to map it to a MIDI controller."
+text = "Silences the track without changing its fader. On a group: silences every track in it, soloed or not. On a VCA: silences every track assigned to it, and every track in a group assigned to it. Right-click to map it to a MIDI controller."
 
 [[entry]]
 id = "mixer_strip.solo"
@@ -98,7 +98,7 @@ text = "Adds an effect to the end of this track's chain."
 [[entry]]
 id = "mixer_strip.inactive"
 name = "Inactive"
-text = "This track is inactive: its plug-ins and instrument are stopped. Click the tag to Make Active. Mute stays as it was."
+text = "This track is inactive: its plug-ins and instrument are stopped. Click the tag to Make Active. Mute stays as it was. An inactive VCA applies nothing to its tracks (level, Mute, Solo) until it is active again."
 
 [[entry]]
 id = "mixer_strip.rack"

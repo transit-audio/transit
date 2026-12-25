@@ -94,7 +94,7 @@ fn a_note_whose_channel_chase_continues_is_withheld_with_its_off_on_the_audio_si
     for channel in 0u8..4 {
         let first_on = [0x90 | channel, 60, 100];
         // Read in the first block: the reason is the restoration's length, not transit's reading.
-        let withheld: Vec<_> = pushed.iter().filter(|(_, k, b)| *k == Kind::Withheld { reading: false } && *b == first_on).collect();
+        let withheld: Vec<_> = pushed.iter().filter(|(_, k, b)| *k == Kind::Withheld { why: WithheldWhy::Restoring } && *b == first_on).collect();
         assert_eq!(withheld.len(), 1, "channel {channel}: the first note is reported withheld once: {withheld:?}");
         assert!(
             !pushed.iter().any(|(_, k, b)| *k == Kind::Message && b[0] & 0x0F == channel && b[1] == 60),
@@ -390,7 +390,7 @@ fn a_destination_with_nothing_written_plays_on_time_beside_a_long_reading() {
     }
     let synth = pushed.iter().find(|e| e.bytes == [0x90, 60, 100]).map(|e| e.kind);
     assert!(
-        matches!(synth, Some(Kind::Withheld { reading: true }) | Some(Kind::Message)),
+        matches!(synth, Some(Kind::Withheld { why: WithheldWhy::Reading }) | Some(Kind::Message)),
         "the reading port's own note waits on the reading or plays: {synth:?}"
     );
 }

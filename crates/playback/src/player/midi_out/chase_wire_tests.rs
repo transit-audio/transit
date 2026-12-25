@@ -136,8 +136,24 @@ impl Rig {
         out.sync_outputs(vec![sync_host::SyncOutput { port: port_of(&clock_port), config: clock_only }]);
         out.sync_idle_tempo(120.0);
         out.configure(vec![
-            Destination { track: TrackId(1), port: port_of(&synth), channel: MidiOutChannel::AsRecorded, offset_ns: 0, echo: false, device: false },
-            Destination { track: TrackId(2), port: port_of(&drums), channel: MidiOutChannel::AsRecorded, offset_ns: 0, echo: false, device: false },
+            Destination {
+                track: TrackId(1),
+                port: port_of(&synth),
+                channel: MidiOutChannel::AsRecorded,
+                offset_ns: 0,
+                echo: false,
+                silent: false,
+                device: false,
+            },
+            Destination {
+                track: TrackId(2),
+                port: port_of(&drums),
+                channel: MidiOutChannel::AsRecorded,
+                offset_ns: 0,
+                echo: false,
+                silent: false,
+                device: false,
+            },
         ]);
         clock.settle();
         if let Some((revision, _)) = out.sync_status().guard {
@@ -256,7 +272,7 @@ fn beyond_the_bound_a_chord_is_withheld_whole_with_its_note_offs_and_reported_on
     let wire = s.at(B + 300 * MS);
     assert_eq!(wire[7..], [vec![0x90, 62, 100], vec![0x80, 62, 64]], "the offs of the withheld chord dropped; the next note plays");
     assert_eq!(counts(&s).2, 3);
-    assert_eq!(s.worker.withheld_on, [(1, 1, 0, false)], "one report for the track and its port, in the first run");
+    assert_eq!(s.worker.withheld_on, [(1, 1, 0, transit_mix::WithheldWhy::Restoring)], "one report for the track and its port, in the first run");
 }
 
 /// The same chord at a Fast port's assumed rate (21 us a byte): four full channels (80 bytes) leave

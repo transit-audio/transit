@@ -82,7 +82,7 @@ pub(crate) fn same(what: &str, got: &[Vec<f32>], want: &[Vec<f32>]) {
     for (c, (g, w)) in got.iter().zip(want).enumerate() {
         assert_eq!(g.len(), w.len(), "{what}: channel {c} length");
         if let Some(n) = g.iter().zip(w).position(|(a, b)| a.to_bits() != b.to_bits()) {
-            panic!("{what}: channel {c} sample {n}: got {}, want {} (sample 2000: got {}, want {})", g[n], w[n], g[2000], w[2000]);
+            panic!("{what}: channel {c} sample {n}: got {}, want {} (sample 2000: got {:?}, want {:?})", g[n], w[n], g.get(2000), w.get(2000));
         }
     }
 }
@@ -204,27 +204,29 @@ fn a_soloed_aux_solos_its_downstream_path_and_not_its_sources() {
     );
 }
 
-/// Solo-safe at each position of the chain while an unrelated track is soloed: solo-safe keeps that
-/// strip open and implies nothing downstream (ADR 0058 decision 6; ADR 0068 5.2's table agrees), so
-/// the chain is heard only when every strip on it is safe. While A itself is soloed, a safe aux
-/// changes nothing.
+/// Solo-safe at each position of the chain while an unrelated track is soloed (the maintainer's ruling
+/// of 2026-12-22: solo-safe protects against solo exclusion): a solo-safe track is heard, so the
+/// strips its output runs through stay open for it; a solo-safe aux opens none of its sources, so
+/// with A not safe the chain carries nothing. While A itself is soloed, a safe aux changes nothing.
 #[test]
-fn solo_safe_at_each_position_keeps_only_its_own_strip_open() {
+fn solo_safe_at_each_position_keeps_that_tracks_output_path_open_and_no_source() {
     let (s, [a, a1, a2, x]) = chain_by_outputs();
     let chain_lost = bounce(&with(&s, |s| mute(s, &[a])));
     assert!(peak(&chain_lost) > 0.1, "X plays");
-    for (what, safes) in [("none", vec![]), ("A", vec![a]), ("Aux 1", vec![a1]), ("Aux 2", vec![a2]), ("A and Aux 1", vec![a, a1])] {
+    for (what, safes) in [("none", vec![]), ("Aux 1", vec![a1]), ("Aux 2", vec![a2]), ("Aux 1 and Aux 2", vec![a1, a2])] {
         let got = bounce(&with(&s, |s| {
             solo(s, &[x]);
             safe(s, &safes);
         }));
         same(&format!("X soloed, {what} solo-safe"), &got, &chain_lost);
     }
-    let all = bounce(&with(&s, |s| {
-        solo(s, &[x]);
-        safe(s, &[a, a1, a2]);
-    }));
-    same("X soloed, the whole chain solo-safe", &all, &bounce(&s));
+    for (what, safes) in [("A", vec![a]), ("A and Aux 1", vec![a, a1]), ("the whole chain", vec![a, a1, a2])] {
+        let got = bounce(&with(&s, |s| {
+            solo(s, &[x]);
+            safe(s, &safes);
+        }));
+        same(&format!("X soloed, {what} solo-safe"), &got, &bounce(&s));
+    }
     let want = bounce(&with(&s, |s| mute(s, &[x])));
     for (what, safes) in [("Aux 1", vec![a1]), ("Aux 2", vec![a2])] {
         let got = bounce(&with(&s, |s| {

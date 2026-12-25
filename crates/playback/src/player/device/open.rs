@@ -383,6 +383,7 @@ impl Player {
                     audio.set_midi(endpoint);
                     if let Some(out) = native.take_playback() {
                         audio.set_midi_out(out);
+                        audio.announce_plans();
                     }
                     native.bind_sync(lanes.sender, map_book);
                     *player.midi.get_mut() = Some(native);

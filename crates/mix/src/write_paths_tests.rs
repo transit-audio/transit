@@ -229,6 +229,22 @@ fn a_vcas_row_lists_its_live_members() {
     assert_eq!(w.stage(empty, StageKind::Vca).unwrap().class, Class::NoConsequence);
 }
 
+/// An inactive VCA controls nothing (ADR 0058 decision 6, amended 2026-12-14): its row has no members
+/// and no consequence, and active again it lists them.
+#[test]
+fn an_inactive_vcas_row_has_no_members() {
+    let mut s = S::new();
+    let v = s.track(TrackKind::Vca, Route::None);
+    let a = s.track(TrackKind::Audio, Route::Main);
+    s.0.track_mut(a).unwrap().mixer.vca = Some(v.0);
+    for (inactive, members, class) in [(true, 0, Class::NoConsequence), (false, 1, Class::Applicable)] {
+        s.0.track_mut(v).unwrap().inactive = inactive;
+        let w = s.table(&[], &[]);
+        let row = w.stage(v, StageKind::Vca).unwrap();
+        assert_eq!((row.members.len(), row.class), (members, class), "inactive {inactive}");
+    }
+}
+
 /// A master's level stage: one path, Main after itself and the masters after it; a strip's Main
 /// path names the whole chain.
 #[test]

@@ -230,18 +230,21 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
         let (level_touch, last) = (level.touch_at(li), pace.at(pos, li));
         let param = AutoParam::SendMute(u8::try_from(i).unwrap_or(u8::MAX));
         let mute = crate::gate::step_lane(t, mixer_lane(t, gains, track, MixerLane::SendMute(i)), &param);
-        let strip_gate = if snd.pre_fader {
-            let lane = crate::gate::step_lane(t, mixer_lane(t, gains, track, MixerLane::Mute), &AutoParam::Mute);
-            crate::gate::GateRun::new(strip_hand, lane, n_s, pos, frames, pace)
+        // Another plan's lanes move each gate over the switch ramp, never in one sample, and what is muted
+        // before and after stays shut; so does a Mute handed between the two gates of a pre-fader send.
+        // A pre-fader send without state yet starts no louder than the fader was.
+        let mut own = state.gate.resume(crate::gate::GateRun::new(hand, mute, n_s, pos, frames, pace), snapshot, None);
+        let mut strip_gate = crate::gate::GateRun::fixed(1.0);
+        if snd.pre_fader {
+            let lane = crate::gate::mute_lane(t, gains, track);
+            strip_gate = state.strip_gate.resume(crate::gate::GateRun::new(strip_hand, lane, n_s, pos, frames, pace), snapshot, live.before);
+            crate::gate::GateRun::join(&mut own, &mut strip_gate);
+            state.strip_gate.rendered(strip_gate, snapshot, frames, last, |_| None);
         } else {
-            crate::gate::GateRun::fixed(1.0)
-        };
-        let mut gain = crate::summing::StageGain::Send {
-            level: level.run(pos, frames, pace, run),
-            gate: crate::gate::GateRun::new(hand, mute, n_s, pos, frames, pace),
-            strip: strip_gate,
-            witness: None,
-        };
+            state.strip_gate = crate::gate::GateState::default();
+        }
+        state.gate.rendered(own, snapshot, frames, last, |_| None);
+        let mut gain = crate::summing::StageGain::Send { level: level.run(pos, frames, pace, run), gate: own, strip: strip_gate, witness: None };
         // Exactly 0 throughout: no audio is read, but the hand state still advances (the source's
         // channel count is all the stage reads of it).
         let src: &[Vec<f32>] = match (read, snd.pre_fader) {
