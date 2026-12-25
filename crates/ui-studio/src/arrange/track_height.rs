@@ -62,11 +62,14 @@ fn value_change(id: &str) -> bool {
         || matches!(id.strip_prefix("mix."), Some("trim" | "surround_pan" | "send_surround_pan" | "midi_effect_params"))
 }
 
-/// Mute, solo, record arm and the transport (Cycle is `options.loop_playback`): a mapped button or
-/// a key sends them during the drag, and they change neither the track list nor the layout.
+/// Mute, solo, record arm and the transport (Cycle is `options.loop_playback`), with the commands
+/// outside `transport.` that only play, locate or silence: a mapped button, a key or a script sends
+/// them during the drag, and they change neither the track list nor the layout. `markers.recall` can
+/// select a range, so it is not one. The marker commands have no control yet: see [`value_change`].
 fn performance(id: &str) -> bool {
     id.starts_with("transport.")
-        || id == "options.loop_playback"
+        || matches!(id, "options.loop_playback" | "edit.play_timeline" | "event.all_notes_off" | "preview.play" | "preview.stop")
+        || matches!(id.strip_prefix("markers."), Some("next" | "previous"))
         || matches!(id.strip_prefix("mix."), Some("mute" | "solo" | "clear_mutes" | "clear_solos" | "record_arm"))
 }
 
@@ -102,7 +105,7 @@ impl StudioApp {
 
     /// What command `id` does to a height gesture in progress, whoever sends it (ADR 0044, decision
     /// 5 and its amendment of 2026-12-22): a session replacement drops it; a query, a value change, or
-    /// mute, solo, arm and transport leave it going; any other command commits it first.
+    /// mute, solo, arm, playback and locate leave it going; any other command commits it first.
     pub(crate) fn before_height_command(&mut self, id: &str) {
         if replacing(id) {
             self.drop_height_preview();

@@ -275,6 +275,49 @@ fn a_control_channel_query_leaves_a_height_drag_alone() {
     }
 }
 
+/// Commands outside `transport.` that only play, locate or silence, from the control channel: the
+/// drag goes on. Recalling a memory location can select its range, so it is a selection and commits
+/// the height first.
+///
+/// Expected failure before the fix: Play Timeline commits the preview and ends the drag.
+#[test]
+fn playback_and_locate_commands_outside_the_transport_leave_a_height_drag_alone() {
+    for (command, goes_on) in [
+        ("edit.play_timeline", true),
+        ("markers.next", true),
+        ("markers.previous", true),
+        ("event.all_notes_off", true),
+        ("preview.stop", true),
+        ("markers.recall", false),
+    ] {
+        let mut r = Rig::new(&[TrackHeight::Small]);
+        for at in [24_000, 96_000] {
+            r.app.run("markers.add", json!({"at": at})).unwrap();
+        }
+        r.app.run("transport.locate", json!({"at": 48_000})).unwrap();
+        let p = r.press(0, Modifiers::NONE);
+        r.drag_to(0, p, 20.0, command);
+        let params = if command == "markers.recall" { json!({"number": 1}) } else { json!({}) };
+        let reply = r.request(p, 30.0, "engine.execute", json!({"command": command, "params": params}));
+        assert_eq!(reply["ok"], true, "{command}: {reply}");
+        let at = match command {
+            "markers.next" => 96_000,
+            "markers.previous" | "markers.recall" => 24_000,
+            _ => 48_000,
+        };
+        assert_eq!(r.app.engine.session().edit.playhead, at, "{command}");
+        assert_eq!(r.app.is_playing(), command == "edit.play_timeline", "{command}");
+        if goes_on {
+            r.going(command);
+            r.drag_to(0, p, 54.0, command);
+            r.drop_at(0, p, 54.0, command);
+        } else {
+            assert!(r.app.arrange.height_gesture.is_none(), "{command}: the drag ended");
+            assert_eq!(r.commits(), 1, "{command}: the height first");
+        }
+    }
+}
+
 /// The view pages after the playhead that a mapped Play started: that is no command of the user's
 /// and leaves the drag alone too.
 ///
