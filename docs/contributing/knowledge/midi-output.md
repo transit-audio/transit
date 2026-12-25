@@ -124,13 +124,15 @@ sends it at `H + destination offset`.
   Each value is owed once, at most 4,096 on a port. Past that the notes that keep older values are withheld, then the oldest
   groups are given up together with the programs that need them and the notes behind those (`shed`, `give_up_groups`), reported:
   no program goes on another bank at that limit. What the output refuses with 16,384 events scheduled or waiting is remembered for
-  the channel (`midi_out/refused.rs`): a program without its bank and a note without its program are withheld and reported until the next
-  one, or a jump. A clip's bank select or program the ring refuses holds its track back to the end of the block's part, and it is opened
-  again (`Banks::miss`). Four limits remain. Two have an ignored test in `external_unmute_bank_tests.rs`: with the ring full to its last
-  slot, live input is not held back, for the output cannot be told; and a program of a track earlier in the session may be in the ring
-  before the bank select due ahead of it is refused. Two have none: a live bank select refused by live input's own ring (the push in
-  `ingress/pump.rs`) is not remembered; and a jump ends what is remembered (`jump_refusals`), also for a live bank select, which no
-  chase sends again. A track that leaves the port hands on what another opened track waits
+  the channel (`midi_out/refused.rs`): a program without its bank and a note without its program are withheld and reported until the
+  missing one goes out again, or a jump or a Stop. Its notice says so (`WithheldWhy::PatchRefused`), and comes from the output thread,
+  not through a ring. A clip's bank select or program the ring refuses holds its track back to the end of the block's part, and it is
+  opened again (`Banks::miss`); the report of a note so held back goes through that ring and can be refused too. **Known defects, not
+  limits:** a note can still sound on another patch, unreported, in the eleven cases [ADR 0071](../../adr/0071-midi-controller-chase-and-same-time-order.md) lists, all on
+  [#931](https://github.com/transit-audio/transit/issues/931). Six need a full queue: the ring full to its last slot when a bank is to come (`Banks::tell`);
+  a program handed over by a track before the one whose bank select is refused, or played live before that track is opened again; a live bank select refused by live input's ring (the push in
+  `ingress/pump.rs`) or by the input port's (`offer` in `midi-io/src/ring.rs`); and one the output refused, then forgot at a jump
+  (`jump_refusals`) or a Stop. A track that leaves the port hands on what another opened track waits
   for, never a held pedal (CC 64, 66, 67, 69 at 64 or more), which nobody would lift.
   At its old place the note-offs and pedal-ups go at the instant it leaves, on a saturated port too, and a press owed or waiting
   goes nowhere (`vacate`). A note that waits there is withheld and reported. The entry stays only for a waiting bank select or
