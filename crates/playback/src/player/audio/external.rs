@@ -446,6 +446,9 @@ impl External {
             self.next = None;
             return;
         }
+        if edited {
+            self.chase.edited();
+        }
         let jump = self.was_playing && self.next != Some(block.position);
         if jump {
             // P(R) of the wrap: each destination adds A / r if its notes carry it.

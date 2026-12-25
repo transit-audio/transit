@@ -235,3 +235,60 @@ fn an_owned_program_since_the_opening_does_not_cancel_a_group_still_to_come() {
     }
     assert!(sent.contains(&vec![0xC0, 9]), "{sent:?}");
 }
+
+/// Laps of `frames` from `at`: the messages of each lap, `opens` made heard 512 samples into every one.
+fn laps(chase: &mut ExternalChase, s: &Session, at: i64, blocks: i64, count: usize, opens: &[TrackId]) -> Vec<Vec<Vec<u8>>> {
+    let lap = |_| {
+        chase.start(s, Jump::Wrap, at);
+        let mut sent = messages(ext_block(chase, s, &mut [], at));
+        opens.iter().for_each(|&t| open(chase, s, t, at + 512));
+        for k in 1..blocks {
+            sent.extend(messages(ext_block(chase, s, &mut [], at + 512 * k)));
+        }
+        sent
+    };
+    (0..count).map(lap).collect()
+}
+
+/// Two ports, each with more to read than a lap has room for: both are restored, again and again, whether
+/// the laps are one block or two, and whether or not a track of each is made heard inside every lap.
+#[test]
+fn a_loop_shorter_than_the_readings_completes_each_of_them() {
+    let mut s = Session::default();
+    let tracks = ["One", "Two"].map(|name| {
+        let t = ext_track_on(&mut s, name, channel(u8::from(name == "Two")));
+        let mut ctrls = dense(20_000, 0);
+        ctrls.push(ctrl(0, 0, CtrlKind::Program, 9));
+        add_clip(&mut s, t, 0, 16 * BEAT, ctrls);
+        t
+    });
+    for (blocks, opens) in [(1, &tracks[..0]), (2, &tracks[..0]), (2, &tracks[..1]), (2, &tracks[..]), (3, &tracks[..])] {
+        let mut chase = ExternalChase::new();
+        let sent = laps(&mut chase, &s, 6 * BEAT, blocks, 60, opens);
+        for (from, to) in [(0, 30), (30, 60)] {
+            for program in [[0xC0, 9], [0xC1, 9]] {
+                let some = sent[from..to].iter().flatten().any(|m| m[..] == program);
+                assert!(some, "{program:x?} in laps {from} to {to} of {blocks} blocks, {} opened", opens.len());
+            }
+        }
+    }
+}
+
+/// What was read before an edit is not carried into the next lap, nor a reading of another position.
+#[test]
+fn a_reading_is_carried_on_only_for_the_same_position_and_session() {
+    let (s, ..) = two(20_000);
+    let at = 6 * BEAT;
+    let laps_until = |between: &dyn Fn(&mut ExternalChase)| {
+        let mut chase = ExternalChase::new();
+        (1..20).find(|_| {
+            let sent = laps(&mut chase, &s, at, 1, 1, &[]).concat();
+            between(&mut chase);
+            sent.contains(&vec![0xC0, 9])
+        })
+    };
+    assert!(laps_until(&|_| {}).is_some());
+    assert_eq!(laps_until(&ExternalChase::edited), None);
+    assert_eq!(laps_until(&|chase| chase.start(&s, Jump::Locate, at + 1)), None);
+    assert_eq!(laps_until(&|chase| chase.restart(at)), None);
+}

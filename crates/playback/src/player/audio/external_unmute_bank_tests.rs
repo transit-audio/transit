@@ -341,7 +341,6 @@ fn a_live_program_during_a_locates_reading_waits_for_the_bank() {
 /// The loop is left behind twice before the state is read once: what was played by hand is late, on the
 /// restored bank, and later notes are not held up.
 #[test]
-#[ignore = "fails today: each wrap starts the reading of the state over, so the bank never comes (#888)"]
 fn a_loop_shorter_than_the_reading_does_not_keep_live_input_waiting() {
     for frames in [512, 1024] {
         let (mut rig, _, b) = live(true);

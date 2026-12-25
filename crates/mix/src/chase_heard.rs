@@ -149,6 +149,8 @@ impl ExternalChase {
                 new.scope |= history;
             }
         }
+        // The reading of what this opening writes at its own instant takes the place of any under way.
+        self.set_aside();
         if self.fill.is_some_and(|f| f.key == key) {
             self.fill = None;
         }

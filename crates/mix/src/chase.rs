@@ -927,6 +927,11 @@ pub struct ExternalChase {
     left: (usize, usize),
     /// The finding of the values in `table`: one port at a time.
     fill: Option<Fill>,
+    /// An edit was adopted since the last jump ([`Self::edited`]).
+    edited: bool,
+    /// A jump's reading set aside unfinished, with what it found so far, for a loop that comes round to
+    /// its position again ([`Self::set_aside`]).
+    aside: Aside,
     /// Ports a jump found beyond [`CHASE_PORTS`] and did not chase, since this chase was made.
     not_chased: u64,
     /// The ports still waiting for room, and the session tracks the output serves ([`Self::serve`]).
@@ -962,6 +967,8 @@ impl ExternalChase {
             refusals: Vec::with_capacity(CHASE_PORTS),
             left: (CHASE_PER_BLOCK, CHASE_SCAN_PER_BLOCK),
             fill: None,
+            edited: false,
+            aside: Aside::new(),
             not_chased: 0,
             refused: Vec::with_capacity(heard::CHASE_TRACKS),
             served: usize::MAX,
@@ -972,8 +979,12 @@ impl ExternalChase {
     /// A start of playback, a locate or a loop wrap (`jump`) at `at`: every port a track of `s`
     /// plays to is chased from `at`; a chase still pending from an earlier jump is replaced. Finding
     /// the ports' channels with history looks at no more than [`HISTORY_LOOKS`] clips, taken from
-    /// the reading budget of the block at `at`.
+    /// the reading budget of the block at `at`. A reading from `at` that the jump cuts short goes on
+    /// where it stood, and its port, or else the first one that had not finished, has the first turn: so a
+    /// loop shorter than the readings still completes each in turn.
     pub fn start(&mut self, s: &Session, jump: Jump, at: Samples) {
+        self.set_aside();
+        let first = self.aside.key(at).or_else(|| self.ports.first().filter(|p| p.at == at).map(|p| p.key));
         self.ports.clear();
         self.heard.clear();
         self.refused.clear();
@@ -989,6 +1000,16 @@ impl ExternalChase {
             }
         }
         self.spend(at, looks);
+        if let Some(n) = first.and_then(|key| self.ports.iter().position(|p| p.key == key)) {
+            self.ports.rotate_left(n);
+        }
+        self.take_up(at);
+    }
+
+    /// An edit was adopted: what was read of the session before it is not carried into another lap.
+    pub fn edited(&mut self) {
+        self.aside.drop_reading();
+        self.edited = true;
     }
 
     /// The clip events of `t` alone jumped to `at` (a recording latch cleared its time offset, ADR
@@ -996,6 +1017,7 @@ impl ExternalChase {
     pub fn start_track(&mut self, t: &Track, at: Samples) {
         if let Some(key) = reaches(t) {
             // The port's other tracks are read again too: every channel may have something.
+            self.aside.drop_reading();
             self.add(key, Jump::Locate, at, u32::MAX, u16::MAX);
         }
     }
@@ -1040,6 +1062,7 @@ impl ExternalChase {
     /// they sent.
     pub fn restart(&mut self, at: Samples) {
         self.fill = None;
+        self.aside.drop_reading();
         for p in &mut self.ports {
             *p = PortChase { reference: p.reference, scope: p.scope, queued: p.queued, ..PortChase::new(p.key, p.jump, at, p.history) };
         }
@@ -1051,6 +1074,7 @@ impl ExternalChase {
         self.heard.clear();
         self.refused.clear();
         self.fill = None;
+        self.aside.drop_reading();
         self.spent = (Samples::MIN, 0);
     }
 
@@ -1184,7 +1208,7 @@ impl ExternalChase {
         // group.
         for i in 0..self.ports.len() {
             let Some(mut port) = self.ports.get(i).copied() else { continue };
-            if !port.landing(pos) || port.marked {
+            if !port.landing(pos) || port.marked || self.aside.goes_on_before(port.key) {
                 continue;
             }
             // The landing block's writes first; the values only where a program lands there.
@@ -1312,6 +1336,10 @@ fn send_port(table: &[Write], port: &mut PortChase, budget: &mut usize, emit: &m
 #[path = "chase_read.rs"]
 mod read;
 use read::Fill;
+
+#[path = "chase_aside.rs"]
+mod aside;
+use aside::Aside;
 
 #[path = "chase_heard.rs"]
 mod heard;
