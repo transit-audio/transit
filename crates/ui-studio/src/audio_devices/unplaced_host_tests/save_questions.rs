@@ -6,6 +6,27 @@ use super::*;
 
 const SENTENCE: &str = " The audio device has stopped. Recent changes to plug-in settings may not be saved.";
 
+/// Exports made on this thread make their hosted plug-ins as gains, on a host of their own: never from
+/// the machine's plug-ins, which the first real one would look for.
+struct ExportsHostGains;
+
+impl ExportsHostGains {
+    fn new() -> Self {
+        use transit_plugin_host::{Config, Host};
+        transit_engine::io::offline_render::hooks::install(
+            Host::new(Config { inline: true, ..Config::default() }),
+            std::sync::Arc::new(|spec: &transit_mix::InstanceSpec, rate, block| transit_mix::create_instance("gain", None, rate, block, spec.ch)),
+        );
+        Self
+    }
+}
+
+impl Drop for ExportsHostGains {
+    fn drop(&mut self) {
+        transit_engine::io::offline_render::hooks::clear();
+    }
+}
+
 /// A host that plays a session with a hosted plug-in on the take's track (or without one).
 fn playing(hosted: bool, tag: &str) -> Rig {
     let mut r = rig(Reference::Heard, false, Clock::Degraded, &format!("save-questions-{tag}"));
@@ -41,6 +62,7 @@ fn quit_detail(r: &Rig) -> String {
 /// Quit while an export runs: the question says it exactly when the save it offers says it afterwards.
 #[test]
 fn quitting_during_an_export_says_when_plugin_settings_may_not_be_saved() {
+    let _hosted = ExportsHostGains::new();
     for (hosted, dies, edited, warns) in
         [(true, true, true, true), (true, true, false, false), (true, false, true, false), (false, true, true, false)]
     {
@@ -75,6 +97,7 @@ fn quitting_during_an_export_says_when_plugin_settings_may_not_be_saved() {
 /// under the question, which edits the session.
 #[test]
 fn quitting_during_a_freeze_says_when_plugin_settings_may_not_be_saved() {
+    let _hosted = ExportsHostGains::new();
     for dies in [true, false] {
         let mut r = playing(true, "freeze");
         r.cmd("track.new", json!({"kind": "audio", "name": "Unsaved"}));
