@@ -586,6 +586,8 @@ mod app_follow_rig_tests;
 #[cfg(test)]
 mod app_follow_send_tests;
 #[cfg(test)]
+mod app_follow_session_tests;
+#[cfg(test)]
 mod app_follow_tests;
 #[cfg(test)]
 mod app_idle_tempo_tests;

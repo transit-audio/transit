@@ -1,0 +1,157 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+//! Whose place a followed master's Continue resumes at (#928), through the real host frame loop beside
+//! the real callback: the place belongs to the session that was followed there. The master sends Clock at
+//! 120 BPM against 120 BPM sessions (a Clock is 1,000 session samples, a beat 24,000).
+use super::app_follow_rig_tests::{frame_loop, rig_with_followers};
+use super::app_follow_tests::{CONTINUE, START, STOP};
+use serde_json::json;
+
+/// What a new session does before the master's Continue.
+#[derive(Clone, Copy, Default, Debug)]
+struct Before {
+    locate: Option<i64>,
+    record: bool,
+    /// The session is replaced while following still plays, not after the master's Stop.
+    while_playing: bool,
+}
+
+/// What the Continue then did there: the first position seen playing, where the recording latched and
+/// the one clip it made starts.
+#[derive(Debug)]
+struct Continued {
+    first: i64,
+    latch: Option<i64>,
+    clip: Option<i64>,
+}
+
+/// A session followed for four beats and stopped, replaced by `command`; then the master's Continue as the
+/// first thing that plays.
+fn continue_after(command: &str, before: Before) -> Continued {
+    let (mut r, drum, keys, _) = rig_with_followers("follow-session", true);
+    let dir = transit_test_support::TestDir::new("follow-session-file");
+    let path = dir.path().join("Other.transit");
+    r.run("session.save_as", json!({"path": path.to_string_lossy(), "replace": true})).unwrap();
+    let replace = if before.while_playing { 110 } else { 130 };
+    let (mut old, mut prepared, mut asked) = (None, false, false);
+    let (mut first, mut latch) = (None, None);
+    frame_loop(&mut r, &drum, 700, 120.0, &mut |n, r| {
+        if n > 200 {
+            first = first.or(r.app.is_playing().then_some(r.app.engine.transport.position));
+            latch = latch.or(r.app.player.as_ref().unwrap().midi_recording_latch().map(|p| p.position.sample));
+        }
+        match n {
+            24 => vec![(drum.clone(), -1_000_000, START)],
+            120 => vec![(drum.clone(), -1_000_000, STOP)],
+            n if n == replace && old.is_none() => {
+                old = Some(r.app.player.as_ref().unwrap().position());
+                let params = if command == "session.open" { json!({"path": path.to_string_lossy()}) } else { json!({}) };
+                r.run(command, params).unwrap();
+                Vec::new()
+            }
+            150 if !prepared => {
+                prepared = true;
+                assert!(!r.app.is_playing(), "stopped before the Continue");
+                let track = r.run("track.new", json!({"kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap();
+                r.run("mix.record_arm", json!({"tracks": [track], "value": true})).unwrap();
+                if let Some(at) = before.locate {
+                    r.run("transport.locate", json!({"at": at})).unwrap();
+                }
+                Vec::new()
+            }
+            180 if before.record && !asked => {
+                asked = true;
+                r.run("transport.record", json!({})).unwrap();
+                Vec::new()
+            }
+            200 => vec![(drum.clone(), -1_000_000, CONTINUE)],
+            220 | 235 => {
+                let at = super::app_sync_tests::host(r.frames()) as u64;
+                let bytes = if n == 220 { [0x90, 60, 100] } else { [0x80, 60, 0] };
+                assert!(r.fake.input_port(&keys).unwrap().deliver_at(0, at, &bytes));
+                Vec::new()
+            }
+            260 => vec![(drum.clone(), -1_000_000, STOP)],
+            _ => Vec::new(),
+        }
+    });
+    r.steps(30);
+    assert!(old.unwrap() > 80_000, "the session before was followed to {old:?}");
+    let clips: Vec<i64> = r.app.engine.session().tracks.iter().flat_map(|t| t.clips().iter().map(|c| c.start)).collect();
+    assert_eq!(clips.len(), usize::from(before.record), "{command}, {before:?}: {}", r.app.status.last_text());
+    Continued { first: first.expect("the Continue played"), latch, clip: clips.first().copied() }
+}
+
+const REPLACED_BY: [&str; 2] = ["session.new", "session.open"];
+
+/// Whether `at` is where a start at `place` is first seen: a few blocks after it.
+fn just_after(at: i64, place: i64) -> bool {
+    (place..place + 4_000).contains(&at)
+}
+
+#[test]
+#[ignore = "fails until a session replacement also ends the place the audio thread keeps for a followed Continue (#928)"]
+fn a_followed_continue_after_new_or_open_plays_from_the_new_sessions_start() {
+    for command in REPLACED_BY {
+        let got = continue_after(command, Before::default());
+        assert!(just_after(got.first, 0), "{command}: {got:?}");
+    }
+}
+
+/// The session is replaced while the followed master plays on: the audio thread writes down where it
+/// stopped only as it stops, after the replacement was asked for.
+#[test]
+#[ignore = "fails until a session replacement also ends the place the audio thread keeps for a followed Continue (#928)"]
+fn a_followed_continue_plays_from_the_start_of_a_session_opened_while_following_played() {
+    for command in REPLACED_BY {
+        let got = continue_after(command, Before { while_playing: true, ..Before::default() });
+        assert!(just_after(got.first, 0), "{command}: {got:?}");
+    }
+}
+
+#[test]
+#[ignore = "fails until a session replacement also ends the place the audio thread keeps for a followed Continue (#928)"]
+fn a_record_waiting_for_the_masters_continue_latches_at_the_new_sessions_place() {
+    for command in REPLACED_BY {
+        for place in [0, 48_000] {
+            let got = continue_after(command, Before { record: true, locate: (place > 0).then_some(place), ..Before::default() });
+            assert!(got.latch.is_some_and(|at| just_after(at, place)), "{command}, at {place}: {got:?}");
+            assert_eq!(got.clip, got.latch, "{command}, at {place}: the clip lies where the recording latched");
+        }
+    }
+}
+
+#[test]
+#[ignore = "fails until a session replacement also ends the place the audio thread keeps for a followed Continue (#928)"]
+fn a_locate_in_the_new_session_is_where_its_first_followed_continue_plays_from() {
+    for command in REPLACED_BY {
+        let got = continue_after(command, Before { locate: Some(48_000), ..Before::default() });
+        assert!(just_after(got.first, 48_000), "{command}: {got:?}");
+    }
+}
+
+/// Within one session the place is kept: each Continue goes on, to the beat, where the master's Stop
+/// before it stopped playback.
+#[test]
+fn followed_continues_within_one_session_go_on_where_it_stopped() {
+    let (mut r, drum, ..) = rig_with_followers("follow-one-session", true);
+    let mut seen: Vec<(u64, bool, i64)> = Vec::new();
+    frame_loop(&mut r, &drum, 700, 120.0, &mut |n, r| {
+        seen.push((n, r.app.is_playing(), r.app.engine.transport.position));
+        match n {
+            24 => vec![(drum.clone(), -1_000_000, START)],
+            100 | 180 | 260 => vec![(drum.clone(), -1_000_000, STOP)],
+            140 | 220 => vec![(drum.clone(), -1_000_000, CONTINUE)],
+            _ => Vec::new(),
+        }
+    });
+    goes_on_where_it_stopped(&seen, 100, 140);
+    goes_on_where_it_stopped(&seen, 180, 220);
+}
+
+/// `seen`: (Clock, playing, position). Stopped at the Clock `stop`, continued at the Clock `go`.
+fn goes_on_where_it_stopped(seen: &[(u64, bool, i64)], stop: u64, go: u64) {
+    let stopped = seen.iter().find(|s| s.0 == go - 1).unwrap();
+    assert!(!stopped.1 && stopped.2 > 40_000, "stopped at Clock {stop}: {stopped:?}");
+    let on = seen.iter().find(|s| s.0 >= go && s.1).unwrap();
+    assert!((on.2 - stopped.2).abs() < 12_000 + 4_000, "the Continue at Clock {go} plays from {on:?}, stopped at {stopped:?}");
+}

@@ -87,7 +87,7 @@ pub(super) type Scripted = (PortKey, i64, u8);
 /// which receive the master's transport over DIN and are also connected over USB, so their echoes
 /// arrive on their own inputs. Transport buttons at their default (on) for every input. With
 /// `follow` false no sync source is chosen (the buttons path as without following).
-fn rig_with_followers(name: &str, follow: bool) -> (Rig, PortKey, PortKey, PortKey) {
+pub(super) fn rig_with_followers(name: &str, follow: bool) -> (Rig, PortKey, PortKey, PortKey) {
     let fake = Fake::default();
     let drum = fake.add_input("Drum");
     let keys = fake.add_input("Keys");
