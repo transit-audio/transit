@@ -18,7 +18,16 @@
 //!
 //! The marker carries the breadcrumb the frame keeps current ([`observe`]): the session file, the
 //! hosted plug-ins in it, their open editor windows and the last command. It is written when that
-//! changes and on a heartbeat (`last_seen`), never more than once a second.
+//! changes and on a heartbeat (`last_seen`), never more than once a second. It is made under a
+//! temporary name, locked, and only then given its name, so another instance starting at the same
+//! moment never finds it unlocked; [`finish`] removes it before letting go of the lock.
+//!
+//! Bounds: a panic the app catches and goes on from can recur every frame, so a run writes one
+//! record per panic location (counting the repeats in it) and at most [`MAX_PANIC_RECORDS`]; the
+//! backtrace is only captured for a record that is written. A panic record does not know whether
+//! the app went on: [`finish`] marks this run's records `"run_ended": "quit"`; a record without it
+//! belongs to a run that died (its `unclean-exit` record has the same pid) or still runs. Each start
+//! keeps the newest [`KEEP_RECORDS`] records.
 //!
 //! Nothing here panics, and a folder that cannot be written only costs the records: every
 //! failure is logged and the app goes on. Runs without preferences keep no records (as they keep no
@@ -42,6 +51,15 @@ pub const LOG_TAIL_LINES: usize = 60;
 const MIN_WRITE_GAP: Duration = Duration::from_secs(1);
 /// And at least this often while the run lives (`last_seen`).
 const HEARTBEAT: Duration = Duration::from_secs(30);
+/// The most `panic` records one run writes (one per panic location).
+pub const MAX_PANIC_RECORDS: usize = 20;
+/// The records a start keeps, the newest.
+pub const KEEP_RECORDS: usize = 100;
+/// A marker (or a marker being made) this young that cannot be read may be another start's at
+/// work: left alone.
+const YOUNG: Duration = Duration::from_secs(10);
+/// The name a marker is made under before it is locked and named.
+const MAKING: &str = "new";
 
 /// What the run is doing, as the marker and a `panic` record tell it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -76,6 +94,10 @@ struct Run {
     crumb: Breadcrumb,
     /// The breadcrumb as last written, and when.
     written: Option<(Breadcrumb, Instant)>,
+    /// This run's panic records: (location, record, times it happened).
+    panics: Vec<(String, PathBuf, u64)>,
+    /// Panics past [`MAX_PANIC_RECORDS`] places, counted in the last record.
+    unrecorded: u64,
 }
 
 static RUN: Mutex<Option<Run>> = Mutex::new(None);
@@ -123,6 +145,31 @@ fn write_record(path: &Path, record: &Value) -> std::io::Result<()> {
     std::fs::write(path, text + "\n")
 }
 
+/// Rewrites the record at `path` with `change` applied; a record that cannot be read is left.
+fn update_record(path: &Path, change: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+    let Some(Value::Object(mut m)) = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()) else { return };
+    change(&mut m);
+    if let Err(e) = write_record(path, &Value::Object(m)) {
+        log::warn!("crash log: could not update {}: {e}", path.display());
+    }
+}
+
+/// Removes the oldest records past [`KEEP_RECORDS`] (the names sort by time).
+fn prune(crashes: &Path) {
+    let mut names: Vec<PathBuf> = std::fs::read_dir(crashes)
+        .map(|r| r.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect())
+        .unwrap_or_default();
+    if names.len() <= KEEP_RECORDS {
+        return;
+    }
+    names.sort();
+    for old in &names[..names.len() - KEEP_RECORDS] {
+        if let Err(e) = std::fs::remove_file(old) {
+            log::warn!("crash log: could not remove the old record {}: {e}", old.display());
+        }
+    }
+}
+
 /// The marker's JSON: the run's identity, the breadcrumb and when it was last seen alive.
 fn marker_json(info: &RunInfo, crumb: &Breadcrumb, now: SystemTime) -> Value {
     let mut m = base(info, crumb, "running", now);
@@ -162,34 +209,86 @@ fn system_reports(dir: &Path, since: SystemTime) -> Vec<String> {
     found.into_iter().map(|(_, p)| p).collect()
 }
 
-/// The log a dead run wrote: its own file, which this start's rotation moved one number up when
-/// it was the current `transit.log` of `log_dir`.
-fn dead_run_log(marker_log: Option<&str>, log_dir: &Path) -> Option<PathBuf> {
-    let path = PathBuf::from(marker_log?);
-    if path == log_dir.join(logging::LOG_FILE) { Some(log_dir.join("transit.1.log")) } else { Some(path) }
+/// The time on the first line of a log file (each run's log starts with a line stamped as it
+/// opens).
+fn log_opened(path: &Path) -> Option<SystemTime> {
+    let mut head = [0u8; 64];
+    let n = File::open(path).ok()?.read(&mut head).ok()?;
+    let text = String::from_utf8_lossy(&head[..n]);
+    parse_timestamp(text.split_whitespace().next()?)
+}
+
+/// Where a dead run's log is now. A run writes `transit.log`, and every later start (of this
+/// instance or another) moves it one number up, so the file is found by its first line's time,
+/// which is the run's start (within [`YOUNG`]). `Err` with the path the run wrote when no kept
+/// log is that run's: rotated away.
+fn dead_run_log(marker_log: &str, started: Option<SystemTime>, log_dir: &Path) -> Result<PathBuf, PathBuf> {
+    let path = PathBuf::from(marker_log);
+    if path != log_dir.join(logging::LOG_FILE) {
+        return Ok(path);
+    }
+    let Some(started) = started else { return Err(path) };
+    let gap = |t: SystemTime| t.duration_since(started).unwrap_or_else(|e| e.duration());
+    (0..=logging::KEEP)
+        .map(|n| if n == 0 { log_dir.join(logging::LOG_FILE) } else { log_dir.join(format!("transit.{n}.log")) })
+        .filter_map(|p| log_opened(&p).map(|t| (gap(t), p)))
+        .filter(|(g, _)| *g <= YOUNG)
+        .min_by_key(|(g, _)| *g)
+        .map(|(_, p)| p)
+        .ok_or(path)
+}
+
+/// How old the file at `path` is (zero when unknown, so it counts as young).
+fn age(path: &Path, now: SystemTime) -> Duration {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| now.duration_since(t).ok()).unwrap_or_default()
 }
 
 /// Turns the marker at `path` into an `unclean-exit` record when no live process holds it. Returns
 /// the record written.
 fn reap(path: &Path, log_dir: &Path, crashes: &Path, reports: Option<&Path>, now: SystemTime) -> Option<PathBuf> {
-    let mut file = std::fs::OpenOptions::new().read(true).write(true).open(path).ok()?;
+    let file = std::fs::OpenOptions::new().read(true).write(true).open(path).ok()?;
+    reap_open(file, path, log_dir, crashes, reports, now)
+}
+
+/// [`reap`] with the marker already open (a run may finish between the open and the lock).
+fn reap_open(mut file: File, path: &Path, log_dir: &Path, crashes: &Path, reports: Option<&Path>, now: SystemTime) -> Option<PathBuf> {
     if file.try_lock().is_err() {
         return None; // a live run (another instance) holds it
     }
+    // A run removes its marker before it lets go of the lock: a marker gone by now was a run that
+    // finished between the open and the lock, not a dead one.
+    if !path.exists() {
+        return None;
+    }
     let mut text = String::new();
-    let marker: Value = match file.read_to_string(&mut text) {
-        Ok(_) => serde_json::from_str(&text).unwrap_or_else(|_| json!({})),
-        Err(_) => json!({}),
+    let marker = file.read_to_string(&mut text).ok().and_then(|_| serde_json::from_str::<Value>(&text).ok());
+    let mut m = match marker {
+        Some(Value::Object(m)) => m,
+        // Unreadable and young: another start may be making it (a marker from before markers were
+        // made under a temporary name). Unreadable and old: reported as such.
+        _ if age(path, now) < YOUNG => return None,
+        _ => {
+            let mut m = serde_json::Map::new();
+            let pid = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<u32>().ok());
+            m.insert("pid".into(), json!(pid));
+            m.insert("note".into(), json!("the run's marker could not be read"));
+            m
+        }
     };
-    let Value::Object(mut m) = marker else { return None };
     m.insert("kind".into(), json!("unclean-exit"));
     m.insert("time".into(), json!(logging::timestamp(now)));
-    let log = dead_run_log(m.get("log").and_then(Value::as_str), log_dir);
-    if let Some(log) = &log {
-        m.insert("log".into(), json!(log.display().to_string()));
-        m.insert("log_tail".into(), json!(transit_ui_studio::diagnostics::tail_log(log, LOG_TAIL_LINES)));
-    }
     let started = m.get("started").and_then(Value::as_str).and_then(parse_timestamp);
+    match m.get("log").and_then(Value::as_str).map(|l| dead_run_log(l, started, log_dir)) {
+        Some(Ok(log)) => {
+            m.insert("log".into(), json!(log.display().to_string()));
+            m.insert("log_tail".into(), json!(transit_ui_studio::diagnostics::tail_log(&log, LOG_TAIL_LINES)));
+        }
+        Some(Err(gone)) => {
+            m.insert("log".into(), json!(gone.display().to_string()));
+            m.insert("log_note".into(), json!("this run's log has rotated away (three are kept)"));
+        }
+        None => {}
+    }
     if let (Some(dir), Some(since)) = (reports, started) {
         m.insert("system_reports".into(), json!(system_reports(dir, since)));
     }
@@ -197,10 +296,10 @@ fn reap(path: &Path, log_dir: &Path, crashes: &Path, reports: Option<&Path>, now
     let out = record_path(crashes, now, pid, "unclean-exit");
     match write_record(&out, &Value::Object(m)) {
         Ok(()) => {
-            drop(file);
             if let Err(e) = std::fs::remove_file(path) {
                 log::warn!("crash log: could not remove the marker {}: {e}", path.display());
             }
+            drop(file);
             Some(out)
         }
         Err(e) => {
@@ -256,24 +355,40 @@ fn start_with(log_dir: &Path, info: RunInfo, reports: Option<&Path>) -> Vec<Path
         .unwrap_or_default();
     markers.sort();
     let reaped: Vec<PathBuf> = markers.iter().filter_map(|m| reap(m, log_dir, &crashes, reports, now)).collect();
+    prune(&crashes);
+    remove_abandoned(&running, now);
     let marker_path = running.join(format!("{}.json", info.pid));
-    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&marker_path);
-    let mut marker = match file {
+    let crumb = Breadcrumb::default();
+    let marker = match make_marker(&marker_path, &marker_json(&info, &crumb, now)) {
         Ok(f) => f,
         Err(e) => {
             log::warn!("crash log: no run marker this run: {}: {e}", marker_path.display());
             return reaped;
         }
     };
-    if let Err(e) = marker.try_lock() {
-        log::warn!("crash log: the run marker {} is held elsewhere: {e}", marker_path.display());
-    }
-    let crumb = Breadcrumb::default();
-    if let Err(e) = rewrite(&mut marker, &marker_json(&info, &crumb, now)) {
-        log::warn!("crash log: could not write {}: {e}", marker_path.display());
-    }
-    *run = Some(Run { info, crashes, marker_path, marker, crumb, written: None });
+    *run = Some(Run { info, crashes, marker_path, marker, crumb, written: None, panics: Vec::new(), unrecorded: 0 });
     reaped
+}
+
+/// Makes the marker at `path`, locked and written before it has its name, and keeps it open.
+fn make_marker(path: &Path, value: &Value) -> std::io::Result<File> {
+    let making = path.with_extension(MAKING);
+    let mut file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&making)?;
+    file.try_lock().map_err(std::io::Error::other)?;
+    rewrite(&mut file, value)?;
+    std::fs::rename(&making, path)?;
+    Ok(file)
+}
+
+/// Removes markers a start left half made (it died between making and naming one).
+fn remove_abandoned(running: &Path, now: SystemTime) {
+    let Ok(entries) = std::fs::read_dir(running) else { return };
+    for p in entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == MAKING)) {
+        let free = File::open(&p).is_ok_and(|f| f.try_lock().is_ok());
+        if free && age(&p, now) >= YOUNG {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
 }
 
 /// The frame's breadcrumb: kept, and written to the marker when it changed (at most once a
@@ -303,13 +418,25 @@ pub fn observe(crumb: Breadcrumb) {
 /// The run ends through the quit order: its marker goes, so the next start reports nothing.
 pub fn finish() {
     let Some(run) = RUN.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
-    drop(run.marker);
+    // The marker goes while it is still locked (see `reap_open`), then the lock.
     if let Err(e) = std::fs::remove_file(&run.marker_path) {
         log::warn!("crash log: could not remove {}: {e}", run.marker_path.display());
+    }
+    drop(run.marker);
+    let last = run.panics.len().saturating_sub(1);
+    for (i, (_, path, repeats)) in run.panics.iter().enumerate() {
+        update_record(path, |m| {
+            m.insert("repeats".into(), json!(repeats));
+            m.insert("run_ended".into(), json!("quit"));
+            if i == last && run.unrecorded > 0 {
+                m.insert("more_panics_not_recorded".into(), json!(run.unrecorded));
+            }
+        });
     }
 }
 
 /// What a panic says, for its record.
+#[cfg(test)]
 pub struct PanicReport<'a> {
     pub thread: &'a str,
     pub message: String,
@@ -320,21 +447,56 @@ pub struct PanicReport<'a> {
 /// Writes a `panic` record for this run; `None` without a run (no preferences, before [`start`])
 /// or when the folder cannot be written. Never waits: a panic while the breadcrumb is being
 /// written (on this thread or another) records the run without it.
+#[cfg(test)]
 pub fn record_panic(p: &PanicReport<'_>) -> Option<PathBuf> {
-    let guard = match RUN.try_lock() {
+    record_panic_with(p.thread, &p.message, p.location.as_deref(), || p.backtrace.clone())
+}
+
+/// [`record_panic`], capturing the backtrace only for a record it writes. A panic at a location
+/// this run recorded already is counted in that record (rewritten at the 2nd, 4th, 8th …
+/// occurrence, and by [`finish`]); past [`MAX_PANIC_RECORDS`] locations panics are counted in the
+/// last record. Returns the record when it wrote a new one.
+fn record_panic_with(thread: &str, message: &str, location: Option<&str>, backtrace: impl FnOnce() -> String) -> Option<PathBuf> {
+    let mut guard = match RUN.try_lock() {
         Ok(g) => g,
         Err(std::sync::TryLockError::Poisoned(g)) => g.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => return None,
     };
-    let run = guard.as_ref()?;
+    let run = guard.as_mut()?;
+    let key = location.unwrap_or("unknown");
+    if let Some((_, path, repeats)) = run.panics.iter_mut().find(|(l, _, _)| l == key) {
+        *repeats += 1;
+        if repeats.is_power_of_two() {
+            let n = *repeats;
+            update_record(path, |m| {
+                m.insert("repeats".into(), json!(n));
+            });
+        }
+        return None;
+    }
+    if run.panics.len() >= MAX_PANIC_RECORDS {
+        run.unrecorded += 1;
+        if run.unrecorded.is_power_of_two()
+            && let Some((_, path, _)) = run.panics.last()
+        {
+            let n = run.unrecorded;
+            update_record(path, |m| {
+                m.insert("more_panics_not_recorded".into(), json!(n));
+            });
+        }
+        return None;
+    }
     let now = SystemTime::now();
     let mut m = base(&run.info, &run.crumb, "panic", now);
-    m.insert("thread".into(), json!(p.thread));
-    m.insert("message".into(), json!(p.message));
-    m.insert("location".into(), json!(p.location));
-    m.insert("backtrace".into(), json!(p.backtrace));
+    m.insert("thread".into(), json!(thread));
+    m.insert("message".into(), json!(message));
+    m.insert("location".into(), json!(location));
+    m.insert("backtrace".into(), json!(backtrace()));
+    m.insert("repeats".into(), json!(1));
     let path = record_path(&run.crashes, now, run.info.pid, "panic");
-    write_record(&path, &Value::Object(m)).ok().map(|()| path)
+    write_record(&path, &Value::Object(m)).ok()?;
+    run.panics.push((key.to_owned(), path.clone(), 1));
+    Some(path)
 }
 
 /// Installs the hook that writes a `panic` record, then runs the hook it replaced (standard
@@ -350,13 +512,9 @@ pub fn install_panic_hook() {
             .map(|s| (*s).to_owned())
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "panic".into());
-        let report = PanicReport {
-            thread: thread.name().unwrap_or("unnamed"),
-            message,
-            location: info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())),
-            backtrace: std::backtrace::Backtrace::force_capture().to_string(),
-        };
-        if let Some(path) = record_panic(&report) {
+        let location = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
+        let backtrace = || std::backtrace::Backtrace::force_capture().to_string();
+        if let Some(path) = record_panic_with(thread.name().unwrap_or("unnamed"), &message, location.as_deref(), backtrace) {
             log::error!("crash record written: {}", path.display());
         }
         previous(info);
@@ -393,9 +551,11 @@ mod tests {
         let dir = TestDir::created("crash-log-reap");
         let logs = dir.path();
         std::fs::create_dir_all(logs.join(RUNNING_DIR)).unwrap();
-        // The dead run: its log (rotated to transit.1.log by this start) and its marker, unlocked.
-        std::fs::write(logs.join("transit.1.log"), "line one\nplug-in editor opened: Keyscape\n").unwrap();
+        // The dead run: its log (rotated to transit.1.log by this start, its first line stamped as
+        // the run started) and its marker, unlocked.
         let dead_info = info(4242, Some(logs.join(logging::LOG_FILE)));
+        let first = format!("{} INFO  [main] transit: transit 0.8.0", logging::timestamp(dead_info.started));
+        std::fs::write(logs.join("transit.1.log"), format!("{first}\nplug-in editor opened: Keyscape\n")).unwrap();
         let crumb = Breadcrumb {
             session: Some("/x/song.transit".into()),
             plugins: vec!["Keyscape (VST3)".into()],
@@ -486,6 +646,130 @@ mod tests {
         assert_eq!(r["location"], "crates/x/src/lib.rs:10:5");
         assert_eq!(r["session"], "/z/b.transit");
         assert_eq!(r["last"], "track.add");
+        finish();
+        reset();
+    }
+
+    fn report(location: &str) -> PanicReport<'static> {
+        PanicReport { thread: "main", message: "boom".into(), location: Some(location.into()), backtrace: "0: frame".into() }
+    }
+
+    #[test]
+    fn a_panic_that_recurs_writes_one_record_that_counts_it_and_a_run_writes_at_most_twenty() {
+        let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        reset();
+        let dir = TestDir::created("crash-log-panic-bound");
+        let logs = dir.path();
+        start_with(logs, info(7100, None), None);
+        // A panic the frame catches and goes on from (`StudioApp::guarded`) recurs every frame.
+        for _ in 0..10 {
+            record_panic(&report("crates/x/src/lib.rs:1:1"));
+        }
+        assert_eq!(records(logs).len(), 1, "one record for one place");
+        // Many places: a run keeps at most twenty records.
+        for i in 0..30 {
+            record_panic(&report(&format!("crates/x/src/lib.rs:{}:1", i + 2)));
+        }
+        assert_eq!(records(logs).len(), 20, "a run writes at most twenty panic records");
+        // The backtrace (slow) is only captured for a record that is written.
+        let captured = std::cell::Cell::new(0);
+        record_panic_with("main", "boom", Some("crates/x/src/lib.rs:1:1"), || {
+            captured.set(captured.get() + 1);
+            String::new()
+        });
+        assert_eq!(captured.get(), 0, "a repeat captures no backtrace");
+        // The run quits through its quit order: its records say it went on, with the counts.
+        finish();
+        let all = records(logs);
+        let first = all.iter().find(|r| r["location"] == "crates/x/src/lib.rs:1:1").unwrap();
+        assert_eq!(first["repeats"], 11, "{first}");
+        assert_eq!(first["run_ended"], "quit", "{first}");
+        let last = all.iter().find(|r| r["location"] == "crates/x/src/lib.rs:20:1").unwrap();
+        assert_eq!(last["more_panics_not_recorded"], 11, "{last}");
+        reset();
+    }
+
+    #[test]
+    fn a_start_keeps_the_newest_hundred_records() {
+        let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        reset();
+        let dir = TestDir::created("crash-log-prune");
+        let logs = dir.path();
+        std::fs::create_dir_all(logs.join(CRASH_DIR)).unwrap();
+        for i in 0..105 {
+            std::fs::write(logs.join(CRASH_DIR).join(format!("2026122{}T{i:06}Z-1-panic.json", i / 100)), "{}").unwrap();
+        }
+        start_with(logs, info(7200, None), None);
+        let mut names: Vec<String> =
+            std::fs::read_dir(logs.join(CRASH_DIR)).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names.len(), 100);
+        assert_eq!(names[0], "20261220T000005Z-1-panic.json", "the oldest five went");
+        finish();
+        reset();
+    }
+
+    #[test]
+    fn a_marker_still_being_made_by_another_start_is_left_alone() {
+        let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        reset();
+        let dir = TestDir::created("crash-log-young");
+        let logs = dir.path();
+        std::fs::create_dir_all(logs.join(RUNNING_DIR)).unwrap();
+        // Another instance starting at the same moment: its marker exists, empty, not locked yet.
+        let other = logs.join(RUNNING_DIR).join("8100.json");
+        std::fs::write(&other, "").unwrap();
+        let reaped = start_with(logs, info(8200, None), None);
+        assert!(reaped.is_empty(), "{reaped:?}");
+        assert!(other.exists(), "the other run's marker stays");
+        finish();
+        reset();
+    }
+
+    #[test]
+    fn a_run_that_finishes_while_another_start_opens_its_marker_is_not_reported() {
+        let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        reset();
+        let dir = TestDir::created("crash-log-finishing");
+        let logs = dir.path();
+        start_with(logs, info(8300, None), None);
+        let marker = logs.join(RUNNING_DIR).join("8300.json");
+        // Another start opens the marker; this run quits before that start takes the lock.
+        let opened = std::fs::OpenOptions::new().read(true).write(true).open(&marker).unwrap();
+        finish();
+        reset();
+        let r = reap_open(opened, &marker, logs, &logs.join(CRASH_DIR), None, SystemTime::now());
+        assert_eq!(r, None, "a run that quit is not an unclean exit");
+        assert!(records(logs).is_empty());
+    }
+
+    #[test]
+    fn each_dead_run_gets_the_log_it_wrote_wherever_rotation_moved_it() {
+        let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        reset();
+        let dir = TestDir::created("crash-log-logs");
+        let logs = dir.path();
+        std::fs::create_dir_all(logs.join(RUNNING_DIR)).unwrap();
+        // Two runs died before this start, each writing transit.log in its time; two rotations
+        // moved the older to transit.2.log and the newer to transit.1.log.
+        let t1 = std::time::UNIX_EPOCH + Duration::from_secs(1_798_130_000);
+        let t2 = t1 + Duration::from_secs(600);
+        for (n, t, line) in [(2, t1, "first run"), (1, t2, "second run")] {
+            let text = format!("{} INFO  [main] transit: transit 0.8.0\n{line}\n", logging::timestamp(t));
+            std::fs::write(logs.join(format!("transit.{n}.log")), text).unwrap();
+        }
+        for (pid, t) in [(9001, t1), (9002, t2)] {
+            let i = RunInfo { started: t, ..info(pid, Some(logs.join(logging::LOG_FILE))) };
+            std::fs::write(logs.join(RUNNING_DIR).join(format!("{pid}.json")), marker_json(&i, &Breadcrumb::default(), t).to_string()).unwrap();
+        }
+        let reaped = start_with(logs, info(9003, Some(logs.join(logging::LOG_FILE))), None);
+        assert_eq!(reaped.len(), 2);
+        let all = records(logs);
+        let of = |pid: u64| all.iter().find(|r| r["pid"] == pid).unwrap().clone();
+        assert_eq!(of(9001)["log"], logs.join("transit.2.log").display().to_string());
+        assert_eq!(of(9001)["log_tail"][1], "first run");
+        assert_eq!(of(9002)["log"], logs.join("transit.1.log").display().to_string());
+        assert_eq!(of(9002)["log_tail"][1], "second run");
         finish();
         reset();
     }
