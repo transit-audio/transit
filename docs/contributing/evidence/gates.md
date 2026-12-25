@@ -271,8 +271,9 @@ The one rule on repeating a test in qualification. Every other page and record p
   - once per CI job, a runner or setup-step fault before any project code ran (checkout, toolchain install,
     system packages, cache restore);
   - a CI job that GitHub canceled for lack of a runner, with zero steps run: one immediate repeat, then at most
-    two more, each at least 30 minutes after the one before. After that the landing is held. A job that ran
-    any step and failed is never in this group.
+    two more, each at least 30 minutes after the one before. After that the landing is held
+    and the blocker is reported. A job that ran any step and failed is never in this group. Native ARM64
+    realtime qualification remains mandatory. No gate bypasses.
 - **Diagnostic reproduction is permitted, and expected, outside qualification after a failure.** It is not a
   rerun, and what clears a failure is unchanged by it. First save the original output, the commit, the
   environment and the machine's load; the failure stays failed. Then reproduce it in a separate build
