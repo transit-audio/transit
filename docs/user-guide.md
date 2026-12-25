@@ -31,6 +31,12 @@ quits, so a crash keeps it too. The first launch opens maximized. On macOS the w
 it was only on a screen that is still there: when its monitor is gone it opens centered on the
 main screen, no larger than that screen. On Windows and Linux the window manager places it.
 
+**Options > Reopen Last Session on Launch** (on by default) opens the session you worked on
+last, the first entry of **File > Open Recent**, when transit starts without a file named on the
+command line. A named file opens instead. When the last session's file is gone the status line
+says so and transit starts with an empty session; when an earlier run left unsaved work, the
+offer to recover it comes first and nothing else opens.
+
 ## Typing a value
 
 Every value you can type (a knob's value, the Sampler's Start note, a mixer readout, the tempo)

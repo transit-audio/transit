@@ -1030,6 +1030,8 @@ mod recovery_tests;
 #[cfg(test)]
 mod refused_start_tests;
 #[cfg(test)]
+mod reopen_last_tests;
+#[cfg(test)]
 mod retention_failure_tests;
 #[cfg(test)]
 #[cfg(test)]

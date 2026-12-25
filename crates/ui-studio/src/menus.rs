@@ -313,6 +313,19 @@ pub fn menu_bar(app: &mut StudioApp, ui: &mut egui::Ui) {
                             ui.close();
                         }
                     }
+                    ui.separator();
+                    let b = ui.add(crate::chrome::MenuRow::new("Reopen Last Session on Launch").checked(app.ui.reopen_last));
+                    crate::help::hover(ui, &b, crate::help::Id::OptionsReopenLast);
+                    app.arrange.bar_menu.push(crate::mixer::MenuItem::at(
+                        ui,
+                        "Reopen Last Session on Launch".into(),
+                        "options.reopen_last".into(),
+                        b.rect,
+                    ));
+                    if b.clicked() {
+                        let _ = app.run("options.reopen_last", json!({}));
+                        ui.close();
+                    }
                 });
                 app.arrange.bar_menu.push(crate::mixer::MenuItem::at(ui, "Options".into(), String::new(), options.response.rect));
                 let mut window_items = Vec::new();

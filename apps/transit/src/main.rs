@@ -703,8 +703,9 @@ fn main() -> eframe::Result {
                         app = app.with_control(rx);
                     }
                     // `notice`: the graphics fell back to the platform default (#762), said in the
-                    // window with what opening the files says.
-                    transit_ui_studio::drops::open_named(&mut app, &files, notice);
+                    // window with what opening the files says. No file named: the last session
+                    // (Options > Reopen Last Session on Launch), unless the demo is the session.
+                    app.open_at_launch(&files, !demo, notice);
                     let mut app = App::new(app, logger, device_watch);
                     app.5 = window_hwnd(cc);
                     Ok(Box::new(app))

@@ -29,6 +29,7 @@ ids! {
     OptionsLowLatency => "options.low_latency",
     OptionsMonitorArmed => "options.monitor_armed",
     OptionsMiddleC => "options.middle_c",
+    OptionsReopenLast => "options.reopen_last",
     AudioDevicesLowLatencyLimit => "audio_devices.low_latency_limit",
     DeviceLowLatencyBypass => "device.low_latency_bypass",
     DiagnosticsPathLatency => "diagnostics.path_latency",

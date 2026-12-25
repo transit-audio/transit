@@ -30,6 +30,9 @@ pub struct UiState {
     /// File > Open Recent: sessions last opened or saved here, most recent first (at most 10).
     /// A per-machine preference; never part of the document or its undo history.
     pub recent_files: Vec<recent::RecentFile>,
+    /// Options > Reopen Last Session on Launch (on by default): a launch that names no file opens
+    /// the first Open Recent entry (`recent::launch_open`). Per machine.
+    pub reopen_last: bool,
     /// The folder a session was last saved to or opened from here (#385): where Save As, Open and
     /// Bounce start for a session that has no file yet. Per machine; `null` until the first save
     /// or open, and older files without it load as `None`. Written even when `None`: the app's
@@ -206,6 +209,7 @@ impl Default for UiState {
             io_maps: Vec::new(),
             input_maps: Vec::new(),
             recent_files: Vec::new(),
+            reopen_last: true,
             last_session_dir: None,
             plugin_dirs: plugin_scan::PluginDirs::default(),
             editors_follow: true,

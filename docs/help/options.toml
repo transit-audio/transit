@@ -12,6 +12,12 @@ name = "Middle C"
 text = "The name MIDI note 60 carries in every transit window: C3 (the default) or C4 (scientific pitch). Display only: sessions and presets keep MIDI numbers, and commands read note names as C3 = 60 whatever this setting."
 
 [[entry]]
+id = "options.reopen_last"
+name = "Reopen Last Session on Launch"
+link = "user-guide.md#the-window-between-runs"
+text = "On (the default): starting transit without naming a file opens the session you worked on last, the first one in File > Open Recent. A file named on the command line opens instead, and when an earlier run left unsaved work the recovery offer comes first. Saved on this machine, never in the session."
+
+[[entry]]
 id = "options.monitor_armed"
 name = "Monitor Armed Tracks"
 text = "On (the default): an armed audio track is heard while stopped and while recording. Off: arming does not monitor it, so an interface with its own direct monitoring is not heard twice; the take still records the input, and a track's Input Monitoring button (I) still monitors it. While recording with it off, an armed audio track plays what it already holds, as an unarmed track does. Either way, an armed audio track's meter shows its input level while stopped and while recording; unmonitored, that is the level the take records, before inserts and fader. Instrument and MIDI tracks are not affected. Saved on this machine, never in the session."

@@ -102,6 +102,9 @@ impl StudioApp {
         if id == "options.middle_c" {
             return self.set_middle_c(&params);
         }
+        if id == "options.reopen_last" {
+            return self.set_reopen_last(&params);
+        }
         if id == "query.path_latency" {
             self.poll_low_latency();
         }

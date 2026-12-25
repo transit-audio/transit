@@ -1,12 +1,13 @@
 //! File > Open Recent: the sessions last opened or saved on this machine, most recent first.
 //!
 //! The list is a per-machine preference in `UiState` (`ui.json`): changing it never touches the
-//! document, its undo history or its dirty flag.
+//! document, its undo history or its dirty flag. Options > Reopen Last Session on Launch (on by
+//! default, `options.reopen_last`) opens its first entry when a launch names no file.
 
 use crate::StudioApp;
 use crate::shortcuts::{Action as A, label};
 use crate::theme::TOKENS;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// The most sessions the menu remembers.
@@ -32,7 +33,7 @@ pub struct RecentItemLayout {
     pub rect: crate::arrange::R4,
 }
 
-fn same(a: &Path, b: &Path) -> bool {
+pub(crate) fn same(a: &Path, b: &Path) -> bool {
     if cfg!(windows) { a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()) } else { a == b }
 }
 
@@ -53,6 +54,41 @@ impl crate::UiState {
     pub fn forget_recent(&mut self, path: &Path) {
         self.recent_files.retain(|r| !same(&r.path, path));
     }
+}
+
+/// What a launch opens when the command line names no file (Options > Reopen Last Session on
+/// Launch, `UiState::reopen_last`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchOpen {
+    /// Nothing more: a file was named (it wins), the option is off, or nothing was opened before.
+    Nothing,
+    /// The most recent session.
+    Session(PathBuf),
+    /// The most recent session's file is not there (moved, deleted, a drive not mounted).
+    Missing(PathBuf),
+    /// An earlier run left unsaved work: its recovery offer comes first and nothing else opens.
+    HeldForRecovery(PathBuf),
+}
+
+/// What to open at launch: `named` are the files on the command line, `reopen` is false for a run
+/// that starts with its own session (`--demo`), `leftovers` says an earlier run left work to
+/// recover.
+pub fn launch_open(ui: &crate::UiState, named: &[String], reopen: bool, leftovers: bool, exists: impl Fn(&Path) -> bool) -> LaunchOpen {
+    if !named.is_empty() || !reopen || !ui.reopen_last {
+        return LaunchOpen::Nothing;
+    }
+    let Some(last) = ui.recent_files.first().map(|r| r.path.clone()) else { return LaunchOpen::Nothing };
+    if leftovers {
+        LaunchOpen::HeldForRecovery(last)
+    } else if exists(&last) {
+        LaunchOpen::Session(last)
+    } else {
+        LaunchOpen::Missing(last)
+    }
+}
+
+fn session_name(path: &Path) -> String {
+    path.file_stem().map_or_else(|| path.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
 }
 
 impl StudioApp {
@@ -77,6 +113,39 @@ impl StudioApp {
             return;
         }
         self.run_or_ask("session.open", json!({"path": path.to_string_lossy()}));
+    }
+
+    /// The launch's open: the files named on the command line, else the last session when
+    /// Options > Reopen Last Session on Launch is on ([`launch_open`]). A missing file or work
+    /// left to recover is said in the status line, with `graphics` (what the window says about
+    /// the graphics) and what the open says.
+    pub fn open_at_launch(&mut self, files: &[String], reopen: bool, graphics: Option<String>) {
+        let said = match launch_open(&self.ui, files, reopen, !self.leftovers.is_empty(), Path::exists) {
+            LaunchOpen::Nothing => return crate::drops::open_named(self, files, graphics),
+            LaunchOpen::Session(path) => {
+                crate::drops::open_named(self, &[path.to_string_lossy().into_owned()], graphics);
+                // First, then what the open said (load notes, the graphics, the view's arms).
+                let after = self.status.message().map(|m| m.text.clone());
+                self.status.set(crate::status::together(std::iter::once(format!("Reopened “{}”.", session_name(&path))).chain(after)));
+                return;
+            }
+            LaunchOpen::Missing(path) => format!("The last session, “{}”, is not there: {}", session_name(&path), path.display()),
+            LaunchOpen::HeldForRecovery(path) => format!("“{}” was not reopened: recover or discard the unsaved work first.", session_name(&path)),
+        };
+        crate::drops::open_named(self, &[], graphics);
+        let before = self.status.message().map(|m| m.text.clone());
+        self.status.set(crate::status::together(before.into_iter().chain(std::iter::once(said))));
+    }
+
+    /// `options.reopen_last {value?}`: Options > Reopen Last Session on Launch, set to `value` or
+    /// flipped without it. Per machine (`ui.json`), never in the session. Answers `{value}`.
+    pub(crate) fn set_reopen_last(&mut self, p: &Value) -> Result<Value, String> {
+        let value = match p.get("value") {
+            None => !self.ui.reopen_last,
+            Some(v) => v.as_bool().ok_or("options.reopen_last: value must be true or false")?,
+        };
+        self.ui.reopen_last = value;
+        Ok(json!({"value": value}))
     }
 
     /// Ctrl+Shift+O: the most recent session.
