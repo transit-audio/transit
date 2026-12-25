@@ -33,6 +33,9 @@ pub fn withheld_text(port: &str, bound_ms: u64, why: WithheldWhy) -> String {
         WithheldWhy::NoRoom => "transit was still restoring the synths on other MIDI ports".to_string(),
         WithheldWhy::Toggled => "Mute automation changed too many times across the tracks in one audio buffer".to_string(),
         WithheldWhy::Busy => "too many MIDI messages were waiting to be sent".to_string(),
+        WithheldWhy::PatchRefused => "too many MIDI messages were waiting to be sent, and a bank or program change was lost. \
+             Notes that need it stay silent until the bank and program are selected again, or playback jumps or stops"
+            .to_string(),
     };
     format!("Some notes were not sent to {port}: {because}")
 }
@@ -135,10 +138,31 @@ mod tests {
     /// Each reason is its own sentence, true for a start, a locate and a track unmuted mid-song alike.
     #[test]
     fn each_reason_has_its_own_sentence() {
-        let all = [WithheldWhy::Restoring, WithheldWhy::Reading, WithheldWhy::NoRoom, WithheldWhy::Toggled, WithheldWhy::Busy];
+        let all =
+            [WithheldWhy::Restoring, WithheldWhy::Reading, WithheldWhy::NoRoom, WithheldWhy::Toggled, WithheldWhy::Busy, WithheldWhy::PatchRefused];
         let said: std::collections::BTreeSet<String> = all.iter().map(|&why| withheld_text("Synth", 6, why)).collect();
         assert_eq!(said.len(), all.len());
         assert!(said.iter().all(|t| t.starts_with("Some notes were not sent to Synth: ") && !t.contains("start")), "{said:?}");
+    }
+
+    /// A lost bank or program change keeps the channel silent, so the sentence says what ends that. Said
+    /// after another reason in the same run, it takes that one's place: one notice for the track and port.
+    #[test]
+    fn a_lost_bank_or_program_change_says_what_makes_the_channel_sound_again() {
+        let mut e = Engine::default();
+        let tracks = ["Bass", "Lead"].map(|name| e.session_mut().add_track(TrackKind::Midi, ChannelFormat::Mono, Some(name)));
+        let first = e.say_output_withheld(1, 0, tracks[0], "Synth OUT", WithheldWhy::Restoring, 6);
+        let mark = e.notices().mark();
+        for track in tracks {
+            e.say_output_withheld(1, 0, track, "Synth OUT", WithheldWhy::PatchRefused, 6);
+        }
+        assert_eq!(
+            sentences(e.notices().since(mark)),
+            ["Some notes were not sent to Synth OUT: too many MIDI messages were waiting to be sent, and a bank or program change was lost. \
+              Notes that need it stay silent until the bank and program are selected again, or playback jumps or stops. Tracks: Bass, Lead."]
+        );
+        assert_eq!(e.notices().events().count(), 2);
+        assert_eq!(e.notices().get(first).unwrap().reason, withheld_text("Synth OUT", 6, WithheldWhy::PatchRefused));
     }
 
     /// The limit is one for every track in an audio buffer, so the sentence blames no single track: the

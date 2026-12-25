@@ -833,9 +833,9 @@ impl Worker {
         }
         if self.lacks_patch(i, p) {
             if !echo && note_on(p.event.message()) {
-                self.keep_back(i, p.event.message(), WithheldWhy::Busy);
+                self.keep_back(i, p.event.message(), WithheldWhy::PatchRefused);
             } else {
-                self.withhold(i, WithheldWhy::Busy);
+                self.withhold(i, WithheldWhy::PatchRefused);
             }
             return;
         }

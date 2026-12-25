@@ -252,9 +252,16 @@ impl Worker {
         self.report_withheld(track, usize::MAX, WithheldWhy::NoRoom);
     }
 
+    /// One entry a track and port in a run, with the first reason; [`WithheldWhy::PatchRefused`] takes the
+    /// place of another, for it alone lasts until something is done.
     fn report_withheld(&mut self, track: u64, port: usize, why: WithheldWhy) {
         let run = self.run;
-        if !self.withheld_on.iter().any(|w| (w.0, w.1, w.2) == (run, track, port)) && self.withheld_on.len() < self.withheld_on.capacity() {
+        if let Some(w) = self.withheld_on.iter_mut().find(|w| (w.0, w.1, w.2) == (run, track, port)) {
+            if why == WithheldWhy::PatchRefused && w.3 != why {
+                w.3 = why;
+                self.dirty = true;
+            }
+        } else if self.withheld_on.len() < self.withheld_on.capacity() {
             self.withheld_on.push((run, track, port, why));
             self.dirty = true;
         }

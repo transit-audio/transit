@@ -173,3 +173,16 @@ fn a_restored_group_puts_a_refused_bank_select_right() {
     assert_eq!(patches(&on_wire(&s), 0), [(70, Some(5), bank), (71, Some(41), bank)]);
     assert_eq!(withheld(&s), 1, "program 40");
 }
+
+/// The report names the lost bank or program change, which lasts, also where the track and port were
+/// reported for another reason before: one entry for each. The report takes no way through a ring.
+#[test]
+fn the_report_says_that_a_bank_or_program_change_was_lost() {
+    let mut s = refused([cc(B, 0, 5)]);
+    let place = s.worker.tracks.iter().position(|t| t.key == BESIDE).unwrap();
+    s.worker.withhold(place, WithheldWhy::Restoring);
+    push(&mut s, [program(LATER, 40), note_on(BESIDE, LATER, 0, 70)]);
+    s.at(LATER);
+    s.worker.withhold(place, WithheldWhy::Busy);
+    assert_eq!(s.worker.withheld_on, [(s.worker.run, BESIDE, 0, WithheldWhy::PatchRefused)]);
+}

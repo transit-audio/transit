@@ -29,6 +29,9 @@ pub enum WithheldWhy {
     Toggled,
     /// The queue to the output was full.
     Busy,
+    /// The output had no room for the bank select or program its channel needs: nothing that depends on it
+    /// is sent there until the channel's patch is selected again, playback jumps or it stops.
+    PatchRefused,
 }
 
 impl PortChase {

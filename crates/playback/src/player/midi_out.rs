@@ -137,7 +137,7 @@ pub struct WithheldOn {
     /// is empty for a track past the [`MAX_DESTINATIONS`] served, which has no port there.
     pub port: usize,
     pub label: String,
-    /// The first withheld note's reason here.
+    /// The first withheld note's reason here; [`WithheldWhy::PatchRefused`], once it happens, in its place.
     pub why: WithheldWhy,
 }
 
