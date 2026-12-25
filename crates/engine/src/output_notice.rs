@@ -34,7 +34,8 @@ pub fn withheld_text(port: &str, bound_ms: u64, why: WithheldWhy) -> String {
         WithheldWhy::Toggled => "Mute automation changed too many times across the tracks in one audio buffer".to_string(),
         WithheldWhy::Busy => "too many MIDI messages were waiting to be sent".to_string(),
         WithheldWhy::PatchRefused => "too many MIDI messages were waiting to be sent, and a bank or program change was lost. \
-             Notes that need it stay silent until the bank and program are selected again, or playback jumps or stops"
+             Notes that need it stay silent until the bank and program are selected again. After playback jumps or stops, \
+             notes you play can sound with the bank or program from before: select both again first"
             .to_string(),
     };
     format!("Some notes were not sent to {port}: {because}")
@@ -145,10 +146,11 @@ mod tests {
         assert!(said.iter().all(|t| t.starts_with("Some notes were not sent to Synth: ") && !t.contains("start")), "{said:?}");
     }
 
-    /// A lost bank or program change keeps the channel silent, so the sentence says what ends that. Said
-    /// after another reason in the same run, it takes that one's place: one notice for the track and port.
+    /// A lost bank or program change keeps the channel silent, so the sentence says what puts it
+    /// right, and that a jump or a Stop does not for what is played by hand (#931: the MIDI output's tests
+    /// show both, and the sentence changes with that defect). Said after another reason in the same run, it takes that one's place: one notice for the track and port.
     #[test]
-    fn a_lost_bank_or_program_change_says_what_makes_the_channel_sound_again() {
+    fn a_lost_bank_or_program_change_says_what_puts_it_right_and_what_does_not() {
         let mut e = Engine::default();
         let tracks = ["Bass", "Lead"].map(|name| e.session_mut().add_track(TrackKind::Midi, ChannelFormat::Mono, Some(name)));
         let first = e.say_output_withheld(1, 0, tracks[0], "Synth OUT", WithheldWhy::Restoring, 6);
@@ -159,7 +161,8 @@ mod tests {
         assert_eq!(
             sentences(e.notices().since(mark)),
             ["Some notes were not sent to Synth OUT: too many MIDI messages were waiting to be sent, and a bank or program change was lost. \
-              Notes that need it stay silent until the bank and program are selected again, or playback jumps or stops. Tracks: Bass, Lead."]
+              Notes that need it stay silent until the bank and program are selected again. After playback jumps or stops, \
+              notes you play can sound with the bank or program from before: select both again first. Tracks: Bass, Lead."]
         );
         assert_eq!(e.notices().events().count(), 2);
         assert_eq!(e.notices().get(first).unwrap().reason, withheld_text("Synth OUT", 6, WithheldWhy::PatchRefused));

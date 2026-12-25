@@ -268,3 +268,66 @@ fn a_live_bank_select_its_own_ring_refused_puts_no_program_on_another_bank() {
     s.at(B + MS);
     plays_on_its_bank(&mut s);
 }
+
+/// The player's bank and program, or a clip's, find the schedule full, and a note by hand is reported for
+/// it: the notice is up. Then `then`, and a note by hand after it.
+fn after_the_notice(by_hand: bool, then: &[OutEvent]) -> (Scheduler, u64) {
+    let mut s = tracks([OPENED, BESIDE, APART]);
+    push(&mut s, [cc(B, 0, 1), cc(B, 32, 2), program(B, 7)]);
+    s.at(B);
+    fill_schedule(&mut s);
+    let refused = [cc(B, 0, 5), cc(B, 32, 6), program(B, 40)];
+    if by_hand {
+        refused.into_iter().for_each(|e| assert!(s.echo.push(OutEvent { at_ns: 0, ..e })));
+    } else {
+        push(&mut s, refused);
+    }
+    s.at(B);
+    s.at(B + 1_000 * MS);
+    let free = LATER + 20_000 * MS;
+    run(&mut s, LATER, free);
+    assert!(s.echo.push(message(BESIDE, 0, [0x90, 69, 100])));
+    s.at(free);
+    assert_eq!(s.worker.withheld_on, [(s.worker.run, BESIDE, 0, WithheldWhy::PatchRefused)]);
+    push(&mut s, then.iter().copied());
+    s.at(free + MS);
+    (s, free + 2 * MS)
+}
+
+const STOP: OutEvent = OutEvent { kind: Kind::Stop, track: 0, at_ns: 0, bytes: [0; 3], len: 0, delay_ns: 0 };
+
+fn hand_plays_on_the_lost_patch(by_hand: bool) {
+    let (mut s, at) = after_the_notice(by_hand, &[STOP]);
+    assert!(s.echo.push(message(BESIDE, 0, [0x90, 70, 100])));
+    run(&mut s, at, at + 100 * MS);
+    let got = patches(&on_wire(&s), 0);
+    assert!(got.is_empty() || got == [(70, Some(40), [Some(5), Some(6)])], "{got:?}");
+}
+
+#[test]
+#[ignore = "known defect (#931): Stop clears the output's memory of a live program it refused, so notes played after it sound on the program before; the notice for it warns of that"]
+fn after_a_stop_hand_playing_is_not_on_the_patch_before_a_refused_live_one() {
+    hand_plays_on_the_lost_patch(true);
+}
+
+#[test]
+#[ignore = "known defect (#931): Stop clears the output's memory of a clip's program it refused, so notes played before the next start sound on the program before; the notice for it warns of that"]
+fn after_a_stop_hand_playing_is_not_on_the_patch_before_a_clips_refused_one() {
+    hand_plays_on_the_lost_patch(false);
+}
+
+/// What the notice asks for: with bank and program selected again the notes sound on them, at once and
+/// after a jump or a Stop.
+#[test]
+fn a_lost_patch_selected_again_is_right_also_after_a_jump_or_a_stop() {
+    let jump = OutEvent { kind: Kind::Release, at_ns: LATER + 20_000 * MS, ..OutEvent::default() };
+    for then in [&[][..], &[jump], &[STOP]] {
+        let (mut s, at) = after_the_notice(true, then);
+        for e in [cc(0, 0, 5), cc(0, 32, 6)] {
+            assert!(s.echo.push(e));
+        }
+        by_hand(&mut s, 40, 70);
+        run(&mut s, at, at + 100 * MS);
+        assert_eq!(patches(&on_wire(&s), 0), [(70, Some(40), [Some(5), Some(6)])]);
+    }
+}
