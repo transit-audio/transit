@@ -27,7 +27,7 @@ The requirements on these pages that nothing enforces, or that are enforced only
 2. **Status checks on `main`.** None is required by repository settings ([who enforces the gates](#who-enforces-the-gates-on-main)).
 3. **The release-mode realtime test.** The landing chain runs it; public CI does not ([who enforces the gates](#who-enforces-the-gates-on-main)).
 4. **Ignored tests.** Apart from those that a parent test starts, they run only by hand ([the list](#ignored-tests)).
-5. **Real-window tests.** 19 tests cannot pass on a headless qualification machine ([qualification record](#qualification-record)).
+5. **Real-window tests.** 19 tests and one test program cannot pass on a headless qualification machine ([qualification record](#qualification-record)).
 6. **The headless build.** It does not exist yet ([#236](https://github.com/transit-audio/transit/issues/236), [portability gates](#portability-gates-adr-0037)).
 7. **The math check and the property command.** Neither is on `main`. The first is `cargo xtask math` ([portable-math check](#portable-math-check-adr-0055)). The second, `cargo xtask properties`, compares the stored property-test cases of a change with those of `main`. It becomes mandatory for a landing when the change that adds it lands, and is not in force before that.
 8. **Linting one crate alone.** The workspace lint turns the test features of every crate on, and the library-only lint covers five named crates with them off. No gate lints each other crate alone without its test features, so a warning that appears only then is not found.
@@ -46,7 +46,7 @@ Four requirements are met by hand. No command checks them, so each leaves a line
 | Every commit of a branch builds by itself: `cargo check --locked --workspace --all-targets` on each. Why: a commit that does not build breaks a bisect | The builder | The range that was checked, and the result |
 | The hand-off bar: the full workspace test at the exact head before a review ([hand-off](../agents.md#hand-off-and-landing)) | The builder | The head, the totals, and every failure by name |
 
-**Tests that need a real window.** 19 tests open real windows (plug-in editors, scale changes, window groups) for which a headless qualification machine has no desktop: they run there and fail. The failures are compared by name with the known list of these tests, which is kept with the qualification record. A failure outside the list is a finding, and the listed tests are reported as outstanding coverage, never as passed. They pass on the public `windows` job.
+**Tests that need a real window.** 19 tests open real windows (plug-in editors, scale changes, window groups) for which a headless qualification machine has no desktop: they run there and fail. One test program fails there for the same reason, `editor_main_thread` in `transit-clap-host`: it runs without the test harness and prints no test name, so it is listed as a program. The failures are compared by name with the known list of these tests, which is kept with the qualification record. A failure outside the list is a finding, and the listed tests are reported as outstanding coverage, never as passed. They pass on the public `windows` job.
 
 ## Which checkout a gate checks
 
