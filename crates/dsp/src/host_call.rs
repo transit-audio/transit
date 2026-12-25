@@ -14,6 +14,10 @@
 //! leave the requests for the next idle and count the deferral ([`deferred`]). The scope is per
 //! thread and covers every instance: two instances of one plug-in often share its library's
 //! locks, so servicing a sibling inside the call is the same hazard.
+//!
+//! The same hazard comes the other way on macOS, where the plug-in main thread is the UI thread: a
+//! plug-in's popup menu or modal panel runs a nested run loop from its own event handler, and the
+//! app's frame runs inside it. The UI frame enters a scope for such a frame too.
 
 use std::cell::Cell;
 use std::marker::PhantomData;

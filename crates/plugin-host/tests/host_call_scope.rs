@@ -52,3 +52,51 @@ fn an_inline_job_runs_inside_a_host_call() {
     assert_eq!(inside, Some(true));
     assert!(!transit_dsp::host_call::active(), "and the scope ends with the job");
 }
+
+/// macOS: a hosted plug-in's popup menu runs a nested run loop from its own event handler and the
+/// app's frame runs inside it (`transit_plugin_host::in_nested_loop`). The frame's drain of what
+/// other threads queued for the plug-in main thread (creations, destructions, editor requests)
+/// runs nothing then, nor inside a host call; the jobs stay queued and run at the next frame.
+#[test]
+fn queued_jobs_wait_while_the_main_thread_is_in_a_nested_loop_or_a_host_call() {
+    let host = Host::new(Config { inline: true, ..Config::default() });
+    let (to_ui, from_test) = mpsc::channel::<&'static str>();
+    let (to_test, from_ui) = mpsc::channel::<usize>();
+    let h = host.clone();
+    // The "UI thread": the plug-in main thread, one drain per frame on request.
+    let ui = std::thread::spawn(move || {
+        assert!(h.adopt_main_thread());
+        to_test.send(0).unwrap();
+        while let Ok(frame) = from_test.recv() {
+            let ran = match frame {
+                "nested" => {
+                    transit_plugin_host::force_nested_loop(true);
+                    let ran = h.run_main_thread_jobs();
+                    transit_plugin_host::force_nested_loop(false);
+                    ran
+                }
+                "host call" => {
+                    let _call = transit_dsp::host_call::enter();
+                    h.run_main_thread_jobs()
+                }
+                _ => h.run_main_thread_jobs(),
+            };
+            to_test.send(ran).unwrap();
+        }
+    });
+    let stall = transit_rt::testing::stall::bound();
+    from_ui.recv_timeout(stall).unwrap();
+    let job = host.submit(|_| std::thread::current().name().map(str::to_owned));
+    let deferred = transit_dsp::host_call::deferred();
+    to_ui.send("nested").unwrap();
+    assert_eq!(from_ui.recv_timeout(stall).unwrap(), 0, "nothing runs inside a plug-in's nested loop");
+    assert!(matches!(job.poll(), transit_plugin_host::Status::Waiting { .. }), "the job stays queued");
+    to_ui.send("host call").unwrap();
+    assert_eq!(from_ui.recv_timeout(stall).unwrap(), 0, "nor inside a host call");
+    assert!(transit_dsp::host_call::deferred() >= deferred + 2, "both deferrals are counted");
+    to_ui.send("frame").unwrap();
+    assert_eq!(from_ui.recv_timeout(stall).unwrap(), 1, "the next ordinary frame runs it");
+    assert!(matches!(job.poll(), transit_plugin_host::Status::Ready(_)));
+    drop(to_ui);
+    ui.join().unwrap();
+}
