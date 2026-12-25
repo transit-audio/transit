@@ -847,6 +847,8 @@ struct Worker {
     waiting: Vec<opening::Waiting>,
     /// The channels whose bank and program group is still to come ([`Kind::Banks`]).
     banks: Vec<opening::BankToCome>,
+    /// The channels a bank select, a program or a group of them was refused for ([`refused`]).
+    refused: Vec<refused::Refused>,
     seq: u64,
     /// The destinations control asked for last, and the plan whose destinations `tracks` holds
     /// (`None`: no plan was announced, `tracks` follows control; [`table`]).
@@ -881,6 +883,7 @@ struct Worker {
 }
 
 mod opening;
+mod refused;
 mod restore;
 pub mod sync;
 pub mod sync_host;

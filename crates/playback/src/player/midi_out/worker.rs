@@ -75,6 +75,7 @@ impl Worker {
             owed: Vec::new(),
             waiting: Vec::new(),
             banks: Vec::new(),
+            refused: Vec::new(),
             seq: 0,
             requested: None,
             plan: None,
@@ -487,6 +488,7 @@ impl Worker {
                     self.pending.retain(|p| p.origin == Origin::Echo);
                     self.forget_openings();
                     self.banks.clear();
+                    self.refused.clear();
                     self.release_playback_and_reset();
                     self.forget_left();
                     self.tracks.iter_mut().for_each(|t| (t.last, t.hold) = (0, 0));
@@ -509,6 +511,7 @@ impl Worker {
                 }
                 Kind::Release => {
                     self.next_run();
+                    self.jump_refusals();
                     // One release per destination at the wrap instant plus that destination's
                     // offset, so a delayed destination ends its lap where its notes do.
                     // Playback scheduled at or after the jump belongs to a block the transport
@@ -582,6 +585,7 @@ impl Worker {
         let (deadline, event) = (pending.deadline, pending.event);
         if self.pending.len() >= PENDING && !event.protected() {
             self.counters.dropped.fetch_add(1, Ordering::Relaxed);
+            self.refuse_patch(&pending);
             return;
         }
         self.seq += 1;
@@ -669,6 +673,7 @@ impl Worker {
                 }
                 Kind::RestorePatch { quiet, group } => {
                     self.supersede(i, &p);
+                    self.group_goes(i, &p);
                     self.restore_patch(i, p.event, quiet, group);
                 }
                 Kind::Withheld { why } => self.withhold(i, why),

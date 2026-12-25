@@ -14,13 +14,13 @@ const MESSAGE_NS: u64 = 3 * BYTE_NS;
 pub(super) const OPENED: u64 = 1;
 pub(super) const BESIDE: u64 = 2;
 /// One on a channel of its own.
-const APART: u64 = 3;
+pub(super) const APART: u64 = 3;
 
 /// A third one on the channel of the other two.
 const THIRD: u64 = 4;
 
 /// `ids` on one DIN port, on the channels their events carry.
-fn tracks<const N: usize>(ids: [u64; N]) -> Scheduler {
+pub(super) fn tracks<const N: usize>(ids: [u64; N]) -> Scheduler {
     Scheduler::new(|key| ids.map(|t| destination(t, key, MidiOutChannel::AsRecorded, 0)).to_vec())
 }
 
@@ -697,63 +697,6 @@ fn a_program_and_the_group_it_waited_for_in_one_late_pass_keep_their_order() {
     assert_eq!(patches(&on_wire(&s), 0), [(70, Some(40), bank)]);
 }
 
-/// Schedules events of another channel far ahead until no more may be scheduled.
-fn fill_schedule(s: &mut Scheduler) {
-    while s.worker.pending.len() < PENDING {
-        let n = (PENDING - s.worker.pending.len()).min(3_000);
-        push(s, (0..n).map(|k| message(APART, B + 1_000 * MS, [0xB9, 7, (k % 128) as u8])));
-        s.at(B);
-    }
-}
-
-/// The group a neighbor's program waits for arrives when 16,384 events are scheduled already.
-#[test]
-#[ignore = "fails today: the wait ends although the group was dropped (#888)"]
-fn a_group_refused_at_the_schedule_limit_puts_no_waiting_program_on_another_bank() {
-    let mut s = tracks([OPENED, BESIDE, APART]);
-    let banks = |channels| OutEvent { kind: Kind::Banks { port: 7, clips: channels, live: channels }, track: OPENED, ..OutEvent::default() };
-    push(&mut s, [banks(1), program(B, 0), note_on(BESIDE, B, 0, 70)]);
-    s.at(B);
-    fill_schedule(&mut s);
-    push(&mut s, opening(B, 1, Content::Full));
-    push(&mut s, [banks(0)]);
-    run(&mut s, B, B + 900 * MS);
-    let got = patches(&on_wire(&s), 0);
-    assert!(got.is_empty() || got == [(70, Some(40), [Some(1), Some(2)])], "{got:?}");
-}
-
-/// The same limit, the opening's group whole before any program: a program that comes after there is room again.
-#[test]
-#[ignore = "fails today: the output does not remember that it dropped the group (#888)"]
-fn a_program_after_a_group_refused_at_the_schedule_limit_is_not_sent_on_another_bank() {
-    let mut s = tracks([OPENED, BESIDE, APART]);
-    fill_schedule(&mut s);
-    push(&mut s, opening(B, 1, Content::Full));
-    s.at(B);
-    s.at(B + 1_000 * MS);
-    push(&mut s, [program(B + 1_100 * MS, 0), note_on(BESIDE, B + 1_100 * MS, 0, 70)]);
-    s.at(B + 1_100 * MS);
-    run(&mut s, B + 1_100 * MS, B + 9_000 * MS);
-    let got = patches(&on_wire(&s), 0);
-    assert!(got.is_empty() || got == [(70, Some(40), [Some(1), Some(2)])], "{got:?}");
-}
-
-/// The same limit, a track's own bank select.
-#[test]
-#[ignore = "fails today: the output does not remember that it dropped the bank select (#888)"]
-fn a_program_after_a_bank_select_refused_at_the_schedule_limit_is_not_sent_on_another_bank() {
-    let mut s = tracks([OPENED, BESIDE, APART]);
-    fill_schedule(&mut s);
-    push(&mut s, [message(BESIDE, B, [0xB0, 0, 5]), message(BESIDE, B, [0xB0, 32, 6])]);
-    s.at(B);
-    s.at(B + 1_000 * MS);
-    push(&mut s, [program(B + 1_100 * MS, 0), note_on(BESIDE, B + 1_100 * MS, 0, 70)]);
-    s.at(B + 1_100 * MS);
-    run(&mut s, B + 1_100 * MS, B + 9_000 * MS);
-    let got = patches(&on_wire(&s), 0);
-    assert!(got.is_empty() || got == [(70, Some(40), [Some(5), Some(6)])], "{got:?}");
-}
-
 /// A locate's group due 10 ms after a neighbor's program that arrived behind it.
 #[test]
 #[ignore = "fails today: with different track delays a locate restores the bank after the program, not before it (#888)"]
@@ -824,18 +767,18 @@ fn a_program_that_waited_keeps_its_group_when_a_newer_one_follows_at_once() {
 }
 
 /// The bank and program groups of channel 1 are to come for live input alone, as after a jump, or not.
-fn live_banks(live: u16) -> OutEvent {
+pub(super) fn live_banks(live: u16) -> OutEvent {
     OutEvent { kind: Kind::Banks { port: 7, clips: 0, live }, track: OPENED, ..OutEvent::default() }
 }
 
 /// A locate's bank and program group for channel 1: bank `bank`, program 5.
-fn located(at_ns: u64, bank: [u8; 2]) -> OutEvent {
+pub(super) fn located(at_ns: u64, bank: [u8; 2]) -> OutEvent {
     let bank = bank.map(Some);
     let group = transit_mix::BankProgram { selecting: bank, program: Some(5), latch: bank };
     OutEvent { kind: Kind::RestorePatch { quiet: false, group }, ..message(OPENED, at_ns, [0xB0, 0, 0]) }
 }
 
-fn by_hand(s: &mut Scheduler, program: u8, key: u8) {
+pub(super) fn by_hand(s: &mut Scheduler, program: u8, key: u8) {
     assert!(s.echo.push(OutEvent { len: 2, ..message(BESIDE, 0, [0xC0, program, 0]) }));
     assert!(s.echo.push(message(BESIDE, 0, [0x90, key, 101])));
 }
