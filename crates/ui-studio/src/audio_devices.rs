@@ -153,13 +153,22 @@ pub struct FakeDevices {
     pub(crate) input: Option<crate::audio_connection::FakeInput>,
     pub(crate) trace: crate::audio_connection::Trace,
     pub(crate) enumerations: usize,
+    /// The peak of each input channel a stand-in input reads (`input_levels`), for the input
+    /// picker's meters; empty: no levels.
+    pub(crate) input_levels: Vec<f32>,
 }
 
 impl FakeDevices {
     pub(crate) fn input_channels_for(&self, cfg: &AudioConfig) -> usize {
-        let Some(sys) = pick_system(&self.systems, cfg.system.as_deref()) else { return 0 };
+        self.input_for(cfg).map_or(0, |d| usize::from(d.max_channels))
+    }
+
+    /// The input a real reopen would get for `cfg`: the named device when listed, else the
+    /// system's default.
+    pub(crate) fn input_for(&self, cfg: &AudioConfig) -> Option<&DeviceInfo> {
+        let sys = pick_system(&self.systems, cfg.system.as_deref())?;
         let named = cfg.input.as_deref().and_then(|w| sys.inputs.iter().find(|d| d.name == w));
-        named.or_else(|| sys.inputs.iter().find(|d| d.is_default)).map_or(0, |d| usize::from(d.max_channels))
+        named.or_else(|| sys.inputs.iter().find(|d| d.is_default))
     }
 
     /// The output a real reopen would get for `cfg`: the named device when listed, else the

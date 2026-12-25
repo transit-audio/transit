@@ -51,21 +51,52 @@ pub(super) fn dropdown(
     menu: &mut Vec<MenuItem>,
     arrow: bool,
 ) -> Option<String> {
+    let resp = dropdown_face(ui, clip, r, id, current, tip, arrow);
+    choice_menu(&resp, current, choices, menu)
+}
+
+/// [`dropdown`]'s field alone: its response, for the caller to open [`choice_menu_with`] from.
+pub(super) fn dropdown_face(ui: &mut Ui, clip: Rect, r: Rect, id: egui::Id, current: &str, tip: Option<(&str, bool)>, arrow: bool) -> egui::Response {
     let mut resp = ui.interact(r.intersect(clip), id, Sense::click());
     if let Some((text, _)) = tip {
         resp = resp.on_hover_text(text);
     }
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    let open = menu_open(ui.ctx(), &resp);
     let alert = tip.filter(|(_, alert)| *alert).map(|(text, _)| text);
     paint_dropdown(&ui.painter().with_clip_rect(clip), r, current, resp.hovered() || open, alert, arrow);
-    choice_menu(&resp, current, choices, menu)
+    resp
+}
+
+/// Whether the menu of the field `resp` is open (as of the frame's start).
+pub(super) fn menu_open(ctx: &egui::Context, resp: &egui::Response) -> bool {
+    egui::Popup::is_id_open(ctx, egui::Popup::default_response_id(resp))
 }
 
 /// The menu of a dropdown-like field: routing entries and separators, the `current` label marked.
 /// A [`NEW_FX`] entry comes after a separator. Returns the value picked.
 pub(super) fn choice_menu(resp: &egui::Response, current: &str, choices: &[RoutingChoice], menu: &mut Vec<MenuItem>) -> Option<String> {
+    choice_menu_with(resp, current, choices, menu, None, &mut super::input_levels::DrawnMeters::default())
+}
+
+/// [`choice_menu`] with the input picker's `meters`: the input device's name heads the list, each
+/// entry that reads input channels carries its live meter (wider by the meter's slot), and what
+/// it drew goes to `drawn`. The menu repaints every frame while it is open.
+pub(super) fn choice_menu_with(
+    resp: &egui::Response,
+    current: &str,
+    choices: &[RoutingChoice],
+    menu: &mut Vec<MenuItem>,
+    meters: Option<&super::input_levels::PickerMeters<'_>>,
+    drawn: &mut super::input_levels::DrawnMeters,
+) -> Option<String> {
     let mut picked = None;
-    crate::chrome_pick::dropdown(resp).width(150.0).show(|ui| {
+    let width = 150.0 + meters.map_or(0.0, |_| super::input_levels::SLOT.x + crate::tokens::chrome::ROW_GAP);
+    crate::chrome_pick::dropdown(resp).width(width).show(|ui| {
+        if let Some(m) = meters {
+            ui.ctx().request_repaint();
+            crate::chrome::menu_note(ui, egui::RichText::new(m.device).color(TOKENS.text_faint));
+            drawn.heading = Some(m.device.to_owned());
+        }
         if choices.is_empty() {
             crate::chrome::menu_note(ui, egui::RichText::new("Nothing to pick").weak());
         }
@@ -81,7 +112,15 @@ pub(super) fn choice_menu(resp: &egui::Response, current: &str, choices: &[Routi
                 ui.separator();
             }
             // The current entry is marked by label, or by the path name the route holds.
-            let b = ui.add(crate::chrome::MenuRow::new(label.as_str()).checked(label == current || (!value.is_empty() && value == current)));
+            let mut row = crate::chrome::MenuRow::new(label.as_str()).checked(label == current || (!value.is_empty() && value == current));
+            let metered = meters.map(|m| (m, super::input_levels::entry_channels(m.io, value))).filter(|(_, c)| !c.is_empty());
+            if metered.is_some() {
+                row = row.trailing(egui::Id::new("input_meter"), super::input_levels::SLOT);
+            }
+            let (b, slot) = row.show(ui);
+            if let (Some((m, channels)), Some(slot)) = (metered, slot) {
+                drawn.meters.push(m.paint(ui.painter(), slot, value, channels));
+            }
             menu.push(MenuItem::at(ui, label.clone(), value.clone(), b.rect));
             if b.clicked() {
                 picked = Some(value.clone());

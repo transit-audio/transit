@@ -255,6 +255,10 @@ pub struct InputRing {
     /// Where the reader's position is published for the record start's latch (the duplex
     /// input's progress handle; none for an input on another device). Set once, before sharing.
     progress: std::sync::OnceLock<super::start::InputProgress>,
+    /// Every channel's level while a picker watches it ([`super::InputLevels`]): measured at the
+    /// top of each push, before the FIFO, so it reads every channel whether or not anything is
+    /// routed from it.
+    levels: super::InputLevels,
 }
 
 impl InputRing {
@@ -317,7 +321,13 @@ impl InputRing {
             alignment: AtomicU8::new(aligned::NONE),
             origin: AtomicU64::new(u64::MAX),
             progress: std::sync::OnceLock::new(),
+            levels: super::InputLevels::new(ch, rate),
         })
+    }
+
+    /// The level of each channel this input carries, for a picker that shows which one has signal.
+    pub fn levels(&self) -> &super::InputLevels {
+        &self.levels
     }
 
     /// The first channel of the System Audio pair this input carries, if it does.
@@ -361,6 +371,7 @@ impl InputRing {
     /// Each call supplies complete interleaved frames. A trailing partial frame is
     /// counted and discarded; the next call begins a new frame, not its continuation.
     pub fn push(&self, samples: &[f32]) {
+        self.levels.note(samples, self.ch);
         let frames = samples.len() / self.ch;
         self.last_push_frames.store(frames, Ordering::Relaxed);
         let partial = samples.len() % self.ch;

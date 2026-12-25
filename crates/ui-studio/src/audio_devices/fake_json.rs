@@ -8,7 +8,9 @@ use transit_playback::devices::{AudioSystem, DeviceInfo};
 /// `audio.fake_devices {systems: [{name, is_default?, outputs: [...], inputs: [...], diagnostics?: [...]}]}`:
 /// stand-in devices for screenshot runs and tests (each device `{name, is_default?, max_channels?,
 /// sample_rates?, buffer_min?, buffer_max?, channel_names?}`, each diagnostic a "<driver>: <problem>" text; a JACK system's
-/// `virtual_inputs` are devices too); `{systems: null}` removes them.
+/// `virtual_inputs` are devices too); `{systems: null}` removes them. `input_levels`, a peak per
+/// input channel (linear, 1.0 is 0 dBFS), is what the stand-in input reads for the input picker's
+/// meters.
 pub fn fake_from_json(p: &serde_json::Value) -> Result<Option<FakeDevices>, String> {
     use serde_json::Value;
     let Some(list) = p.get("systems") else { return Err("audio.fake_devices needs systems".into()) };
@@ -62,7 +64,16 @@ pub fn fake_from_json(p: &serde_json::Value) -> Result<Option<FakeDevices>, Stri
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let mut fake = FakeDevices { systems, ..Default::default() };
+    let input_levels = match p.get("input_levels") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(v) => v
+            .as_array()
+            .ok_or("input_levels must be a list of peaks")?
+            .iter()
+            .map(|x| x.as_f64().filter(|x| x.is_finite() && *x >= 0.0).map(|x| x as f32).ok_or("every input level is a peak of 0 or more"))
+            .collect::<Result<_, _>>()?,
+    };
+    let mut fake = FakeDevices { systems, input_levels, ..Default::default() };
     fake.connection = Some(crate::audio_connection::FakeConnection::new(AudioConfig::default(), std::rc::Rc::clone(&fake.trace)));
     Ok(Some(fake))
 }
