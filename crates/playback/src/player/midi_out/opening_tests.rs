@@ -578,3 +578,33 @@ fn a_jump_ends_what_an_opening_still_owes() {
     assert!(!wire.iter().any(|(_, m)| m[0] == 0x90));
     assert_eq!(withheld(&s), 1);
 }
+
+/// The same bound with a neighbor's program behind the first opening's group on channel 1, and every
+/// later opening there on another bank: the program was written on the first one's bank, and its note
+/// sounds on that patch, also once more is owed than the port may owe.
+#[test]
+#[ignore = "#888: past 4,096 owed values the bank a neighbor's program waits for is dropped"]
+fn more_owed_than_a_port_may_owe_never_puts_a_neighbors_program_on_the_wrong_bank() {
+    for openings in [1, 60] {
+        let mut s = tracks([OPENED, BESIDE, APART]);
+        // A note on another channel keeps the wire busy, so nothing of the state has begun to leave.
+        push(&mut s, [note_on(APART, B, 9, 80)]);
+        push(&mut s, opening(B, 16, Content::Full));
+        push(&mut s, [program(B, 0), note_on(BESIDE, B, 0, 70)]);
+        for _ in 0..openings {
+            let other_bank = opening(B, 16, Content::Full).into_iter().map(|mut e| {
+                if let Kind::RestorePatch { group, .. } = &mut e.kind {
+                    (group.selecting, group.latch) = ([Some(3), Some(4)], [Some(3), Some(4)]);
+                }
+                e
+            });
+            push(&mut s, other_bank);
+            push(&mut s, (0..16).map(|c| note_on(OPENED, B, c, 60)));
+            s.at(B);
+        }
+        run(&mut s, B, B + 2_000 * MS);
+        let wire = on_wire(&s);
+        let beside: Vec<_> = patches(&wire, 0).into_iter().filter(|n| n.0 == 70).collect();
+        assert_eq!(beside, [(70, Some(40), [Some(1), Some(2)])], "{openings} later openings: the neighbor's program and the bank it selects from");
+    }
+}
