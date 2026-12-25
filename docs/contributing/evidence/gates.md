@@ -23,7 +23,7 @@ No status check is required on `main`. The ruleset blocks deletion and force pus
 
 The requirements on these pages that nothing enforces, or that are enforced only in part. The maintainer accepted this list on 2026-12-25 as documented limitations. Acceptance records the current state. It does not withdraw the underlying decisions or authorize a reduction in assurance.
 
-1. **Full oracle comparison.** `TRANSIT_FULL_ORACLE=1` compares every sweep point of the texture synthesizer, the modal voice, the meta-modulator and the random sampler with the original; other runs compare every tenth. The `qualify` job of `release.yml` runs it on Linux, for release tags only, and a release publishes only after it passes. No workflow runs it on Windows or macOS, for a landing, or in a manual run of `release.yml`; there a full run is made by hand.
+1. **Full oracle comparison.** `TRANSIT_FULL_ORACLE=1` compares every sweep point of the texture synthesizer, the modal voice, the meta-modulator and the random sampler with the original; other runs compare every tenth. The `qualify` job of `release.yml` runs it on Linux, on a tag only, and a release publishes only after it passes. No workflow runs it on Windows or macOS, for a landing, or in a manual run of `release.yml` from a branch; there a full run is made by hand.
 2. **Status checks on `main`.** None is required by repository settings ([who enforces the gates](#who-enforces-the-gates-on-main)).
 3. **The release-mode realtime test.** The landing chain runs it; public CI does not ([who enforces the gates](#who-enforces-the-gates-on-main)).
 4. **Ignored tests.** Apart from those that a parent test starts, they run only by hand ([the list](#ignored-tests)).
@@ -206,7 +206,7 @@ Some suites sweep an axis (callback sizes, sample rates and channel counts, seed
 | `TRANSIT_RELEASE_SWEEPS=1` | dsp `print_completeness`: every witness at 44.1 kHz stereo | every witness at 44.1, 48 and 96 kHz, mono and stereo |
 | `TRANSIT_RELEASE_SWEEPS=1` | engine `hostile_params` 2 random cases, `hostile_sessions` 32 | 6 and 96 |
 | `TRANSIT_SCHED_SEEDS=<n>` | 8 seeds per case (corpus 4) | 32 |
-| `TRANSIT_FULL_ORACLE=1` | [oracle null tests](#oracle-null-tests) and self floors: every tenth sweep point | every sweep point, on release tags only |
+| `TRANSIT_FULL_ORACLE=1` | [oracle null tests](#oracle-null-tests) and self floors: every tenth sweep point | every sweep point, on a tag only |
 
 Shrunk regressions stay in the default whatever the count: the `regression_*` tests in `crates/mix/tests/sched_equivalence.rs` and the `.proptest-regressions` files of the engine's hostile tests. To run a release sweep locally, set the variable for the one suite, for example `TRANSIT_RELEASE_SWEEPS=1 cargo test --locked -p transit-playback --lib system_audio`.
 

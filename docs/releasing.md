@@ -68,8 +68,8 @@ Releases are tag-driven. `.github/workflows/release.yml` does the building.
 ## What a release needs before it publishes
 
 The `publish` job of `release.yml` runs only for a pushed tag, and only after these jobs of the same run have
-passed. A manual run of the workflow never publishes. It runs neither the evidence job nor the full oracle
-comparison, so those two are first seen at a tag.
+passed. A manual run of the workflow never publishes and never runs the evidence job. The full oracle
+comparison runs in a manual run started on a tag, not in a manual run from a branch.
 
 - **The builds**: every platform and the macOS DMG.
 - **`qualify`**, on Linux: the [release-only sweeps](contributing/evidence/gates.md#release-only-sweeps), and with
