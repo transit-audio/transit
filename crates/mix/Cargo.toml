@@ -8,6 +8,9 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
+# These two only for `testing`, which says why; both already in the tree.
+bytemuck = { version = "1", features = ["aarch64_simd", "derive", "extern_crate_alloc", "min_const_generics"], optional = true }
+either = { version = "1", features = ["use_std"], optional = true }
 transit-time.workspace = true
 transit-audio-io.workspace = true
 transit-midi.workspace = true
@@ -28,7 +31,9 @@ transit-state-record = { workspace = true, optional = true }
 [features]
 # Test seams (state fingerprints, muted serial blocks, the deterministic deadline; issue #210);
 # never enabled by the app.
-testing = ["dep:transit-state-record", "transit-dsp/testing", "transit-rt/testing"]
+# The last two turn on features a workspace test run has in crates symphonia and rayon bring, so that
+# every test build shares one build of them and of the crates above.
+testing = ["dep:transit-state-record", "transit-dsp/testing", "transit-rt/testing", "dep:bytemuck", "dep:either"]
 # The independent write oracle (#614, design j.1) for another crate's tests: the interface's
 # real-writer property (ui-studio) judges the real mix and interface with it. No behavior; never
 # enabled by the app.
@@ -44,8 +49,9 @@ transit-mix = { path = ".", features = ["testing"] }
 transit-clap-host = { workspace = true, features = ["test-hooks"] }
 # A test never scans the machine's plug-in folders (the hosts' test default, #365).
 transit-vst3-host = { workspace = true, features = ["test-hooks"] }
-# The clip reader itself, the reference a stretched clip's render is compared with (#604).
-transit-resample = { workspace = true, features = ["std"] }
+# The clip reader itself, the reference a stretched clip's render is compared with (#604). `default` is
+# `std`; every test build names it, so that they share one build.
+transit-resample = { workspace = true, features = ["default"] }
 
 [lints]
 workspace = true

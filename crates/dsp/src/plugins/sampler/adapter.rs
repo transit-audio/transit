@@ -3,7 +3,7 @@
 //! generations, the slot parameters and the event queue; each block it adopts a waiting generation
 //! when it can, applies changed slot parameters, hands the core the events and the borrowed
 //! sources, and retires generations no voice reads any more. Nothing here allocates, frees, locks
-//! or waits after [`CorePath::new`] (the probe in `tests/sampler_core_alloc.rs`).
+//! or waits after [`CorePath::new`] (the probe in `tests/audio_thread_budget/sampler_core_alloc.rs`).
 //!
 //! What the transport sends: when playback stops, a `Stop` before the first stopped block (every
 //! voice fades over 32 frames and the pedal lifts; the ADR requires only that one-shots end, the

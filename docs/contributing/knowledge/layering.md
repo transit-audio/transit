@@ -43,8 +43,8 @@ adds a portability axis without changing the layer numbers:
 | Desktop adapters, outside Tier B | dsp's desktop `Plugin`/`PluginInfo`, registry, state/editor transport and analysis; format hosts, `plugin-host`, device backends and UI | Adapt the portable cores; never make a processing crate depend on the desktop adapter. |
 
 Tier B is the required destination for existing candidates, not a claim that they already compile
-without `std`. `instrument-core` and `sampler-core` (ADR 0041) are the crates with the enforced
-check: the linux job of `.github/workflows/ci.yml` runs their bare-metal library checks. The others remain
+without `std`. The step "Bare-metal library check" in the linux job of
+`.github/workflows/ci.yml` enforces the check and is the list of enrolled crates. The others remain
 candidates until their retrofit slice enrolls them. The ADR lists blockers and the per-crate retrofit order. New DSP crates start with
 the bare-metal check, as `resample` (the band-limited fractional reader of ADR 0056 decision 8) did. Allocation belongs in constructors and `prepare`; caller-owned prepared
 buffers are reused by processing, events, reset and state capture. The processing traits live
@@ -56,7 +56,8 @@ The headless feature contract introduces default-on `hosting` in `engine`, `mix`
 plus default-on `devices` in playback. The relevant host dependencies become optional in their
 direct owners; incoming dependency edges must not re-enable those defaults. Built-in slots and
 their `Plugin` implementations stay available. Exact package lists, feature forwarding and
-commands are in the ADR; both jobs are specified but not yet implemented by this docs amendment.
+commands are in the ADR. The headless job is specified and not yet implemented (#236); the bare-metal check
+runs today as that step of the linux job.
 
 `cargo xtask layers` still enforces `LAYERS`, `STANDALONE` (with `FOUNDATION`), UI exclusions and dev-only oracles.
 It does not yet prove a feature-resolved `no_std` graph. The separate headless and bare-metal

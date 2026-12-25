@@ -79,7 +79,7 @@ later ADR slices.
   note's end tick belongs to that note. A whole-sequence
   time shift (split, trim, import, take) is `Sequence::retime`, which retimes notes and controller data
   once each; the track's Delay bake (`track.write_midi_rtp`) moves notes and every controller kind
-  together, as playback delays them. `crates/engine/tests/pitch_writes.rs` flags a note list replaced
+  together, as playback delays them. `crates/engine/tests/midi_notes/pitch_writes.rs` flags a note list replaced
   whole (`x.notes = ...`, `mem::take(&mut x.notes)`, `x.notes.clone_from(..)`, `*notes = ...`) unless
   the line says `// pitch: kept <reason>`.
 
@@ -88,9 +88,9 @@ Stuck notes and dropped note-offs are merge-blocking defects. Timing may be flag
 OS library (known issue K4); our code on that path may not.
 
 Tests: `crates/midi-io/src/tests.rs`, `crates/playback/src/player/ingress/tests.rs`,
-`crates/playback/src/player/audio/midi/tests.rs`, `crates/engine/tests/midi_input.rs`; the MIDI
-effect slot in `crates/mix/src/midi_fx/tests.rs`, `crates/mix/tests/midi_effects.rs` and
-`crates/engine/tests/midi_effects.rs`; inserts reading notes in `crates/mix/tests/insert_notes.rs`.
+`crates/playback/src/player/audio/midi/tests.rs`, `crates/engine/tests/routing/midi_input.rs`; the MIDI
+effect slot in `crates/mix/src/midi_fx/tests.rs`, `crates/mix/tests/note_delivery/midi_effects.rs` and
+`crates/engine/tests/devices_in_session/midi_effects.rs`; inserts reading notes in `crates/mix/tests/note_delivery/insert_notes.rs`.
 
 ## Step entry controls (#92)
 

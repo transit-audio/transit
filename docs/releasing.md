@@ -5,7 +5,9 @@ Releases are tag-driven. `.github/workflows/release.yml` does the building.
 1. Bump `[workspace.package] version` in the root `Cargo.toml` (for example `0.3.0`; the app and
    every crate inherit it) and refresh `Cargo.lock` with `cargo metadata`. Update the README's two current-release sentences (the intro note and the Downloads paragraph: the tag link and the asset names) in the same commit. Write the release notes in
    `docs/releases/vX.Y.Z.md` with a `## Highlights` section first (see `docs/releases/README.md`). Commit
-   both, push, and wait for CI to be green.
+   both, push, and wait for CI to be green. A commit that changes only files `ci.yml` skips, such as the release
+   notes, has no CI run of its own: when the commit to be tagged is one, read the result of the last commit before
+   it that has a run ([what CI may skip](contributing/evidence/ci-path-filters.md)).
 2. Refresh the screenshots (`docs/images` and `site/static/assets`) at every release that changes the UI. Take them
    from the release build through the control channel, using the built-in demo session
    (`--demo --no-audio --control 0`) on a scratch config directory, never a user's real config. Five shots:
@@ -72,7 +74,8 @@ An entry is one `[[entries]]` table appended at the end of the file (the header 
 - A **landing** is a change that reached the main branch, announced as "New on main". Its `date` is the UTC
   time it landed, `bullets` are the lines of the announcement exactly as posted, and `url` is the GitHub
   compare link. Append the entry in a docs-only commit once CI on the landed commit is green, push it
-  (a push that touches only `docs/**` skips the Rust gates and CI), and post to the dev channel from the
+  (the website build and the index check run on it, CI does not, see
+  [what CI may skip](contributing/evidence/ci-path-filters.md)), and post to the dev channel from the
   entry's text.
 - A **release** is added after the release is published: `id = "release-vX.Y.Z"`, `kind = "release"`,
   `date` the published time, `title`, `version` (the tag), `url` (the GitHub release page), and `bullets`

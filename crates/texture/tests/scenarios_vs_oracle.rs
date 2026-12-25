@@ -32,44 +32,69 @@ impl Step {
     }
 }
 
-/// Runs the same steps through the port and the oracle; asserts the outputs and the random
-/// generators' final states are equal; returns the oracle's output.
-fn run(name: &str, port: &mut Texture, oracle: &mut TextureOracle<'_>, session: &Session, blocks: &[(usize, Step)]) -> Vec<[f32; 2]> {
+/// The chain both sides of a scenario start from.
+#[derive(Clone, Copy)]
+struct Start {
+    buffer: BufferSize,
+    media: Media,
+    mono: bool,
+    seed: u32,
+}
+
+/// Runs the same steps through the oracle and then the port, each from a fresh chain; asserts the
+/// outputs and the random generators' final states are equal. The oracle's session ends before the
+/// port renders.
+fn run(name: &str, start: Start, blocks: &[(usize, Step)]) {
     let total: usize = blocks.iter().map(|(n, _)| n).sum();
     let input = input_signal(total);
     let mut expected = vec![[0.0_f32; 2]; total];
     let mut got = vec![[0.0_f32; 2]; total];
-    let mut start = 0;
     let mut previous_gate = false;
-    for (n, step) in blocks {
+    let flags: Vec<Option<Vec<u8>>> = blocks
+        .iter()
+        .map(|(_, step)| {
+            let gates = step.seed.as_ref()?;
+            let flags = gates.iter().map(|&g| {
+                let f = extract_gate_flags(u8::from(previous_gate), g);
+                previous_gate = g;
+                f
+            });
+            Some(flags.collect())
+        })
+        .collect();
+    let oracle_rng_state = {
+        let session = Session::lock();
+        let mut oracle = start.oracle(&session);
+        let mut at = 0;
+        for ((n, step), flags) in blocks.iter().zip(&flags) {
+            if let Some((media, mono)) = step.configure {
+                oracle.configure(media, mono);
+            }
+            if step.trim {
+                oracle.trim();
+            }
+            let range = at..at + n;
+            oracle.process(&step.controls, &vec![step.freeze; *n], flags.as_deref(), &input[range.clone()], &mut expected[range]).unwrap();
+            at += n;
+        }
+        session.rng_state()
+    };
+    let mut port = start.port();
+    let mut at = 0;
+    for ((n, step), flags) in blocks.iter().zip(&flags) {
         if let Some((media, mono)) = step.configure {
-            oracle.configure(media, mono);
             port.configure(common::media(media), mono);
         }
         if step.trim {
-            oracle.trim();
             port.trim();
         }
-        let freeze = vec![step.freeze; *n];
-        let flags: Option<Vec<u8>> = step.seed.as_ref().map(|gates| {
-            gates
-                .iter()
-                .map(|&g| {
-                    let f = extract_gate_flags(u8::from(previous_gate), g);
-                    previous_gate = g;
-                    f
-                })
-                .collect()
-        });
-        let range = start..start + n;
-        oracle.process(&step.controls, &freeze, flags.as_deref(), &input[range.clone()], &mut expected[range.clone()]).unwrap();
-        port.process(&common::controls(&step.controls), &freeze, flags.as_deref(), &input[range.clone()], &mut got[range]);
-        start += n;
+        let range = at..at + n;
+        port.process(&common::controls(&step.controls), &vec![step.freeze; *n], flags.as_deref(), &input[range.clone()], &mut got[range]);
+        at += n;
     }
     let r = common::residual(&expected, &got);
     assert!(r.is_exact(), "{name}: {r}");
-    assert_eq!(port.rng_state(), session.rng_state(), "{name}: the random generators end in the same state");
-    expected
+    assert_eq!(port.rng_state(), oracle_rng_state, "{name}: the random generators end in the same state");
 }
 
 /// Granular controls that sound early on a fresh buffer.
@@ -80,18 +105,24 @@ fn near() -> Controls {
     c
 }
 
-fn pair(session: &Session, buffer: BufferSize, media: Media, mono: bool, seed: u32) -> (Texture, TextureOracle<'_>) {
-    let mut port = Texture::new(buffer, common::media(media), mono);
-    port.seed(seed);
-    session.seed(seed);
-    let oracle = if buffer == BufferSize::FIRMWARE { session.texture(media, mono) } else { session.texture_long(media, mono) };
-    (port, oracle.unwrap())
+impl Start {
+    fn port(self) -> Texture {
+        let mut port = Texture::new(self.buffer, common::media(self.media), self.mono);
+        port.seed(self.seed);
+        port
+    }
+
+    fn oracle(self, session: &Session) -> TextureOracle<'_> {
+        session.seed(self.seed);
+        let oracle =
+            if self.buffer == BufferSize::FIRMWARE { session.texture(self.media, self.mono) } else { session.texture_long(self.media, self.mono) };
+        oracle.unwrap()
+    }
 }
 
 #[test]
 fn quality_and_mono_changes_mid_stream() {
-    let session = Session::lock();
-    let (mut port, mut oracle) = pair(&session, BufferSize::FIRMWARE, Media::Digital, false, 11);
+    let start = Start { buffer: BufferSize::FIRMWARE, media: Media::Digital, mono: false, seed: 11 };
     let mut blocks = Vec::new();
     let qualities = [
         (Media::Digital, false),
@@ -120,14 +151,13 @@ fn quality_and_mono_changes_mid_stream() {
             blocks.push((block, step));
         }
     }
-    run("quality and mono changes", &mut port, &mut oracle, &session, &blocks);
+    run("quality and mono changes", start, &blocks);
 }
 
 #[test]
 fn every_block_size() {
-    let session = Session::lock();
     for media in Media::ALL {
-        let (mut port, mut oracle) = pair(&session, BufferSize::FIRMWARE, media, false, 12);
+        let start = Start { buffer: BufferSize::FIRMWARE, media, mono: false, seed: 12 };
         let sizes: Vec<usize> = (1..=24).filter(|n| media != Media::CleanTape || n % 2 == 0).collect();
         let mut blocks = Vec::new();
         let mut frames = 0;
@@ -142,16 +172,15 @@ fn every_block_size() {
             frames += n;
             k += 1;
         }
-        run(&format!("every block size, {media:?}"), &mut port, &mut oracle, &session, &blocks);
+        run(&format!("every block size, {media:?}"), start, &blocks);
     }
 }
 
 #[test]
 fn the_dry_path_trims_and_the_gate_output() {
-    let session = Session::lock();
     for media in Media::ALL {
         for mono in [false, true] {
-            let (mut port, mut oracle) = pair(&session, BufferSize::FIRMWARE, media, mono, 13);
+            let start = Start { buffer: BufferSize::FIRMWARE, media, mono, seed: 13 };
             let block = media.block_size();
             let count = media.sample_rate() as usize * 4 / block;
             let blocks: Vec<(usize, Step)> = (0..count)
@@ -165,7 +194,7 @@ fn the_dry_path_trims_and_the_gate_output() {
                     (block, step)
                 })
                 .collect();
-            run(&format!("dry, trims and gate, {media:?} mono {mono}"), &mut port, &mut oracle, &session, &blocks);
+            run(&format!("dry, trims and gate, {media:?} mono {mono}"), start, &blocks);
         }
     }
 }
@@ -174,10 +203,9 @@ fn the_dry_path_trims_and_the_gate_output() {
 /// frozen delay mode, on the module's buffer and on the longest.
 #[test]
 fn the_shortest_and_the_longest_buffers() {
-    let session = Session::lock();
     for buffer in [BufferSize::MIN, BufferSize::MAX] {
         for (media, mono) in [(Media::Digital, false), (Media::CleanTape, true), (Media::DirtyTape, true), (Media::VintageDigital, false)] {
-            let (mut port, mut oracle) = pair(&session, buffer, media, mono, 14);
+            let start = Start { buffer, media, mono, seed: 14 };
             let block = media.block_size();
             let rate = media.sample_rate() as usize;
             // Long enough for the recording to wrap at TIME 1: the buffer at this quality plus 2 s.
@@ -204,7 +232,7 @@ fn the_shortest_and_the_longest_buffers() {
                     (block, step)
                 })
                 .collect();
-            run(&format!("{buffer:?} {media:?} mono {mono}"), &mut port, &mut oracle, &session, &blocks);
+            run(&format!("{buffer:?} {media:?} mono {mono}"), start, &blocks);
         }
     }
 }
@@ -217,7 +245,6 @@ fn the_shortest_and_the_longest_buffers() {
 /// come closest to their limit).
 #[test]
 fn the_undefined_slices_are_defined_as_the_oracle_defines_them() {
-    let session = Session::lock();
     for buffer in [BufferSize::MIN, BufferSize::MAX] {
         for (media, mono) in [
             (Media::Digital, false),
@@ -229,7 +256,7 @@ fn the_undefined_slices_are_defined_as_the_oracle_defines_them() {
             (Media::DirtyTape, false),
             (Media::DirtyTape, true),
         ] {
-            let (mut port, mut oracle) = pair(&session, buffer, media, mono, 15);
+            let start = Start { buffer, media, mono, seed: 15 };
             let block = media.block_size();
             let rate = media.sample_rate() as usize;
             let count = rate * 8 / block;
@@ -251,7 +278,7 @@ fn the_undefined_slices_are_defined_as_the_oracle_defines_them() {
                     (block, step)
                 })
                 .collect();
-            run(&format!("undefined slices, {buffer:?} {media:?} mono {mono}"), &mut port, &mut oracle, &session, &blocks);
+            run(&format!("undefined slices, {buffer:?} {media:?} mono {mono}"), start, &blocks);
         }
     }
 }
@@ -261,21 +288,20 @@ fn the_undefined_slices_are_defined_as_the_oracle_defines_them() {
 /// its quality's rate; the freeze starts at 3 s and the first change comes at 4.5 s.
 #[test]
 fn reconfiguring_while_frozen() {
-    let session = Session::lock();
     for buffer in [BufferSize::FIRMWARE, BufferSize::MAX] {
         for delay_mode in [false, true] {
-            for (start, mono) in [(Media::Digital, false), (Media::CleanTape, true), (Media::VintageDigital, false)] {
-                let (mut port, mut oracle) = pair(&session, buffer, start, mono, 17);
-                let other = if start == Media::DirtyTape { Media::Digital } else { Media::DirtyTape };
+            for (first, mono) in [(Media::Digital, false), (Media::CleanTape, true), (Media::VintageDigital, false)] {
+                let start = Start { buffer, media: first, mono, seed: 17 };
+                let other = if first == Media::DirtyTape { Media::Digital } else { Media::DirtyTape };
                 // (media, mono) in force from each segment on: filled (2 x), frozen, mono toggled,
                 // quality changed, quality restored.
                 let segments = [
-                    (start, mono, false),
-                    (start, mono, false),
-                    (start, mono, true),
-                    (start, !mono, true),
+                    (first, mono, false),
+                    (first, mono, false),
+                    (first, mono, true),
+                    (first, !mono, true),
                     (other, !mono, true),
-                    (start, mono, true),
+                    (first, mono, true),
                 ];
                 let mut blocks = Vec::new();
                 for (k, &(media, mono, freeze)) in segments.iter().enumerate() {
@@ -294,13 +320,7 @@ fn reconfiguring_while_frozen() {
                         blocks.push((block, step));
                     }
                 }
-                run(
-                    &format!("reconfiguring while frozen, {buffer:?} {start:?} mono {mono} delay mode {delay_mode}"),
-                    &mut port,
-                    &mut oracle,
-                    &session,
-                    &blocks,
-                );
+                run(&format!("reconfiguring while frozen, {buffer:?} {first:?} mono {mono} delay mode {delay_mode}"), start, &blocks);
             }
         }
     }
@@ -312,8 +332,8 @@ fn reconfiguring_while_frozen() {
 /// fail this test, and the long runs.
 #[test]
 fn the_flush_to_zero_is_visible_and_reproduced() {
-    let session = Session::lock();
     let render = |flush: bool| -> Result<Vec<[f32; 2]>, Error> {
+        let session = Session::lock();
         session.seed(16);
         let mut oracle = session.texture(Media::Digital, false)?;
         oracle.set_flush_to_zero(flush);

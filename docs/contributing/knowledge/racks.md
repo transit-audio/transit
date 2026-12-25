@@ -38,9 +38,9 @@ plays every member through the member's key and velocity zones.
 - A live note admitted while a render worker held the member's strip is not released on leaving
   (K96): it waits for the port's revocation or a panic.
 - Nothing on the audio thread allocates: the fan-out is a fixed array, the clip merge a fixed
-  scratch. `crates/mix/tests/rack.rs` has the allocation probe.
+  scratch. `crates/mix/tests/note_delivery/rack.rs` has the allocation probe.
 - A rack field or variant must load in older builds: the rack is skipped when absent, its macro
   lanes use a plain automation slot, its MIDI sources are not in `midi_mappings`.
 
-Tests: `crates/model/src/rack.rs`, `crates/mix/tests/rack.rs`, `crates/engine/tests/rack.rs`,
+Tests: `crates/model/src/rack.rs`, `crates/mix/tests/note_delivery/rack.rs`, `crates/engine/tests/devices_in_session/rack.rs`,
 `crates/ui-studio/src/rack_panel_tests.rs`, the corpus fixture `v0.6.0-rack.transit`.

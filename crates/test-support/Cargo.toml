@@ -8,5 +8,47 @@ rust-version.workspace = true
 repository.workspace = true
 publish = false
 
+# The dependencies below are not used by the code. A workspace test run turns on features of shared
+# dependencies that one crate's own test run does not, and Cargo then builds the dependency and
+# everything above it twice. Naming those features here, in the dev-dependency the test builds have in
+# common, gives every test build one set. A dev-dependency never reaches a shipped program. Only
+# features the app's test build has anyway belong here, and only of small crates nearly every package's
+# test build has: each is one more to build for a package tested alone. The others are named where
+# they are used, in the test feature of the lowest crate that brings them (`test-bindings` of
+# transit-rt, `testing` of transit-dsp and transit-mix, `test-hooks` of transit-engine) or in a package's
+# dev-dependencies. `cargo xtask feature-leaks` names what is missing.
+[dependencies]
+memchr = "2"
+# Not for a feature: xtask uses `syn` as a library, so a workspace run builds this crate for programs too,
+# and Cargo then has one build of it (with line tables) for programs and macros. Without it here a
+# package's own run has it for its macros alone, builds it again without debug information, and every
+# derive macro, serde and what is above them after it.
+unicode-ident = "1"
+
+# The same for `quote`, which the desktop bus libraries use as a library on Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+
+# What the derive macros are built with. This package has no build script, so nothing is compiled for
+# these entries; they are build dependencies because Cargo resolves the features of a macro's
+# dependencies apart from a program's. syn is among the slowest crates to build, so each platform names
+# only what its own workspace run has. The condition is on the machine that builds, as Cargo reads it for
+# a build dependency.
+[build-dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn2 = { package = "syn", version = "2", features = ["full"] }
+syn3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "visit"] }
+
+# The desktop bus libraries' macros.
+[target.'cfg(target_os = "linux")'.build-dependencies]
+syn2 = { package = "syn", version = "2", features = ["extra-traits", "visit-mut"] }
+syn3 = { package = "syn", version = "3", features = ["full", "visit-mut"] }
+
+# The Objective-C bindings' macros.
+[target.'cfg(target_os = "macos")'.build-dependencies]
+syn3 = { package = "syn", version = "3", features = ["full"] }
+
 [lints]
 workspace = true

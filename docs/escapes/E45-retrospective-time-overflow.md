@@ -12,7 +12,7 @@
    values. Generic hostile-parameter tests did not construct a nested captured note at
    the signed integer limit.
 4. **Regression test.** `retrospective_record_rejects_extreme_addresses_without_an_internal_panic`
-   in `crates/engine/tests/assistant_access.rs` tries the musical address
+   in `crates/engine/tests/midi_notes/assistant_access.rs` tries the musical address
    `2401919801264265|3|127`, numeric `i64::MAX`, and a nonoverflowing end beyond the session
    limit. It requires a regular parameter error and an unchanged session. Run before the
    fix: failed with `attempt to add with overflow` and `EngineError::Internal`.

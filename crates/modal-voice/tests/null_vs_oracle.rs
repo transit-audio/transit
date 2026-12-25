@@ -63,12 +63,14 @@ fn render_port(configuration: Configuration, point: &Point) -> (Vec<f32>, Vec<f3
 }
 
 fn null(configuration: Configuration) {
-    let session = Session::lock();
     let kept = subset::strided(&format!("modal voice null, {}", configuration.label()), points());
     let mut failures = Vec::new();
     for point in &kept {
-        let reference = render_point(&session, configuration, point).unwrap();
-        let reference_state = session.rng_state();
+        let (reference, reference_state) = {
+            let session = Session::lock();
+            let render = render_point(&session, configuration, point).unwrap();
+            (render, session.rng_state())
+        };
         let (main, aux, state) = render_port(configuration, point);
         for (which, x, y) in [("main", &main, &reference.main), ("aux", &aux, &reference.aux)] {
             let r = residual_f32(x, y).unwrap();

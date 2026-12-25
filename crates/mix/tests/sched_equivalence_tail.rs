@@ -1,4 +1,5 @@
 //! The scheduling-condition property with the opt-in tail, including returns and group buses.
+// Its own test binary: it turns on the process-wide tail graph, and release qualification runs it by name.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[allow(dead_code)]
 mod common;

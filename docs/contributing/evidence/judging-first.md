@@ -66,8 +66,9 @@ callback path passed with minors.
 ADR and amendment rounds are mandatory before an implementation slice starts: the author revises,
 a fresh-context reviewer judges, and the pair repeats until the reviewer reports no criticals and
 every remaining point is accepted or refuted with evidence. There is no round cap, because a round
-on paper costs less than a round on code. Implementation reviews stay as they are
-([ADR 0009](../../adr/0009-refutation-review-before-every-push.md)).
+on paper costs less than a round on code. That is about rounds on paper. Implementation reviews follow
+[ADR 0009](../../adr/0009-refutation-review-before-every-push.md) and, since 2026-12-24, the rule on
+[two unsuccessful rounds](refutation-review.md#two-unsuccessful-rounds).
 
 What the rounds bought in #174 slice 2: no design changes after judging, and every critical finding
 in implementation review was a slip (code or test), none a gap in the design.

@@ -35,6 +35,7 @@
 //! the note resumes and is released. A second table, for the worker rows (#169): the lateness of
 //! late results and the workers' wake latency (publish to claim) by bucket, and the three strips
 //! with the most overruns (track index, then busy/late/unstarted).
+// Its own test binary: a timing measurement, run by name.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 #[allow(dead_code)]

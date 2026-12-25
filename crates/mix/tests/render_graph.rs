@@ -22,6 +22,7 @@
 //! The graph's switch and the serial switch are process-wide, so the tests take turns. A far
 //! strips' deadline (60 s) makes the equivalence renders wait for every worker: their outcome
 //! never depends on scheduling (E49).
+// Its own test binary: it switches the process-wide render paths, and the gates document runs it by name.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 #[allow(dead_code)]

@@ -31,17 +31,36 @@ craft-docpath.workspace = true
 transit-rt.workspace = true
 # The 128 random bits of a kept recording pass's identity (ADR 0039 amendment, A.4).
 getrandom.workspace = true
+# Only for `test-hooks`, which says why; both already in the tree.
+hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more"], optional = true }
+simd-adler32 = { version = "0.3", optional = true }
 
 [features]
 # Test seam: offline renders make their hosted instances on a test's host with a test's factory
 # (`io::offline_render::hooks`).
-test-hooks = []
+# `getrandom/std` (through `proptest`'s generators) and `flate2/default` (the interface's image decoder)
+# are what a workspace test run turns on, and so are the features of the two optional crates (its
+# archive reader's): named here, every test build with the hooks shares one build of this crate.
+test-hooks = ["getrandom/std", "flate2/default", "dep:hashbrown", "dep:simd-adler32"]
 
 [dev-dependencies]
 transit-engine = { path = ".", features = ["test-hooks"] }
 # The plug-in host's handshake seams (the slow-load handover forced, offline render tests).
 transit-plugin-host = { workspace = true, features = ["testing"] }
+# Not the mix's `testing` or `oracle`, nor transit-dsp's `testing`: these tests, the release sweeps of
+# hostile parameters and sessions among them, render through the mix and the devices as they ship, with the
+# test seams compiled out (xtask/src/feature_leaks.rs, ALLOWED). What those features turn on in other
+# crates is named here, so that only our crates are built again after a workspace run.
+bytemuck = { version = "1", features = ["aarch64_simd", "derive", "extern_crate_alloc", "min_const_generics"] }
+either = { version = "1", features = ["use_std"] }
+num-traits = { version = "0.2", features = ["libm"] }
+serde = { workspace = true, features = ["alloc"] }
 transit-test-support.workspace = true
+# As every other test build has them (through `proptest`).
+once_cell = "1"
+zerocopy = { version = "0.8", features = ["derive", "simd"] }
+# The clip reader as every other test build has it, so that they share one build of the model.
+transit-resample = { workspace = true, features = ["default"] }
 # A test session naming a hosted plug-in no scan lists: the hosts look in the test's folders only
 # (ADR 0064 HM3), never in the machine's plug-in folders.
 transit-clap-host = { workspace = true, features = ["test-hooks"] }
@@ -51,6 +70,10 @@ proptest.workspace = true
 transit-rt = { workspace = true, features = ["testing"] }
 # The Cross Modulator's keyed test renders the C++ oracle (dev-only, ADR 0033).
 transit-macro-osc-oracle = { path = "../macro-osc-oracle" }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# As every other test build has it.
+nix = { version = "0.31", default-features = false, features = ["fs", "process", "signal"] }
 
 [lints]
 workspace = true
