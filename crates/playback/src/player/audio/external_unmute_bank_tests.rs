@@ -425,7 +425,6 @@ fn a_live_program_at_an_unmute_during_a_locates_reading_waits_for_the_bank() {
 
 /// Stop while a clip's program and note wait for the reading: the note is not sent, and is reported.
 #[test]
-#[ignore = "fails today: a Stop drops the note unreported (#888)"]
 fn a_note_that_waited_for_a_bank_at_a_stop_is_reported() {
     let (s, a, _) = beside(true);
     let mut rig = Rig::new(s, 512);
@@ -563,4 +562,27 @@ fn a_program_handed_over_before_the_bank_select_the_ring_refused() {
     rig.external.out.refuse_bank = true;
     rig.play(3 * BAR);
     assert_eq!(programs(&rig.received(), 0).first().map(|p| p.1), Some([Some(5), None]));
+}
+
+/// The news that a bank is to come takes the room kept for releases: with every other place taken, the
+/// output still learns of it, and a program played by hand waits.
+#[test]
+fn the_wait_is_told_with_no_ordinary_room_in_the_ring() {
+    let mut s = Session::default();
+    let a = add_track(&mut s, &port("Synth"), CH1, patch(true), Vec::new());
+    let b = add_track(&mut s, &port("Synth"), CH1, Vec::new(), Vec::new());
+    s.track_mut(b).unwrap().mixer.record_arm = true;
+    mute(&mut s, a, true);
+    let mut rig = Rig::planned(s, 512);
+    rig.pos = BAR;
+    rig.play(OPENS);
+    rig.edit(|s| mute(s, a, false));
+    rig.wire.request(Destination::of_session(&rig.s, rig.pos));
+    fill_ring(&mut rig, false);
+    rig.play(OPENS + 512);
+    rig.wire.live(b.0, [0xC0, 40, 0]);
+    rig.wire.live(b.0, [0x90, 70, 100]);
+    assert_eq!(notes(&rig.received()), [], "it waits");
+    rig.play(3 * BAR);
+    assert_eq!(notes(&rig.received()), [(70, Some(40), RESTORED)]);
 }

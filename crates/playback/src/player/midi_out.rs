@@ -198,7 +198,7 @@ struct Counters {
     echo_revocations: AtomicU64,
     /// Note-ons not sent because their channel's restoration would have reached the synth more than
     /// [`RESTORE_BOUND_NS`] after them (their note-offs are not sent either), and the bank selects and
-    /// programs whose bank was given up at [`opening::MAX_OWED`].
+    /// programs whose bank did not come, with the notes behind them ([`opening`], [`refused`]).
     withheld: AtomicU64,
     /// Note-ons sent late within the bound, behind their channel's restoration.
     restore_late: AtomicU64,
@@ -344,8 +344,10 @@ pub struct OutputStatus {
     pub audio_thread_sends: u64,
     /// Echo events dropped by route generation (a note-on that lost the race with a release).
     pub stale_echo: u64,
-    /// Note-ons withheld because restoring their synth's state would have made them later than
-    /// [`RESTORE_BOUND_NS`] (ADR 0071 C2); their note-offs are not sent either.
+    /// Messages withheld and reported, not only note-ons. Note-ons: those that restoring their synth's
+    /// state would have made later than [`RESTORE_BOUND_NS`] (ADR 0071 C2) or that the audio side held
+    /// back (their note-offs are not sent either), and those whose program was not sent. And the bank
+    /// selects and programs themselves whose bank did not come: given up, or refused at a limit.
     pub withheld: u64,
     /// The tracks and ports with a withheld note in the current playing run and the one before it
     /// (kept past Stop until the next run starts, so a report made just before Stop is still read).

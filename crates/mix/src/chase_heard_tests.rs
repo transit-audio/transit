@@ -292,3 +292,20 @@ fn a_reading_is_carried_on_only_for_the_same_position_and_session() {
     assert_eq!(laps_until(&|chase| chase.start(&s, Jump::Locate, at + 1)), None);
     assert_eq!(laps_until(&|chase| chase.restart(at)), None);
 }
+
+/// The channels the output keeps a neighbor's programs back on stay named when the port's chase begins
+/// again: the latch of a recording, or a tempo re-anchor. A program held here instead would go with the
+/// group, ahead of one the output has kept since before.
+#[test]
+fn a_chase_begun_again_still_leaves_programs_to_the_output() {
+    let (s, a, _, key) = two(20_000);
+    let at = 6 * BEAT;
+    for again in [|c: &mut ExternalChase, t: &Track, at| c.start_track(t, at), |c: &mut ExternalChase, _: &Track, at| c.restart(at)] {
+        let mut chase = ExternalChase::new();
+        open(&mut chase, &s, a, at);
+        assert!(ext_block(&mut chase, &s, &mut [], at).is_empty());
+        again(&mut chase, s.track(a).unwrap(), at + 512);
+        assert_eq!(chase.banks_to_come(key).0, 1);
+        assert!(!chase.hold_program(key, 0, 40, 1));
+    }
+}

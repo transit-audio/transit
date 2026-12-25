@@ -834,3 +834,27 @@ fn a_program_whose_live_route_ended_waits_on_for_the_bank() {
     run(&mut s, B + 10 * MS, B + 60 * MS);
     assert_eq!(patches(&on_wire(&s), 0), [(71, Some(40), [Some(3), Some(4)])]);
 }
+
+/// Past the limit the oldest groups go. A note of the opened track that waited for one of those waits for
+/// the group that takes its place: it never sounds ahead of every group.
+#[test]
+fn a_note_whose_group_was_given_up_waits_for_the_next() {
+    let mut s = tracks([OPENED, BESIDE, APART]);
+    push(&mut s, [note_on(APART, B, 9, 80)]);
+    let group = |k: usize| OutEvent { delay_ns: YIELDS, ..located(B, [(k / 100) as u8, (k % 100) as u8]) };
+    push(&mut s, [group(0), OutEvent { kind: Kind::Opened, track: OPENED, ..OutEvent::default() }, program(B, 0)]);
+    s.at(B);
+    for k in 1..opening::MAX_OWED + 10 {
+        push(&mut s, [group(k), program(B, 0)]);
+        if k % 1_000 == 999 {
+            s.at(B);
+        }
+    }
+    s.at(B);
+    push(&mut s, [note_on(OPENED, B, 0, 60)]);
+    run(&mut s, B, B + 5 * MS);
+    let wire = on_wire(&s);
+    let note = wire.iter().position(|(_, m)| m[..] == [0x90, 60, 100]);
+    let first = wire.iter().position(|(_, m)| m[0] == 0xC0);
+    assert!(note.is_none() || first.is_some_and(|first| Some(first) < note), "{wire:x?}");
+}

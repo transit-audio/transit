@@ -581,10 +581,18 @@ impl Worker {
         notes
     }
 
-    /// Stop, a panic or the exit: nothing is owed and no playback waits. Live input goes on. The notes
-    /// among it are not reported: Stop ends every note, also one due in its last milliseconds.
+    /// Stop, a panic or the exit: nothing is owed and no playback waits. Live input goes on. A note that
+    /// waited in its channel's queue, behind a bank select or program, may be long overdue: it is reported.
+    /// One that waited for its own track's state only (at most [`RESTORE_BOUND_NS`]) is not: Stop ends
+    /// every note, also one due in its last milliseconds.
     pub(super) fn forget_openings(&mut self) {
         self.owed.clear();
+        let overdue: Vec<u64> = self.waiting.iter().filter(|w| w.queued && w.played_note()).map(|w| w.item.event.track).collect();
+        for track in overdue {
+            if let Some(i) = self.place_of(track) {
+                self.withhold(i, WithheldWhy::Restoring);
+            }
+        }
         self.waiting.retain(|w| w.item.origin == Origin::Echo);
     }
 
