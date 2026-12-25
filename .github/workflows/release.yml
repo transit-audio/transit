@@ -458,7 +458,7 @@ jobs:
   # - A later push to the same branch canceled the run (the workflows keep one run per branch): another run of
   #   the same workflow on the identical commit stands in when it is green in every job. GitHub must say of each
   #   canceled job that a newer run took its place, a newer run started by a push must exist, and no step or
-  #   log line of the canceled run may show a failure. A rerun of the canceled run itself does not stand in.
+  #   log line of the canceled run may show a failure, and each log must reach the cancellation. A rerun of the canceled run itself does not stand in.
   # A cancellation for any other reason fails: by hand, by a time limit (GitHub calls that canceled too), or by
   # the rerun of an older run.
   # Runs still in progress are waited for (the tag starts its own Realtime run beside this workflow). A run
@@ -531,10 +531,15 @@ jobs:
                   if not replaced or len(notes) == 100 or set(errors) - set(replaced) - {"The operation was canceled."}:
                       return f"{ended_as(job)}, and GitHub does not say that a newer run alone ended it"
                   # A test can fail long before the step that runs it ends, so the steps do not show it: the log does.
-                  log = api(f"actions/jobs/{job['id']}/logs", raw=True) if job["steps"] else ""
-                  for line in re.sub(r"\x1b\[[0-9;]*m", "", log).splitlines():
-                      if re.search(r"\bFAILED\b|^\S+ (##\[error\]|error(\[|:))", line) and not line.endswith("##[error]The operation was canceled."):
-                          return f"{ended_as(job)}, and its log shows a failure before that: {line}"
+                  # The runner writes the cancellation at the end of it. Without that line the log is empty or cut short.
+                  if job["steps"]:
+                      log = re.sub(r"\x1b\[[0-9;]*m", "", api(f"actions/jobs/{job['id']}/logs", raw=True)).splitlines()
+                      rest = [line for line in log if not re.fullmatch(r"\S+ ##\[error\]The operation was canceled\.", line)]
+                      if len(rest) == len(log):
+                          return f"{ended_as(job)}, and its log does not reach the cancellation"
+                      for line in rest:
+                          if re.search(r"\bFAILED\b|\bError:|\bpanicked at\b|^\S+ (##\[error\]|error(\[|:))", line):
+                              return f"{ended_as(job)}, and its log shows a failure before that: {line}"
               # The same message follows when the rerun of an older run takes the place, so the push itself must be found.
               span = f"{attempt['run_started_at']}..{max(job['completed_at'] for job in jobs)}"
               query = urllib.parse.urlencode({"branch": run["head_branch"], "event": "push", "created": span})
