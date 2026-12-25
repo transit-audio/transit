@@ -25,9 +25,9 @@ The requirements on these pages that nothing enforces, or that are enforced only
 
 1. **Full oracle comparison.** `TRANSIT_FULL_ORACLE=1` compares every sweep point of the texture synthesizer, the modal voice, the meta-modulator and the random sampler with the original; other runs compare every tenth. No workflow runs it on Windows or macOS. On Linux it belongs to the `qualify` job of `release.yml`, for release tags only, through an approved workflow change; until `release.yml` sets the variable, a full run is made by hand.
 2. **Status checks on `main`.** None is required by repository settings ([who enforces the gates](#who-enforces-the-gates-on-main)).
-3. **The release-mode realtime test.** The landing chain runs it; public CI does not ([every change](#every-change)).
+3. **The release-mode realtime test.** The landing chain runs it; public CI does not ([who enforces the gates](#who-enforces-the-gates-on-main)).
 4. **Ignored tests.** Apart from those that a parent test starts, they run only by hand ([the list](#ignored-tests)).
-5. **Real-window tests.** 19 tests do not run on a headless qualification machine ([every change](#every-change)).
+5. **Real-window tests.** 19 tests do not run on a headless qualification machine ([qualification record](#qualification-record)).
 6. **The headless build.** It does not exist yet ([#236](https://github.com/transit-audio/transit/issues/236), [portability gates](#portability-gates-adr-0037)).
 7. **The math check and the property command.** Neither is on `main`. The first is `cargo xtask math` ([portable-math check](#portable-math-check-adr-0055)). The second, `cargo xtask properties`, compares the stored property-test cases of a change with those of `main`. It becomes mandatory for a landing when the change that adds it lands, and is not in force before that.
 8. **Linting one crate alone.** The workspace lint turns the test features of every crate on, and the library-only lint covers five named crates with them off. No gate lints each other crate alone without its test features, so a warning that appears only then is not found.
