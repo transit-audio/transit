@@ -16,6 +16,10 @@ use transit_time::Samples;
 mod hearing;
 use hearing::Hearing;
 
+#[path = "external_banks.rs"]
+mod banks;
+use banks::Banks;
+
 #[cfg(test)]
 std::thread_local! {
     /// Test seam (#226): on the calling thread (the test's device callback), the callback-entry
@@ -97,6 +101,8 @@ pub(in crate::player) struct External {
     follow_span: Option<i64>,
     /// Which hardware tracks are silent, and which just became heard (#888).
     hearing: Hearing,
+    /// The channels the output holds bank selects and programs back on, behind a group to come.
+    banks: Banks,
 }
 
 /// The tracks this path plays, with their index in the session.
@@ -328,6 +334,7 @@ impl External {
             wrap_next: None,
             follow_span: None,
             hearing: Hearing::new(),
+            banks: Banks::new(),
         }
     }
 
@@ -421,7 +428,8 @@ impl External {
         let edited = self.plan.replace(block.plan).is_some_and(|p| p != block.plan);
         if !block.playing {
             if self.was_playing {
-                self.out.push(OutEvent { kind: Kind::Stop, at_ns: at(0), ..OutEvent::default() });
+                let stopped = self.out.push(OutEvent { kind: Kind::Stop, at_ns: at(0), ..OutEvent::default() });
+                self.banks.stop(stopped);
             }
             // Stop ends every playback note at the output thread, and retires a pending chase.
             // The start after it chases every port from what it finds, so nothing of the hearing is
@@ -564,7 +572,7 @@ impl External {
         // landing stamp of the track it travels with (a start's at once), so at equal deadlines the
         // output thread sends it ahead of the first note that depends on it.
         if part.told && self.chase.pending() {
-            let (out, held) = (&mut self.out, &mut self.held);
+            let (out, held, banks) = (&mut self.out, &mut self.held, &mut self.banks);
             self.chase.part(session, own, position, part.frames, |track, jump, restore| {
                 let at_ns =
                     if jump == transit_mix::Jump::Start { 0 } else { block.stamp(block.host_for(track.external_instrument().is_some()), start) };
@@ -589,6 +597,9 @@ impl External {
                 if pushed && matches!(event.kind, Kind::Restore { .. }) {
                     note_pedal(held, track, event.message());
                 }
+                if let (false, transit_mix::Restore::Patch { channel, .. }) = (pushed, restore) {
+                    banks.refuse(track, channel);
+                }
                 pushed
             });
             for &track in self.chase.opened() {
@@ -606,6 +617,11 @@ impl External {
                     }
                 }
             }
+        }
+        // Ahead of the part's own bank selects and programs: which of them wait at the output for a bank
+        // still to come. A channel it could not be told of (the ring is full) sends none of them.
+        if part.told {
+            self.banks.tell(session, &self.chase, &mut self.out, &mut self.hearing);
         }
         for (k, (index, track)) in hardware(session).enumerate() {
             let host = block.host_for(track.external_instrument().is_some());
@@ -842,6 +858,10 @@ mod unmute_tests;
 #[cfg(test)]
 #[path = "external_unmute_rule_tests.rs"]
 mod unmute_rule_tests;
+
+#[cfg(test)]
+#[path = "external_unmute_bank_tests.rs"]
+mod unmute_bank_tests;
 
 #[cfg(test)]
 #[path = "external_unmute_reach_tests.rs"]

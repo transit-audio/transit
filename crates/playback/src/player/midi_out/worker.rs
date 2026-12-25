@@ -74,6 +74,7 @@ impl Worker {
             pending: Vec::with_capacity(PENDING),
             owed: Vec::new(),
             waiting: Vec::new(),
+            banks: Vec::new(),
             seq: 0,
             requested: None,
             plan: None,
@@ -485,6 +486,7 @@ impl Worker {
                     // Scheduled playback is audio that will not be heard: drop it, then release.
                     self.pending.retain(|p| p.origin == Origin::Echo);
                     self.forget_openings();
+                    self.banks.clear();
                     self.release_playback_and_reset();
                     self.forget_left();
                     self.tracks.iter_mut().for_each(|t| (t.last, t.hold) = (0, 0));
@@ -528,6 +530,7 @@ impl Worker {
                     }
                 }
                 Kind::Plan(plan) => self.adopt(plan, &event),
+                Kind::Banks { port, channels } => self.await_banks(event.track, port, channels),
                 Kind::Opened => {
                     let seq = self.seq;
                     if let Some(t) = self.tracks.iter_mut().find(|t| t.key == event.track) {
@@ -550,7 +553,9 @@ impl Worker {
                     let due = at.saturating_add_signed(track.destination.offset_ns).max(track.last.min(now.saturating_add(CLAMP_CAP_NS)));
                     track.last = due;
                     let deadline = due.max(track.hold);
-                    self.schedule_at(Pending { deadline, due, waited: false, seq: 0, arrival: 0, origin: Origin::Playback, event });
+                    let port = track.port;
+                    let awaited = if matches!(event.kind, Kind::RestorePatch { .. }) { self.bank_came(port, event.bytes[0] & 0x0F) } else { 0 };
+                    self.schedule_at(Pending { deadline, due, waited: false, seq: 0, arrival: 0, awaited, origin: Origin::Playback, event });
                 }
             }
         }
@@ -567,7 +572,7 @@ impl Worker {
     }
 
     pub(super) fn schedule(&mut self, deadline: u64, origin: Origin, event: OutEvent) {
-        self.schedule_at(Pending { deadline, due: deadline, waited: false, seq: 0, arrival: 0, origin, event });
+        self.schedule_at(Pending { deadline, due: deadline, waited: false, seq: 0, arrival: 0, awaited: 0, origin, event });
     }
 
     /// Schedules `pending` at its `deadline`, after everything already scheduled there.
@@ -644,7 +649,7 @@ impl Worker {
                     }
                 }
                 Kind::Message => {
-                    if self.queues(i, &p) {
+                    if self.queues(i, &p) || self.meets_group_of(i, &p, &batch) {
                         self.wait_turn(i, p);
                     } else if p.origin == Origin::Echo {
                         self.play(i, &p);
@@ -663,7 +668,7 @@ impl Worker {
                     self.restore_patch(i, p.event, quiet, group);
                 }
                 Kind::Withheld { why } => self.withhold(i, why),
-                Kind::Stop | Kind::Opened | Kind::Plan(_) => {}
+                Kind::Stop | Kind::Opened | Kind::Plan(_) | Kind::Banks { .. } => {}
             }
         }
         if !added.is_empty() {

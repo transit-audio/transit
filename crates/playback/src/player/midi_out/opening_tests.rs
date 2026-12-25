@@ -641,3 +641,43 @@ fn more_programs_waiting_than_a_port_may_owe_groups_are_withheld_never_on_anothe
     }
     assert_eq!(s.worker.counters.dropped.load(Ordering::Relaxed), 0);
 }
+
+/// The opened track's state is due 10 ms after a neighbor's program that arrived behind it (the two are
+/// stamped with different delays): the program and its note wait for the group.
+#[test]
+fn a_neighbors_program_waits_for_a_group_due_after_it() {
+    let mut s = port();
+    push(&mut s, opening(B + 10 * MS, 1, Content::Full));
+    push(&mut s, [program(B, 0), note_on(BESIDE, B, 0, 70)]);
+    run(&mut s, B, B + 100 * MS);
+    assert_eq!(patches(&on_wire(&s), 0), [(70, Some(40), [Some(1), Some(2)])]);
+}
+
+/// A program that waited for a group before it came keeps that one, though a newer group with another
+/// bank arrives before any of it has left; one that arrived between the two groups has it too.
+#[test]
+fn a_program_that_waited_for_a_group_to_come_keeps_that_one() {
+    let mut s = tracks([OPENED, BESIDE, APART]);
+    push(&mut s, [note_on(APART, B, 9, 80)]);
+    let banks = |channels| OutEvent { kind: Kind::Banks { port: 7, channels }, track: OPENED, ..OutEvent::default() };
+    push(&mut s, [banks(1), program(B, 0), note_on(BESIDE, B, 0, 70)]);
+    s.at(B);
+    push(&mut s, opening(B, 1, Content::Full));
+    push(&mut s, [banks(0), program(B, 0), note_on(BESIDE, B, 0, 71)]);
+    s.at(B);
+    push(
+        &mut s,
+        opening(B, 1, Content::Full).into_iter().map(|mut e| {
+            if let Kind::RestorePatch { group, .. } = &mut e.kind {
+                (group.selecting, group.latch) = ([Some(3), Some(4)], [Some(3), Some(4)]);
+            }
+            e
+        }),
+    );
+    push(&mut s, [program(B, 0), note_on(BESIDE, B, 0, 72)]);
+    run(&mut s, B, B + 200 * MS);
+    let on = |bank| (Some(40), bank);
+    let got: Vec<_> = patches(&on_wire(&s), 0).into_iter().map(|n| (n.0, (n.1, n.2))).collect();
+    let (first, second) = ([Some(1), Some(2)], [Some(3), Some(4)]);
+    assert_eq!(got, [(70, on(first)), (71, on(first)), (72, on(second))]);
+}

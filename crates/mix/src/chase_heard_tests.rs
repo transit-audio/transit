@@ -187,3 +187,30 @@ fn the_parts_of_a_block_share_its_allowance() {
     assert!(chase_scanned_events() - before <= CHASE_SCAN_PER_BLOCK as u64);
     assert!(chase.pending(), "the rest goes in later blocks");
 }
+
+/// While an opening's state is read, the bank and program group of its channels is named as still to
+/// come, and what plays there meanwhile does not cancel it; on the channels of a jump's own chase a
+/// program is held here, as before.
+#[test]
+fn a_neighbors_program_does_not_cancel_a_group_still_to_come() {
+    let (s, a, _, key) = two(20_000);
+    let mut chase = ExternalChase::new();
+    open(&mut chase, &s, a, 6 * BEAT);
+    assert!(ext_block(&mut chase, &s, &mut [], 6 * BEAT).is_empty());
+    assert_eq!(chase.banks_to_come(key), (1, 1));
+    assert!(!chase.hold_program(key, 0, 40, 1), "it goes to the output, which keeps it behind the group");
+    chase.played(key, &[0xB0, 0, 5]);
+    chase.played(key, &[0xC0, 40]);
+    let mut pos = 6 * BEAT;
+    let mut sent = Vec::new();
+    while chase.pending() {
+        pos += 512;
+        sent.extend(messages(ext_block(&mut chase, &s, &mut [], pos)));
+    }
+    assert!(sent.contains(&vec![0xC0, 9]), "{sent:?}");
+    assert_eq!(chase.banks_to_come(key), (0, 0));
+    chase.start(&s, Jump::Locate, 6 * BEAT);
+    assert!(ext_block(&mut chase, &s, &mut [], 6 * BEAT).is_empty());
+    assert_eq!(chase.banks_to_come(key), (0, 3), "a jump's own");
+    assert!(chase.hold_program(key, 0, 40, 1));
+}

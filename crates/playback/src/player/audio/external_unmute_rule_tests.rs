@@ -503,7 +503,6 @@ fn an_unmute_during_a_locates_reading_does_not_send_an_unchanged_program_again()
 /// alone just after the first is unmuted. The second's program selects from the bank in force, as it
 /// does when the first was never muted, however long the first one's history takes to read.
 #[test]
-#[ignore = "#888: a neighbor's program sent while the state is still read cancels the restored bank"]
 fn a_neighbors_program_at_an_unmute_selects_from_the_restored_bank() {
     for (long, silenced) in [(true, false), (false, true), (true, true)] {
         let mut s = Session::default();

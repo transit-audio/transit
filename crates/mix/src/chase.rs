@@ -704,6 +704,11 @@ fn id_of_message(message: &[u8]) -> Option<(usize, usize)> {
     Some((id, channel))
 }
 
+/// A bank select or a program.
+const fn is_bank_or_program(id: usize) -> bool {
+    matches!(id, 0 | 32 | PROGRAM)
+}
+
 fn mark(sent: &mut [Sent; 16], channel: usize, id: usize) {
     if let Some(word) = sent.get_mut(channel).and_then(|s| s.get_mut(id / 64)) {
         *word |= 1 << (id % 64);
@@ -841,6 +846,10 @@ struct PortChase {
     /// The destination channels the tracks that became heard wrote before the position, found by the
     /// reading: chased besides `scope`.
     wrote: u16,
+    /// The destination channels whose bank selects and programs, while the group is still to go
+    /// ([`PortChase::read_for`]), are the output's to keep behind it: those chased only for tracks that
+    /// became heard, where the tracks beside them play on.
+    queued: u16,
 }
 
 /// No program held ([`PortChase::held`]).
@@ -864,6 +873,7 @@ impl PortChase {
             held_track: [0; 16],
             scope: u16::MAX,
             wrote: 0,
+            queued: 0,
         }
     }
 
@@ -1009,7 +1019,8 @@ impl ExternalChase {
         }
         if let Some(p) = self.ports.iter_mut().find(|p| p.key == key) {
             let history = history | p.history;
-            let new = PortChase { reference, ..PortChase::new(key, jump, at, history) };
+            let queued = p.queued & p.banks_owed();
+            let new = PortChase { reference, queued, ..PortChase::new(key, jump, at, history) };
             *p = PortChase { reference: if reference == u32::MAX { p.reference } else { reference }, ..new };
         } else if self.ports.len() < CHASE_PORTS {
             self.ports.push(PortChase { reference, ..PortChase::new(key, jump, at, history) });
@@ -1030,7 +1041,7 @@ impl ExternalChase {
     pub fn restart(&mut self, at: Samples) {
         self.fill = None;
         for p in &mut self.ports {
-            *p = PortChase { reference: p.reference, scope: p.scope, ..PortChase::new(p.key, p.jump, at, p.history) };
+            *p = PortChase { reference: p.reference, scope: p.scope, queued: p.queued, ..PortChase::new(p.key, p.jump, at, p.history) };
         }
     }
 
@@ -1060,10 +1071,14 @@ impl ExternalChase {
     /// Playback pushed `message` to the port `key` ([`port_key`]): a pending chase skips its kind on
     /// that channel from now on (a bank select or a program cancels the whole group). A program
     /// playback sent also drops a program held there ([`Self::hold_program`]): the device has the
-    /// newer one, and the held one must never follow it.
+    /// newer one, and the held one must never follow it. A bank select or program the output keeps
+    /// behind the group ([`Self::banks_to_come`]) cancels nothing.
     pub fn played(&mut self, key: u64, message: &[u8]) {
         let Some((id, channel)) = id_of_message(message) else { return };
         for p in self.ports.iter_mut().filter(|p| p.key == key) {
+            if is_bank_or_program(id) && p.read_for() & (1 << channel) != 0 {
+                continue;
+            }
             mark(&mut p.sent, channel, id);
             if id == PROGRAM
                 && let Some(held) = p.held.get_mut(channel)
@@ -1078,10 +1093,13 @@ impl ExternalChase {
     /// no bank select from playback there since the jump): the chase keeps the program and sends it
     /// with the bank in force at the position, when the port's values are read (ADR 0071 C2: a
     /// program never lands on another bank); the caller does not push it. A later one replaces it.
-    /// False: the caller sends it as usual.
+    /// False: the caller sends it as usual, also where the output keeps it behind the bank
+    /// ([`Self::banks_to_come`]).
     pub fn hold_program(&mut self, key: u64, channel: u8, program: u8, track: u32) -> bool {
         let c = usize::from(channel & 15);
-        let Some(p) = self.ports.iter_mut().find(|p| p.key == key && p.left & (1 << c) != 0) else { return false };
+        let Some(p) = self.ports.iter_mut().find(|p| p.key == key && p.left & !p.read_for() & (1 << c) != 0) else {
+            return false;
+        };
         let owed = p.cursor.get(c).is_some_and(|&k| usize::from(k) <= GROUP) && p.sent.get(c).is_some_and(|s| !has(s, 0) && !has(s, 32));
         if owed && let (Some(h), Some(t)) = (p.held.get_mut(c), p.held_track.get_mut(c)) {
             *h = program & 0x7F;
@@ -1297,7 +1315,7 @@ use read::Fill;
 
 #[path = "chase_heard.rs"]
 mod heard;
-pub use heard::{CHASE_TRACKS, WithheldWhy};
+pub use heard::{CHASE_TRACKS, WithheldWhy, plays_on};
 
 #[path = "chase_sent.rs"]
 mod sent;

@@ -29,6 +29,11 @@
 //! queued behind it is too; the opened track's note that would start past that bound is withheld, and
 //! adds nothing. Nothing goes faster past a limit.
 //!
+//! The group can be waited for before it comes: while the audio side still reads the opened track's
+//! state, it names the channels ([`Kind::Banks`]), and a bank select or program that arrives there
+//! after that waits as behind a group owed ([`BankToCome`]), with what comes behind it. That takes as
+//! long as the reading does; on a channel not named nothing waits for it.
+//!
 //! What is owed is bounded: a newer value replaces the older one of its kind, unless something waiting
 //! between the two needs the older ([`Worker::merge_owed`]). Past [`MAX_OWED`] a bank and program group
 //! is given up only together with the programs that need it: withheld and reported, never sent on another
@@ -131,6 +136,19 @@ impl Waiting {
     }
 }
 
+/// How often a place a track left is looked at while what it still sends waits for a group to come.
+const BANK_LOOK_NS: u64 = 1_000_000;
+
+/// A channel whose bank and program group is still to come from the audio side ([`Kind::Banks`]).
+pub(super) struct BankToCome {
+    /// The port as the audio side names it, and here.
+    key: u64,
+    port: usize,
+    channel: u8,
+    /// What arrived after this waits for the group.
+    since: u64,
+}
+
 /// The most restorations owed on one port. The kinds of 16 channels are under half of it; more are
 /// older values that waiting messages need.
 pub(super) const MAX_OWED: usize = 4_096;
@@ -138,6 +156,28 @@ pub(super) const MAX_OWED: usize = 4_096;
 impl Worker {
     fn place_of(&self, track: u64) -> Option<usize> {
         self.tracks.iter().position(|t| t.key == track)
+    }
+
+    /// Of the port of `track`, which the audio side calls `key`, the groups of `channels` are still to
+    /// come, and of no other channel.
+    pub(super) fn await_banks(&mut self, track: u64, key: u64, channels: u16) {
+        self.banks.retain(|b| b.key != key || channels & (1 << b.channel) != 0);
+        let known = self.banks.iter().find(|b| b.key == key).map(|b| b.port);
+        let Some(port) = known.or_else(|| self.place_of(track).and_then(|i| self.tracks.get(i)).map(|t| t.port)) else { return };
+        self.seq += 1;
+        for channel in (0..16u8).filter(|c| channels & (1 << c) != 0) {
+            if !self.banks.iter().any(|b| b.key == key && b.channel == channel) {
+                self.banks.push(BankToCome { key, port, channel, since: self.seq });
+            }
+        }
+    }
+
+    /// The group of `channel` on `port` came: since when it was waited for (0: it was not). What arrives
+    /// from now on waits for another one, while that is still to come.
+    pub(super) fn bank_came(&mut self, port: usize, channel: u8) -> u64 {
+        let Some(bank) = self.banks.iter_mut().find(|b| b.port == port && b.channel == channel) else { return 0 };
+        self.seq += 1;
+        std::mem::replace(&mut bank.since, self.seq)
     }
 
     /// The due restoration `item` waits for its turn on its port. Its port and kind, for
@@ -186,11 +226,11 @@ impl Worker {
     /// waits for the newer.
     fn merge(&mut self, port: usize, kind: OwedKind, all: bool) {
         let alike = |o: &Owed| !o.begun && o.port == port && o.kind() == kind;
-        let mut arrivals: Vec<u64> = self.owed.iter().filter(|o| alike(o)).map(|o| o.item.arrival).collect();
+        let mut arrivals: Vec<(u64, u64)> = self.owed.iter().filter(|o| alike(o)).map(|o| (o.item.arrival, o.item.since())).collect();
         arrivals.sort_unstable();
         let mut stale: Vec<u64> = Vec::new();
-        for (&older, &newer) in arrivals.iter().zip(arrivals.iter().skip(1)) {
-            if self.needed(port, kind, older, newer) {
+        for (&(older, from), &(newer, to)) in arrivals.iter().zip(arrivals.iter().skip(1)) {
+            if self.needed(port, kind, older..newer, from..to) {
                 if !all {
                     continue;
                 }
@@ -204,14 +244,19 @@ impl Worker {
         self.owed.retain(|o| !(alike(o) && stale.contains(&o.item.arrival)));
     }
 
-    /// Whether a message that arrived between `from` and `to` needs the restoration of `kind` that
-    /// arrived at `from` on `port`: an opened track's note, or for a bank and program a neighbor's.
-    fn needed(&self, port: usize, kind: OwedKind, from: u64, to: u64) -> bool {
-        self.waiting.iter().map(|w| &w.item).chain(&self.pending).filter(|m| from < m.arrival && m.arrival < to).any(|m| {
+    /// Whether a message needs the restoration of `kind` that arrived at the start of `notes` on `port`,
+    /// and not the next one, at its end: an opened track's note that arrived between them, or for a bank
+    /// and program a neighbor's that arrived within `patches` (since when each is waited for).
+    fn needed(&self, port: usize, kind: OwedKind, notes: std::ops::Range<u64>, patches: std::ops::Range<u64>) -> bool {
+        self.waiting.iter().map(|w| &w.item).chain(&self.pending).any(|m| {
+            let (note, patch) = (notes.contains(&m.arrival), kind.1.is_none() && patches.contains(&m.arrival) && changes_patch(m));
+            if !note && !patch {
+                return false;
+            }
             let Some(i) = self.place_of(m.event.track) else { return false };
             let Some(t) = self.tracks.get(i).filter(|t| t.port == port) else { return false };
-            let note = m.origin == Origin::Playback && note_on(m.event.message()) && t.opened >= from;
-            self.channel_of(i, m) == kind.0 && (note || (kind.1.is_none() && changes_patch(m)))
+            let note = note && m.origin == Origin::Playback && note_on(m.event.message()) && t.opened >= notes.start;
+            self.channel_of(i, m) == kind.0 && (note || patch)
         })
     }
 
@@ -245,21 +290,22 @@ impl Worker {
         if excess == 0 {
             return;
         }
-        let mut groups: Vec<(u64, u8)> =
-            self.owed.iter().filter(|o| o.port == port && !o.begun && o.patch()).map(|o| (o.item.arrival, o.channel())).collect();
+        // Of each group: its arrival, since when it is waited for, and its channel.
+        let of = |o: &Owed| (o.item.arrival, o.item.since(), o.channel());
+        let mut groups: Vec<(u64, u64, u8)> = self.owed.iter().filter(|o| o.port == port && !o.begun && o.patch()).map(of).collect();
         groups.sort_unstable();
         let mut older = groups.iter();
         let mut given_up = Vec::new();
-        while let Some(&(from, channel)) = older.next().filter(|_| given_up.len() < excess) {
-            given_up.extend(older.clone().find(|newer| newer.1 == channel).map(|&(to, _)| (from, to, channel)));
+        while let Some(&group) = older.next().filter(|_| given_up.len() < excess) {
+            given_up.extend(older.clone().find(|newer| newer.2 == group.2).map(|&newer| (group, newer)));
         }
-        for &(from, to, channel) in &given_up {
-            self.withhold_behind_patch(port, channel, from, to);
+        for &((from, since, channel), (to, until, _)) in &given_up {
+            self.withhold_behind_patch(port, channel, since, until);
             for t in self.tracks.iter_mut().filter(|t| t.port == port && (from..to).contains(&t.opened)) {
                 t.opened = to;
             }
         }
-        self.owed.retain(|o| o.port != port || o.begun || !o.patch() || !given_up.iter().any(|g| (g.0, g.2) == (o.item.arrival, o.channel())));
+        self.owed.retain(|o| o.port != port || o.begun || !o.patch() || !given_up.iter().any(|g| g.0 == of(o)));
     }
 
     /// Of what arrived between `from` and `to` for `channel` of `port`, every bank select and program,
@@ -334,19 +380,37 @@ impl Worker {
         self.waiting.push(Waiting { port, channel, queued, item: p });
     }
 
-    /// Whether `p` is a bank select or a program on a channel whose bank and program group of an
-    /// earlier arrival is owed.
+    /// Whether `p` is a bank select or a program on a channel whose bank and program group waited for
+    /// from before it is owed, due later, or still to come ([`Kind::Banks`]).
     fn meets_group(&self, i: usize, p: &Pending) -> bool {
-        if p.origin == Origin::Echo && !self.echoes(i, p.event.message()) {
+        if !changes_patch(p) || (p.origin == Origin::Echo && !self.echoes(i, p.event.message())) {
             return false;
         }
         let Some(port) = self.tracks.get(i).map(|t| t.port) else { return false };
         let channel = self.channel_of(i, p);
-        changes_patch(p)
-            && self
-                .owed
-                .iter()
-                .any(|o| o.port == port && o.channel() == channel && o.patch() && o.item.arrival < p.arrival && self.would_send(&o.item, port))
+        self.owed
+            .iter()
+            .any(|o| o.port == port && o.channel() == channel && o.patch() && o.item.since() < p.arrival && self.would_send(&o.item, port))
+            || self.banks.iter().any(|b| b.port == port && b.channel == channel && b.since < p.arrival)
+            || self.meets_group_of(i, p, &self.pending)
+    }
+
+    /// Whether `p` of track `i` is a bank select or a program that waits for a group of an opening among
+    /// `later`, what is still to go: also one that would send nothing now, since what goes first may
+    /// change that.
+    pub(super) fn meets_group_of<'a>(&self, i: usize, p: &Pending, later: impl IntoIterator<Item = &'a Pending>) -> bool {
+        if !changes_patch(p) || (p.origin == Origin::Echo && !self.echoes(i, p.event.message())) {
+            return false;
+        }
+        let Some(port) = self.tracks.get(i).map(|t| t.port) else { return false };
+        let channel = self.channel_of(i, p);
+        later.into_iter().any(|q| {
+            matches!(q.event.kind, Kind::RestorePatch { .. })
+                && (q.event.yields() || q.awaited != 0)
+                && q.event.bytes[0] & 0x0F == channel
+                && q.since() < p.arrival
+                && self.on_port(q, port).is_some()
+        })
     }
 
     /// Whether track `i`'s note-on `p` depends on a restoration of its opening that has not gone:
@@ -373,7 +437,7 @@ impl Worker {
     pub(super) fn meet_owed(&mut self, i: usize, channel: u8, message: &[u8], arrival: u64) {
         let (Some(set), Some(port)) = (sets(message), self.tracks.get(i).map(|t| t.port)) else { return };
         if is_patch(set) {
-            while let Some(k) = self.owed.iter().position(|o| o.port == port && o.channel() == channel && o.patch() && o.item.arrival < arrival) {
+            while let Some(k) = self.owed.iter().position(|o| o.port == port && o.channel() == channel && o.patch() && o.item.since() < arrival) {
                 self.send_owed(k);
             }
         } else {
@@ -390,7 +454,7 @@ impl Worker {
         let channel = p.event.bytes[0] & 0x0F;
         let patch = matches!(p.event.kind, Kind::RestorePatch { .. });
         let set = sets(p.event.message());
-        while let Some(k) = self.waiting.iter().position(|w| w.queued && w.on(port, channel) && w.item.arrival < p.arrival) {
+        while let Some(k) = self.waiting.iter().position(|w| w.queued && w.on(port, channel) && w.item.arrival < p.since()) {
             let item = self.waiting.remove(k).item;
             let Some(at) = self.place_of(item.event.track) else { continue };
             if self.owes(at, &item, true) {
@@ -478,7 +542,7 @@ impl Worker {
     /// The place `track` left still has something neighbors wait behind ([`Self::vacate`]), and when to
     /// look again.
     pub(super) fn still_queued(&self, track: u64, now: u64) -> Option<u64> {
-        self.waiting.iter().any(|w| w.is_of(track)).then(|| self.opening_due().unwrap_or(0).max(now + 1))
+        self.waiting.iter().any(|w| w.is_of(track)).then(|| self.opening_due().unwrap_or(now + BANK_LOOK_NS).max(now + 1))
     }
 
     /// Behind everything due at `now`: on every port with nothing on the wire the next message that
@@ -527,7 +591,7 @@ impl Worker {
             }
         }
         let at = |of: &[u64; 16], o: &Owed| of.get(usize::from(o.channel())).copied().unwrap_or(0);
-        let turn = |o: &Owed| (!(o.patch() && o.item.arrival < at(&wanted, o)), !o.begun, at(&first, o), o.item.arrival);
+        let turn = |o: &Owed| (!(o.patch() && o.item.since() < at(&wanted, o)), !o.begun, at(&first, o), o.item.arrival);
         self.owed.iter().enumerate().filter(|(_, o)| o.port == port).min_by_key(|(_, o)| turn(o)).map(|(k, _)| k)
     }
 

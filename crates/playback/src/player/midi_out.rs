@@ -107,6 +107,11 @@ pub enum Kind {
     /// in the ring is for the destinations of the plan before, every one after it for this plan's
     /// ([`crate::plan_bridge::MapBook::destinations`], #888).
     Plan(transit_mix::PlanGeneration),
+    /// The bank and program groups of these zero-based `channels` (one bit each) of the port of `track`
+    /// are still to come, for a track that became heard: a bank select or program that arrives there
+    /// after this waits for the group ([`opening`], #888), until a later event for the same `port` (its
+    /// key at the audio side) no longer names the channel.
+    Banks { port: u64, channels: u16 },
 }
 
 /// [`OutEvent::delay_ns`] of a restoration for a track that became heard while playing.
@@ -166,7 +171,8 @@ impl OutEvent {
         matches!(self.kind, Kind::Restore { .. } | Kind::RestorePatch { .. }) && self.delay_ns == YIELDS
     }
     fn protected(&self) -> bool {
-        matches!(self.kind, Kind::Release | Kind::Stop | Kind::Plan(_)) || (self.kind == Kind::Message && transit_midi_io::is_release(self.message()))
+        matches!(self.kind, Kind::Release | Kind::Stop | Kind::Plan(_) | Kind::Banks { .. })
+            || (self.kind == Kind::Message && transit_midi_io::is_release(self.message()))
     }
 }
 
@@ -713,8 +719,18 @@ struct Pending {
     /// `seq` when first scheduled, kept when scheduled again behind a restoration: the order events
     /// arrived from the rings in.
     arrival: u64,
+    /// Of a bank and program group that was waited for before it came ([`Kind::Banks`]), since when; 0:
+    /// it was not ([`Pending::since`]).
+    awaited: u64,
     origin: Origin,
     event: OutEvent,
+}
+
+impl Pending {
+    /// A bank select or program that arrived after this waits for this bank and program group.
+    fn since(&self) -> u64 {
+        if self.awaited == 0 { self.arrival } else { self.awaited }
+    }
 }
 
 struct Port {
@@ -827,6 +843,8 @@ struct Worker {
     /// order ([`opening`]).
     owed: Vec<opening::Owed>,
     waiting: Vec<opening::Waiting>,
+    /// The channels whose bank and program group is still to come ([`Kind::Banks`]).
+    banks: Vec<opening::BankToCome>,
     seq: u64,
     /// The destinations control asked for last, and the plan whose destinations `tracks` holds
     /// (`None`: no plan was announced, `tracks` follows control; [`table`]).

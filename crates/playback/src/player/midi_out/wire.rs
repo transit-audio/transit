@@ -69,7 +69,8 @@ impl Wire {
 
     /// Live input `bytes` echoed to `track`, sent at the next pass.
     pub(in crate::player) fn live(&mut self, track: u64, bytes: [u8; 3]) {
-        assert!(self.echo.push(OutEvent { kind: Kind::Message, track, bytes, len: 3, ..OutEvent::default() }));
+        let len = if matches!(bytes[0] & 0xF0, 0xC0 | 0xD0) { 2 } else { 3 };
+        assert!(self.echo.push(OutEvent { kind: Kind::Message, track, bytes, len, ..OutEvent::default() }));
     }
 
     /// Every successful send so far, with the host instant it went out at.
