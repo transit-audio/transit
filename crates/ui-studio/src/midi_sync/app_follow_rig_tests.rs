@@ -727,3 +727,33 @@ fn a_local_stop_and_panic_while_following_always_silence_transit() {
     quiet(74, 218, "after a local Stop with the master running (and Panic)");
     quiet(266, 440, "after a join, the master's Stop inside a clip, a local Stop and Panic");
 }
+
+/// #846: the followed master's Start, which the audio thread makes by itself, is the first thing that
+/// happens in a session created after another one had been followed. Where it stops is that session's
+/// position; until then the session is at its own start.
+#[test]
+fn a_followed_start_makes_the_position_the_new_sessions_own() {
+    let (mut r, drum, ..) = rig_with_followers("rig-follow-new-session", true);
+    let mut before = None;
+    frame_loop(&mut r, &drum, 420, 120.0, &mut |n, r| match n {
+        24 => vec![(drum.clone(), -1_000_000, START)],
+        120 => vec![(drum.clone(), -1_000_000, STOP)],
+        130 if before.is_none() => {
+            before = Some(r.app.player.as_ref().unwrap().position());
+            r.run("session.new", json!({})).unwrap();
+            Vec::new()
+        }
+        155 => {
+            assert_eq!((r.app.retained(), r.app.engine.transport.position), (0, 0), "the new session's start");
+            Vec::new()
+        }
+        160 => vec![(drum.clone(), -1_000_000, START)],
+        180 => vec![(drum.clone(), -1_000_000, STOP)],
+        _ => Vec::new(),
+    });
+    let before = before.unwrap();
+    assert!(before > 80_000, "the session before was followed to {before}");
+    let at = r.app.player.as_ref().unwrap().position();
+    assert!(!r.app.is_playing() && (15_000..30_000).contains(&at), "stopped at {at}: {}", r.app.status);
+    assert_eq!((r.app.retained(), r.app.engine.transport.position), (at, at));
+}

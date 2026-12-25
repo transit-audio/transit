@@ -86,7 +86,7 @@ impl StudioApp {
             Some(p) => {
                 let playing = p.is_playing() && !self.lifecycle.faulted;
                 // Where the Player stands is then a place of the session before, which nothing may keep.
-                (playing, if self.position_of_the_session_before(playing) { self.retained() } else { p.position() })
+                (playing, if self.position_of_the_session_before() { self.retained() } else { p.position() })
             }
             None => (self.engine.transport.playing, self.engine.transport.position),
         };
@@ -94,10 +94,25 @@ impl StudioApp {
     }
 
     /// The Player's position belongs to the session that a reset replaced: until the Player has taken the
-    /// new one, whatever it plays, and from then on until it has played (#846). A silent output can say
-    /// for seconds that it plays the session before.
-    fn position_of_the_session_before(&self, playing: bool) -> bool {
-        self.admission.reset_position.is_some() && (self.restore_pending || !playing)
+    /// new one, whatever it plays, and has applied a position that the new one established (#846). A silent
+    /// output can say for seconds that it plays the session before.
+    fn position_of_the_session_before(&self) -> bool {
+        self.admission.reset_position.is_some() && (self.restore_pending || !self.admission.position_established)
+    }
+
+    /// Whether `records`, in order, hold a position that the session established itself: a start of any kind, local
+    /// or by the followed clock, a count-in, a Locate; heard or not. What the callback applied before the
+    /// reset's own Stop was of the session before, and that Stop has always been drained when the Player
+    /// is given the new session.
+    fn note_established<'a>(&mut self, records: impl Iterator<Item = &'a transit_playback::player::applied::AppliedEvent>) {
+        use transit_playback::player::applied::AppliedKind;
+        for r in records {
+            match r.kind {
+                AppliedKind::Start | AppliedKind::CountIn | AppliedKind::Locate => self.admission.position_established = true,
+                AppliedKind::Stop if self.restore_pending => self.admission.position_established = false,
+                _ => {}
+            }
+        }
     }
 
     /// Admit a host event through the lifecycle with the Player port, observed now; what it shows
@@ -418,6 +433,7 @@ impl StudioApp {
         {
             report = self.lifecycle.evidence_lane_loss(&mut self.admission.evidence, runtime, publisher, dropped);
         }
+        self.note_established(records.iter().filter(|r| Some(r.runtime) == publisher));
         if !records.is_empty() {
             let drained: Vec<lc::Drained<Sequence>> = records
                 .iter()
@@ -574,13 +590,13 @@ impl StudioApp {
     }
 
     /// Publish one sampled pair: playing, and the Player's position while playing and while
-    /// stopped, except after a session reset, when the new session's start is reported until its
-    /// playback starts ([`Self::position_of_the_session_before`]). At a natural end this reports the resting position immediately; main
-    /// briefly reported the cursor first (the accepted S2d readout difference). Lifecycle
-    /// decisions read `observed`, not this published pair.
+    /// stopped, except after a session reset, when the new session's start is reported until
+    /// the Player's is one of that session ([`Self::position_of_the_session_before`]). At a natural
+    /// end this reports the resting position immediately; main briefly reported the cursor first (the
+    /// accepted S2d readout difference). Lifecycle decisions read `observed`, not this published pair.
     fn publish_pair(&mut self, playing: bool, position: Samples) {
         self.engine.transport.playing = playing;
-        if !self.position_of_the_session_before(playing) {
+        if !self.position_of_the_session_before() {
             self.admission.reset_position = None;
         }
         self.engine.transport.position = self.admission.reset_position.unwrap_or(position);

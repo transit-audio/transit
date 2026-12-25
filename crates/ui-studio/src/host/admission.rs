@@ -101,9 +101,14 @@ pub(crate) struct Admission {
     pub(crate) evidence_owner: Option<(u64, u64)>,
     /// The Resume check (H2) is scheduled for the next H4.
     pub(crate) resume_check: bool,
-    /// After a session reset: the position main reported while stopped (it located the Player to
-    /// the new session's cursor), until playback starts again.
+    /// After a session reset, while the Player's position still belongs to the session before: the new
+    /// session's start, published in its place. Nothing of the Player's is kept or heard then (#846).
+    /// Cleared once the Player has taken the session and [`Self::position_established`] holds.
     pub(crate) reset_position: Option<Samples>,
+    /// The Player has applied a position the session established itself: a start of any kind, a
+    /// count-in, a Locate. Read from the application evidence, the one place all of them go through
+    /// ([`StudioApp::take_evidence`]).
+    pub(crate) position_established: bool,
     /// The text the Resume's local refusal showed (H2).
     pub(crate) resume_refusal: Option<String>,
     /// An admission is running: one a transition makes (a second Stop's Return to Zero) leaves its
@@ -615,6 +620,7 @@ impl StudioApp {
         self.engine.transport.position = self.cursor();
         prime_disk(self.engine.session(), self.engine.transport.position);
         self.admission.reset_position = Some(self.engine.transport.position);
+        self.admission.position_established = false;
         // What was published as heard is of the session before.
         self.publish_heard();
         let _ = self.sync_player_session();
