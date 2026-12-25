@@ -84,8 +84,9 @@ than the fader is let go in Write, a Touch control is released. A control that w
 there is written up to there, since Write and Latch replace what they run over. The lane's next
 point in the same pass starts a new run, so the automation between the two runs stays as it was.
 For the lanes the mix stamps (Volume, the trim lane, Mute) the mix reports the end
-(`end_unnamed`, `crates/mix/src/write_stamp.rs`); for the others the pass ends the run at its next
-write step (`end_runs`, `pass.rs`).
+(`end_unnamed`, `crates/mix/src/write_stamp.rs`); for the others the pass ends it (`end_runs`,
+`pass.rs`): at its next write step when the track is still in its mode, and when the track left its
+writing mode, at once from the header's mode menu (`end_track_runs`) or in the next frame after a command.
 
 Tests: `crates/ui-studio/src/automation/pass_gap_tests.rs`, and with a real mix
 `stamps_mix_tests.rs` `bus_tracks_written_through_a_real_mix_keep_their_runs_and_their_gaps`.
