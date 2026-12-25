@@ -4,6 +4,7 @@
 //! 120 BPM against 120 BPM sessions (a Clock is 1,000 session samples, a beat 24,000).
 use super::app_follow_rig_tests::{frame_loop, rig_with_followers};
 use super::app_follow_tests::{CONTINUE, START, STOP};
+use super::app_sync_tests::{Rig, host};
 use serde_json::json;
 
 /// What a new session does before the master's Continue.
@@ -65,7 +66,7 @@ fn continue_after(command: &str, before: Before) -> Continued {
             }
             200 => vec![(drum.clone(), -1_000_000, CONTINUE)],
             220 | 235 => {
-                let at = super::app_sync_tests::host(r.frames());
+                let at = host(r.frames());
                 let bytes = if n == 220 { [0x90, 60, 100] } else { [0x80, 60, 0] };
                 assert!(r.fake.input_port(&keys).unwrap().deliver_at(0, at, &bytes));
                 Vec::new()
@@ -122,6 +123,58 @@ fn a_locate_in_the_new_session_is_where_its_first_followed_continue_plays_from()
     for command in REPLACED_BY {
         let got = continue_after(command, Before { locate: Some(48_000), ..Before::default() });
         assert!(just_after(got.first, 48_000), "{command}: {got:?}");
+    }
+}
+
+/// A session followed for four beats and stopped, and the file it is saved in. The master's `message`, a
+/// Continue or a Start, and the Clock it precedes have arrived for the callback's next block.
+fn followed_with_next(message: u8) -> (Rig, transit_test_support::TestDir, String) {
+    let (mut r, drum, ..) = rig_with_followers("follow-same-block", true);
+    let dir = transit_test_support::TestDir::new("follow-same-block-file");
+    let path = dir.path().join("Other.transit").to_string_lossy().into_owned();
+    r.run("session.save_as", json!({"path": path, "replace": true})).unwrap();
+    let (first, mut clocks) = (host(r.frames()), 0u64);
+    while clocks < 130 {
+        // One step at a time: a Clock is due every 1,000 output frames.
+        let due = first + clocks * 1_000_000_000 / 48;
+        if host(r.frames()) >= due {
+            let port = r.fake.input_port(&drum).unwrap();
+            match clocks {
+                24 => assert!(port.deliver_at(0, due - 1_000_000, &[START])),
+                120 => assert!(port.deliver_at(0, due - 1_000_000, &[STOP])),
+                129 => assert!(port.deliver_at(0, due - 1_000_000, &[message])),
+                _ => {}
+            }
+            assert!(port.deliver_at(0, due, &[0xf8]));
+            clocks += 1;
+            r.settle_ingress();
+        } else {
+            r.step();
+        }
+    }
+    let player = r.app.player.as_ref().unwrap();
+    assert!(!player.is_playing() && player.position() > 80_000, "followed and stopped at {}", player.position());
+    (r, dir, path)
+}
+
+/// The master's Continue arrives for the very block that applies the reset's Stop: it is already the new
+/// session's. The audio thread is told of the replacement at the reset, not only when it is handed the new
+/// session, frames later. Its own position is read: what the host then shows and plays is #932.
+#[test]
+fn a_continue_in_the_block_of_the_resets_stop_starts_at_the_new_sessions_start() {
+    for command in REPLACED_BY {
+        // The block runs once the host is done with the command, or as soon as it submits the Stop.
+        for block_at_once in [false, true] {
+            let (mut r, _dir, path) = followed_with_next(CONTINUE);
+            if block_at_once {
+                r.app.player.as_ref().unwrap().run_block_after_next_stop_for_test(512);
+            }
+            r.run(command, json!({"path": path})).unwrap();
+            r.steps(3);
+            let player = r.app.player.as_ref().unwrap();
+            assert!(player.is_playing(), "{command}, at once {block_at_once}: the Continue plays");
+            assert!(just_after(player.position(), 0), "{command}, at once {block_at_once}: plays from {}", player.position());
+        }
     }
 }
 
