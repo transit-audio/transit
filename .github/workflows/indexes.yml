@@ -62,8 +62,8 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           key: indexes
-      - run: cargo xtask indexes --validate
-      - run: cargo xtask ci-filters
+      - run: cargo --locked xtask indexes --validate
+      - run: cargo --locked xtask ci-filters
 
   regenerate:
     name: indexes regenerate on main
@@ -84,9 +84,9 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           key: indexes
-      - run: cargo xtask indexes --validate
+      - run: cargo --locked xtask indexes --validate
       - name: Regenerate the indexes
-        run: cargo xtask indexes
+        run: cargo --locked xtask indexes
       - name: Commit the regenerated blocks, if they changed
         run: |
           if git diff --quiet -- docs/known-issues/README.md docs/adr/README.md docs/escapes/README.md; then
@@ -97,9 +97,9 @@ jobs:
             git add docs/known-issues/README.md docs/adr/README.md docs/escapes/README.md
             git commit -m "Regenerate the known-issues, ADR and escapes indexes"
             if ! git push origin HEAD:main; then
-              echo "::error::The indexes push to main was rejected or INDEXES_DEPLOY_KEY is not set: add the deploy key and its ruleset bypass (docs/contributing/evidence/gates.md); the next landing regenerates the tables."
+              echo "::error::The indexes push to main was rejected or INDEXES_DEPLOY_KEY is not set: add the deploy key and its ruleset bypass (docs/contributing/evidence/gates.md); until then run cargo xtask indexes by hand and commit the result, because the landing gate stops on a stale table."
               exit 1
             fi
           fi
-      - run: cargo xtask indexes --check
-      - run: cargo xtask ci-filters
+      - run: cargo --locked xtask indexes --check
+      - run: cargo --locked xtask ci-filters

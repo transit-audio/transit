@@ -253,7 +253,7 @@ fn own_input_problems(c: &Checkout) -> Found {
 }
 
 /// The step of `indexes.yml` that runs these checks.
-const GUARD_STEP: &str = "- run: cargo xtask ci-filters";
+const GUARD_STEP: &str = "- run: cargo --locked xtask ci-filters";
 
 /// The jobs of `indexes.yml`: the condition and the keys of each. The two conditions cover every event.
 const INDEX_JOBS: &[(&str, &str, &[&str])] = &[

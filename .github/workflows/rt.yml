@@ -121,6 +121,10 @@ jobs:
           - { name: macos-aarch64, os: macos-latest }
           - { name: macos-x86_64, os: macos-15-intel }
     steps:
+      - name: The runner is arm64
+        if: matrix.name == 'macos-aarch64'
+        shell: bash
+        run: test "$(uname -m)" = arm64
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust
         run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --component clippy --no-self-update && rustup default ${{ env.RUST_TOOLCHAIN }} && rustc --version && cargo --version && cargo clippy --version
@@ -150,26 +154,26 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           rustup target add x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin
-          cargo xtask rt-targets
+          cargo --locked xtask rt-targets
       - name: clippy (rt)
-        run: cargo clippy -p transit-rt --all-targets -- -D warnings
+        run: cargo clippy --locked -p transit-rt --all-targets -- -D warnings
       - name: clippy (rt, force-fallback)
-        run: cargo clippy -p transit-rt --all-targets --features force-fallback -- -D warnings
+        run: cargo clippy --locked -p transit-rt --all-targets --features force-fallback -- -D warnings
       - name: clippy (mix)
-        run: cargo clippy -p transit-mix --all-targets -- -D warnings
+        run: cargo clippy --locked -p transit-mix --all-targets -- -D warnings
       # Built in its own step so a cold cache shows as compile time, not test time (#742).
       - name: build tests
-        run: cargo test -p transit-rt -p transit-mix --no-run
+        run: cargo test --locked -p transit-rt -p transit-mix --no-run
       - name: test
-        run: cargo test -p transit-rt -p transit-mix
+        run: cargo test --locked -p transit-rt -p transit-mix
       - name: test (rt, force-fallback)
-        run: cargo test -p transit-rt --features force-fallback
+        run: cargo test --locked -p transit-rt --features force-fallback
       # Without privileges SCHED_FIFO is refused: the rt tests accept Denied(EPERM) there. Under
       # sudo the same tests must get SCHED_FIFO (TRANSIT_RT_EXPECT_PROMOTED=1).
       - name: test (rt, Linux, SCHED_FIFO under sudo)
         if: runner.os == 'Linux'
         run: |
-          cargo test -p transit-rt --no-run
+          cargo test --locked -p transit-rt --no-run
           # The runner's sudo ignores -E (env_reset), so root is handed the toolchain explicitly:
           # PATH for the rustup proxies, RUSTUP_HOME and CARGO_HOME for the toolchain they select.
-          sudo env "PATH=$PATH" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" TRANSIT_RT_EXPECT_PROMOTED=1 cargo test -p transit-rt
+          sudo env "PATH=$PATH" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" TRANSIT_RT_EXPECT_PROMOTED=1 cargo test --locked -p transit-rt

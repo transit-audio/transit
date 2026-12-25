@@ -23,7 +23,7 @@ No status check is required on `main`. The ruleset blocks deletion and force pus
 
 The requirements on these pages that nothing enforces, or that are enforced only in part. The maintainer accepted this list on 2026-12-25 as documented limitations. Acceptance records the current state. It does not withdraw the underlying decisions or authorize a reduction in assurance.
 
-1. **Full oracle comparison.** `TRANSIT_FULL_ORACLE=1` compares every sweep point of the texture synthesizer, the modal voice, the meta-modulator and the random sampler with the original; other runs compare every tenth. No workflow runs it on Windows or macOS. On Linux it belongs to the `qualify` job of `release.yml`, for release tags only, through an approved workflow change; until `release.yml` sets the variable, a full run is made by hand.
+1. **Full oracle comparison.** `TRANSIT_FULL_ORACLE=1` compares every sweep point of the texture synthesizer, the modal voice, the meta-modulator and the random sampler with the original; other runs compare every tenth. The `qualify` job of `release.yml` runs it on Linux, on a tag only, and a release publishes only after it passes. No workflow runs it on Windows or macOS, for a landing, or in a manual run of `release.yml` from a branch; there a full run is made by hand.
 2. **Status checks on `main`.** None is required by repository settings ([who enforces the gates](#who-enforces-the-gates-on-main)).
 3. **The release-mode realtime test.** The landing chain runs it; public CI does not ([who enforces the gates](#who-enforces-the-gates-on-main)).
 4. **Ignored tests.** Apart from those that a parent test starts, they run only by hand ([the list](#ignored-tests)).
@@ -206,6 +206,7 @@ Some suites sweep an axis (callback sizes, sample rates and channel counts, seed
 | `TRANSIT_RELEASE_SWEEPS=1` | dsp `print_completeness`: every witness at 44.1 kHz stereo | every witness at 44.1, 48 and 96 kHz, mono and stereo |
 | `TRANSIT_RELEASE_SWEEPS=1` | engine `hostile_params` 2 random cases, `hostile_sessions` 32 | 6 and 96 |
 | `TRANSIT_SCHED_SEEDS=<n>` | 8 seeds per case (corpus 4) | 32 |
+| `TRANSIT_FULL_ORACLE=1` | [oracle null tests](#oracle-null-tests) and self floors: every tenth sweep point | every sweep point, on a tag only |
 
 Shrunk regressions stay in the default whatever the count: the `regression_*` tests in `crates/mix/tests/sched_equivalence.rs` and the `.proptest-regressions` files of the engine's hostile tests. To run a release sweep locally, set the variable for the one suite, for example `TRANSIT_RELEASE_SWEEPS=1 cargo test --locked -p transit-playback --lib system_audio`.
 
@@ -269,13 +270,27 @@ The one rule on repeating a test in qualification. Every other page and record p
   2026-10-29, and no product defect. The escape records are in [`docs/escapes`](../../escapes/), and the
   process is in [`escape-record.md`](escape-record.md).
 - **The only repeats in qualification are for faults where no test ran:**
-  - a build-system fault: `os error 32`, `LNK1104`, a test binary "never executed", `E0463`;
-  - once per CI job, a runner or setup-step fault before any project code ran (checkout, toolchain install,
-    system packages, cache restore);
+  - a build-system fault in a local run: `os error 32`, `LNK1104`, a test binary "never executed", `E0463`;
   - a CI job that GitHub canceled for lack of a runner, with zero steps run: one immediate repeat, then at most
     two more, each at least 30 minutes after the one before. After that the landing is held
-    and the blocker is reported. A job that ran any step and failed is never in this group. Native ARM64
+    and the blocker is reported. A job that ran any step and failed is never in this group (next point). Native ARM64
     realtime qualification remains mandatory. No gate bypasses.
+- **A CI job that ran any step and failed is never rerun, whatever the step.** A failure in a setup step (checkout,
+  toolchain install, system packages, cache restore) is a failed job like any other: it blocks, and its cause is
+  found. What qualifies the change after that is a new commit, or a new run of the workflow on a gate branch, never
+  a rerun of that job. A release is stricter: a failure on the tagged commit blocks it even when another run there
+  is green ([what a release needs](../../releasing.md#what-a-release-needs-before-it-publishes)).
+- **A capacity cancellation on a documentation-only commit is recorded as capacity-canceled, not as passed.**
+  It does not make `main` red for the next landing when all of this holds:
+  - the commit changes only Markdown files;
+  - none of them is consumed by a behavioral, build, packaging or qualification step that needs the canceled
+    job;
+  - the commit before it is qualified;
+  - every documentation and guard check that applies passes;
+  - GitHub canceled the job before any of its steps ran, for lack of a runner.
+
+  The repeats above still apply to the job. This does not satisfy what a [release](../../releasing.md#what-a-release-needs-before-it-publishes)
+  needs before it publishes.
 - **Diagnostic reproduction is permitted, and expected, outside qualification after a failure.** It is not a
   rerun, and what clears a failure is unchanged by it. First save the original output, the commit, the
   environment and the machine's load; the failure stays failed. Then reproduce it in a separate build

@@ -146,7 +146,7 @@ sees it fail. The command fails when:
 - `pages.yml` misses a page of the website, or a file that a published page, README Features or
   `coming.toml` links to;
 - `ci.yml` skips a file of a type that `cargo xtask assets` lists;
-- a job of `indexes.yml` lacks the plain step `cargo xtask ci-filters`, or has another condition or key than
+- a job of `indexes.yml` lacks the plain step `cargo --locked xtask ci-filters`, or has another condition or key than
   today; the pull-request job gives its checkout inputs, which could make it judge `main` instead of the pull
   request (that job cannot see this itself; only the tests in `ci.yml` can:
   [enforcement boundaries](#enforcement-boundaries)); the workflow has another top-level key or variable than
