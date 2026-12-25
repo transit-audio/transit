@@ -450,11 +450,17 @@ jobs:
 
   # A release publishes only when CI and Realtime are green on the tagged commit. Every push and manual
   # run of the two workflows on that commit counts, and every attempt of each: one failure blocks the
-  # release, whatever a rerun said. Two allowances, and no other:
+  # release, whatever a rerun said. Three allowances, and no other:
   # - The commit has no CI run because it changes only files ci.yml skips: the nearest earlier commit that
   #   has one is read instead. Each commit passed over must change only such files.
   # - A job was cancelled with zero steps because GitHub had no runner for it: another green run or attempt
-  #   of the same workflow on the identical commit stands in. A cancellation for any other reason fails.
+  #   of the same workflow on the identical commit stands in.
+  # - A later push to the same branch cancelled the run (the workflows keep one run per branch): another run of
+  #   the same workflow on the identical commit stands in when it is green in every job. GitHub must say of each
+  #   cancelled job that a newer run took its place, a newer run started by a push must exist, and no step or
+  #   log line of the cancelled run may show a failure. A rerun of the cancelled run itself does not stand in.
+  # A cancellation for any other reason fails: by hand, by a time limit (GitHub calls that cancelled too), or by
+  # the rerun of an older run.
   # Runs still in progress are waited for (the tag starts its own Realtime run beside this workflow). A run
   # that is not listed after START_MINUTES, one unfinished after WAIT_MINUTES, and an API that does not
   # answer by then all fail. After a rerun of a job that had no runner, rerun this job.
@@ -477,7 +483,7 @@ jobs:
           START_MINUTES: "10"
           WAIT_MINUTES: "170"
         run: |
-          import json, os, re, subprocess, sys, time
+          import json, os, re, subprocess, sys, time, urllib.parse
 
           REPO, SHA, TAG = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"], os.environ["GITHUB_REF_NAME"]
           START, WAIT = 60 * int(os.environ["START_MINUTES"]), 60 * int(os.environ["WAIT_MINUTES"])
@@ -491,7 +497,7 @@ jobs:
 
           def api(path, raw=False):
               accept = "application/vnd.github.raw+json" if raw else "application/vnd.github+json"
-              out = subprocess.run(["gh", "api", "-H", f"Accept: {accept}", f"repos/{REPO}/{path}"], capture_output=True, encoding="utf-8")
+              out = subprocess.run(["gh", "api", "-H", f"Accept: {accept}", f"repos/{REPO}/{path}"], capture_output=True, encoding="utf-8", errors="replace")
               if out.returncode != 0:
                   raise Pending(f"no answer from GitHub for {path}: {out.stderr.strip()}")
               return out.stdout if raw else json.loads(out.stdout)
@@ -508,19 +514,62 @@ jobs:
               notes = api(f"check-runs/{job['id']}/annotations?per_page=100")
               return any("was not acquired by Runner" in (note["message"] or "") for note in notes)
 
-          def attempt_is_green(run, n):
-              """True: green. False: every job that is not green never got a runner. Anything else is Red."""
+          def ended_as(job):
+              return f"{job['name']}: {job['conclusion']} after {len(job['steps'])} steps"
+
+          def not_superseded(run, attempt, jobs):
+              """Why these jobs were not all ended by a later push, or None when they were."""
+              for job in jobs:
+                  if job["conclusion"] != "cancelled" or any(step["conclusion"] not in ("success", "skipped", "cancelled") for step in job["steps"]):
+                      return ended_as(job)
+                  notes = api(f"check-runs/{job['id']}/annotations?per_page=100")
+                  errors = [note["message"] or "" for note in notes if note["annotation_level"] == "failure"]
+                  replaced = [error for error in errors if re.fullmatch(r"Canceling since a higher priority waiting request for \S+ exists", error)]
+                  # A time limit has its own message here, and a cancellation by hand names the person.
+                  if not replaced or len(notes) == 100 or set(errors) - set(replaced) - {"The operation was canceled."}:
+                      return f"{ended_as(job)}, and GitHub does not say that a newer run alone ended it"
+                  # A test can fail long before the step that runs it ends, so the steps do not show it: the log does.
+                  log = api(f"actions/jobs/{job['id']}/logs", raw=True) if job["steps"] else ""
+                  for line in re.sub(r"\x1b\[[0-9;]*m", "", log).splitlines():
+                      if re.search(r"\bFAILED\b|^\S+ (##\[error\]|error(\[|:))", line) and not line.endswith("##[error]The operation was canceled."):
+                          return f"{ended_as(job)}, and its log shows a failure before that: {line}"
+              # The same message follows when the rerun of an older run takes the place, so the push itself must be found.
+              span = f"{attempt['run_started_at']}..{max(job['completed_at'] for job in jobs)}"
+              query = urllib.parse.urlencode({"branch": run["head_branch"], "event": "push", "created": span})
+              later = listed(f"actions/workflows/{run['workflow_id']}/runs?{query}", "workflow_runs")
+              if not any(other["id"] > run["id"] for other in later):
+                  return f"{', '.join(map(ended_as, jobs))}, and no later push to {run['head_branch']} started a run before that"
+              return None
+
+          def result(run, n):
+              """How attempt `n` of a run ended: green, no runner, or superseded. Anything else is Red."""
               name = f"{run['name']} run {run['html_url']} attempt {n}"
-              conclusion = api(f"actions/runs/{run['id']}/attempts/{n}")["conclusion"]
-              if conclusion == "success":
+              attempt = api(f"actions/runs/{run['id']}/attempts/{n}")
+              if attempt["conclusion"] == "success":
                   print(f"  {name} ({run['event']}, {run['head_branch']}): green")
-                  return True
-              rest = [job for job in listed(f"actions/runs/{run['id']}/attempts/{n}/jobs", "jobs") if job["conclusion"] != "success"]
-              failed = [job for job in rest if not never_got_a_runner(job)]
-              if failed or not rest:
-                  jobs = ", ".join(f"{job['name']}: {job['conclusion']} after {len(job['steps'])} steps" for job in failed)
-                  raise Red(f"{name} ended as {conclusion} ({jobs or 'it has no job that explains it'})")
+                  return "green"
+              rest = [job for job in jobs_of(run, n) if job["conclusion"] != "success"]
+              left = [job for job in rest if not never_got_a_runner(job)]
+              if left or not rest:
+                  why = not_superseded(run, attempt, left) if left else "it has no job that explains it"
+                  if why:
+                      raise Red(f"{name} ended as {attempt['conclusion']} ({why})")
+                  print(f"  {name} ({run['event']}, {run['head_branch']}): superseded by a later push")
+                  return "superseded"
               print(f"  {name} ({run['event']}, {run['head_branch']}): no runner for {', '.join(job['name'] for job in rest)}")
+              return "no runner"
+
+          def jobs_of(run, n):
+              return listed(f"actions/runs/{run['id']}/attempts/{n}/jobs", "jobs")
+
+          def stands_in(green, superseded):
+              """Whether one green attempt of another run has every job of a superseded attempt, each of them green."""
+              names = {job["name"] for job in jobs_of(*superseded)}
+              for run, n in green:
+                  if run["id"] != superseded[0]["id"]:
+                      jobs = jobs_of(run, n)
+                      if all(job["conclusion"] == "success" for job in jobs) and names <= {job["name"] for job in jobs}:
+                          return True
               return False
 
           def runs_of(workflow, sha):
@@ -529,16 +578,19 @@ jobs:
               return [run for run in runs if run["event"] in ("push", "workflow_dispatch")]
 
           def judge(workflow, sha, runs):
-              green, unfinished = False, []
+              found, unfinished = {"green": [], "no runner": [], "superseded": []}, []
               for run in runs:
                   done = run["run_attempt"] if run["status"] == "completed" else run["run_attempt"] - 1
                   if done < run["run_attempt"]:
                       unfinished.append(run["html_url"])
                   for n in range(1, done + 1):
-                      green |= attempt_is_green(run, n)
+                      found[result(run, n)].append((run, n))
               if unfinished:
                   raise Pending(f"{workflow} has not finished on {sha}: {', '.join(unfinished)}")
-              if not green:
+              for run, n in found["superseded"]:
+                  if not stands_in(found["green"], (run, n)):
+                      raise Red(f"{run['html_url']} attempt {n} was cancelled by a later push, and no other run of {workflow} on {sha} is green in every job")
+              if not found["green"]:
                   raise Red(f"{workflow} has no green run on {sha}: no runner took some of its jobs. Rerun those jobs, then this one")
 
           def ignored(ci, path):
