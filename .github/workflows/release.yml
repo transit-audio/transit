@@ -405,6 +405,8 @@ jobs:
   # here, with TRANSIT_RELEASE_SWEEPS and the release seed counts (docs/contributing/evidence/gates.md,
   # "Release-only sweeps"). They are simulations and bit-exact comparisons that do not depend on
   # the platform, so one Linux job runs them; a release publishes only after they pass.
+  # TRANSIT_FULL_ORACLE runs every sweep point of the ported instruments against their references; ci.yml
+  # runs every tenth. The packages are all that read it (crates/macro-osc-oracle/src/subset.rs).
   qualify:
     name: qualify (full sweeps)
     if: ${{ !inputs.discord_test }}
@@ -415,6 +417,7 @@ jobs:
     env:
       TRANSIT_RELEASE_SWEEPS: "1"
       TRANSIT_SCHED_SEEDS: "32"
+      TRANSIT_FULL_ORACLE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Linux system libraries
@@ -436,6 +439,10 @@ jobs:
         run: cargo test --locked -p transit-mix --test sched_equivalence --test sched_equivalence_tail
       - name: Hostile parameters and sessions, release case counts
         run: cargo test --locked -p transit-engine --test hostile_params --test hostile_sessions
+      # --show-output: each sweep prints how many of its points ran, so the log shows that it was the full one.
+      - name: Oracle comparisons, every sweep point
+        if: github.ref_type == 'tag'
+        run: cargo test --locked -p transit-macro-osc-oracle -p transit-texture -p transit-modal-voice -p transit-modulator -p transit-random-sequencer -- --show-output
 
   publish:
     needs: [build, macos-dmg, qualify]
