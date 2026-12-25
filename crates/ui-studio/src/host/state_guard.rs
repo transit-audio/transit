@@ -300,10 +300,8 @@ impl StudioApp {
     /// that has stopped the question says when a save would keep states stored before, by the read the
     /// save itself makes (#846).
     pub fn unsaved_changes(&mut self) -> bool {
-        self.player_requests.saves_stored_states = false;
-        if self.hosts_live_plugins() || self.output_stopped() {
-            self.player_requests.saves_stored_states = self.capture_for_save(true).unwrap_or(false);
-        }
+        let look = self.hosts_live_plugins() || self.output_stopped();
+        self.player_requests.saves_stored_states = Some(look && self.capture_for_save(true).unwrap_or(false));
         self.engine.is_dirty()
     }
 

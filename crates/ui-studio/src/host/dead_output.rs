@@ -60,6 +60,27 @@ impl StudioApp {
         }))
     }
 
+    /// A question that offers to save is about to show, and what it says of the plug-in states is not
+    /// known yet: the session had an automation pass to finish, which edits it, or a render that plays
+    /// it runs. Such a render started from exactly the document the plug-ins belong to, and nothing
+    /// edits it until it ends: the save after it is cancelled reads them, and nothing is read into the
+    /// session under it.
+    pub(crate) fn look_for_stored_states(&mut self) {
+        if self.player_requests.saves_stored_states.is_some() {
+            return;
+        }
+        if self.output_stopped() && !self.renders_the_document() {
+            let _ = self.unsaved_changes();
+        } else {
+            self.player_requests.saves_stored_states = Some(false);
+        }
+    }
+
+    /// The sentence a question that offers to save ends with, where a save would keep stored states.
+    pub(crate) fn stored_states_sentence(&self) -> Option<&'static str> {
+        (self.player_requests.saves_stored_states == Some(true)).then_some(SAVES_STORED_STATES)
+    }
+
     /// The output is dead, or has sent no block for too long: at rest nothing calls that dead, and no edit
     /// reaches it.
     pub(crate) fn output_stopped(&self) -> bool {

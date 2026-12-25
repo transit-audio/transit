@@ -20,6 +20,8 @@ mod dead_output;
 mod dead_output_reset;
 #[path = "unplaced_host_tests/dead_output_words.rs"]
 mod dead_output_words;
+#[path = "unplaced_host_tests/save_questions.rs"]
+mod save_questions;
 #[path = "unplaced_host_tests/session_position.rs"]
 mod session_position;
 

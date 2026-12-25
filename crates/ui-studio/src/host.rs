@@ -28,7 +28,7 @@ mod compat_play_tests;
 #[cfg(test)]
 mod continue_park_tests;
 mod dead_output;
-pub(crate) use dead_output::{SAVED_WITH_STORED_STATES, SAVES_STORED_STATES, saved_with_stored_states};
+pub(crate) use dead_output::{SAVED_WITH_STORED_STATES, saved_with_stored_states};
 #[cfg(test)]
 mod delivery_tests;
 #[cfg(test)]
@@ -383,9 +383,10 @@ pub(crate) struct PlayerRequests {
     /// What the last save said when it kept plug-in states stored before: said again after the command it
     /// was made for ([`StudioApp::save_then`]).
     pub(crate) save_note: Option<String>,
-    /// Whether a save would keep plug-in states stored before, as the last look for unsaved changes found
-    /// it: the save question says so ([`StudioApp::unsaved_changes`]).
-    pub(crate) saves_stored_states: bool,
+    /// Whether a save would keep plug-in states stored before: the save questions say so. Found by the
+    /// look for unsaved changes ([`StudioApp::unsaved_changes`]), or, where a question was asked without
+    /// it, when it is shown ([`StudioApp::look_for_stored_states`]); `None` until then.
+    pub(crate) saves_stored_states: Option<bool>,
     /// The line that says why a recording ended, and what became of it: what is said of the same
     /// interface next, while the line still shows it, is said after it ([`StudioApp::ended_line`]).
     ended: Option<Ended>,
@@ -417,7 +418,7 @@ impl Default for PlayerRequests {
             dead_output: None,
             captured: None,
             save_note: None,
-            saves_stored_states: false,
+            saves_stored_states: None,
             ended: None,
             unheard: false,
             input_failed: None,
@@ -480,7 +481,7 @@ impl PlayerRequests {
     pub(crate) fn player_replaced(&mut self) {
         (self.faulted, self.dead_output, self.unheard) = (false, None, false);
         (self.input_failed, self.ended, self.captured) = (None, None, None);
-        self.saves_stored_states = false;
+        self.saves_stored_states = None;
     }
 
     /// Takes the errors met so far this frame, for a step whose own are not the musician's.

@@ -22,6 +22,7 @@ impl StudioApp {
             let checked = std::time::Instant::now();
             // What a running automation pass has played is a change too, written before the question
             // shows (`automation::question_waits`).
+            self.player_requests.saves_stored_states = None;
             if crate::automation::unfinished(self) || self.unsaved_changes() {
                 if id == "app.quit" {
                     self.note_close_asked(checked.elapsed());
@@ -797,11 +798,12 @@ pub fn dialogs(app: &mut StudioApp, ctx: &egui::Context) {
         ctx.request_repaint();
         return;
     }
+    app.look_for_stored_states();
     // The chrome's modal (#326): the question is the title; Save is the default (Enter), Cancel
     // left of it (Escape), Don't Save alone at the far left.
     let mut detail = "Your changes are lost if you don't save them.".to_string();
-    if app.player_requests.saves_stored_states {
-        detail = format!("{detail} {}", crate::host::SAVES_STORED_STATES);
+    if let Some(sentence) = app.stored_states_sentence() {
+        detail = format!("{detail} {sentence}");
     }
     let ask = crate::chrome::Ask {
         question: format!("Save changes to “{}”?", app.engine.session().name),

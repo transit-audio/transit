@@ -10,7 +10,7 @@ fn no_internal_text(line: &str, what: &str) {
 }
 
 /// Every hosted plug-in a gain without a state, made on this thread.
-fn host_gains(r: &Rig) {
+pub(super) fn host_gains(r: &Rig) {
     use transit_plugin_host::{Config, Host};
     let now = std::time::Instant::now();
     r.t.app.player.as_ref().unwrap().set_plugin_test_hooks(transit_playback::PluginTestHooks {
