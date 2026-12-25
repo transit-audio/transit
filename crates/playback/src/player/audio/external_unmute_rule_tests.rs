@@ -469,3 +469,32 @@ fn the_unmutes_output_is_the_same_at_every_render_worker_count() {
         }
     }
 }
+
+/// The port has the program already, and nothing else is written on the track's channel: it is not sent
+/// again at an unmute, also when that comes while a locate's chase is still reading what another
+/// channel is owed (that channel's track has the long history).
+#[test]
+#[ignore = "#888: an unmute during a locate's chase sends an unchanged program again"]
+fn an_unmute_during_a_locates_reading_does_not_send_an_unchanged_program_again() {
+    for locate in [false, true] {
+        let mut s = Session::default();
+        let synth = port("Synth");
+        let a = add_track(&mut s, &synth, CH1, vec![program(0, 9)], Vec::new());
+        add_track(&mut s, &synth, MidiOutChannel::Channel(1), long_history(1), Vec::new());
+        let mut rig = Rig::new(s, 512);
+        rig.pos = BAR;
+        rig.play(2 * BAR);
+        assert_eq!(count(&rig.received(), &[0xC0, 9]), 1, "Play sends it");
+        rig.edit(|s| mute(s, a, true));
+        rig.play(2 * BAR + 512);
+        if locate {
+            rig.pos = 3 * BAR;
+        }
+        rig.play(rig.pos + 512);
+        assert_eq!(rig.external.chase.pending(), locate, "the locate's state is still being read");
+        rig.edit(|s| mute(s, a, false));
+        rig.play(4 * BAR);
+        assert!(!rig.external.chase.pending());
+        assert_eq!(count(&rig.received(), &[0xC0, 9]), 1, "locate {locate}: the port has the program already");
+    }
+}
