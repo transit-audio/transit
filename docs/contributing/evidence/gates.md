@@ -17,7 +17,7 @@ Two dependency checks use `deny.toml`: the `deny` job of `ci.yml` gates the lice
 
 No status check is required on `main`. The ruleset blocks deletion and force pushes, and nothing at the GitHub level stops a merge whose checks are red or missing. The gate is the maintainer, who merges a pull request only after reading its checks, and the landing chain, which runs the gates before it pushes. On 2026-12-25 the maintainer decided to state this and to leave the repository settings as they are. Where a page calls a check "required", it means that these two hold to it. What GitHub shows when a check is absent is on the [path filter page](ci-path-filters.md#enforcement-boundaries).
 
-`cargo test -p transit-rt --release` runs the tests of the crate that holds the real-time `unsafe` code as an optimized build. The landing chain runs it, and a landing requires it. No public CI workflow runs it: `ci.yml` and `rt.yml` test that crate in the dev profile only.
+`cargo test -p transit-rt --release` runs the tests of the crate that holds the real-time `unsafe` code as an optimized build. The landing chain runs it, and a [code landing](hardware-and-ci.md#documentation-only-landings) requires it. No public CI workflow runs it: `ci.yml` and `rt.yml` test that crate in the dev profile only.
 
 ## Known enforcement gaps
 
@@ -323,7 +323,7 @@ The one rule on repeating a test in qualification. Every other page and record p
 - A default changes only on a measurement on the reference hardware. Benchmarks and the decisions
   they made are in [`docs/benchmarks/README.md`](../../benchmarks/README.md).
 - What may be repeated after a failure, and what a repeat proves, is in [Reruns](#reruns).
-- A landing stack passes the full gates on dedicated hardware (Windows and Linux) and public CI on a gate
+- A [code landing](hardware-and-ci.md#documentation-only-landings) passes the full gates on dedicated hardware (Windows and Linux) and public CI on a gate
   branch, both at the exact commit, before its push ([why both](hardware-and-ci.md#ci)). The runs on `main` after
   the push are watched, not waited for. A red `main` stops every landing until it
   is explained and fixed; a release tag and an external pull request merge need green CI (E47,

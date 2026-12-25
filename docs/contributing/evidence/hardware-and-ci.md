@@ -8,7 +8,8 @@ A component branch is qualified on it before hand-off: push the branch as `gate/
 workflow on it, because a push to a gate branch does not start it (only `gate/arm64-fences*` starts a
 workflow by itself, `arm64-fences.yml`).
 
-**A landing waits for CI on a gate branch.** The exact commit to be landed is pushed as `gate/<name>`, and
+**A code landing waits for CI on a gate branch.** Every landing is a code landing unless it is
+[documentation-only](#documentation-only-landings). The exact commit to be landed is pushed as `gate/<name>`, and
 the push to `main` follows only when `ci.yml` is green there, and `rt.yml` too when the stack changes a path
 in its list. The stack also passes the full gates on dedicated hardware (Windows and Linux). Both are needed,
 because each covers what the other leaves out:
@@ -25,7 +26,7 @@ fixed, and a release tag and an external pull request merge need green CI.
 No status check is required on `main` by repository settings: the maintainer and the landing chain hold to
 these results ([who enforces the gates](gates.md#who-enforces-the-gates-on-main)).
 
-**The same commit runs again on `main` after a landing,** and that is kept on purpose. It is a second sample of
+**The same commit runs again on `main` after a code landing,** and that is kept on purpose. It is a second sample of
 behavior that depends on scheduling: on 2026-12-19 a commit that had passed macOS on its gate branch failed it
 on `main`. The push also starts the workflows that select by path (the index tables, the website), which a gate
 branch does not start. A job on `main` that GitHub canceled with zero steps run, for lack of a runner, does not
@@ -55,6 +56,25 @@ Jobs:
   and the objc2 code compile only there).
 - `deny (licenses)`: `cargo deny check licenses` against `deny.toml` (#736). It reports without
   failing the run until it has been seen green once.
+
+### Documentation-only landings
+
+A documentation-only landing goes straight to `main`, without the gate branch and without the code gates. It
+has its own checks (the index and link checks, and a look at the built page when the website changes) and its
+review, and `main`'s own runs then cover it: `ci.yml` unless it skips every changed file, `indexes.yml` and
+`pages.yml` by their paths.
+
+A landing is documentation-only when every changed file is under `site/` or `docs/` or is a Markdown file, and
+none of them is an image or another binary asset, or an input of a build or a test. These are such inputs, so a
+change to one is a code landing: `README.md`, `ATTRIBUTION.md`, `docs/help/*.toml`, `docs/troubleshooting.md`,
+`docs/building.md`, `docs/releasing.md`, `docs/shortcuts.md`, `docs/design/language/tokens.json` and
+`xtask/tests/fixtures/indexes/`. Who reads each one is in [what CI may skip](ci-path-filters.md#runs-ci-read-by-something).
+A landing that mixes documentation with anything else is a code landing.
+
+For a [release](../../releasing.md), both kinds occur. The release commit changes `Cargo.toml` and `README.md`, so
+it is a code landing and waits for its gate branch; the wait for green CI in step 1 there is the one that comes
+after it, on `main`, before the tag. The news entry that is added after a landing or a release changes only
+`docs/news.toml`, so it is documentation-only.
 
 ### Rust toolchain
 

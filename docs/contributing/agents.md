@@ -182,9 +182,11 @@ runs besides. Area gates are in
   gate branch does not start it, because the workflow runs on its own only for pull requests and
   pushes to `main`; other branches need `workflow_dispatch`. (The one workflow a gate branch starts by itself
   is `arm64-fences.yml`, on a branch named `gate/arm64-fences*`.) Read the result, then delete the gate branch.
+- What follows about gates before a push is for code landings; a documentation-only landing has
+  [its own rule](evidence/hardware-and-ci.md#documentation-only-landings).
 - Integration and final qualification of a landing stack run the full gates on dedicated hardware, on the
   combined tree. Why: individual branches pass on their own and can still break each other.
-- A landing also waits for green public CI on a gate branch at the exact commit it will push. Why: only public
+- A code landing also waits for green public CI on a gate branch at the exact commit it will push. Why: only public
   CI covers macOS and the tests that the local gate leaves out ([hardware and CI](evidence/hardware-and-ci.md#ci)).
 - Hand-offs, landings and releases leave a [qualification record](evidence/gates.md#qualification-record): the
   exact commit, the configuration, and a line for each requirement that no command checks.

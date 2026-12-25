@@ -26,7 +26,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo clippy --locked -p transit-mix -p transit-plugin-host -p transit-dsp -p transit-rt -p transit-playback -- -D warnings   # lib targets only: the `testing` feature stays off (#215)
 cargo test --locked --workspace --no-fail-fast   # CI leaves out --no-fail-fast, so it stops at the first test binary that fails
-cargo test -p transit-rt --release   # required for a landing, which runs it; no CI workflow does
+cargo test -p transit-rt --release   # required for a code landing, which runs it; no CI workflow does
 cargo xtask layers      # crate layering and the no-UI-below-L6 rule; includes file-size and temp-dirs
 cargo xtask feature-leaks   # part of the workspace never builds a dependency again with other features
 cargo xtask assets      # every bundled asset has a row in ATTRIBUTION.md
