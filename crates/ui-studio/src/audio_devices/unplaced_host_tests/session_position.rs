@@ -315,3 +315,34 @@ fn a_late_word_from_the_session_before_neither_establishes_nor_overwrites_a_posi
         assert!((AT..AT + 2_048).contains(&at), "{command}: Continue plays from {at}");
     }
 }
+
+/// A start of the session before that the audio thread applies after the reset, whose Stop could not be
+/// sent yet: while it runs the new session shows its own start, and once stopped it is not the new one's.
+#[test]
+fn a_start_applied_between_the_reset_and_its_stop_establishes_no_position() {
+    for command in REPLACED_BY {
+        let mut r = played("owed");
+        r.cmd("transport.stop", json!({}));
+        pump(&mut r, 10);
+        let path = r.dir.join("Other.transit");
+        r.cmd("session.save_as", json!({"path": path.to_string_lossy(), "replace": true}));
+        pump(&mut r, 2);
+        r.cmd("transport.play", json!({"from": 48_000}));
+        r.t.app.player.as_ref().unwrap().refuse_stops_for_test(true);
+        // The command says that the Stop was refused; the session is another one all the same.
+        r.t.app.run(command, json!({"path": path.to_string_lossy()})).expect_err("the Stop was refused");
+        for _ in 0..5 {
+            pump(&mut r, 1);
+            at_its_start(&r, &format!("{command}, the Stop owed"));
+        }
+        assert!(r.t.app.player.as_ref().unwrap().is_playing() && r.t.app.restore_pending, "{command}: the start of the session before");
+        assert!(r.t.app.admission.position_established, "{command}: the host has heard of it");
+        r.t.app.player.as_ref().unwrap().refuse_stops_for_test(false);
+        pump(&mut r, 20);
+        stopped(&r, command);
+        assert!(elsewhere(&r) && !r.t.app.restore_pending, "{command}");
+        at_its_start(&r, command);
+        let at = goes_on_at(&mut r);
+        assert!(at < 2_048, "{command}: Continue plays from {at}");
+    }
+}
