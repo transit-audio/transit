@@ -159,3 +159,17 @@ fn a_program_after_a_bank_select_refused_among_what_waits_is_not_sent_on_another
     assert_eq!(patches(&on_wire(&s), 0), []);
     assert_eq!(withheld(&s), 2);
 }
+
+/// A bank and program group that goes out puts right what was refused before it.
+#[test]
+fn a_restored_group_puts_a_refused_bank_select_right() {
+    let mut s = refused([cc(B, 0, 5)]);
+    // The line is free again: 16,384 messages take it 16 seconds.
+    let free = LATER + 20_000 * MS;
+    push(&mut s, [program(LATER, 40), located(free, [8, 9])]);
+    push(&mut s, [note_on(BESIDE, free + 20 * MS, 0, 70), program(free + 30 * MS, 41), note_on(BESIDE, free + 30 * MS, 0, 71)]);
+    run(&mut s, LATER, free + 9_000 * MS);
+    let bank = [Some(8), Some(9)];
+    assert_eq!(patches(&on_wire(&s), 0), [(70, Some(5), bank), (71, Some(41), bank)]);
+    assert_eq!(withheld(&s), 1, "program 40");
+}

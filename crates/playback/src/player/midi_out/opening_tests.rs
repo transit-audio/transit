@@ -836,16 +836,21 @@ fn a_program_whose_live_route_ended_waits_on_for_the_bank() {
 }
 
 /// Past the limit the oldest groups go. A note of the opened track that waited for one of those waits for
-/// the group that takes its place: it never sounds ahead of every group.
+/// the group that takes its place: it sounds on that one or is withheld, never ahead of both.
 #[test]
 fn a_note_whose_group_was_given_up_waits_for_the_next() {
     let mut s = tracks([OPENED, BESIDE, APART]);
     push(&mut s, [note_on(APART, B, 9, 80)]);
-    let group = |k: usize| OutEvent { delay_ns: YIELDS, ..located(B, [(k / 100) as u8, (k % 100) as u8]) };
-    push(&mut s, [group(0), OutEvent { kind: Kind::Opened, track: OPENED, ..OutEvent::default() }, program(B, 0)]);
+    let group = |channel: u8, k: usize| {
+        let group = located(B, [(k / 100) as u8, (k % 100) as u8]);
+        OutEvent { delay_ns: YIELDS, bytes: [0xB0 | channel, 0, 0], ..group }
+    };
+    push(&mut s, [group(0, 0), OutEvent { kind: Kind::Opened, track: OPENED, ..OutEvent::default() }, program(B, 0)]);
+    // The next group of its channel, then too many on another.
+    push(&mut s, [group(0, 1)]);
     s.at(B);
-    for k in 1..opening::MAX_OWED + 10 {
-        push(&mut s, [group(k), program(B, 0)]);
+    for k in 2..opening::MAX_OWED + 10 {
+        push(&mut s, [group(1, k), program(B, 1)]);
         if k % 1_000 == 999 {
             s.at(B);
         }
@@ -853,8 +858,6 @@ fn a_note_whose_group_was_given_up_waits_for_the_next() {
     s.at(B);
     push(&mut s, [note_on(OPENED, B, 0, 60)]);
     run(&mut s, B, B + 5 * MS);
-    let wire = on_wire(&s);
-    let note = wire.iter().position(|(_, m)| m[..] == [0x90, 60, 100]);
-    let first = wire.iter().position(|(_, m)| m[0] == 0xC0);
-    assert!(note.is_none() || first.is_some_and(|first| Some(first) < note), "{wire:x?}");
+    let got = patches(&on_wire(&s), 0);
+    assert!(got.is_empty() || got == [(60, Some(5), [Some(0), Some(1)])], "{got:?}");
 }

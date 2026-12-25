@@ -309,3 +309,17 @@ fn a_chase_begun_again_still_leaves_programs_to_the_output() {
         assert!(!chase.hold_program(key, 0, 40, 1));
     }
 }
+
+/// Where a clip selected a bank or program of its own after a jump, no group is to come: live input is not
+/// told to wait for one.
+#[test]
+fn a_clips_own_program_after_a_jump_ends_the_wait_of_live_input() {
+    let (s, _, _, key) = two(20_000);
+    let mut chase = ExternalChase::new();
+    chase.start(&s, Jump::Locate, 6 * BEAT);
+    assert!(ext_block(&mut chase, &s, &mut [], 6 * BEAT).is_empty());
+    assert_eq!(chase.banks_to_come(key).1 & 1, 1);
+    chase.played(key, &[0xB0, 0, 5]);
+    chase.played(key, &[0xC0, 40]);
+    assert_eq!(chase.banks_to_come(key).1 & 1, 0);
+}
