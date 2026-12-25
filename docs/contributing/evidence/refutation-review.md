@@ -25,9 +25,10 @@ The brief states the claim to falsify in one sentence, then covers at least:
 - Lock order, and callbacks that take a lock the caller holds.
 - Reentrancy: a callback or drop that calls back into the engine.
 - Tests that can pass while the claim is false (they never reach the path in question).
-- Format compatibility, both ways. Old loads: a session that a record still supports must load. While
-  transit is alpha there is no migration guarantee between releases. New loads on the previous build: a file
-  written by a newer build still loads on the previous one, which ignores what it does not know
+- Format compatibility, both ways. Old loads: the guarantee begins at beta. While transit is alpha, a
+  session that no longer loads is a finding unless a record documents the break, and silent corruption or
+  loss of session data always is ([session format](../knowledge/session-format.md#rules)). New loads on the previous build: a
+  file written by a newer build still loads on the previous one, which ignores what it does not know
   ([ADR 0023](../../adr/0023-session-compatibility-markers.md)).
 
 ## Classes only a reviewer catches

@@ -94,7 +94,7 @@ A good brief is the biggest token saver. Include:
 - Never crash: no `unwrap()`, `expect()`, `panic!`, `todo!` or `unreachable!` in non-test code; treat
   file, MIDI and plug-in data as hostile; the audio callback never allocates, locks or blocks. Every
   crash fix lands with a regression test.
-- Session files: new fields use `serde(default)`, never `deny_unknown_fields`. While transit is alpha there is no migration guarantee between releases and no migration shims are written; a compatibility reader exists only where a record says so and is removed when that record says.
+- Session files: new fields use `serde(default)`, never `deny_unknown_fields`. The guarantee that old sessions load begins at beta. While transit is alpha, avoid gratuitous incompatibility, document an intentional break, and never corrupt or destroy session data silently ([session format](knowledge/session-format.md#rules)); no migration shims are written; a compatibility reader exists only where a record says so and is removed when that record says.
 - A test is evidence only if it fails without the fix ([below](#a-test-is-evidence-only-if-it-failed-first)).
 - Never edit an expected value to make a test pass without stating why the new value is right. A test
   whose expected coordinates or strings no longer match is a finding: find what moved and why first.
