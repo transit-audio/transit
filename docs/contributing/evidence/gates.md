@@ -84,7 +84,7 @@ One exemption exists: a data table. A data table is a file that only holds a loo
 | You touch | Also run or extend | What it proves |
 |---|---|---|
 | A command that silences content as a side effect (a bounce or commit that mutes, deactivates or hides its source) | A test with unselected clips on the source track, and one with muted and unmuted clips mixed | The notice covers everything the action silences, not only what was selected (`../../escapes/issue-713.md`). |
-| Tier A core or its feature graph | Headless build and tests (#236): `headless-core`, default `hosting`/`devices` off and Tier B `std` on; exact commands below | Core and built-in slots work with no UI or host crates, including in the test dependency graph. Required, not implemented by the ADR amendment. |
+| Tier A core or its feature graph | Headless build and tests (#236): `headless-core`, default `hosting`/`devices` off and Tier B `std` on; exact commands below | Core and built-in slots work with no UI or host crates, including in the test dependency graph. Decided, not built (#236): there is nothing to run yet. |
 | Tier B DSP/instrument code or dependencies | Bare-metal compile: `dsp-bare-metal`, `cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p <crate>` for each enrolled crate, plus existing host tests under `std` | No target dependency on std; compile only, no hardware or firmware. New DSP crates enter immediately; existing candidates enter one per retrofit slice. |
 | Anything the audio callback runs (`crates/mix`, `crates/playback`) | `crates/mix/tests/audio_thread_budget/plan_alloc_probe.rs`, `alloc_probe.rs`, `event_alloc_probe.rs`; `measure` in `crates/rt/src/testing.rs` | Zero allocations per block, counted by a counting allocator. |
 | Rendering, routing, PDC, sinks | `crates/mix/tests/render_equivalence/plan_parity.rs` against `crates/mix/tests/golden/plan_parity`; `path_pdc.rs`, `output_sinks.rs` | The plan renderer matches the goldens. Offline against realtime is checked only for one session in `output_sinks.rs` (`only_main_falls_back_and_a_path_table_without_routes_adds_nothing`, bit for bit) and one arrival in `path_pdc.rs`; a general parity test is planned. |
@@ -105,7 +105,7 @@ One exemption exists: a data table. A data table is a file that only holds a loo
 
 The [2026-11-03 amendment](../../adr/0037-adaptable-core-small-hardware.md#amendment-2026-11-03-two-tiers-of-portability)
 specifies two independent jobs to add alongside the platform jobs in `.github/workflows/ci.yml`.
-The headless build is a required future gate. The bare-metal check runs today, as a step of the
+The headless build is decided and not built (#236); the text below is its specification. The bare-metal check runs today, as a step of the
 linux job ("Bare-metal library check (ADR 0037 Tier B)"). That step is the list of enrolled crates and
 their commands; the packages named below that are not in it are candidates:
 
