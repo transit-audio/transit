@@ -10,7 +10,7 @@ classes that rest on review are listed in
 
 | File | Topic |
 |---|---|
-| [`gates.md`](gates.md) | The gates by area, what each one proves, the rules for tests, and the target-directory rule. The commands every change runs are in [CONTRIBUTING.md](../../../CONTRIBUTING.md#gate-commands). |
+| [`gates.md`](gates.md) | The gates by area, what each one proves, who enforces them, the known gaps, the ignored tests, the rules for tests and reruns, and the target-directory rule. The commands every change runs are in [CONTRIBUTING.md](../../../CONTRIBUTING.md#gate-commands). |
 | [`refutation-review.md`](refutation-review.md) | A second reviewer tries to break the change; verdict shape; the merge bar. |
 | [`judging-first.md`](judging-first.md) | Whether judging a design on paper first reduces review and fix-up rounds: three slices, the counts, the decision. |
 | [`escape-record.md`](escape-record.md) | Recording an escaped defect and the gate it produced. |

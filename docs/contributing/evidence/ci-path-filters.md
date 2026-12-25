@@ -216,7 +216,8 @@ each accident on a draft pull request.
 **Repository settings enforce no status check.** The check `indexes entries are valid` is required
 ([ADR 0050](../../adr/0050-generated-indexes.md), rule 6), and that requirement stands: whoever merges
 enforces it by hand. GitHub does not currently prevent a merge when the check is absent or unsuccessful; the
-[setup step](gates.md#generated-indexes-adr-0050) that would make it do so has not been carried out. The
+[setup step](gates.md#generated-indexes-adr-0050) that would make it do so is not carried out, by the
+maintainer's decision of 2026-12-25 ([who enforces the gates](gates.md#who-enforces-the-gates-on-main)). The
 ruleset of `main` blocks deletion and force pushes, and there is no branch protection, so a red or missing
 check of any workflow does not stop a merge at the GitHub level: whoever merges, or the landing procedure,
 reads the results. The trial therefore could not show a check blocking a merge.

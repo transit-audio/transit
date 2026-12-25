@@ -9,10 +9,9 @@ that has worked, so you can reproduce it with any agent or model. Nothing here i
   takes decisions to the project owner. It writes no code itself.
 - **Builders.** Each works in its own git worktree on its own branch, with a narrow scope.
 - **An independent reviewer for every change** ([ADR 0009](../adr/0009-refutation-review-before-every-push.md)).
-  A fresh agent with no context on the change tries to break it before it merges. The bar is
-  critical-only: crash, data loss, hang, allocation or blocking on the audio thread, unsound `unsafe`,
-  or a test that does not test what it claims. Anything else becomes a known issue or a follow-up issue.
-  See [Design and review](#design-and-review) for how findings are classified.
+  A fresh agent with no context on the change tries to break it before it merges. Only a critical
+  finding blocks; what "critical" means is defined once, in the
+  [merge bar](evidence/refutation-review.md#merge-bar). Anything else becomes a known issue or a follow-up issue.
 - **An independent judge for designs and records.** An ADR, an amendment or a design is judged by
   someone who did not write it, over rounds until settled.
 - **A gate runner.** It runs the full gates on dedicated hardware and reports each result by commit.
@@ -73,11 +72,11 @@ A good brief is the biggest token saver. Include:
   ([ADR 0029](../adr/0029-strip-job-slots.md), [gates](evidence/gates.md)).
 - A failing test is never rerun to make it pass, and a chain never reruns a failed test even to
   capture its message. Read the output, report it verbatim and bug-hunt the root cause before any test
-  change. A failure is real whatever the host's load: check that the host is quiet before a gate run
-  starts, never after it fails (E61). The only reruns in qualification are for build-system faults where no test ran:
-  `os error 32`, `LNK1104`, a test binary "never executed", `E0463`. A builder whose new test fails
+  change. A failure is real whatever the host's load (E61); a starved run records that load and does
+  not wait for a quiet host. The few faults that allow a repeat, all of them faults where no test ran,
+  are listed in [Reruns](evidence/gates.md#reruns), the one rule on this. A builder whose new test fails
   finds the cause and changes the code; that is a new run, not a rerun. Reproducing a failure outside
-  qualification to find its cause is expected, and clears nothing ([gates](evidence/gates.md#rules)). See [`../escapes/`](../escapes/)
+  qualification to find its cause is expected, and clears nothing. See [`../escapes/`](../escapes/)
   and the [escape record](evidence/escape-record.md).
 - One cargo target directory per checkout class. Agents working in different worktrees must not share
   a target directory at the same time: cargo then reuses another checkout's stale binaries or loses
@@ -95,7 +94,7 @@ A good brief is the biggest token saver. Include:
 - Never crash: no `unwrap()`, `expect()`, `panic!`, `todo!` or `unreachable!` in non-test code; treat
   file, MIDI and plug-in data as hostile; the audio callback never allocates, locks or blocks. Every
   crash fix lands with a regression test.
-- Session files: new fields use `serde(default)`, never `deny_unknown_fields`. While transit is alpha there is no migration guarantee between releases and no migration shims are written; a compatibility reader exists only where a record says so and is removed when that record says.
+- Session files: new fields use `serde(default)`, never `deny_unknown_fields`. The guarantee that old sessions load begins at beta. While transit is alpha, avoid gratuitous incompatibility and document an intentional break. This does not authorize silent corruption or destruction of existing session data ([session format](knowledge/session-format.md#rules)). In alpha no migration shims are written; a compatibility reader exists only where a record says so and is removed when that record says.
 - A test is evidence only if it fails without the fix ([below](#a-test-is-evidence-only-if-it-failed-first)).
 - Never edit an expected value to make a test pass without stating why the new value is right. A test
   whose expected coordinates or strings no longer match is a finding: find what moved and why first.
@@ -144,10 +143,11 @@ Why: a per-crate lint passed locally and failed on all three CI platforms. The c
 - **Design before build for architectural repairs.** The design is written to be attacked, is judged by
   someone who did not write it, and states which properties hold by construction and which by a bounded
   check. Why: a repair built on an unexamined design repeats the defect in a new place.
-- **Findings are classified.** Safety (asserting something there is no evidence for) and proportion (a
+- **Findings on a design are classified.** Safety (asserting something there is no evidence for) and proportion (a
   recovery more disruptive than the fault) block. Completeness alone (not reconstructing information the
   source did not deliver) is documented as a known limitation and does not block. Why: a recovery that
-  invents data or disrupts more than the fault does harm, while a documented gap does not.
+  invents data or disrupts more than the fault does harm, while a documented gap does not. Findings on a
+  change are measured against the [merge bar](evidence/refutation-review.md#merge-bar) instead.
 
 ## Working practices
 
@@ -159,7 +159,7 @@ Why: a per-crate lint passed locally and failed on all three CI platforms. The c
 - **Related defects become task lines; landing and closing are separate decisions.** A defect in the same
   code path or with the same cause, found during a fix, is added to that issue as a task line and governs
   when the issue closes. It blocks the landing only when it independently meets the
-  blocking criteria for a change. Fix it in the same branch when it is small.
+  [merge bar](evidence/refutation-review.md#merge-bar). Fix it in the same branch when it is small.
   Why: a separate issue lets the parent close with the defect still live, and a landing held for a defect
   that does not block keeps a finished fix from its users.
 - **Hand back before the context is two-thirds used,** at a commit boundary, with the exact state
@@ -182,15 +182,21 @@ runs besides. Area gates are in
   gate branch does not start it, because the workflow runs on its own only for pull requests and
   pushes to `main`; other branches need `workflow_dispatch`. (The one workflow a gate branch starts by itself
   is `arm64-fences.yml`, on a branch named `gate/arm64-fences*`.) Read the result, then delete the gate branch.
+- What follows about gates before a push is for code landings; a documentation-only landing has
+  [its own rule](evidence/hardware-and-ci.md#documentation-only-landings).
 - Integration and final qualification of a landing stack run the full gates on dedicated hardware, on the
   combined tree. Why: individual branches pass on their own and can still break each other.
+- A code landing also waits for green public CI on a gate branch at the exact commit it will push. Why: only public
+  CI covers macOS and the tests that the local gate leaves out ([hardware and CI](evidence/hardware-and-ci.md#ci)).
+- Hand-offs, landings and releases leave a [qualification record](evidence/gates.md#qualification-record): the
+  exact commit, the configuration, and a line for each requirement that no command checks.
 - The record of a landing names the independent review of each change and its verdict. No repository
   setting or gate checks that a review took place. The maintainers' own landings do not go through a pull
   request; a contributor's change is merged on GitHub from one. Why: a skipped review would otherwise leave
   no trace.
 - `main` moves only by a landing. A red `main` stops every landing until it is explained and fixed, and a
-  release tag and an external pull request merge need green CI. CI is watched after a landing's push, not
-  waited for.
+  release tag and an external pull request merge need green CI. After a landing's push,
+  the runs on `main` are watched, not waited for.
 
 ## A worked example
 
