@@ -4,13 +4,13 @@
 use super::*;
 
 /// Said of a save that could not read the hosted plug-ins, or the frozen audio of a device, after
-/// "Session saved." or what else the save says.
+/// "Session saved." and what else the save says.
 pub(crate) const SAVED_WITH_STORED_STATES: &str = "The audio device has stopped. Recent changes to plug-in settings may not have been saved.";
 
 /// The line of a save that kept the plug-in states stored last; `notes`: what else the save says.
 pub(crate) fn saved_with_stored_states(notes: Option<&str>) -> String {
-    let first = notes.unwrap_or("Session saved");
-    format!("{}. {SAVED_WITH_STORED_STATES}", first.trim_end_matches('.'))
+    let notes = notes.map_or_else(String::new, |notes| format!("{}. ", notes.trim_end_matches('.')));
+    format!("Session saved. {notes}{SAVED_WITH_STORED_STATES}")
 }
 
 impl StudioApp {
