@@ -2,7 +2,8 @@
 //!
 //! The list is a per-machine preference in `UiState` (`ui.json`): changing it never touches the
 //! document, its undo history or its dirty flag. Options > Reopen Last Session on Launch (on by
-//! default, `options.reopen_last`) opens its first entry when a launch names no file.
+//! default, `options.reopen_last`) opens its first entry when a launch names no file, unless
+//! the previous launch did not finish opening it or Shift is held at launch (macOS).
 
 use crate::StudioApp;
 use crate::shortcuts::{Action as A, label};
@@ -56,6 +57,17 @@ impl crate::UiState {
     }
 }
 
+/// Whether this launch may reopen the last session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reopen {
+    /// As Options > Reopen Last Session on Launch says.
+    AsSet,
+    /// The run starts with its own session (`--demo`).
+    Off,
+    /// Shift was held at launch (macOS): this once, the last session is not reopened.
+    Skipped,
+}
+
 /// What a launch opens when the command line names no file (Options > Reopen Last Session on
 /// Launch, `UiState::reopen_last`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,23 +80,39 @@ pub enum LaunchOpen {
     Missing(PathBuf),
     /// An earlier run left unsaved work: its recovery offer comes first and nothing else opens.
     HeldForRecovery(PathBuf),
+    /// Shift was held at launch.
+    Skipped(PathBuf),
+    /// The previous launch began reopening it and never finished (`UiState::reopening`): a
+    /// plug-in that takes the process down while loading would otherwise crash every launch.
+    Unfinished(PathBuf),
 }
 
-/// What to open at launch: `named` are the files on the command line, `reopen` is false for a run
-/// that starts with its own session (`--demo`), `leftovers` says an earlier run left work to
-/// recover.
-pub fn launch_open(ui: &crate::UiState, named: &[String], reopen: bool, leftovers: bool, exists: impl Fn(&Path) -> bool) -> LaunchOpen {
-    if !named.is_empty() || !reopen || !ui.reopen_last {
+/// What to open at launch: `named` are the files on the command line, `leftovers` says an earlier
+/// run left work to recover.
+pub fn launch_open(ui: &crate::UiState, named: &[String], reopen: Reopen, leftovers: bool, exists: impl Fn(&Path) -> bool) -> LaunchOpen {
+    if !named.is_empty() || reopen == Reopen::Off || !ui.reopen_last {
         return LaunchOpen::Nothing;
     }
     let Some(last) = ui.recent_files.first().map(|r| r.path.clone()) else { return LaunchOpen::Nothing };
     if leftovers {
         LaunchOpen::HeldForRecovery(last)
+    } else if reopen == Reopen::Skipped {
+        LaunchOpen::Skipped(last)
+    } else if ui.reopening.as_deref().is_some_and(|p| same(&absolute(p), &absolute(&last))) {
+        LaunchOpen::Unfinished(last)
     } else if exists(&last) {
         LaunchOpen::Session(last)
     } else {
         LaunchOpen::Missing(last)
     }
+}
+
+/// How long a reopened session stays open before the launch counts as finished (a hosted
+/// plug-in's load can take seconds).
+pub const REOPEN_SETTLE_SECS: f64 = 10.0;
+
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn session_name(path: &Path) -> String {
@@ -116,14 +144,23 @@ impl StudioApp {
     }
 
     /// The launch's open: the files named on the command line, else the last session when
-    /// Options > Reopen Last Session on Launch is on ([`launch_open`]). A missing file or work
-    /// left to recover is said in the status line, with `graphics` (what the window says about
-    /// the graphics) and what the open says.
-    pub fn open_at_launch(&mut self, files: &[String], reopen: bool, graphics: Option<String>) {
+    /// Options > Reopen Last Session on Launch is on ([`launch_open`]). A missing file, work left
+    /// to recover, a skipped or an unfinished reopen is said in the status line, with `graphics`
+    /// (what the window says about the graphics) and what the open says. `flush` writes the
+    /// preferences to disk: it is called before a reopen starts, so a launch that dies opening
+    /// the session leaves `reopening` set for the next one.
+    pub fn open_at_launch(&mut self, files: &[String], reopen: Reopen, graphics: Option<String>, flush: impl FnOnce(&crate::UiState)) {
         let said = match launch_open(&self.ui, files, reopen, !self.leftovers.is_empty(), Path::exists) {
             LaunchOpen::Nothing => return crate::drops::open_named(self, files, graphics),
             LaunchOpen::Session(path) => {
+                self.ui.reopening = Some(path.clone());
+                flush(&self.ui);
                 crate::drops::open_named(self, &[path.to_string_lossy().into_owned()], graphics);
+                if !self.session_file_is(&path) {
+                    // The open failed and said why; it did not take the process down.
+                    self.ui.reopening = None;
+                    return;
+                }
                 // First, then what the open said (load notes, the graphics, the view's arms).
                 let after = self.status.message().map(|m| m.text.clone());
                 self.status.set(crate::status::together(std::iter::once(format!("Reopened “{}”.", session_name(&path))).chain(after)));
@@ -131,10 +168,38 @@ impl StudioApp {
             }
             LaunchOpen::Missing(path) => format!("The last session, “{}”, is not there: {}", session_name(&path), path.display()),
             LaunchOpen::HeldForRecovery(path) => format!("“{}” was not reopened: recover or discard the unsaved work first.", session_name(&path)),
+            LaunchOpen::Skipped(path) => format!("Shift was held at launch: “{}” was not reopened.", session_name(&path)),
+            LaunchOpen::Unfinished(path) => {
+                format!("“{}” was not reopened: the previous launch did not finish opening it. File > Open Recent opens it.", session_name(&path))
+            }
         };
         crate::drops::open_named(self, &[], graphics);
         let before = self.status.message().map(|m| m.text.clone());
         self.status.set(crate::status::together(before.into_iter().chain(std::iter::once(said))));
+    }
+
+    /// The open session is the file `path`.
+    fn session_file_is(&self, path: &Path) -> bool {
+        self.engine.path.as_deref().is_some_and(|p| same(&absolute(Path::new(p)), &absolute(path)))
+    }
+
+    /// Once a frame: `ui.reopening` (set by a launch's reopen) is cleared once that session has
+    /// been open [`REOPEN_SETTLE_SECS`], or when transit quits with it open. Until then a crash
+    /// leaves it set and the next launch does not reopen the session. Returns how long to wait
+    /// for the next check, while one is due.
+    pub(crate) fn settle_reopen(&mut self, now: f64) -> Option<f64> {
+        let path = self.ui.reopening.clone()?;
+        if !self.session_file_is(&path) {
+            self.reopen_open_since = None;
+            return None;
+        }
+        let since = *self.reopen_open_since.get_or_insert(now);
+        if self.quit_requested || now - since >= REOPEN_SETTLE_SECS {
+            self.ui.reopening = None;
+            self.reopen_open_since = None;
+            return None;
+        }
+        Some(REOPEN_SETTLE_SECS - (now - since))
     }
 
     /// `options.reopen_last {value?}`: Options > Reopen Last Session on Launch, set to `value` or

@@ -704,8 +704,19 @@ fn main() -> eframe::Result {
                     }
                     // `notice`: the graphics fell back to the platform default (#762), said in the
                     // window with what opening the files says. No file named: the last session
-                    // (Options > Reopen Last Session on Launch), unless the demo is the session.
-                    app.open_at_launch(&files, !demo, notice);
+                    // (Options > Reopen Last Session on Launch), unless the demo is the session or
+                    // Shift is held (macOS). The preferences are written before that open starts,
+                    // so a launch that dies opening it leaves the next one a note not to.
+                    let reopen = if demo {
+                        transit_ui_studio::recent::Reopen::Off
+                    } else if transit_rt::shift_held() {
+                        transit_ui_studio::recent::Reopen::Skipped
+                    } else {
+                        transit_ui_studio::recent::Reopen::AsSet
+                    };
+                    app.open_at_launch(&files, reopen, notice, |ui| {
+                        save_prefs(ui);
+                    });
                     let mut app = App::new(app, logger, device_watch);
                     app.5 = window_hwnd(cc);
                     Ok(Box::new(app))

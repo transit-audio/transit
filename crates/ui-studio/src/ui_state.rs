@@ -37,6 +37,11 @@ pub struct UiState {
     /// Options > Reopen Last Session on Launch (on by default): a launch that names no file opens
     /// the first Open Recent entry (`recent::launch_open`). Per machine.
     pub reopen_last: bool,
+    /// The session a launch began reopening, written to disk before the open starts and cleared
+    /// once it has been open a few seconds or transit quit with it open. A launch that finds it
+    /// still set for the last session does not reopen it: the previous launch died opening it (a
+    /// hosted plug-in that crashes while loading takes the process down).
+    pub reopening: Option<std::path::PathBuf>,
     /// The folder a session was last saved to or opened from here (#385): where Save As, Open and
     /// Bounce start for a session that has no file yet. Per machine; `null` until the first save
     /// or open, and older files without it load as `None`. Written even when `None`: the app's
@@ -214,6 +219,7 @@ impl Default for UiState {
             input_maps: Vec::new(),
             recent_files: Vec::new(),
             reopen_last: true,
+            reopening: None,
             project_views: Vec::new(),
             last_session_dir: None,
             plugin_dirs: plugin_scan::PluginDirs::default(),
@@ -396,6 +402,7 @@ mod round_trip_tests {
         ui.recent_files.push(super::recent::RecentFile { path: "C:/a/b.transit".into(), opened_at: 7 });
         ui.last_session_dir = Some("C:/a".into());
         ui.window_position = Some([10.0, 20.0]);
+        ui.reopening = Some("C:/a/b.transit".into());
         ui.project_views.push(crate::project_view::ProjectView {
             path: "C:/a/b.transit".into(),
             file_modified: 7,

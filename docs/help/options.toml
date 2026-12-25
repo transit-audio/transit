@@ -15,7 +15,7 @@ text = "The name MIDI note 60 carries in every transit window: C3 (the default) 
 id = "options.reopen_last"
 name = "Reopen Last Session on Launch"
 link = "user-guide.md#the-window-between-runs"
-text = "On (the default): starting transit without naming a file opens the session you worked on last, the first one in File > Open Recent. A file named on the command line opens instead, and when an earlier run left unsaved work the recovery offer comes first. Saved on this machine, never in the session."
+text = "On (the default): starting transit without naming a file opens the session you worked on last, the first one in File > Open Recent. A file named on the command line opens instead, and when an earlier run left unsaved work the recovery offer comes first. Hold Shift at launch (macOS) to skip it once; a session the previous launch did not finish opening (a plug-in that crashed while loading) is not reopened again. Saved on this machine, never in the session."
 
 [[entry]]
 id = "options.monitor_armed"

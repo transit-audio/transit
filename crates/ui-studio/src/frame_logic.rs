@@ -395,6 +395,10 @@ impl StudioApp {
         }
         // The open session's view as last frame left it, kept with the preferences (closing included).
         self.keep_project_view();
+        // A launch's reopen counts as finished once the session has stayed open a while.
+        if let Some(wait) = self.settle_reopen(ctx.input(|i| i.time)) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait.max(0.05)));
+        }
         // Closing is certain (#789): from here every frame runs one step of the quit order and
         // nothing else, so the window keeps painting and nothing is written after the final save.
         if self.quit_requested {

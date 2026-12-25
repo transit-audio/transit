@@ -531,6 +531,8 @@ pub struct StudioApp {
     pub external_measure: external_measure::MeasureState,
     /// The Open Recent entries as last drawn (empty while the submenu is closed).
     pub recent_menu: Vec<recent::RecentItemLayout>,
+    /// When the session a launch reopened (`ui.reopening`) was first seen open (`recent`).
+    pub reopen_open_since: Option<f64>,
     /// Each session's view as it was last open here, kept into `ui.project_views` (`project_view`).
     pub project_view: project_view::State,
     /// The built-in plug-in editor windows as last drawn.
@@ -706,6 +708,7 @@ impl StudioApp {
             midi_learn: midi_learn::State::default(),
             external_measure: external_measure::MeasureState::default(),
             recent_menu: Vec::new(),
+            reopen_open_since: None,
             project_view: project_view::State::default(),
             builtin_editor: builtin_editor::EditorState::default(),
         };
