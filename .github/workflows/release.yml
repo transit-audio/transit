@@ -468,7 +468,10 @@ jobs:
   # rerun this job.
   evidence:
     name: evidence (CI and Realtime green on this commit)
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    # Last before publish, so that a run which fails during the builds is seen. It also runs after a failed
+    # build: its report is wanted then too, and publish needs that build in any case.
+    needs: [build, macos-dmg, qualify]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     # actions: the runs and their jobs. checks: the annotation that says a job never got a runner.

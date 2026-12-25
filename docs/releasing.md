@@ -75,7 +75,8 @@ comparison, so those two are first seen at a tag.
 - **`qualify`**, on Linux: the [release-only sweeps](contributing/evidence/gates.md#release-only-sweeps), and with
   `TRANSIT_FULL_ORACLE=1` every sweep point of the ported instruments against their references. CI compares every
   tenth.
-- **`evidence`**: `ci.yml` and `rt.yml` are green on the tagged commit.
+- **`evidence`**: `ci.yml` and `rt.yml` are green on the tagged commit. It runs after the jobs above, so that a run
+  which fails while they work is seen, and it reports even when one of them failed.
 
 What the evidence job counts:
 
