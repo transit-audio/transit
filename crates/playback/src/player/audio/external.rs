@@ -143,7 +143,7 @@ struct Held {
     /// For each of [`PEDALS`] the output channels the track sent it a value above 0 on and has not taken it
     /// back to 0: what it may still lift in a silence, by every value below 64 on the way there.
     pedals: [u16; PEDALS.len()],
-    /// Of those, the ones last sent 64 or more: what the output's release at a jump lifts.
+    /// Of those, the ones last sent 64 or more: what the output's release at a jump or Stop lifts.
     pressed: [u16; PEDALS.len()],
 }
 
@@ -184,6 +184,14 @@ impl Held {
             *on &= !std::mem::take(pressed);
         }
         self.pedals.iter().any(|on| *on != 0)
+    }
+
+    /// The output stopped: as [`Self::released`], and it sent sustain up wherever playback was.
+    fn stopped(&mut self) -> bool {
+        for (_, on) in PEDALS.iter().zip(&mut self.pedals).filter(|(number, _)| **number == 64) {
+            *on = 0;
+        }
+        self.released()
     }
 
     /// A note of `key` on `channel` begins and is not sent.
@@ -448,10 +456,11 @@ impl External {
             if self.was_playing {
                 self.out.push(OutEvent { kind: Kind::Stop, at_ns: at(0), ..OutEvent::default() });
             }
-            // Stop ends every playback note at the output thread, and retires a pending chase.
+            // Stop ends every playback note at the output thread, and retires a pending chase. A pedal
+            // it leaves part way down is still its track's.
             // The start after it chases every port from what it finds, so nothing of the hearing is
             // carried over: a move made while stopped is no move when it plays (#888).
-            self.held.clear();
+            self.held.retain_mut(Held::stopped);
             self.sent.clear();
             self.hearing.clear();
             self.announced = None;
@@ -464,6 +473,10 @@ impl External {
             return;
         }
         let jump = self.was_playing && self.next != Some(block.position);
+        if !self.was_playing {
+            // A track may have moved while stopped: what it left behind is not its to end elsewhere.
+            self.held.retain(|h| still_there(session, h).is_some());
+        }
         if jump {
             // P(R) of the wrap: each destination adds A / r if its notes carry it.
             self.out.push(OutEvent { kind: Kind::Release, at_ns: at(0), delay_ns: block.delay_ns, ..OutEvent::default() });
