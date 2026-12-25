@@ -58,7 +58,8 @@ runs the plug-in editor window tests under Xvfb (`xvfb-run`). CI runs a strided 
 nulls; a release run sets `TRANSIT_FULL_ORACLE=1` for the full ones. The job lists are in
 [`hardware-and-ci.md`](docs/contributing/evidence/hardware-and-ci.md#ci); details and the reasons are
 in [`gates.md`](docs/contributing/evidence/gates.md).
-A pull request from outside merges only on green CI.
+A pull request from outside merges only on green CI; the maintainer checks that before merging, and no
+repository setting does.
 
 Tests take scratch folders from `transit_test_support::TestDir` (removed when the test ends); `cargo xtask temp-dirs` rejects a direct system temp directory call. `transit-*` folders left in the system temp directory by older runs are safe to delete.
 

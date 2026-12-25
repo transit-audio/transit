@@ -11,6 +11,9 @@ a landing stack passes the full gates on dedicated hardware (Windows and Linux),
 result is checked. A red `main` stops every landing until it is fixed, and a release tag and an
 external pull request merge need green CI.
 
+No status check is required on `main` by repository settings: the maintainer and the landing chain hold to
+these results ([who enforces the gates](gates.md#who-enforces-the-gates-on-main)).
+
 **Follow-up pushes wait for the landing commit's CI and Realtime runs to finish.** A newer push to
 `main` that starts either workflow cancels its run in progress (one run per ref), so the landed commit
 would be left without its own verdict. For CI this includes documentation pushes that it does not
