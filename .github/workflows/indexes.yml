@@ -62,8 +62,8 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           key: indexes
-      - run: cargo xtask indexes --validate
-      - run: cargo xtask ci-filters
+      - run: cargo --locked xtask indexes --validate
+      - run: cargo --locked xtask ci-filters
 
   regenerate:
     name: indexes regenerate on main
@@ -84,9 +84,9 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           key: indexes
-      - run: cargo xtask indexes --validate
+      - run: cargo --locked xtask indexes --validate
       - name: Regenerate the indexes
-        run: cargo xtask indexes
+        run: cargo --locked xtask indexes
       - name: Commit the regenerated blocks, if they changed
         run: |
           if git diff --quiet -- docs/known-issues/README.md docs/adr/README.md docs/escapes/README.md; then
@@ -101,5 +101,5 @@ jobs:
               exit 1
             fi
           fi
-      - run: cargo xtask indexes --check
-      - run: cargo xtask ci-filters
+      - run: cargo --locked xtask indexes --check
+      - run: cargo --locked xtask ci-filters

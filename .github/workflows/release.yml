@@ -91,7 +91,7 @@ jobs:
       # One invocation builds the app and the audio-bench harness (shipped in every archive) so the
       # shared crates compile once with one feature set.
       - name: Build
-        run: cargo build -p transit -p audio-bench --release ${{ matrix.features }}
+        run: cargo build --locked -p transit -p audio-bench --release ${{ matrix.features }}
       - name: Package version
         id: ver
         shell: bash
