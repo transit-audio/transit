@@ -52,10 +52,10 @@ Jobs:
   list), the host library check, both clippy runs as on Windows, the native JACK clippy and
   tests, the workspace tests (the UI tests on Mesa's CPU Vulkan driver), and the plug-in editor window
   tests under Xvfb. It is the Linux compile proof.
-- `macos`: the host library check, the workspace clippy and the workspace tests (`crates/au-host`
+- `macos`: a check that the runner is ARM, the host library check, the workspace clippy and the workspace tests (`crates/au-host`
   and the objc2 code compile only there).
-- `deny (licenses)`: `cargo deny check licenses` against `deny.toml` (#736). It reports without
-  failing the run until it has been seen green once.
+- `deny (licenses)`: `cargo deny check licenses` against `deny.toml` (#736). A finding fails the
+  run.
 
 ### Documentation-only landings
 
