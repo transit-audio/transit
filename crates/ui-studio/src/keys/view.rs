@@ -382,14 +382,14 @@ fn header_field(ui: &mut Ui, band: Rect, enabled: bool, add: impl FnOnce(&mut Ui
             add(ui, band)
         })
         .inner;
-    let edge = if resp.has_focus() {
+    let edge = if crate::widgets::value_typing::holds_keyboard(&resp) {
         ring.color
     } else if resp.hovered() || resp.dragged() {
         TOKENS.line_strong
     } else {
         TOKENS.line
     };
-    let width = if resp.has_focus() { ring.width } else { 1.0 };
+    let width = if crate::widgets::value_typing::holds_keyboard(&resp) { ring.width } else { 1.0 };
     ui.painter().set(
         slot,
         egui::Shape::Rect(egui::epaint::RectShape::new(

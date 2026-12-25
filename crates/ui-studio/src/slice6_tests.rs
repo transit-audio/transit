@@ -12,6 +12,8 @@ struct T {
     app: StudioApp,
     ctx: egui::Context,
     time: f64,
+    /// What the window reports as its focus (`RawInput::focused`): true unless a test says not.
+    window_focused: bool,
 }
 
 fn mid(r: [f32; 4]) -> (f32, f32) {
@@ -74,7 +76,7 @@ fn wav_frames(path: &std::path::Path) -> (u16, u16, u64) {
 impl T {
     fn new() -> T {
         let app = StudioApp::new(transit_engine::Engine::default(), None, Services::default());
-        let mut t = T { app, ctx: egui::Context::default(), time: 0.0 };
+        let mut t = T { app, ctx: egui::Context::default(), time: 0.0, window_focused: true };
         t.frames(3);
         t
     }
@@ -85,6 +87,7 @@ impl T {
             let mut raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 800.0))),
                 time: Some(self.time),
+                focused: self.window_focused,
                 ..Default::default()
             };
             self.app.raw_input_hook(&mut raw);
@@ -851,6 +854,25 @@ fn bounce_to_an_existing_file_asks_and_choose_defaults_to_the_new_extension() {
     let choose = t.app.finish.layout.bounce.clone().unwrap().choose;
     t.click(mid(choose));
     assert_eq!(*seen.borrow(), dir.0.join("mix.v2.flac").to_string_lossy(), "Choose... starts from the new extension, in the form's folder (#385)");
+}
+
+/// macOS can report the window as not focused while it takes the keys (egui-winit reads
+/// `Window::has_focus` at each focus event, and an app activated by a click on its window can be
+/// key before it is active). The name field still takes every character: it holds the keyboard by
+/// egui's own focus, not by the window's.
+#[test]
+fn a_name_takes_every_character_while_the_window_reports_no_focus() {
+    let mut t = T::new();
+    let a = t.track(json!({"kind": "audio", "name": "Audio 1"}));
+    t.window_focused = false;
+    t.double(mid(t.row(a).name_rect));
+    assert!(t.app.finish.rename.is_some(), "the field opens");
+    for c in ["B", "a", "s", "s"] {
+        t.typed(c);
+    }
+    assert_eq!(t.app.finish.rename.as_ref().map(|r| r.text.as_str()), Some("Bass"), "each character adds to the name");
+    t.key("Enter", json!({}));
+    assert_eq!(t.name(a), "Bass");
 }
 
 #[test]

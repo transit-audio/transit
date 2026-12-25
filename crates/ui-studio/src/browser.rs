@@ -1084,7 +1084,7 @@ fn locations_bar(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, area: Rect
             }
             layout.add_browse = r4(br);
         }
-        app.browser.add_focused = fresp.has_focus();
+        app.browser.add_focused = crate::widgets::value_typing::holds_keyboard(&fresp);
         if !done {
             app.browser.adding = Some(text);
         }

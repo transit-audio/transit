@@ -292,7 +292,7 @@ fn midi(app: &mut StudioApp, ui: &mut Ui, dev: Dev, v: &mut SlicesView, l: &Loop
         .inner;
     out.beat = r4(br);
     out.beat_text = text.clone();
-    if resp.has_focus() || resp.changed() {
+    if crate::widgets::value_typing::holds_keyboard(&resp) || resp.changed() {
         v.usage.beat_text = Some(text.clone());
     }
     // The typed text commits once (the toolkit reports a lost focus on two frames running: the
