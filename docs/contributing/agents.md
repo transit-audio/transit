@@ -72,8 +72,8 @@ A good brief is the biggest token saver. Include:
   ([ADR 0029](../adr/0029-strip-job-slots.md), [gates](evidence/gates.md)).
 - A failing test is never rerun to make it pass, and a chain never reruns a failed test even to
   capture its message. Read the output, report it verbatim and bug-hunt the root cause before any test
-  change. A failure is real whatever the host's load: check that the host is quiet before a gate run
-  starts, never after it fails (E61). The few faults that allow a repeat, all of them faults where no test ran,
+  change. A failure is real whatever the host's load (E61); a starved run records that load and does
+  not wait for a quiet host. The few faults that allow a repeat, all of them faults where no test ran,
   are listed in [Reruns](evidence/gates.md#reruns), the one rule on this. A builder whose new test fails
   finds the cause and changes the code; that is a new run, not a rerun. Reproducing a failure outside
   qualification to find its cause is expected, and clears nothing. See [`../escapes/`](../escapes/)

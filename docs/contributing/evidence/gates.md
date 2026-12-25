@@ -414,10 +414,13 @@ The one rule on repeating a test in qualification. Every other page and record p
   (`File::set_modified`), never relying on the real clock between two writes: coarse file-time
   ticks (10 ms at HZ=100) make "later" equal, and a deliberate `>=` then keeps the older item
   (E60, `../../escapes/E60-a-recovered-autosave-test-left-the-save-order-to-the-clock.md`).
-- A gate's starved run (WSL) starts only on a quiet host: no `cargo` or `rustc` process on the
-  Windows host when it starts, and no host build started while it runs. The check comes before the
-  run, never after a failure: a failed test is a failure whatever the load
-  (E61, `../../escapes/E61-a-starved-gate-run-shared-the-host-with-cold-builds.md`).
+- A gate's starved run (WSL) records the load on its host when it starts (the builds and other heavy work
+  running there). The load is not required to be zero, and the run does not wait for a quiet host: waiting
+  stalled other work for hours. A failed test is a failure whatever the load
+  (E61, `../../escapes/E61-a-starved-gate-run-shared-the-host-with-cold-builds.md`), and the recorded load is
+  what a [diagnostic reproduction](#reruns) starts from.
+- A disturbed measurement must not be represented as a controlled performance measurement. A timing taken
+  while other work ran on the machine says so, with the load.
 - Tests create unique temp dirs: process id plus a per-process counter (or `TemporaryAutosave`),
   never a fixed name or a clock-only suffix; concurrent tests share a process and a clock tick
   (E51, `../../escapes/E51-test-temp-dirs-collided-in-one-process.md`).
