@@ -444,8 +444,160 @@ jobs:
         if: github.ref_type == 'tag'
         run: cargo test --locked -p transit-macro-osc-oracle -p transit-texture -p transit-modal-voice -p transit-modulator -p transit-random-sequencer -- --show-output
 
+  # A release publishes only when CI and Realtime are green on the tagged commit. Every push and manual
+  # run of the two workflows on that commit counts, and every attempt of each: one failure blocks the
+  # release, whatever a rerun said. Two allowances, and no other:
+  # - The commit has no CI run because it changes only files ci.yml skips: the nearest earlier commit that
+  #   has one is read instead. Each commit passed over must change only such files.
+  # - A job was cancelled with zero steps because GitHub had no runner for it: another green run or attempt
+  #   of the same workflow on the identical commit stands in. A cancellation for any other reason fails.
+  # Runs still in progress are waited for (the tag starts its own Realtime run beside this workflow). A run
+  # that is not listed after START_MINUTES, one unfinished after WAIT_MINUTES, and an API that does not
+  # answer by then all fail. After a rerun of a job that had no runner, rerun this job.
+  evidence:
+    name: evidence (CI and Realtime green on this commit)
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    # actions: the runs and their jobs. checks: the annotation that says a job never got a runner.
+    # contents: the commits and ci.yml's list of skipped paths.
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    steps:
+      - name: CI and Realtime are green on the tagged commit
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          START_MINUTES: "10"
+          WAIT_MINUTES: "170"
+        run: |
+          import json, os, re, subprocess, sys, time
+
+          REPO, SHA, TAG = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"], os.environ["GITHUB_REF_NAME"]
+          START, WAIT = 60 * int(os.environ["START_MINUTES"]), 60 * int(os.environ["WAIT_MINUTES"])
+
+          class Red(Exception):
+              """The evidence is not green, and waiting cannot make it so."""
+          class NotStarted(Exception):
+              """An expected run is not listed. It may appear in the first minutes."""
+          class Pending(Exception):
+              """A run has not finished, or GitHub did not answer."""
+
+          def api(path, raw=False):
+              accept = "application/vnd.github.raw+json" if raw else "application/vnd.github+json"
+              out = subprocess.run(["gh", "api", "-H", f"Accept: {accept}", f"repos/{REPO}/{path}"], capture_output=True, encoding="utf-8")
+              if out.returncode != 0:
+                  raise Pending(f"no answer from GitHub for {path}: {out.stderr.strip()}")
+              return out.stdout if raw else json.loads(out.stdout)
+
+          def listed(path, key):
+              page = api(f"{path}{'&' if '?' in path else '?'}per_page=100")
+              if page["total_count"] != len(page[key]):
+                  raise Red(f"{path} lists more than one page of {key}: this check reads only the first")
+              return page[key]
+
+          def never_got_a_runner(job):
+              if job["conclusion"] != "cancelled" or job["steps"]:
+                  return False
+              notes = api(f"check-runs/{job['id']}/annotations?per_page=100")
+              return any("was not acquired by Runner" in (note["message"] or "") for note in notes)
+
+          def attempt_is_green(run, n):
+              """True: green. False: every job that is not green never got a runner. Anything else is Red."""
+              name = f"{run['name']} run {run['html_url']} attempt {n}"
+              conclusion = api(f"actions/runs/{run['id']}/attempts/{n}")["conclusion"]
+              if conclusion == "success":
+                  print(f"  {name} ({run['event']}, {run['head_branch']}): green")
+                  return True
+              rest = [job for job in listed(f"actions/runs/{run['id']}/attempts/{n}/jobs", "jobs") if job["conclusion"] != "success"]
+              failed = [job for job in rest if not never_got_a_runner(job)]
+              if failed or not rest:
+                  jobs = ", ".join(f"{job['name']}: {job['conclusion']} after {len(job['steps'])} steps" for job in failed)
+                  raise Red(f"{name} ended as {conclusion} ({jobs or 'it has no job that explains it'})")
+              print(f"  {name} ({run['event']}, {run['head_branch']}): no runner for {', '.join(job['name'] for job in rest)}")
+              return False
+
+          def runs_of(workflow, sha):
+              # A pull request run tests a merge with the base, not this commit.
+              runs = listed(f"actions/workflows/{workflow}/runs?head_sha={sha}", "workflow_runs")
+              return [run for run in runs if run["event"] in ("push", "workflow_dispatch")]
+
+          def judge(workflow, sha, runs):
+              green, unfinished = False, []
+              for run in runs:
+                  done = run["run_attempt"] if run["status"] == "completed" else run["run_attempt"] - 1
+                  if done < run["run_attempt"]:
+                      unfinished.append(run["html_url"])
+                  for n in range(1, done + 1):
+                      green |= attempt_is_green(run, n)
+              if unfinished:
+                  raise Pending(f"{workflow} has not finished on {sha}: {', '.join(unfinished)}")
+              if not green:
+                  raise Red(f"{workflow} has no green run on {sha}: no runner took some of its jobs. Rerun those jobs, then this one")
+
+          def ignored(ci, path):
+              """Whether the push filter of this ci.yml skips `path` (the rules of xtask/src/ci_path_filters/glob.rs)."""
+              push = re.search(r"^  push:\n((?:    .*\n)+)", ci, re.M)
+              block = push and re.search(r"^    paths-ignore:\n((?:      .*\n)+)", push[1], re.M)
+              patterns = re.findall(r"^      - '([^']+)'$", block[1], re.M) if block else []
+              if not patterns or len(patterns) != len(block[1].splitlines()):
+                  raise Red("the paths-ignore list of ci.yml is not in the form this check reads")
+              for pattern in patterns:
+                  if re.search(r"[^\w./*-]|\*\*\*", pattern):
+                      raise Red(f"the pattern {pattern} of ci.yml uses more than * and **")
+                  rules = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*"}
+                  parts = re.split(r"((?:(?<=/)|^)\*\*/|\*\*|\*)", pattern)
+                  if re.fullmatch("".join(rules.get(part, re.escape(part)) for part in parts), path):
+                      return True
+              return False
+
+          def realtime():
+              runs = runs_of("rt.yml", SHA)
+              # A tag push always starts Realtime: GitHub does not apply path filters to tags.
+              if not any(run["event"] == "push" and run["head_branch"] == TAG for run in runs):
+                  raise NotStarted(f"the push of {TAG} has started no Realtime run on {SHA}")
+              judge("rt.yml", SHA, runs)
+
+          def ci():
+              sha = SHA
+              for _ in range(100):
+                  runs = runs_of("ci.yml", sha)
+                  if runs:
+                      return judge("ci.yml", sha, runs)
+                  commit = api(f"commits/{sha}?per_page=100")
+                  files = commit.get("files", [])
+                  if len(commit["parents"]) != 1 or not 0 < len(files) < 100:
+                      raise NotStarted(f"{sha} has no CI run, and is a merge, empty, or too large to show that ci.yml skips it")
+                  text = api(f"contents/.github/workflows/ci.yml?ref={sha}", raw=True)
+                  names = [name for file in files for name in (file["filename"], file.get("previous_filename")) if name]
+                  built = [name for name in names if not ignored(text, name)]
+                  if built:
+                      raise NotStarted(f"{sha} has no CI run although it changes {built[0]}, which ci.yml does not skip")
+                  print(f"  {sha} has no CI run and changes only files ci.yml skips: reading its parent")
+                  sha = commit["parents"][0]["sha"]
+              raise Red("no CI run in the 100 commits before the tag")
+
+          begun, checks = time.monotonic(), {"CI": ci, "Realtime": realtime}
+          while checks:
+              waited = time.monotonic() - begun
+              for name, check in list(checks.items()):
+                  print(f"{name}, after {waited / 60:.0f} minutes:")
+                  try:
+                      check()
+                      print(f"{name} is green.")
+                      del checks[name]
+                  except (Red, NotStarted, Pending) as why:
+                      if isinstance(why, Red) or waited >= (START if isinstance(why, NotStarted) else WAIT):
+                          sys.exit(f"::error::{TAG} is not published: {name}: {why}")
+                      print(f"  waiting: {why}")
+              sys.stdout.flush()
+              if checks:
+                  time.sleep(120)
+
   publish:
-    needs: [build, macos-dmg, qualify]
+    needs: [build, macos-dmg, qualify, evidence]
     # Only a pushed tag publishes. A manual run never does, even when it is started on a tag.
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
