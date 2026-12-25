@@ -252,8 +252,7 @@ fn resting(pedal: u8, first: i32, then: Then) -> Vec<u8> {
 }
 
 /// A half pedal still down after a wrap or a locate made in the silence goes up where the clip lifts
-/// it: the jump lifted only what was pressed fully. A locate past the clip's 0 leaves it, as on a
-/// heard track.
+/// it: the jump lifted only what was pressed fully. A locate past the clip's 0 leaves it where it rests.
 #[test]
 fn a_half_pedal_goes_up_in_the_silence_after_a_jump() {
     let mut wrong = Vec::new();
