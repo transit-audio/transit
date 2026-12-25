@@ -153,7 +153,7 @@ for bit on its first full run at all eight qualities, its synth and its input st
   reading of the module's toolchain; say so wherever the claim is made.
 - **Long nulls run in full only on request.** The texture floor and sweep nulls cost about ten
   minutes; every push runs every 10th sweep point per quality (a fixed subset, same order), and
-  `TRANSIT_FULL_ORACLE=1` runs them all (the release chain sets it). The rule lives in the oracle
+  `TRANSIT_FULL_ORACLE=1` runs them all ([where that happens](../evidence/gates.md#known-enforcement-gaps)). The rule lives in the oracle
   crate's `subset` module so any family can adopt it.
 - **"Zeroed like a global" must survive the compiler.** The input stage reads one member before
   anything writes it (the manual gain's smoothing state); on the module the object is a global and

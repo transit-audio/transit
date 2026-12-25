@@ -55,7 +55,7 @@ CI also runs these, which the list leaves out:
 The native-backend features need no SDK. The Linux job of `.github/workflows/ci.yml` is the Linux
 compile proof. It needs `libasound2-dev` and `pkg-config`, adds the native JACK clippy and tests, and
 runs the plug-in editor window tests under Xvfb (`xvfb-run`). CI runs a strided subset of the oracle
-nulls; a release run sets `TRANSIT_FULL_ORACLE=1` for the full ones. The job lists are in
+nulls; `TRANSIT_FULL_ORACLE=1` runs the full ones ([where that happens](docs/contributing/evidence/gates.md#known-enforcement-gaps)). The job lists are in
 [`hardware-and-ci.md`](docs/contributing/evidence/hardware-and-ci.md#ci); details and the reasons are
 in [`gates.md`](docs/contributing/evidence/gates.md).
 A pull request from outside merges only on green CI; the maintainer checks that before merging, and no
