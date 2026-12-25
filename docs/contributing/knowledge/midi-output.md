@@ -128,11 +128,15 @@ sends it at `H + destination offset`.
   missing one goes out again, or a jump or a Stop. Its notice says so (`WithheldWhy::PatchRefused`), and comes from the output thread,
   not through a ring. A clip's bank select or program the ring refuses holds its track back to the end of the block's part, and it is
   opened again (`Banks::miss`); the report of a note so held back goes through that ring and can be refused too. **Known defects, not
-  limits:** a note can still sound on another patch, unreported, in the eleven cases [ADR 0071](../../adr/0071-midi-controller-chase-and-same-time-order.md) lists, all on
-  [#931](https://github.com/transit-audio/transit/issues/931). Six need a full queue: the ring full to its last slot when a bank is to come (`Banks::tell`);
-  a program handed over by a track before the one whose bank select is refused, or played live before that track is opened again; a live bank select refused by live input's ring (the push in
+  limits:** a note can still sound on another patch, unreported, in the cases known so far. They are items 1 to 11 of the list in
+  [ADR 0071](../../adr/0071-midi-controller-chase-and-same-time-order.md), all open on
+  [#931](https://github.com/transit-audio/transit/issues/931). Items 1 to 6 need a full queue: the ring full to its last slot when a bank is to come (`Banks::tell`);
+  a program handed over by a track before the one whose bank select is refused, or live input
+  before that track is opened again; a live bank select or
+  program refused by live input's ring (the push in
   `ingress/pump.rs`) or by the input port's (`offer` in `midi-io/src/ring.rs`); and one the output refused, then forgot at a jump
-  (`jump_refusals`) or a Stop. A track that leaves the port hands on what another opened track waits
+  (`jump_refusals`) or a Stop, where a clip's
+  counts too for what is played live before the next start. The notice warns of those two. A track that leaves the port hands on what another opened track waits
   for, never a held pedal (CC 64, 66, 67, 69 at 64 or more), which nobody would lift.
   At its old place the note-offs and pedal-ups go at the instant it leaves, on a saturated port too, and a press owed or waiting
   goes nowhere (`vacate`). A note that waits there is withheld and reported. The entry stays only for a waiting bank select or
@@ -148,10 +152,11 @@ sends it at `H + destination offset`.
   echo holds, the up of a pedal it holds (`PEDALS`: CC 64, 66, 67 and 69, tracked for each origin and channel), and a controller's return
   to rest. Every release (Stop, panic, jump, move, end of the live route) lifts the pedals it finds held. What is not sent does not wait, hold a note back or stand for an owed
   value. The rule itself is `sends_live`; `end_echo` asks it of the input that waits when a live route ends. Limits: a
-  pedal pressed in the silence and let go after the unmute still sends its up; a program played in the silence is dropped;
+  pedal pressed in the silence and let go after the unmute still sends its up;
   live notes never wait for restored state (`owes` asks it of clips' notes only),
-  so a key played in the few milliseconds after an unmute can sound on the channel's earlier state; and a live bank select
-  already out when an opening's group leaves is replaced by the group's bank, which a live program after it then selects from.
+  so a key played in the few milliseconds after an unmute can sound on the channel's earlier state. Known defects on #931 (items 10 and 9 of ADR 0071's list): a program
+  played in the silence is dropped; and a live bank select already out when an opening's group leaves is replaced by the group's bank,
+  which a live program after it then selects from.
 - **A block's cuts are shared** (`PARTS`, eight parts): what counts is the different samples in one audio buffer where any hardware track's
   silence changes (many members of a group at one sample are one). Past the seventh a mute is still on time. A
   track silent when that last part begins (also if it missed nothing), or with an event in a later silence, is held back to the
