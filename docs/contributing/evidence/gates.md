@@ -32,6 +32,8 @@ Four requirements are met by hand. No command checks them, so each leaves a line
 | Every commit of a branch builds by itself: `cargo check --locked --workspace --all-targets` on each. Why: a commit that does not build breaks a bisect | The builder | The range that was checked, and the result |
 | The hand-off bar: the full workspace test at the exact head before a review ([hand-off](../agents.md#hand-off-and-landing)) | The builder | The head, the totals, and every failure by name |
 
+**Tests that need a real window.** 19 tests open real windows (plug-in editors, scale changes, window groups) and cannot pass on a headless qualification machine. A run there compares its failures with that list by name: a failure outside the list is a finding, and the listed tests are reported as outstanding coverage, never as passed. The public `windows` job runs them.
+
 ## Which checkout a gate checks
 
 A gate checks the checkout `cargo xtask` is run from, not the one the xtask binary was built in (#150): cargo reuses one binary across worktrees that share a `CARGO_TARGET_DIR`, so the root is resolved at run time. Every gate prints it as its first line, for example `layers: root /work/transit-150`. Look for that line in a log before trusting a result.
