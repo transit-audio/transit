@@ -125,6 +125,13 @@ impl StudioApp {
             self.clear_clip_latches();
             return Ok(json!({"cleared": true}));
         }
+        if id == "setup.io_map"
+            && params["action"] == "use_current_ports"
+            && let Some(dead) = self.dead_refusal()
+        {
+            self.status.set(&dead);
+            return Err(dead);
+        }
         // A save on a dead output that had to keep the plug-in states stored last says so.
         let mut stored_states = false;
         if finish::refuses(self, id) {

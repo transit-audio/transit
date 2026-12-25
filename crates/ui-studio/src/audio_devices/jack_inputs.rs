@@ -152,8 +152,12 @@ pub fn ports_row(ui: &mut egui::Ui, io: &IoMap, blocker: Option<&str>, items: &m
 }
 
 impl StudioApp {
-    /// Why Use the current ports is off (rule 5), `None` when it can run.
+    /// Why Use the current ports is off (rule 5), `None` when it can run: a lost audio side first, which
+    /// the engine knows only as a transport that is not free (#846).
     pub(crate) fn use_ports_blocker(&self) -> Option<String> {
+        if let Some(dead) = self.dead_refusal() {
+            return Some(dead);
+        }
         (self.record_engaged() || self.is_playing()).then(|| transit_engine::USE_PORTS_STOPPED.to_string())
     }
 }
