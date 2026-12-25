@@ -391,6 +391,12 @@ impl StudioApp {
             self.close_frame(ctx);
             return;
         }
+        // A hosted plug-in's own nested loop (its popup menu, macOS) runs this frame, with the
+        // plug-in's event handler on the stack: the restart servicing and the editors' idle defer to
+        // a later frame, as inside a host call (#205), and so do the queued plug-in jobs (`ui`).
+        let nested = transit_playback::plugin_main_thread_nested();
+        let _nested = nested.then(transit_dsp::host_call::enter);
+        note_nested_loop(nested);
         self.retry_close_after_stop();
         self.admission_frame_boundary();
         // The host's monotonic time for this frame (owed-Stop deadlines): an actual monotonic
@@ -617,6 +623,8 @@ impl StudioApp {
         // ADR 0018 F.2 (macOS, where the plug-in host runs on this thread): what other threads
         // queued for the plug-in main thread runs here, every frame. Nothing elsewhere.
         let _ran = transit_playback::run_plugin_main_thread_jobs();
+        // As in `logic`: inside a plug-in's own nested loop, nothing here calls into plug-ins.
+        let _nested = transit_playback::plugin_main_thread_nested().then(transit_dsp::host_call::enter);
         let ctx = ui.ctx().clone();
         // A worker that queues for it (the consolidated stems export, ADR 0018 E.8) asks for the
         // frame that runs its jobs; installed once (nothing where the host has its own thread).
@@ -696,5 +704,25 @@ impl StudioApp {
         } else if !self.pending_shots.is_empty() || !self.synthetic.is_empty() {
             ctx.request_repaint();
         }
+    }
+}
+
+/// Logs each run of frames inside a nested run loop (a hosted plug-in's popup menu or modal panel,
+/// macOS) once, when it starts and when it ends, with the deferrals it caused: the evidence on a
+/// real machine that the frame left the plug-ins alone meanwhile.
+fn note_nested_loop(nested: bool) {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    static INSIDE: AtomicBool = AtomicBool::new(false);
+    static DEFERRED_AT_START: AtomicU64 = AtomicU64::new(0);
+    if INSIDE.swap(nested, Ordering::Relaxed) == nested {
+        return;
+    }
+    let deferred = transit_dsp::host_call::deferred();
+    if nested {
+        DEFERRED_AT_START.store(deferred, Ordering::Relaxed);
+        log::info!("frames run inside a nested run loop (a plug-in's menu or dialog, a window being resized): plug-in work waits for it to end");
+    } else {
+        let during = deferred.saturating_sub(DEFERRED_AT_START.load(Ordering::Relaxed));
+        log::info!("the nested run loop ended: {during} plug-in servicing steps were deferred meanwhile");
     }
 }

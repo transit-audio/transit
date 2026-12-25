@@ -70,7 +70,7 @@ pub use transit_plugin_host::{HiddenWindows, LoadPhase, RELOG_EVERY, StuckCall, 
 /// ADR 0018 F.2 (macOS): the process main thread becomes the plug-in main thread, and the UI frame
 /// runs what other threads queued for it.
 pub use transit_plugin_host::{
-    adopt_main_thread as adopt_plugin_main_thread, run_main_thread_jobs as run_plugin_main_thread_jobs,
+    adopt_main_thread as adopt_plugin_main_thread, in_nested_loop as plugin_main_thread_nested, run_main_thread_jobs as run_plugin_main_thread_jobs,
     set_main_thread_wake as set_plugin_main_thread_wake,
 };
 
