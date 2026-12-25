@@ -696,3 +696,129 @@ fn a_program_and_the_group_it_waited_for_in_one_late_pass_keep_their_order() {
     run(&mut s, B + 2 * MS, B + 100 * MS);
     assert_eq!(patches(&on_wire(&s), 0), [(70, Some(40), bank)]);
 }
+
+/// Schedules events of another channel far ahead until no more may be scheduled.
+fn fill_schedule(s: &mut Scheduler) {
+    while s.worker.pending.len() < PENDING {
+        let n = (PENDING - s.worker.pending.len()).min(3_000);
+        push(s, (0..n).map(|k| message(APART, B + 1_000 * MS, [0xB9, 7, (k % 128) as u8])));
+        s.at(B);
+    }
+}
+
+/// The group a neighbor's program waits for arrives when 16,384 events are scheduled already.
+#[test]
+#[ignore = "fails today: the wait ends although the group was dropped (#888)"]
+fn a_group_refused_at_the_schedule_limit_puts_no_waiting_program_on_another_bank() {
+    let mut s = tracks([OPENED, BESIDE, APART]);
+    let banks = |channels| OutEvent { kind: Kind::Banks { port: 7, channels }, track: OPENED, ..OutEvent::default() };
+    push(&mut s, [banks(1), program(B, 0), note_on(BESIDE, B, 0, 70)]);
+    s.at(B);
+    fill_schedule(&mut s);
+    push(&mut s, opening(B, 1, Content::Full));
+    push(&mut s, [banks(0)]);
+    run(&mut s, B, B + 900 * MS);
+    let got = patches(&on_wire(&s), 0);
+    assert!(got.is_empty() || got == [(70, Some(40), [Some(1), Some(2)])], "{got:?}");
+}
+
+/// The same limit, the opening's group whole before any program: a program that comes after there is room again.
+#[test]
+#[ignore = "fails today: the output does not remember that it dropped the group (#888)"]
+fn a_program_after_a_group_refused_at_the_schedule_limit_is_not_sent_on_another_bank() {
+    let mut s = tracks([OPENED, BESIDE, APART]);
+    fill_schedule(&mut s);
+    push(&mut s, opening(B, 1, Content::Full));
+    s.at(B);
+    s.at(B + 1_000 * MS);
+    push(&mut s, [program(B + 1_100 * MS, 0), note_on(BESIDE, B + 1_100 * MS, 0, 70)]);
+    s.at(B + 1_100 * MS);
+    run(&mut s, B + 1_100 * MS, B + 9_000 * MS);
+    let got = patches(&on_wire(&s), 0);
+    assert!(got.is_empty() || got == [(70, Some(40), [Some(1), Some(2)])], "{got:?}");
+}
+
+/// The same limit, a track's own bank select.
+#[test]
+#[ignore = "fails today: the output does not remember that it dropped the bank select (#888)"]
+fn a_program_after_a_bank_select_refused_at_the_schedule_limit_is_not_sent_on_another_bank() {
+    let mut s = tracks([OPENED, BESIDE, APART]);
+    fill_schedule(&mut s);
+    push(&mut s, [message(BESIDE, B, [0xB0, 0, 5]), message(BESIDE, B, [0xB0, 32, 6])]);
+    s.at(B);
+    s.at(B + 1_000 * MS);
+    push(&mut s, [program(B + 1_100 * MS, 0), note_on(BESIDE, B + 1_100 * MS, 0, 70)]);
+    s.at(B + 1_100 * MS);
+    run(&mut s, B + 1_100 * MS, B + 9_000 * MS);
+    let got = patches(&on_wire(&s), 0);
+    assert!(got.is_empty() || got == [(70, Some(40), [Some(5), Some(6)])], "{got:?}");
+}
+
+/// A locate's group due 10 ms after a neighbor's program that arrived behind it.
+#[test]
+#[ignore = "fails today: with different track delays a locate restores the bank after the program, not before it (#888)"]
+fn a_locates_group_due_after_a_neighbors_program_goes_first() {
+    let mut s = port();
+    push(&mut s, burst(OPENED, B + 10 * MS, 1, Content::Full));
+    push(&mut s, [program(B, 0), note_on(BESIDE, B, 0, 70)]);
+    run(&mut s, B, B + 100 * MS);
+    let programs: Vec<_> = on_wire(&s).into_iter().map(|(_, m)| m).filter(|m| m[0] == 0xC0 || m[0] == 0xB0 && [0, 32].contains(&m[1])).collect();
+    assert_eq!(programs.iter().position(|m| m[..] == [0xC0, 40]), Some(programs.len() - 1), "{programs:x?}");
+}
+
+/// Past the 4,096 limit a live program and its note are withheld; the key is let go while a clip holds that pitch.
+#[test]
+fn the_key_up_of_a_live_note_withheld_at_the_limit_does_not_end_a_clips_note() {
+    let mut s = tracks([OPENED, BESIDE, APART]);
+    // The clip's note of the pitch sounds first.
+    push(&mut s, [note_on(BESIDE, B, 0, 70)]);
+    s.at(B);
+    push(&mut s, [note_on(APART, B, 9, 80)]);
+    let bank = |k: usize| [Some((k / 100) as u8), Some((k % 100) as u8)];
+    let state = |k: usize| {
+        let group = transit_mix::BankProgram { selecting: bank(k), program: Some(5), latch: bank(k) };
+        OutEvent { kind: Kind::RestorePatch { quiet: false, group }, delay_ns: YIELDS, ..message(OPENED, B, [0xB0, 0, 0]) }
+    };
+    push(&mut s, [state(0)]);
+    s.at(B);
+    assert!(s.echo.push(OutEvent { len: 2, ..message(BESIDE, 0, [0xC0, 41, 0]) }));
+    assert!(s.echo.push(message(BESIDE, 0, [0x90, 70, 101])));
+    s.at(B);
+    for k in 1..opening::MAX_OWED + 10 {
+        push(&mut s, [state(k), program(B, 0)]);
+        if k % 1_000 == 999 {
+            s.at(B);
+        }
+    }
+    s.at(B);
+    assert!(!s.worker.waiting.iter_mut().any(|w| w.item_mut().origin == Origin::Echo), "the live ones no longer wait");
+    assert!(s.echo.push(message(BESIDE, 0, [0x80, 70, 64])));
+    run(&mut s, B, B + 200 * MS);
+    let log = on_wire(&s);
+    assert!(!log.iter().any(|(_, m)| m[..] == [0x90, 70, 101] || m[..] == [0xC0, 41]), "withheld");
+    let offs = log.iter().filter(|(_, m)| m[0] == 0x80 && m[1] == 70).count();
+    assert_eq!(offs, 0, "the clip's note goes on");
+}
+
+/// As `a_program_that_waited_for_a_group_to_come_keeps_that_one`, with nothing between the two groups that needs the first.
+#[test]
+fn a_program_that_waited_keeps_its_group_when_a_newer_one_follows_at_once() {
+    let mut s = tracks([OPENED, BESIDE, APART]);
+    push(&mut s, [note_on(APART, B, 9, 80)]);
+    let banks = |channels| OutEvent { kind: Kind::Banks { port: 7, channels }, track: OPENED, ..OutEvent::default() };
+    push(&mut s, [banks(1), program(B, 0), note_on(BESIDE, B, 0, 70)]);
+    s.at(B);
+    push(&mut s, opening(B, 1, Content::Full));
+    push(&mut s, [banks(0)]);
+    push(
+        &mut s,
+        opening(B, 1, Content::Full).into_iter().map(|mut e| {
+            if let Kind::RestorePatch { group, .. } = &mut e.kind {
+                (group.selecting, group.latch) = ([Some(3), Some(4)], [Some(3), Some(4)]);
+            }
+            e
+        }),
+    );
+    run(&mut s, B, B + 200 * MS);
+    assert_eq!(patches(&on_wire(&s), 0), [(70, Some(40), [Some(1), Some(2)])]);
+}

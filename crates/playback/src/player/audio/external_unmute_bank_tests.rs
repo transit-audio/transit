@@ -266,3 +266,197 @@ fn a_wait_the_ring_had_no_room_for_holds_the_program_back() {
     assert_eq!(notes(&got), [(71, Some(40), RESTORED)]);
     assert!(programs(&got, 0).iter().all(|p| p.1 == RESTORED), "{:?}", programs(&got, 0));
 }
+
+/// Ordinary room in the ring used up by events of a track the output does not know.
+fn fill_ring(rig: &mut Rig, reserve_too: bool) {
+    let cc = OutEvent { track: u64::MAX, at_ns: 1, bytes: [0xBF, 7, 0], len: 3, ..OutEvent::default() };
+    while rig.external.out.push(cc) {}
+    if reserve_too {
+        let off = OutEvent { track: u64::MAX, at_ns: 1, bytes: [0x8F, 0, 64], len: 3, ..OutEvent::default() };
+        while rig.external.out.push(off) {}
+    }
+}
+
+/// Two tracks on one channel, both heard throughout; the ring has no ordinary room in the block with the second one's
+/// bank select, and has room again for its program.
+#[test]
+#[ignore = "fails today: a program goes out although the ring to the output refused its bank select (#888)"]
+fn a_program_after_a_bank_select_the_ring_refused_is_not_sent_on_another_bank() {
+    let mut s = Session::default();
+    add_track(&mut s, &port("Synth"), CH1, patch(false), Vec::new());
+    let ctrls = vec![ctrl(OPENS_T + 2, 0, CtrlKind::Cc(0), 5), ctrl(OPENS_T + 2, 0, CtrlKind::Cc(32), 6), program(OPENS_T + 960, 0, 40)];
+    add_track(&mut s, &port("Synth"), CH1, ctrls, vec![note(70, 0, OPENS_T + 970, 240)]);
+    let mut rig = Rig::new(s, 512);
+    rig.pos = BAR;
+    rig.play(OPENS);
+    fill_ring(&mut rig, false);
+    rig.play(3 * BAR);
+    let got = notes(&rig.received());
+    assert!(got.is_empty() || got == [(70, Some(40), [Some(5), Some(6)])], "{got:?}");
+}
+
+/// The marker finds the ring full to the last slot, and the program is played by hand.
+#[test]
+#[ignore = "fails today: live input is not held back when the ring to the output is full to its last slot, so the output cannot be told that a bank is to come (#888)"]
+fn a_live_program_when_the_ring_had_no_room_to_say_a_bank_is_to_come() {
+    let mut s = Session::default();
+    let a = add_track(&mut s, &port("Synth"), CH1, patch(true), Vec::new());
+    let b = add_track(&mut s, &port("Synth"), CH1, Vec::new(), Vec::new());
+    s.track_mut(b).unwrap().mixer.record_arm = true;
+    mute(&mut s, a, true);
+    let mut rig = Rig::planned(s, 512);
+    rig.pos = BAR;
+    rig.play(OPENS);
+    rig.edit(|s| mute(s, a, false));
+    rig.wire.request(Destination::of_session(&rig.s, rig.pos));
+    // The plan is taken; then the ring is full when the marker is pushed: the plan's block is played with one slot left.
+    let off = OutEvent { track: u64::MAX, at_ns: 1, bytes: [0x8F, 0, 64], len: 3, ..OutEvent::default() };
+    for _ in 0..4_095 {
+        assert!(rig.external.out.push(off));
+    }
+    rig.wire.live(b.0, [0xC0, 40, 0]);
+    rig.wire.live(b.0, [0x90, 70, 100]);
+    rig.play(3 * BAR);
+    let got = notes(&rig.received());
+    assert_eq!(got, [(70, Some(40), RESTORED)]);
+}
+
+/// A program played by hand while a locate's own state is being read, with nothing silenced or opened.
+#[test]
+#[ignore = "fails today: the output is not told of the bank a locate still has to restore (#888)"]
+fn a_live_program_during_a_locates_reading_waits_for_the_bank() {
+    let mut s = Session::default();
+    add_track(&mut s, &port("Synth"), CH1, patch(true), Vec::new());
+    let b = add_track(&mut s, &port("Synth"), CH1, Vec::new(), Vec::new());
+    s.track_mut(b).unwrap().mixer.record_arm = true;
+    let mut rig = Rig::planned(s, 512);
+    rig.pos = OPENS;
+    rig.play(OPENS + 512);
+    assert!(rig.external.chase.pending());
+    rig.wire.live(b.0, [0xC0, 40, 0]);
+    rig.wire.live(b.0, [0x90, 70, 100]);
+    rig.play(3 * BAR);
+    assert_eq!(notes(&rig.received()), [(70, Some(40), RESTORED)]);
+}
+
+/// The loop is left behind twice before the state is read once: what was played by hand is late, on the
+/// restored bank, and later notes are not held up.
+#[test]
+#[ignore = "fails today: each wrap starts the reading of the state over, so the bank never comes (#888)"]
+fn a_loop_shorter_than_the_reading_does_not_keep_live_input_waiting() {
+    for frames in [512, 1024] {
+        let (mut rig, _, b) = live(true);
+        rig.play(OPENS + 1024);
+        rig.pos = OPENS + frames;
+        let lap = |rig: &mut Rig| {
+            rig.wrap(OPENS, OPENS + frames);
+            rig.play(OPENS + frames);
+        };
+        (0..12).for_each(|_| lap(&mut rig));
+        assert_eq!(notes(&rig.received()), [(70, Some(40), RESTORED)], "a loop of {frames} samples");
+        rig.wire.live(b.0, [0xC0, 41, 0]);
+        rig.wire.live(b.0, [0x90, 71, 100]);
+        (0..12).for_each(|_| lap(&mut rig));
+        assert_eq!(notes(&rig.received()), [(70, Some(40), RESTORED), (71, Some(41), RESTORED)], "a loop of {frames} samples");
+    }
+}
+
+/// The opened track is deleted, moved to another port, or made inactive while its state is read.
+#[test]
+fn a_live_program_goes_when_the_opened_track_goes_away_while_it_is_read() {
+    for how in 0..3 {
+        let (mut rig, a, _) = live(true);
+        let other = rig.wire.add_port("Other");
+        rig.edit(|s| match how {
+            0 => s.tracks.retain(|t| t.id != a),
+            1 => {
+                s.track_mut(a).unwrap().midi_output =
+                    transit_model::MidiOutput::External { port: other.clone(), channel: CH1, offset_ms: Default::default() }
+            }
+            _ => s.track_mut(a).unwrap().inactive = true,
+        });
+        rig.wire.request(Destination::of_session(&rig.s, rig.pos));
+        rig.play(3 * BAR);
+        assert_eq!(notes(&rig.received()).len(), 1, "how {how}");
+    }
+}
+
+/// The track that holds the program is muted while it waits, and heard again after.
+#[test]
+fn a_neighbor_muted_while_its_program_waits_ends_every_note_it_starts() {
+    let (s, a, b) = beside(true);
+    let mut rig = Rig::new(s, 512);
+    rig.pos = BAR;
+    rig.play(OPENS);
+    rig.edit(|s| mute(s, a, false));
+    rig.play(OPENS + 512);
+    rig.edit(|s| mute(s, b, true));
+    rig.play(OPENS + 8 * 512);
+    rig.edit(|s| mute(s, b, false));
+    rig.play(3 * BAR);
+    let got = rig.received();
+    assert!(programs(&got, 0).iter().all(|p| p.1 == RESTORED));
+    let (on, off) = (got.iter().filter(|m| m[0] == 0x90).count(), got.iter().filter(|m| m[0] == 0x80).count());
+    assert_eq!(on, off);
+}
+
+/// The unmute comes while a locate's chase is still being read, and the program is played by hand on the opened
+/// track's channel after the unmute.
+#[test]
+#[ignore = "fails today: the output is not told of the bank a locate still has to restore (#888)"]
+fn a_live_program_at_an_unmute_during_a_locates_reading_waits_for_the_bank() {
+    let mut s = Session::default();
+    let a = add_track(&mut s, &port("Synth"), CH1, patch(false), Vec::new());
+    let b = add_track(&mut s, &port("Synth"), CH1, Vec::new(), Vec::new());
+    add_track(&mut s, &port("Synth"), MidiOutChannel::Channel(1), long_history(1), Vec::new());
+    s.track_mut(b).unwrap().mixer.record_arm = true;
+    mute(&mut s, a, true);
+    let mut rig = Rig::planned(s, 512);
+    rig.pos = BAR;
+    rig.play(BAR + 512);
+    rig.pos = OPENS - 512;
+    rig.play(OPENS);
+    assert!(rig.external.chase.pending(), "the locate's state is still being read");
+    rig.edit(|s| mute(s, a, false));
+    rig.wire.request(Destination::of_session(&rig.s, rig.pos));
+    rig.play(OPENS + 512);
+    assert!(rig.external.chase.pending(), "still being read after the unmute");
+    rig.wire.live(b.0, [0xC0, 40, 0]);
+    rig.wire.live(b.0, [0x90, 70, 100]);
+    rig.play(3 * BAR);
+    assert_eq!(notes(&rig.received()), [(70, Some(40), RESTORED)]);
+}
+
+/// Stop while a clip's program and note wait for the reading: the note is not sent, and is reported.
+#[test]
+#[ignore = "fails today: a Stop drops the note unreported (#888)"]
+fn a_note_that_waited_for_a_bank_at_a_stop_is_reported() {
+    let (s, a, _) = beside(true);
+    let mut rig = Rig::new(s, 512);
+    rig.pos = BAR;
+    rig.play(OPENS);
+    rig.edit(|s| mute(s, a, false));
+    rig.play(OPENS + 1024);
+    rig.stop();
+    rig.stop();
+    assert_eq!((notes(&rig.received()), rig.wire.withheld()), (Vec::new(), 1));
+}
+
+/// Unmuted, Stop while the state is read, muted, played again and unmuted again: the wait is told anew.
+#[test]
+fn a_wait_begun_after_a_stop_holds_as_the_first() {
+    let (s, a, _) = beside(true);
+    let mut rig = Rig::new(s, 512);
+    rig.pos = BAR;
+    rig.play(BAR + 512);
+    rig.edit(|s| mute(s, a, false));
+    rig.play(BAR + 1024);
+    rig.stop();
+    rig.edit(|s| mute(s, a, true));
+    rig.play(OPENS);
+    let before = rig.received().len();
+    rig.edit(|s| mute(s, a, false));
+    rig.play(3 * BAR);
+    let got = rig.received();
+    assert_eq!(notes(&got)[0], (70, Some(40), RESTORED), "{before} {:?}", programs(&got, 0));
+}
