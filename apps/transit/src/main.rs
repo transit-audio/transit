@@ -25,6 +25,7 @@
 mod cli;
 mod config;
 mod control_server;
+mod crash_log;
 mod drop_cursor;
 mod fonts;
 #[cfg(any(target_os = "windows", test))]
@@ -89,11 +90,12 @@ struct App(
     Option<transit_ui_studio::host::ShutDown>,
     isize,
     Option<transit_engine::emergency::Watchdog>,
+    CrumbClock,
 );
 
 impl App {
     fn new(studio: StudioApp, logger: Option<&'static logging::AppLogger>, device_watch: Arc<shutdown::DeviceWatch>) -> App {
-        App(studio, logger, PrefsCheckpoint::default(), device_watch, None, 0, None)
+        App(studio, logger, PrefsCheckpoint::default(), device_watch, None, 0, None, CrumbClock::default())
     }
 
     /// The staged quit (#789) runs in the studio's frames while the window paints; this arms the
@@ -193,6 +195,10 @@ impl eframe::App for App {
             logger.report_audio_thread();
         }
         self.0.guarded(|app| app.logic(ctx));
+        // What the run is doing, for the crash records (`crash_log`).
+        if self.7.due(self.0.engine.revision, ctx.input(|i| i.time)) {
+            crash_log::observe(breadcrumb(&mut self.0));
+        }
         // The shared UI installs its own fonts on its first frame; ours go in right after, once.
         let id = egui::Id::new("transit_fonts");
         if ctx.data(|d| d.get_temp::<bool>(id)).is_none() {
@@ -238,10 +244,65 @@ impl eframe::App for App {
         // and its result is recorded; otherwise it runs here, blocking. If that was not clean, a
         // normal exit would run the unload code of plug-in binaries that never had their module
         // exit (issue #104).
-        if !self.shut_down().clean {
+        let clean = self.shut_down().clean;
+        // The run ended through the quit order: no crash record for it at the next start.
+        crash_log::finish();
+        if !clean {
             transit_engine::emergency::end_process(false);
         }
     }
+}
+
+/// When the frame refreshes the crash records' breadcrumb: the document changed, or half a second
+/// passed (an editor opened, a command ran).
+#[derive(Default)]
+struct CrumbClock {
+    revision: Option<u64>,
+    at: f64,
+}
+
+impl CrumbClock {
+    fn due(&mut self, revision: u64, now: f64) -> bool {
+        if self.revision == Some(revision) && now - self.at < 0.5 {
+            return false;
+        }
+        self.revision = Some(revision);
+        self.at = now;
+        true
+    }
+}
+
+/// The breadcrumb of the crash records: the session file, its hosted plug-ins, their open editors
+/// and the last command.
+fn breadcrumb(app: &mut StudioApp) -> crash_log::Breadcrumb {
+    let format = |id: &str| match id.split_once(':').map(|(p, _)| p) {
+        Some("clap") => Some("CLAP"),
+        Some("vst3") => Some("VST3"),
+        Some("au") => Some("AU"),
+        _ => None,
+    };
+    let mut slots: Vec<(transit_engine::model::TrackId, usize, String)> = Vec::new();
+    for t in &app.engine.session().tracks {
+        let inserts = t.mixer.inserts.iter().enumerate().filter_map(|(i, s)| s.as_ref().map(|s| (i, s)));
+        for (slot, insert) in t.instrument.iter().map(|s| (usize::MAX, s)).chain(inserts) {
+            if insert.hardware.is_none() && format(&insert.plugin).is_some() {
+                slots.push((t.id, slot, insert.plugin.clone()));
+            }
+        }
+    }
+    let mut plugins = Vec::new();
+    let mut editors = Vec::new();
+    for (track, slot, id) in slots {
+        let name = app.plugin_name(&id, slot == usize::MAX);
+        let entry = format!("{name} ({})", format(&id).unwrap_or("?"));
+        if !plugins.contains(&entry) {
+            plugins.push(entry);
+        }
+        if app.player.as_ref().is_some_and(|p| p.editor_open(track, slot)) && !editors.contains(&name) {
+            editors.push(name);
+        }
+    }
+    crash_log::Breadcrumb { session: app.engine.path.clone(), plugins, editors, last: app.engine.journal.last().map(|(id, _)| id.clone()) }
 }
 
 /// Set in `main` when the window should start maximized (first launch, or it was when last closed).
@@ -579,6 +640,23 @@ fn main() -> eframe::Result {
         }
     }
 
+    // Crash records (`crash_log`): its panic hook before the engine's,
+    // which chains it; a dead run's marker becomes an `unclean-exit` record now.
+    crash_log::install_panic_hook();
+    if prefs_enabled()
+        && let Some(dir) = config::config_dir()
+    {
+        let info = crash_log::RunInfo {
+            version: env!("CARGO_PKG_VERSION").into(),
+            build: env!("TRANSIT_BUILD").into(),
+            pid: std::process::id(),
+            started: std::time::SystemTime::now(),
+            log: logger.and_then(|l| l.file()),
+        };
+        for record in crash_log::start(&dir.join(logging::LOG_DIR), info) {
+            log::warn!("the previous run did not exit cleanly (a crash, a forced quit or a power loss): {}", record.display());
+        }
+    }
     if let (Some(logger), Some(resolved)) = (logger, &resolved) {
         log::info!(
             "logging: filter \"{}\" from {}, debug for transit targets {}, copy to standard error {}",
@@ -703,6 +781,9 @@ fn main() -> eframe::Result {
             }
         })
     }));
+    // Every way out from here is the app's own: no crash record for this run at the next start
+    // (a panic has written its own record already).
+    crash_log::finish();
     match result {
         Ok(Ok(())) => Ok(()),
         Ok(Err(stop)) => {
