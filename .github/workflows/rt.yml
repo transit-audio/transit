@@ -121,6 +121,10 @@ jobs:
           - { name: macos-aarch64, os: macos-latest }
           - { name: macos-x86_64, os: macos-15-intel }
     steps:
+      - name: The runner is arm64
+        if: matrix.name == 'macos-aarch64'
+        shell: bash
+        run: test "$(uname -m)" = arm64
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust
         run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --component clippy --no-self-update && rustup default ${{ env.RUST_TOOLCHAIN }} && rustc --version && cargo --version && cargo clippy --version
