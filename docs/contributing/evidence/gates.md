@@ -241,7 +241,7 @@ No workflow and no landing step passes `--ignored`, so a test marked `#[ignore]`
 | Exhaustive sweep | 3 / 3 | `dsp/src/loudness_parity_tests.rs` 2, `math/tests/near_tie.rs` 1 | Whoever changes the loudness meter, or the gain conversion in `transit-math` | On demand with that change; no run is scheduled |
 | Timing measurement, bench or printed report | 24 / 24 | `playback` 10, `dsp` 7, `ui-studio` 3, `engine`, `mix`, `model` and `vst3-host` 1 each | Whoever makes the performance claim or needs the report | On demand; it is not a gate |
 | Writes a fixture or prints a table | 6 / 6 | `engine` 4 (corpus and fixture writers), `dsp/tests/resonator_shaper_off_digests.rs`, `math/tests/fft_pinned.rs` | The release, for `write_corpus_files` ([releasing](../../releasing.md)); for the others, whoever changes that fixture or table | At each release; otherwise on demand |
-| Known defect or stated limit: the test fails today | 12 / 12 | Listed below | The owner of the issue or known issue | With the fix, which removes the `#[ignore]` |
+| Known defect or stated limit: the test fails today | 12 / 12 | Listed below | The owner of the issue or known issue, where the list names one | With the fix, which removes the `#[ignore]` |
 | Documentation example, not a program | 1 / 1 | `rt/src/testing.rs` | None needed | Never |
 
 Three more need the JACK feature and are in neither count: two in `audio-jack/src/server_tests.rs` that start their own server and one in `audio-jack/src/tests.rs`. Whoever changes the JACK backend runs them by hand on Linux.
