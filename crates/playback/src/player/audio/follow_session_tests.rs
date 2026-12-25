@@ -82,15 +82,8 @@ fn replaced(device: Device, while_playing: bool, place: i64) {
 /// from then on the place following stopped at in it is kept, as in the one before.
 #[test]
 fn each_of_two_replacements_begins_at_its_own_start_and_then_keeps_its_own_place() {
-    let events = [
-        (0.51, Ev::Start),
-        (3.01, Ev::Stop),
-        (4.01, Ev::Continue),
-        (6.01, Ev::Stop),
-        (7.01, Ev::Continue),
-        (9.01, Ev::Stop),
-        (10.01, Ev::Continue),
-    ];
+    let events =
+        [(0.51, Ev::Start), (3.01, Ev::Stop), (4.01, Ev::Continue), (6.01, Ev::Stop), (7.01, Ev::Continue), (9.01, Ev::Stop), (10.01, Ev::Continue)];
     let script = master(11.0, &events);
     for device in DEVICES {
         let mut run = run_on(device);
