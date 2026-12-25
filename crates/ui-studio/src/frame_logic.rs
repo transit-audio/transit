@@ -15,11 +15,19 @@ impl StudioApp {
 
     /// Run a command; errors go to the status line. Plug-in state is captured before saves.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        if !self.closing() {
+            self.before_height_command(id);
+        }
+        self.run_follow_up(id, params)
+    }
+
+    /// [`Self::run`] for what the app does by itself after something else (it selects the take it
+    /// placed): a height drag in progress goes on.
+    pub(crate) fn run_follow_up(&mut self, id: &str, params: Value) -> Result<Value, String> {
         // Nothing is edited into a session that is going away (#789).
         if self.closing() {
             return Err(crate::closing::REFUSED.into());
         }
-        self.before_height_command(id);
         if matches!(id, "transport.stop" | "transport.pause") {
             if !self.midi_transport.dispatching
                 && let Some(player) = &self.player
@@ -175,6 +183,8 @@ impl StudioApp {
         } else {
             self.engine.execute(id, &params)
         };
+        // A track the command (or its Undo) took out of Latch is no longer latched.
+        automation::release_left_latches(self);
         let result = match result {
             Ok(v) => {
                 if replacing {
@@ -429,16 +439,16 @@ impl StudioApp {
         self.drive_plugin_headers();
         theme::probe_fonts(ctx);
         let wheeling = self.drive_wheel(ctx, now) | self.drive_tempo_wheel(ctx, now);
-        // A write pass (slice 7) holds its merge until Stop.
         if !wheeling
-            && !automation::passing(self)
             && !self.midi_learn.sweeping()
+            && !automation::hosted_touch(self, now)
             && !ctx.input(|i| i.pointer.any_down())
             && !ctx.egui_wants_keyboard_input()
             && !self.builtin_editor.devices.wheeling
             && !crate::sampler_panel::kit_presets::stepping(self)
         {
-            self.engine.end_merge();
+            // A write pass (slice 7) holds its merge until Stop: only a gesture beside it ends.
+            self.end_gesture();
         }
         self.step_host_devices();
         self.save_good_audio();
@@ -674,6 +684,9 @@ impl StudioApp {
         builtin_editor::windows(self, &ctx);
         closing::dialog(self, &ctx); // #789: over the dialogs, once closing has run a moment
         arrange::track_height::boundaries(self, &ctx);
+        if !ctx.input(|i| i.pointer.any_down()) {
+            automation::grab::let_go(self);
+        }
         help::panel(self, &ctx); // last, so it sees the control hovered in this frame
         crate::chrome::focus_ring(&ctx); // over everything, around the widget the keyboard focused
         if self.transport_active() {

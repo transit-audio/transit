@@ -233,7 +233,7 @@ A gate class for ported DSP ([ADR 0033](../../adr/0033-built-in-instruments-muta
 
 ## Ignored tests
 
-No workflow and no landing step passes `--ignored`, so a test marked `#[ignore]` runs only by hand, or as a child process of a test that is not ignored. As of 2026-12-25 a workspace run lists 83 on Windows and 57 on Linux. By reason:
+No workflow and no landing step passes `--ignored`, so a test marked `#[ignore]` runs only by hand, or as a child process of a test that is not ignored. As of 2026-12-25 a workspace run lists 85 on Windows and 59 on Linux. By reason:
 
 | Group | Windows / Linux | Where | Owner | When it runs |
 |---|---|---|---|---|
@@ -242,14 +242,15 @@ No workflow and no landing step passes `--ignored`, so a test marked `#[ignore]`
 | Exhaustive sweep | 3 / 3 | `dsp/src/loudness_parity_tests.rs` 2, `math/tests/near_tie.rs` 1 | Whoever changes the loudness meter, or the gain conversion in `transit-math` | On demand with that change; no run is scheduled |
 | Timing measurement, bench or printed report | 24 / 24 | `playback` 10, `dsp` 7, `ui-studio` 3, `engine`, `mix`, `model` and `vst3-host` 1 each | Whoever makes the performance claim or needs the report | On demand; it is not a gate |
 | Writes a fixture or prints a table | 6 / 6 | `engine` 4 (corpus and fixture writers), `dsp/tests/resonator_shaper_off_digests.rs`, `math/tests/fft_pinned.rs` | The release, for `write_corpus_files` ([releasing](../../releasing.md)); for the others, whoever changes that fixture or table | At each release; otherwise on demand |
-| Known defect or stated limit: the test fails today | 13 / 13 | Listed below | The owner of the issue or known issue, where the list names one | With the fix, which removes the `#[ignore]` |
+| Known defect or stated limit: the test fails today | 15 / 15 | Listed below | The owner of the issue or known issue, where the list names one | With the fix, which removes the `#[ignore]` |
 | Documentation example, not a program | 1 / 1 | `rt/src/testing.rs` | None needed | Never |
 
 Three more need the JACK feature and are in neither count: two in `audio-jack/src/server_tests.rs` that start their own server and one in `audio-jack/src/tests.rs`. Whoever changes the JACK backend runs them by hand on Linux.
 
-The thirteen that fail today:
+The fifteen that fail today:
 
 - six reproductions of defects on [#808](https://github.com/transit-audio/transit/issues/808): `engine/tests/recorded_takes/audit_1212.rs`, `mix/src/audit_1212_tests.rs` (two), `playback/src/player/midi_out/sync/tests/audit_1212.rs`, `ui-studio/src/host/gates_audit_tests.rs` (two);
+- `ui-studio/src/automation/pass_gesture_tests.rs` and `pass_stop_tests.rs`, one test each: [#847](https://github.com/transit-audio/transit/issues/847) (a tempo drag splits an automation pass; Play while a stopped pass waits for its last reports drops the hold since the last report);
 - `playback/src/record/tests/start_fallback.rs`, one test: [#846](https://github.com/transit-audio/transit/issues/846);
 - `ui-studio/src/tempo_tests.rs`, one test: [#855](https://github.com/transit-audio/transit/issues/855);
 - `mix/src/chase_tests.rs`, one test: known issue [chase-latch-jump-whole-port](../../known-issues/entries/chase-latch-jump-whole-port.md);

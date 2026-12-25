@@ -139,6 +139,9 @@ impl StudioApp {
     /// Reset continuation a session replacement left (D8).
     fn after_transition(&mut self, before: TransportPhase, applied: &Applied<TransportRequest>) {
         self.show_transition(before, applied);
+        if before != TransportPhase::Stopped && applied.step.result.is_ok() && applied.step.phase == TransportPhase::Stopped {
+            self.auto.playback_stopped();
+        }
         if applied.faulted {
             self.player_requests.faulted = true;
         }
