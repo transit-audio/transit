@@ -128,8 +128,9 @@ sends it at `H + destination offset`.
   claim on a pedal ends at value 0, not at the first value below 64, so a half-pedaling instrument gets the whole way up. CC 120,
   121 and 123 are not sent. Anything else would end what a neighbor on the port and channel holds, or cancel what it is owed.
   Limits, both on a shared channel: a pedal at rest between 1 and 63 is still the track's, so the ups after a later, unsent press
-  go out; and so does the up of a chase's press the output skipped because the port already had that value. A limit on any
-  channel: a jump clears `Held` but lifts only a full press, so after a wrap or a locate in the silence a resting half pedal gets no 0.
+  go out; and so does the up of a chase's press the output skipped because the port already had that value. A jump
+  lifts only a pressed pedal (64 or more), and Stop also sustain, so the claim on one resting between 1 and 63 is kept over them
+  (`Held::released`, `Held::stopped`) while the track plays at the same port and channel. Limit: a locate past the clip's 0 in the silence sends no 0.
 - **Live input on a silent track** (`Worker::echoes`, the one answer, in `midi_out/worker.rs`): sent are the key-up of a key the
   echo holds, the up of a pedal it holds (`PEDALS`: CC 64, 66, 67 and 69, tracked for each origin and channel), and a controller's return
   to rest. Every release (Stop, panic, jump, move, end of the live route) lifts the pedals it finds held. What is not sent does not wait, hold a note back or stand for an owed
