@@ -276,6 +276,17 @@ The one rule on repeating a test in qualification. Every other page and record p
     two more, each at least 30 minutes after the one before. After that the landing is held
     and the blocker is reported. A job that ran any step and failed is never in this group. Native ARM64
     realtime qualification remains mandatory. No gate bypasses.
+- **A capacity cancellation on a documentation-only commit is recorded as capacity-canceled, not as passed.**
+  It does not make `main` red for the next landing when all of this holds:
+  - the commit changes only Markdown files;
+  - none of them is consumed by a behavioral, build, packaging or qualification step that needs the canceled
+    job;
+  - the commit before it is qualified;
+  - every documentation and guard check that applies passes;
+  - GitHub canceled the job before any of its steps ran, for lack of a runner.
+
+  The repeats above still apply to the job. This does not satisfy what a [release](../../releasing.md#what-a-release-needs-before-it-publishes)
+  needs before it publishes.
 - **Diagnostic reproduction is permitted, and expected, outside qualification after a failure.** It is not a
   rerun, and what clears a failure is unchanged by it. First save the original output, the commit, the
   environment and the machine's load; the failure stays failed. Then reproduce it in a separate build

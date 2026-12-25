@@ -31,7 +31,8 @@ behavior that depends on scheduling: on 2026-12-19 a commit that had passed macO
 on `main`. The push also starts the workflows that select by path (the index tables, the website), which a gate
 branch does not start. A job on `main` that GitHub canceled with zero steps run, for lack of a runner, does not
 make `main` red when the identical commit has already passed the same job; the
-[rule on reruns](gates.md#reruns) says how often it may be repeated.
+[rule on reruns](gates.md#reruns) says how often it may be repeated, and when the same holds for a commit that
+changes only Markdown.
 
 **Follow-up pushes wait for the landing commit's CI and Realtime runs to finish.** A newer push to
 `main` that starts either workflow cancels its run in progress (one run per ref), so the landed commit
