@@ -168,7 +168,6 @@ fn a_pedal_a_wrap_lifted_is_not_lifted_again_in_the_silence() {
 /// played by the clip or restored by a start behind it, and falls silent: the clip's 0 still goes out,
 /// or a half-pedaling instrument stays part way down through the silence.
 #[test]
-#[ignore = "#818: a half pedal that was never a full press gets no 0 in a silence"]
 fn a_half_pedal_that_was_never_a_full_press_goes_up_in_the_silence() {
     let mut wrong = Vec::new();
     for pedal in PEDALS {
@@ -196,4 +195,24 @@ fn a_half_pedal_that_was_never_a_full_press_goes_up_in_the_silence() {
         }
     }
     assert!(wrong.is_empty(), "not lifted in the silence, wanted [40, 0] (pedal, from beat, by, sent): {wrong:?}");
+}
+
+/// A half pedal the silence kept is not the track's to lift: its 0 does not go out, and the pedal a
+/// neighbor holds on the channel stays down.
+#[test]
+fn a_half_pedal_kept_by_the_silence_lifts_nothing() {
+    for pedal in PEDALS {
+        for by in [By::Button, By::Lane] {
+            let (mut s, a, _) = two(vec![cc(1.0, 3, pedal, 40), cc(2.0, 3, pedal, 0)], vec![cc(0.5, 0, pedal, 127), cc(3.0, 0, pedal, 0)]);
+            match by {
+                By::Button => mute(&mut s, a, true),
+                By::Lane => mute_lane(&mut s, a, &[(0, 8 * BAR)]),
+            }
+            let mut rig = Rig::new(s, 512);
+            rig.play(at(2.5));
+            assert_eq!(values(&mut rig, pedal), [127], "pedal {pedal}, {by:?}: B holds it");
+            rig.play(at(4.0));
+            assert_eq!(values(&mut rig, pedal), [127, 0], "pedal {pedal}, {by:?}");
+        }
+    }
 }

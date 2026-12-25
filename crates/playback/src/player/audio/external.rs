@@ -140,8 +140,8 @@ struct Held {
     /// Notes under way in the clips that were not sent (their onset was silenced, withheld, or before
     /// the track had this output): their ends are nobody's (#888).
     unsent: [[u8; 128]; 16],
-    /// For each of [`PEDALS`] the output channels the track pressed it on and has not taken it back to 0:
-    /// what it may still lift in a silence, by every value below 64 on the way there.
+    /// For each of [`PEDALS`] the output channels the track sent it a value above 0 on and has not taken it
+    /// back to 0: what it may still lift in a silence, by every value below 64 on the way there.
     pedals: [u16; PEDALS.len()],
 }
 
@@ -151,22 +151,18 @@ fn pedal_of(message: &[u8]) -> Option<(usize, u16)> {
     Some((pedal(message)?, 1 << (message.first()? & 0x0F)))
 }
 
-/// `message` of `track` went to the output, from its clips or from a chase. A value from 1 to 63 presses
-/// nothing and leaves a press outstanding: a pedal easing up is not up before 0.
+/// `message` of `track` went to the output, from its clips or from a chase. Every value above 0 is the
+/// track's to take back, not only a press (64 or more): a half-pedaling instrument is up at 0 alone.
 fn note_pedal(held: &mut Vec<Held>, track: &Track, message: &[u8]) {
     let Some((place, channel)) = pedal_of(message) else { return };
-    let down = !transit_midi_io::is_release(message);
     let up = message.get(2) == Some(&0);
-    if !down && !up {
-        return;
-    }
     let slot = if up { held.iter().position(|h| h.track == track.id.0) } else { held_slot(held, track) };
     if let Some(on) = slot.and_then(|i| held.get_mut(i)).and_then(|h| h.pedals.get_mut(place)) {
         *on = if up { *on & !channel } else { *on | channel };
     }
 }
 
-/// Whether `track` pressed the pedal `message` moves and has not taken it back to 0.
+/// Whether `track` sent the pedal `message` moves a value above 0 and has not taken it back to 0.
 fn holds_pedal(held: &[Held], track: &Track, message: &[u8]) -> bool {
     let Some((place, channel)) = pedal_of(message) else { return false };
     let on = held.iter().find(|h| h.track == track.id.0).and_then(|h| h.pedals.get(place));
@@ -585,7 +581,7 @@ impl External {
                     },
                 };
                 let pushed = out.push(event);
-                // A pedal the chase pressed for a track is that track's to lift, in a silence too.
+                // A pedal the chase moved off 0 for a track is that track's to lift, in a silence too.
                 if pushed && matches!(event.kind, Kind::Restore { .. }) {
                     note_pedal(held, track, event.message());
                 }
@@ -647,11 +643,11 @@ impl External {
             }
             let (len, frame) = (part.to - part.from, frame.saturating_add(start as u64));
             transit_mix::external_midi_events_owned(session, track, owned, position, len, frame, restart, |event| {
-                // A muted track still ends its notes, and lifts the pedals it pressed. Past the last cut the track is held back from the
+                // A muted track still ends its notes, and lifts the pedals it moved. Past the last cut the track is held back from the
                 // first silent event to the block's end.
                 let silent_now = lanes.silent(position.saturating_add(event.offset as Samples));
                 held_back |= silent_now;
-                // What it did not press it does not lift, nor does it end what the channel's other tracks
+                // What it did not move it does not lift, nor does it end what the channel's other tracks
                 // hold: a message of the channel (CC 120, 121, 123) is not its own.
                 let release = transit_midi_io::is_release(event.message())
                     && match event.bytes {
