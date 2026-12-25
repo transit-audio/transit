@@ -463,7 +463,9 @@ jobs:
   # the rerun of an older run.
   # Runs still in progress are waited for (the tag starts its own Realtime run beside this workflow). A run
   # that is not listed after START_MINUTES, one unfinished after WAIT_MINUTES, and an API that does not
-  # answer by then all fail. After a rerun of a job that had no runner, rerun this job.
+  # answer by then all fail. When both workflows are green, both are read a second time before the job ends: a
+  # run can appear or change while the other workflow is waited for. After a rerun of a job that had no runner,
+  # rerun this job.
   evidence:
     name: evidence (CI and Realtime green on this commit)
     if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -636,21 +638,27 @@ jobs:
               raise Red("no CI run in the 100 commits before the tag")
 
           begun, checks = time.monotonic(), {"CI": ci, "Realtime": realtime}
-          while checks:
+          left, second = dict(checks), False
+          while True:
               waited = time.monotonic() - begun
-              for name, check in list(checks.items()):
+              for name, check in list(left.items()):
                   print(f"{name}, after {waited / 60:.0f} minutes:")
                   try:
                       check()
                       print(f"{name} is green.")
-                      del checks[name]
+                      del left[name]
                   except (Red, NotStarted, Pending) as why:
                       if isinstance(why, Red) or waited >= (START if isinstance(why, NotStarted) else WAIT):
                           sys.exit(f"::error::{TAG} is not published: {name}: {why}")
                       print(f"  waiting: {why}")
+                      second = False
+              if not left and second:
+                  break
+              if not left:
+                  print("Both are green. Reading both a second time in two minutes.")
+                  left, second = dict(checks), True
               sys.stdout.flush()
-              if checks:
-                  time.sleep(120)
+              time.sleep(120)
 
   publish:
     needs: [build, macos-dmg, qualify, evidence]
