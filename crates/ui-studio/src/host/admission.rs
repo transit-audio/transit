@@ -587,6 +587,11 @@ impl StudioApp {
 
     /// ResetSession (C12) and the host's own reset of the old document's view and capture.
     fn reset_session(&mut self) {
+        // The new session begins at 0. The audio thread keeps a place of its own for a followed
+        // master's Continue: it is told before the reset's Stop, which writes that place down (#928).
+        if let Some(player) = &self.player {
+            player.begin_followed_session(0);
+        }
         let applied = self.lifecycle_admit(Event::ResetSession, Some(TransportRequest::ResetSession));
         self.account(&applied, None);
         // The reset's Stop, while it is tracked, holds back the replacement session's

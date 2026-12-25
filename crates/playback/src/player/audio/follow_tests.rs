@@ -190,6 +190,11 @@ impl Run {
         self.control.service(&mut make);
     }
 
+    /// The heap use of the callbacks run under the allocation counter.
+    pub(super) fn measured(&self) -> &[transit_rt::testing::AllocStats] {
+        &self.heap
+    }
+
     /// Click onsets: output frames where the signal rises above the threshold after quiet.
     fn onsets(&self) -> Vec<u64> {
         let (threshold, quiet) = (0.02f32, 480usize);

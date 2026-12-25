@@ -1070,6 +1070,8 @@ mod follow_record_tests;
 #[cfg(test)]
 mod follow_recovery_tests;
 #[cfg(test)]
+mod follow_session_tests;
+#[cfg(test)]
 mod follow_spp_tests;
 #[cfg(test)]
 mod follow_step_tests;

@@ -463,10 +463,14 @@ impl Cycle {
     /// The cycle `range` with its addresses under the saved map (`None`: no cycle or an empty one).
     pub(in crate::player) fn of(range: Option<transit_time::Range>, tempo: &transit_time::TempoMap, sr: transit_time::SampleRate) -> Option<Self> {
         let r = range.filter(|r| r.start < r.end)?;
-        let tick = |x: Samples| tempo.samples_to_ticks_f(x, sr) / SESSION_TICKS_PER_CLOCK;
-        let (qa, qb) = (tick(r.start), tick(r.end));
+        let (qa, qb) = (tick_of(tempo, sr, r.start), tick_of(tempo, sr, r.end));
         (qa.is_finite() && qb.is_finite() && qa < qb).then_some(Self { start: r.start, end: r.end, qa, qb })
     }
+}
+
+/// The musical position (Clock ticks from the top) of a session sample under the saved map.
+fn tick_of(tempo: &transit_time::TempoMap, sr: transit_time::SampleRate, x: Samples) -> f64 {
+    tempo.samples_to_ticks_f(x, sr) / SESSION_TICKS_PER_CLOCK
 }
 
 /// The saved map's session sample of a musical position `q` (Clock ticks from the top).
@@ -561,6 +565,12 @@ pub(in crate::player) struct Follow {
     /// Transit's arrangement position (Clock ticks from the top) where followed playback last
     /// stopped: a master Continue resumes there. Transit's own; never published to the slot.
     pub(in crate::player) retained: Option<f64>,
+    /// The sessions begun ([`crate::FollowCycle::session`]) that `retained` and `anchor_target` were
+    /// last cleared for.
+    sessions_seen: u64,
+    /// Where the host's session stands (Clock ticks from the top): a Continue resumes there in a
+    /// session that replaced another one and was not followed yet. None before any replacement.
+    session_at: Option<f64>,
     /// Where the musical playhead is while following plays (none: not playing by following).
     playhead: Option<Playhead>,
     /// The device's measured host time per output frame (rig run 8): the base rate's clock.
@@ -729,6 +739,27 @@ impl Follow {
         }
     }
 
+    /// The host's session count at a block boundary, before the step (#928). A session that replaced
+    /// another one owns none of the places following left behind: where it stopped, and the target
+    /// resolved for the master's running anchor. They are forgotten once per replacement, and only
+    /// with no followed playback in progress: the step that sees it stop writes down where it stopped,
+    /// which is still a place of the session before. That step starts nothing, so nothing is resolved
+    /// from it before the next boundary comes here.
+    pub(in crate::player) fn session(&mut self, sessions: u64, at: impl FnOnce() -> f64) {
+        if self.sessions_seen != sessions && self.arrangement == Arrangement::Idle {
+            self.sessions_seen = sessions;
+            self.retained = None;
+            self.anchor_target = None;
+        }
+        self.session_at = (self.sessions_seen > 0 && self.retained.is_none()).then(at).filter(|q| q.is_finite());
+    }
+
+    /// Where a Continue resumes: where following last stopped in this session, else where the session
+    /// that replaced another one stands, else the top.
+    fn resumes_at(&self) -> f64 {
+        self.retained.or(self.session_at).unwrap_or(0.0)
+    }
+
     /// One block boundary: `playing` is the transport's state, `t` the host time presenting the
     /// block's first frame (none while the device clock is not valid), `ns_per_frame` the render
     /// frame's duration, `sample_of` the saved map's session sample of a Clock-tick position.
@@ -883,7 +914,7 @@ impl Follow {
     /// the cycle's engagement is judged from. A Start plays from the session's top, or with Cycle
     /// on from the effective cycle's start when that is at or after bar 1 (ADR 0043 section 2's
     /// followed Start); a Continue resumes transit's retained position (its own arrangement
-    /// position where following last stopped; the top when none) on the master's beat grid: the
+    /// position where following last stopped, [`Self::resumes_at`]) on the master's beat grid: the
     /// master resumes at its own retained tick (the Continue's origin); transit at the position
     /// nearest its retained one whose beat phase is the master's, so the clicks stay on the
     /// master's beats. The cycle is engaged when that position is before its end.
@@ -892,7 +923,7 @@ impl Follow {
             let top = self.cycle.map_or(0.0, |c| c.qa.max(0.0));
             Some((top, top))
         } else if s.master.continue_seq.is_some() {
-            let retained = self.retained.unwrap_or(0.0);
+            let retained = self.resumes_at();
             let origin = s.master.origin.map_or(retained, |o| o as f64);
             let beat = 24.0;
             Some(((origin + beat * ((retained - origin) / beat).round()).max(0.0), retained))
@@ -1066,7 +1097,7 @@ impl Follow {
             let q = match self.arrangement {
                 Arrangement::Playing { q, .. } => q - self.shift,
                 // Stopped: the retained position (where a Continue resumes).
-                Arrangement::Idle => self.retained.unwrap_or(0.0),
+                Arrangement::Idle => self.resumes_at(),
             };
             slot.render_report(&Rendered {
                 q,
@@ -1133,7 +1164,7 @@ impl Audio {
     /// stops the transport as the followed source says, wraps it at the cycle's end, and returns
     /// the session samples the block covers while following plays with the block's frames (fewer
     /// than `frames` when the cycle end falls inside it; `None`: not following). Bounded: one slot
-    /// read, one cycle read and a few tempo map lookups; no allocation.
+    /// read, one cycle read, one session read and a few tempo map lookups; no allocation.
     pub(super) fn follow_boundary(&mut self, frames: usize) -> Result<Option<(i64, usize)>, timeline_map::MapError> {
         if self.transport.count_in.is_some() || self.transport.waiting.is_some() {
             return Ok(None);
@@ -1156,12 +1187,14 @@ impl Audio {
         // A Record held for the followed start (S7) joins a running master as a local Play does.
         self.follow.join = self.follow.joins_seen.is_some_and(|seen| seen != joins) || self.transport.follow_record.is_some();
         self.follow.joins_seen = Some(joins);
+        let (sessions, at) = self.shared.follow_cycle.session();
         let (step, first) = {
             let session = self.plans.engine().session();
             let (tempo, sr) = (&session.tempo, session.sample_rate);
             if let Some(cycle) = cycle {
                 self.follow.set_cycle(cycle, tempo, sr);
             }
+            self.follow.session(sessions, || tick_of(tempo, sr, at));
             self.follow.frames = frames;
             self.follow.wrap_to = None;
             let sample_of = |q: f64| sample_of(tempo, sr, q);

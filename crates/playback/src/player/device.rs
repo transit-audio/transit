@@ -452,6 +452,18 @@ impl Player {
     pub fn set_master_owns_transport(&self, owned: bool) {
         self.shared.follow_cycle.set_owned(owned);
     }
+    /// Clock follow (#928): the host is about to replace its session, and the new one begins at `at`.
+    /// Called before the Stop that ends the old one: when that Stop is applied the callback knows
+    /// that the place following stopped at is not the new session's. Two atomic stores.
+    pub fn begin_followed_session(&self, at: Samples) {
+        self.shared.follow_cycle.begin_session(at);
+    }
+    /// Clock follow (#928): where the host's session stands, handed over every frame. A master's
+    /// Continue resumes there in a session that replaced another one, until following has played in
+    /// it. One atomic store.
+    pub fn set_followed_session_position(&self, at: Samples) {
+        self.shared.follow_cycle.set_resume(at);
+    }
     /// Clock follow (slice 4): a local Play while following a running master. The
     /// callback joins it on its grid at the first block boundary after the request (ADR 0043
     /// follow amendment 5.8); with no running master the request is dropped there (the host shows

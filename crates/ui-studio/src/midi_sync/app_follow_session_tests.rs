@@ -89,7 +89,6 @@ fn just_after(at: i64, place: i64) -> bool {
 }
 
 #[test]
-#[ignore = "fails until a session replacement also ends the place the audio thread keeps for a followed Continue (#928)"]
 fn a_followed_continue_after_new_or_open_plays_from_the_new_sessions_start() {
     for command in REPLACED_BY {
         let got = continue_after(command, Before::default());
@@ -100,7 +99,6 @@ fn a_followed_continue_after_new_or_open_plays_from_the_new_sessions_start() {
 /// The session is replaced while the followed master plays on: the audio thread writes down where it
 /// stopped only as it stops, after the replacement was asked for.
 #[test]
-#[ignore = "fails until a session replacement also ends the place the audio thread keeps for a followed Continue (#928)"]
 fn a_followed_continue_plays_from_the_start_of_a_session_opened_while_following_played() {
     for command in REPLACED_BY {
         let got = continue_after(command, Before { while_playing: true, ..Before::default() });
@@ -109,7 +107,6 @@ fn a_followed_continue_plays_from_the_start_of_a_session_opened_while_following_
 }
 
 #[test]
-#[ignore = "fails until a session replacement also ends the place the audio thread keeps for a followed Continue (#928)"]
 fn a_record_waiting_for_the_masters_continue_latches_at_the_new_sessions_place() {
     for command in REPLACED_BY {
         for place in [0, 48_000] {
@@ -121,7 +118,6 @@ fn a_record_waiting_for_the_masters_continue_latches_at_the_new_sessions_place()
 }
 
 #[test]
-#[ignore = "fails until a session replacement also ends the place the audio thread keeps for a followed Continue (#928)"]
 fn a_locate_in_the_new_session_is_where_its_first_followed_continue_plays_from() {
     for command in REPLACED_BY {
         let got = continue_after(command, Before { locate: Some(48_000), ..Before::default() });

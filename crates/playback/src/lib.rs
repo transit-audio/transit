@@ -146,6 +146,12 @@ struct FollowCycle {
     /// The host's local Play requests while following (slice 4, ADR 0043 follow amendment 5.8):
     /// counted; the callback joins a running master at the first boundary after a new one.
     joins: AtomicU64,
+    /// The sessions the host opened in place of another one (#928), counted: where following stopped
+    /// before a new one is of the session before it. Written after `resume`.
+    sessions: AtomicU64,
+    /// Where the host's session stands, in its samples: where a master's Continue resumes in a session
+    /// that replaced another one and was not followed yet.
+    resume: AtomicI64,
     /// S7, a punch-out while following: the record-off that ended a pass latched at a followed
     /// position, applied while following played: its ticket's sequence (0: none, or a write under
     /// way) and the FOLLOWED session sample of the frame it was applied at, the MIDI's end (the
@@ -191,6 +197,24 @@ impl FollowCycle {
     /// The callback: [`FollowCycle::set_owned`]'s latest value.
     fn owned(&self) -> bool {
         self.owned.load(Ordering::Relaxed)
+    }
+
+    /// Control: another session begins, at `at`.
+    fn begin_session(&self, at: transit_time::Samples) {
+        self.resume.store(at, Ordering::Relaxed);
+        self.sessions.fetch_add(1, Ordering::Release);
+    }
+
+    /// Control: where the session stands ([`Self::resume`]).
+    fn set_resume(&self, at: transit_time::Samples) {
+        self.resume.store(at, Ordering::Relaxed);
+    }
+
+    /// The callback: the sessions begun so far, and where the current one stands (read after the count,
+    /// so never a place of the session before the one counted).
+    fn session(&self) -> (u64, transit_time::Samples) {
+        let sessions = self.sessions.load(Ordering::Acquire);
+        (sessions, self.resume.load(Ordering::Relaxed))
     }
 
     /// Control: a local Play while following (the join's request).

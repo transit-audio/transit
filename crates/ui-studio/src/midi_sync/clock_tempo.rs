@@ -71,11 +71,15 @@ impl StudioApp {
         // The cycle Play would loop: while following, the callback starts at its start and loops it
         // on the master's clock (slice 3; L1: a change reaches it at once).
         let cycle = self.wanted_loop();
+        // Where the session stands: a Continue starts there when the session replaced another one and
+        // was not followed yet (#928).
+        let resume = self.retained();
         // The master owns transport whenever a local Play would wait for it (follow_wait), its
         // source present or missing: a Record from stopped then waits for the master's Start too.
         let owned = self.master_owns_transport(self.followed_source().is_some());
         let read: Option<FollowState> = self.player.as_ref().and_then(|player| {
             player.set_follow_cycle(cycle);
+            player.set_followed_session_position(resume);
             player.set_master_owns_transport(owned);
             player.configure_clock_follow(wanted);
             wanted.and_then(|_| player.followed_clock()).filter(|s| s.generation == generation)
