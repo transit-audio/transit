@@ -14,7 +14,7 @@ write a session as one zip bundle, `.transitz`, holding the `.transit` and its `
    [beta release](../../roadmap.md#beta) on loads in every later build. While transit is alpha the
    guarantee is not in force, and three rules hold instead:
    - Avoid gratuitous incompatibility. The corpus (below) holds sessions saved by released builds, and
-     every build loads them.
+     every build loads them unless a documented break says otherwise.
    - A break of the format is intentional and documented: in the record that decides it and in the
      release notes.
    - Alpha never permits silent corruption or destruction of existing session data.
