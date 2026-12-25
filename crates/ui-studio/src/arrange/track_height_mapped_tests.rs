@@ -32,6 +32,16 @@ impl Rig {
         assert_eq!(self.row(i).height, 46.0 + dy, "{what}: the row follows the pointer");
     }
 
+    /// One request on the control channel, answered in a frame of the drag that began at `p`.
+    fn request(&mut self, p: Pos2, dy: f32, method: &str, params: serde_json::Value) -> serde_json::Value {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.app.control_rx = Some(rx);
+        let (request, reply) = crate::ControlRequest::new(method, params);
+        tx.send(request).unwrap();
+        self.frame(vec![Event::PointerMoved(p + vec2(0.0, dy))], Modifiers::NONE, true);
+        reply.try_recv().unwrap()
+    }
+
     /// Releases at `dy`: the exact height is committed once, as the newest undo step.
     fn drop_at(&mut self, i: usize, p: Pos2, dy: f32, what: &str) {
         let steps = self.app.engine.undo_history().len();
@@ -240,6 +250,29 @@ fn mapped_transport_buttons_leave_a_height_drag_alone() {
     r.app.run("edit.undo", json!({})).unwrap();
     assert_eq!(r.stored(0), TrackHeight::Small);
     assert_ne!(r.app.engine.session().edit.loop_playback, cycle, "one Undo takes the height only");
+}
+
+/// A script that asks for state while a height edge is dragged only reads: the drag goes on. The
+/// MIDI sync state is asked for by its own method and as a command, the preview's as a command.
+///
+/// Expected failure before the fix: the first request commits the preview and ends the drag.
+#[test]
+fn a_control_channel_query_leaves_a_height_drag_alone() {
+    for (method, params, key) in [
+        ("midi.sync", json!({}), "outputs"),
+        ("engine.execute", json!({"command": "midi.sync", "params": {}}), "outputs"),
+        ("engine.execute", json!({"command": "preview.status", "params": {}}), "state"),
+    ] {
+        let what = format!("{method} {params}");
+        let mut r = Rig::new(&[TrackHeight::Small]);
+        let p = r.press(0, Modifiers::NONE);
+        r.drag_to(0, p, 20.0, &what);
+        let reply = r.request(p, 30.0, method, params);
+        assert!(reply["ok"] == true && reply["result"].get(key).is_some(), "{what}: {reply}");
+        r.going(&what);
+        r.drag_to(0, p, 54.0, &what);
+        r.drop_at(0, p, 54.0, &what);
+    }
 }
 
 /// The view pages after the playhead that a mapped Play started: that is no command of the user's

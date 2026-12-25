@@ -44,8 +44,10 @@ pub(crate) fn replacing(id: &str) -> bool {
     matches!(id, "session.new" | "session.open" | "session.close" | "session.revert")
 }
 
+/// The commands registered as queries, and the preview's state: `preview.*` runs in the app and is
+/// not registered.
 fn query(id: &str) -> bool {
-    transit_engine::cmd::command_specs().iter().any(|s| s.id == id && !s.journal && !s.undoable && !s.view)
+    id == "preview.status" || transit_engine::cmd::command_specs().iter().any(|s| s.id == id && !s.journal && !s.undoable && !s.view)
 }
 
 /// The commands that only change a value: a control an automation lane can have, a trim, a surround
