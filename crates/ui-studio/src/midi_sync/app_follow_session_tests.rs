@@ -178,6 +178,24 @@ fn a_continue_in_the_block_of_the_resets_stop_starts_at_the_new_sessions_start()
     }
 }
 
+/// The same block, and whose content plays in it: the reset's end is judged once, at its Stop's receipt,
+/// and refused while the master plays, so the audio thread is never handed the new session.
+#[test]
+#[ignore = "#932: New or Open in the block of the master's Start or Continue leaves the old session playing"]
+fn a_session_opened_in_the_block_of_the_masters_start_reaches_the_audio_thread() {
+    for command in REPLACED_BY {
+        for message in [START, CONTINUE] {
+            let (mut r, _dir, path) = followed_with_next(message);
+            r.run(command, json!({"path": path})).unwrap();
+            r.steps(30);
+            let player = r.app.player.as_ref().unwrap();
+            assert!(player.is_playing(), "{command}, message {message:#x}: the master plays");
+            let handed = player.has_requested_session(&r.app.engine.session_arc());
+            assert!(handed, "{command}, message {message:#x}: the old session plays on, the host is {:?}", r.app.lifecycle.phase);
+        }
+    }
+}
+
 /// The reset's Stop is refused and tried again on later frames, and meanwhile the master stops and
 /// continues: the old session, still with the audio thread, is followed and stopped once more after the
 /// replacement was told. That place is not the new session's either: its Continue plays from its start.
