@@ -615,6 +615,8 @@ impl StudioApp {
         self.engine.transport.position = self.cursor();
         prime_disk(self.engine.session(), self.engine.transport.position);
         self.admission.reset_position = Some(self.engine.transport.position);
+        // What was published as heard is of the session before.
+        self.publish_heard();
         let _ = self.sync_player_session();
     }
 
