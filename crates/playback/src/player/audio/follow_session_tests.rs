@@ -78,6 +78,41 @@ fn replaced(device: Device, while_playing: bool, place: i64) {
     assert!(heap.iter().all(|h| h.is_zero()), "{what}: the replacement allocated on the callback: {heap:?}");
 }
 
+/// A session that replaced a replacement is one too: its first Continue plays from its own start, and
+/// from then on the place following stopped at in it is kept, as in the one before.
+#[test]
+fn each_of_two_replacements_begins_at_its_own_start_and_then_keeps_its_own_place() {
+    let events = [
+        (0.51, Ev::Start),
+        (3.01, Ev::Stop),
+        (4.01, Ev::Continue),
+        (6.01, Ev::Stop),
+        (7.01, Ev::Continue),
+        (9.01, Ev::Stop),
+        (10.01, Ev::Continue),
+    ];
+    let script = master(11.0, &events);
+    for device in DEVICES {
+        let mut run = run_on(device);
+        until(&mut run, &script, at(3.5));
+        for (which, resumes) in [("the first", 4.2), ("the second", 7.2)] {
+            let what = format!("device {device:?}, {which} replacement");
+            assert!(stopped(&run) && run.audio.follow.retained.is_some_and(|q| q > 90.0), "{what}: the session before was followed");
+            run.audio.shared.follow_cycle.begin_session(0);
+            until(&mut run, &script, at(resumes));
+            assert_eq!(base(&run, &what), 0.0, "{what}: its first Continue");
+            until(&mut run, &script, at(resumes + 2.3));
+        }
+        let what = format!("device {device:?}");
+        assert!(stopped(&run), "{what}: the master's last Stop");
+        let kept = run.audio.follow.retained.expect("the second replacement's own place");
+        assert!((kept - 96.0).abs() < 3.0, "{what}: stopped at {kept}");
+        until(&mut run, &script, at(10.2));
+        assert!((base(&run, &what) - kept).abs() <= 12.0, "{what}: resumed at {}, not near {kept}", base(&run, &what));
+    }
+    super::external::FRAME_NS.set(None);
+}
+
 /// The replacement and the master's Continue reach the callback in one block: the Continue is already the
 /// new session's.
 #[test]
