@@ -139,6 +139,7 @@ impl Rig {
                 ns_per_frame: NS as f64,
                 plan: PlanGeneration::from_raw(self.plan),
             };
+            self.external.callback(Some(H0 + self.rendered * NS), self.rendered);
             self.external.block(&self.s, block);
             self.wire.pass(H0 + self.rendered * NS);
             self.pos += frames as i64;
@@ -157,6 +158,7 @@ impl Rig {
             ns_per_frame: NS as f64,
             plan: PlanGeneration::from_raw(self.plan),
         };
+        self.external.callback(Some(H0 + self.rendered * NS), self.rendered);
         self.external.block(&self.s, block);
         self.rendered += self.block as u64;
         self.wire.pass(H0 + self.rendered * NS);
