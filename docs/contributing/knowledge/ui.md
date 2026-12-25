@@ -19,14 +19,14 @@ automation pass cannot cut a drag short:
 | Command | The height gesture |
 |---|---|
 | A value (`value_change`: faders, pans, sends, trims, device parameters, macros, `automation.*`) | Goes on |
-| Mute, solo, record arm, `transport.*`, Cycle, and the other commands that only play, locate or silence (`performance`) | Goes on |
+| Mute, solo, record arm, `transport.*`, Cycle, and the commands that only play or silence (`performance`, `PLAYBACK`) | Goes on |
 | A query | Goes on |
 | Tracks added, deleted, moved, grouped; zoom and scroll; another height command | Is committed first |
-| Anything else: undo, save, selection, clip and note edits, devices, the automation mode | Is committed first |
+| Anything else: undo, save, selection, going to a marker, clip and note edits, devices, the automation mode | Is committed first |
 | `session.new`, `open`, `close`, `revert` | Is dropped |
 
-A new command that only changes a value belongs in `value_change`, one that only plays or locates in
-`performance`. Some things the app does by itself go around the boundary: `run_follow_up` selects a
+A new command that only changes a value belongs in `value_change`, one that only plays or silences
+in `PLAYBACK`. Some things the app does by itself go around the boundary: `run_follow_up` selects a
 placed take, a pass writes its points with `execute_merged`, and paging after the playhead and
 scrolling back to a take's count-in pickups use `execute`. Others go through it: an imported file that
 is ready commits the height first. `commit_height_preview` takes the gesture

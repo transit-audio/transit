@@ -42,6 +42,16 @@ impl Rig {
         reply.try_recv().unwrap()
     }
 
+    /// A range selected between a marker at 24,000 and one at 96,000.
+    fn select_a_range_between_markers(&mut self) {
+        for at in [24_000, 96_000] {
+            self.app.run("markers.add", json!({"at": at})).unwrap();
+        }
+        let track = self.ids[0].0;
+        self.app.run("edit.select", json!({"tracks": [track], "start": 48_000, "end": 72_000})).unwrap();
+        assert_eq!(self.app.engine.session().edit.selection, transit_time::Range::new(48_000, 72_000));
+    }
+
     /// Releases at `dy`: the exact height is committed once, as the newest undo step.
     fn drop_at(&mut self, i: usize, p: Pos2, dy: f32, what: &str) {
         let steps = self.app.engine.undo_history().len();
@@ -275,46 +285,51 @@ fn a_control_channel_query_leaves_a_height_drag_alone() {
     }
 }
 
-/// Commands outside `transport.` that only play, locate or silence, from the control channel: the
-/// drag goes on. Recalling a memory location can select its range, so it is a selection and commits
-/// the height first.
+/// Commands outside `transport.` that only play or silence, from the control channel: the drag goes
+/// on, and the selected range, the selected tracks and the zoom stay as they were. It runs every
+/// command of the list, so one that changes the selection cannot join it. Without an audio device
+/// `preview.play` is refused; what it does to the drag is the same.
 ///
 /// Expected failure before the fix: Play Timeline commits the preview and ends the drag.
+/// Negative control: `markers.next` put in the list: the selection changes.
 #[test]
-fn playback_and_locate_commands_outside_the_transport_leave_a_height_drag_alone() {
-    for (command, goes_on) in [
-        ("edit.play_timeline", true),
-        ("markers.next", true),
-        ("markers.previous", true),
-        ("event.all_notes_off", true),
-        ("preview.stop", true),
-        ("markers.recall", false),
-    ] {
+fn playback_commands_outside_the_transport_leave_a_height_drag_and_the_selection_alone() {
+    for command in PLAYBACK {
         let mut r = Rig::new(&[TrackHeight::Small]);
-        for at in [24_000, 96_000] {
-            r.app.run("markers.add", json!({"at": at})).unwrap();
-        }
-        r.app.run("transport.locate", json!({"at": 48_000})).unwrap();
+        r.select_a_range_between_markers();
+        let kept = |r: &Rig| {
+            let e = &r.app.engine.session().edit;
+            json!([e.selection, e.timeline_selection, e.selected_tracks, e.selected_clips, e.zoom])
+        };
+        let before = kept(&r);
+        let p = r.press(0, Modifiers::NONE);
+        r.drag_to(0, p, 20.0, command);
+        let reply = r.request(p, 30.0, "engine.execute", json!({"command": command, "params": {"path": "a.wav"}}));
+        assert_eq!(reply["ok"], command != "preview.play", "{command}: {reply}");
+        assert_eq!(kept(&r), before, "{command}: the selection and the view stay");
+        assert_eq!(r.app.is_playing(), command == "edit.play_timeline", "{command}");
+        r.going(command);
+        r.drag_to(0, p, 54.0, command);
+        r.drop_at(0, p, 54.0, command);
+    }
+}
+
+/// Going to a marker replaces the selection, so it commits the height first, as any selection does.
+///
+/// Negative control: the commands taken for playback ones: the drag goes on.
+#[test]
+fn going_to_a_marker_commits_a_height_drag_first() {
+    for (command, at) in [("markers.next", 96_000), ("markers.previous", 24_000), ("markers.recall", 24_000)] {
+        let mut r = Rig::new(&[TrackHeight::Small]);
+        r.select_a_range_between_markers();
         let p = r.press(0, Modifiers::NONE);
         r.drag_to(0, p, 20.0, command);
         let params = if command == "markers.recall" { json!({"number": 1}) } else { json!({}) };
         let reply = r.request(p, 30.0, "engine.execute", json!({"command": command, "params": params}));
         assert_eq!(reply["ok"], true, "{command}: {reply}");
-        let at = match command {
-            "markers.next" => 96_000,
-            "markers.previous" | "markers.recall" => 24_000,
-            _ => 48_000,
-        };
-        assert_eq!(r.app.engine.session().edit.playhead, at, "{command}");
-        assert_eq!(r.app.is_playing(), command == "edit.play_timeline", "{command}");
-        if goes_on {
-            r.going(command);
-            r.drag_to(0, p, 54.0, command);
-            r.drop_at(0, p, 54.0, command);
-        } else {
-            assert!(r.app.arrange.height_gesture.is_none(), "{command}: the drag ended");
-            assert_eq!(r.commits(), 1, "{command}: the height first");
-        }
+        assert_eq!(r.app.engine.session().edit.selection, transit_time::Range::point(at), "{command}: the range is gone");
+        assert!(r.app.arrange.height_gesture.is_none(), "{command}: the drag ended");
+        assert_eq!(r.commits(), 1, "{command}: the height first");
     }
 }
 
