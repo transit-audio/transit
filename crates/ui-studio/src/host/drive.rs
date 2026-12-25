@@ -83,10 +83,21 @@ impl StudioApp {
     pub(crate) fn observed(&self) -> Observed {
         let (playing, position) = match &self.player {
             // As in [`Self::refresh_playback`]: a dead output never says that it stopped.
-            Some(p) => (p.is_playing() && !self.lifecycle.faulted, p.position()),
+            Some(p) => {
+                let playing = p.is_playing() && !self.lifecycle.faulted;
+                // Where the Player stands is then a place of the session before, which nothing may keep.
+                (playing, if self.position_of_the_session_before(playing) { self.retained() } else { p.position() })
+            }
             None => (self.engine.transport.playing, self.engine.transport.position),
         };
         Observed { playing, position, cursor: self.cursor(), take_resources: self.take_resources(), reopen_pending: self.reopen_pending() }
+    }
+
+    /// The Player's position belongs to the session that a reset replaced: until the Player has taken the
+    /// new one, whatever it plays, and from then on until it has played (#846). A silent output can say
+    /// for seconds that it plays the session before.
+    fn position_of_the_session_before(&self, playing: bool) -> bool {
+        self.admission.reset_position.is_some() && (self.restore_pending || !playing)
     }
 
     /// Admit a host event through the lifecycle with the Player port, observed now; what it shows
@@ -563,18 +574,16 @@ impl StudioApp {
     }
 
     /// Publish one sampled pair: playing, and the Player's position while playing and while
-    /// stopped, except after a session reset, when the new session's start is reported until
-    /// playback starts. At a natural end this reports the resting position immediately; main
+    /// stopped, except after a session reset, when the new session's start is reported until its
+    /// playback starts ([`Self::position_of_the_session_before`]). At a natural end this reports the resting position immediately; main
     /// briefly reported the cursor first (the accepted S2d readout difference). Lifecycle
     /// decisions read `observed`, not this published pair.
     fn publish_pair(&mut self, playing: bool, position: Samples) {
         self.engine.transport.playing = playing;
-        if playing {
+        if !self.position_of_the_session_before(playing) {
             self.admission.reset_position = None;
-            self.engine.transport.position = position;
-        } else {
-            self.engine.transport.position = self.admission.reset_position.unwrap_or(position);
         }
+        self.engine.transport.position = self.admission.reset_position.unwrap_or(position);
     }
 
     /// Admission steps 2 to 4 (and the step's H1): drain, refresh, read the stage, then deliver
