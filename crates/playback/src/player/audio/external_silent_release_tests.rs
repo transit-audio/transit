@@ -123,6 +123,33 @@ fn a_pedal_pressed_before_the_silence_goes_up_in_it() {
     }
 }
 
+/// A pedal easing up as its track falls silent goes on to where its clip takes it: each value below 64
+/// goes out until 0, for an instrument that half-pedals. One that never gets to 0 rests where it would
+/// on a heard track.
+#[test]
+fn a_pedal_easing_up_as_its_track_falls_silent_goes_all_the_way() {
+    for pedal in PEDALS {
+        for ramp in [&[127, 100, 60, 30, 0][..], &[127, 100, 60, 30]] {
+            for by in [By::Button, By::Lane] {
+                let clip = (2..).zip(ramp).map(|(half, v)| cc(f64::from(half) / 2.0, 3, pedal, i32::from(*v))).collect();
+                let (mut s, a, _) = two(clip, Vec::new());
+                if let By::Lane = by {
+                    mute_lane(&mut s, a, &[(at(1.75), 16 * BAR)]);
+                }
+                let mut rig = Rig::new(s, 512);
+                rig.play(at(1.75));
+                assert_eq!(values(&mut rig, pedal), [127, 100], "pedal {pedal}, {by:?}: heard");
+                if let By::Button = by {
+                    rig.edit(|s| mute(s, a, true));
+                }
+                rig.block = 8192;
+                rig.play(41 * BAR); // past the clip's end
+                assert_eq!(values(&mut rig, pedal), ramp, "pedal {pedal}, {by:?}: silent from 100 on");
+            }
+        }
+    }
+}
+
 /// A wrap lifts what the track held; its pedal-up in the silent lap after it has nothing to lift.
 #[test]
 fn a_pedal_a_wrap_lifted_is_not_lifted_again_in_the_silence() {
