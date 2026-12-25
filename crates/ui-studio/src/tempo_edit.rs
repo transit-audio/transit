@@ -285,9 +285,11 @@ pub fn tempo_field(app: &mut StudioApp, ui: &mut Ui) {
     if resp.drag_stopped()
         && let Some(d) = app.tempo_ui.drag.take()
     {
-        // A drag that ends where it began is no edit: take its step back.
+        // A drag that ends where it began is no edit: take its step back. During an automation pass
+        // the step also holds what the pass wrote meanwhile, so it stays (#847).
         let now = app.engine.session().tempo.tempo_at_tick(d.tick);
-        if (now - d.start).abs() < 0.005 && app.engine.undo_history().len() == d.undo_len + 1 {
+        let own = !crate::automation::passing(app) && app.engine.undo_history().len() == d.undo_len + 1;
+        if (now - d.start).abs() < 0.005 && own {
             app.engine.undo();
         }
         app.engine.end_merge();

@@ -44,8 +44,37 @@ pub(crate) fn replacing(id: &str) -> bool {
     matches!(id, "session.new" | "session.open" | "session.close" | "session.revert")
 }
 
+/// The commands registered as queries, and the preview's state: `preview.*` runs in the app and is
+/// not registered.
 fn query(id: &str) -> bool {
-    transit_engine::cmd::command_specs().iter().any(|s| s.id == id && !s.journal && !s.undoable && !s.view)
+    id == "preview.status" || transit_engine::cmd::command_specs().iter().any(|s| s.id == id && !s.journal && !s.undoable && !s.view)
+}
+
+/// The commands that only change a value: a control an automation lane can have, a trim, a surround
+/// pan, MIDI effect parameters, automation. They come from controllers, plug-in editors and a write
+/// pass while the pointer drags a height edge, and no row depends on them.
+///
+/// Here and in [`performance`] the mix commands are matched without their prefix: several have no
+/// control or menu yet, and the command reachability gate takes a whole id in this crate for one.
+fn value_change(id: &str) -> bool {
+    crate::automation::lane_control(id)
+        || id.starts_with("automation.")
+        || matches!(id.strip_prefix("mix."), Some("trim" | "surround_pan" | "send_surround_pan" | "midi_effect_params"))
+}
+
+/// The commands outside `transport.` that only play or silence. None changes the selection, the track
+/// list or the layout (the tests run each one of this list over a selected range); going to a marker
+/// replaces the selection, so it is not one.
+const PLAYBACK: [&str; 4] = ["edit.play_timeline", "event.all_notes_off", "preview.play", "preview.stop"];
+
+/// Mute, solo, record arm, the transport (Cycle is `options.loop_playback`) and [`PLAYBACK`]: a mapped
+/// button, a key or a script sends them during the drag, and they change neither the track list nor
+/// the layout.
+fn performance(id: &str) -> bool {
+    id.starts_with("transport.")
+        || id == "options.loop_playback"
+        || PLAYBACK.contains(&id)
+        || matches!(id.strip_prefix("mix."), Some("mute" | "solo" | "clear_mutes" | "clear_solos" | "record_arm"))
 }
 
 impl StudioApp {
@@ -63,16 +92,28 @@ impl StudioApp {
             return;
         }
         let tracks: Vec<_> = gesture.originals.iter().map(|(id, _)| id.0).collect();
-        if let Err(error) = self.execute("track.height", &json!({"tracks": tracks, "height": gesture.points})) {
+        let params = json!({"tracks": tracks, "height": gesture.points});
+        let result = if crate::automation::passing(self) {
+            // During a write pass it is a step of its own beside the pass's, as any command (#847).
+            let result = crate::automation::run_in_pass(self, "track.height", &params, |e| e.execute("track.height", &params));
+            let _ = self.admit(crate::host::Cause::Commands);
+            result
+        } else {
+            self.execute("track.height", &params)
+        };
+        if let Err(error) = result {
             self.status.set(error.to_string());
             log::warn!("track.height: {error}");
         }
     }
 
+    /// What command `id` does to a height gesture in progress, whoever sends it (ADR 0044, decision
+    /// 5 and its amendment of 2026-12-22): a session replacement drops it; a query, a value change, or
+    /// mute, solo, arm, transport and playback leave it going; any other command commits it first.
     pub(crate) fn before_height_command(&mut self, id: &str) {
         if replacing(id) {
             self.drop_height_preview();
-        } else if !query(id) {
+        } else if !value_change(id) && !performance(id) && !query(id) {
             self.commit_height_preview();
         }
     }
@@ -96,9 +137,16 @@ impl StudioApp {
         result
     }
 
-    /// `Engine::execute_merged`, then the admission, as [`Self::execute`].
+    /// `Engine::execute_merged`, then the admission, as [`Self::execute`]. During an automation pass
+    /// a control the pass does not write runs beside the pass's undo step (#847).
     pub(crate) fn execute_merged(&mut self, id: &str, params: &serde_json::Value, key: &str) -> transit_engine::Result<serde_json::Value> {
-        let result = self.engine.execute_merged(id, params, key);
+        let result = if crate::automation::beside_pass(self, id, params) {
+            crate::automation::run_beside_pass(self, id, params, key)
+        } else {
+            let result = self.engine.execute_merged(id, params, key);
+            crate::automation::note_merged(self, id, params);
+            result
+        };
         let _ = self.admit(crate::host::Cause::Commands);
         result
     }

@@ -271,6 +271,9 @@ pub struct Engine {
     merge_key: Option<String>,
     /// The key every merged gesture takes while held (see `hold_merge`).
     merge_hold: Option<String>,
+    /// A gesture beside the held one: its key, and the document its step restores (which names the
+    /// step, see `execute_merged_beside`).
+    merge_beside: Option<(String, Arc<Session>)>,
     /// The tempo gesture in progress, so each step retimes from the gesture's start.
     tempo_gesture: Option<TempoGesture>,
     /// While a gesture step runs: the document its retime converts from.
@@ -395,6 +398,7 @@ impl Engine {
             state_noise: dirty::NoiseMap::new(),
             merge_key: None,
             merge_hold: None,
+            merge_beside: None,
             tempo_gesture: None,
             retime_base: None,
             retimed: false,

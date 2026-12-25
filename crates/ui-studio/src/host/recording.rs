@@ -1232,7 +1232,7 @@ impl StudioApp {
         };
         *report = if midi.dropped > 0 { format!("{status}; {}", events_lost(midi.dropped, false)) } else { status };
         let clips: Vec<u64> = ids.iter().map(|c| c.0).collect();
-        let _ = self.run("edit.select", json!({"clips": clips}));
+        let _ = self.run_follow_up("edit.select", json!({"clips": clips}));
         if let Some((t, _)) = ids.first().and_then(|id| s.find_clip(*id)) {
             self.ui.focus_track = Some(t);
         }
@@ -1350,7 +1350,7 @@ impl StudioApp {
             report.push_str(&format!(" as take {n}"));
         }
         let clips: Vec<u64> = ids.iter().map(|c| c.0).collect();
-        let _ = self.run("edit.select", json!({"clips": clips}));
+        let _ = self.run_follow_up("edit.select", json!({"clips": clips}));
         if let Some((t, _)) = placed.first() {
             self.ui.focus_track = Some(*t);
         }

@@ -13,9 +13,9 @@
 //! in [`crate::UiState`], never in the document.
 //!
 //! While playing, tracks in Write record the fader, and tracks in Touch or Latch record the control
-//! being moved (Latch keeps writing it after release until Stop), through `automation.set_point`
-//! with `from` (the write pass `transit-ui-egui` runs, plan 06 section 3). A pass is one undo
-//! step. Clicking a fader, knob or send highlights its lane when that lane is open. In Touch the
+//! being moved (Latch keeps writing it after release until Stop or until the track leaves Latch),
+//! through `automation.set_point` with `from` (the write pass `transit-ui-egui` runs, plan 06
+//! section 3). A pass is one undo step. Clicking a fader, knob or send highlights its lane when that lane is open. In Touch the
 //! mix does not read a held control's lane and returns to it over a short ramp on release (#188):
 //! the pass tells the engine what is held every frame (`Engine::set_touched`).
 //!
@@ -34,8 +34,11 @@ pub(crate) mod grab;
 mod pass;
 mod shifted;
 pub(crate) mod stamps;
-use pass::thin_after_pass;
-pub(crate) use pass::{note_pass_edit, passing, run_in_pass, write_pass};
+pub(crate) use pass::{
+    beside_pass, discard, hosted_touch, lane_control, note_merged, note_pass_edit, passing, question_waits, release_left_latches, run_beside_pass,
+    run_in_pass, unfinished, write_pass,
+};
+use pass::{end_track_runs, thin_after_pass};
 
 use crate::StudioApp;
 use crate::arrange::{Map, R4, RowGeo, r4};
@@ -357,20 +360,32 @@ pub struct AutoState {
     pub layout: AutoLayout,
     serial: u64,
     /// The write pass: where each lane last wrote, the playhead at the last write, the latched
-    /// lanes of Latch tracks, and how many points it wrote.
-    last: HashMap<(TrackId, String), Samples>,
+    /// lanes of Latch tracks (until Stop or until the track leaves Latch), and how many points it
+    /// wrote.
+    pub(crate) last: HashMap<(TrackId, String), Samples>,
     last_at: Option<Samples>,
     /// Per lane: the value last written, and where a still value skipped its latest step.
     last_v: HashMap<(TrackId, String), f32>,
-    skipped: HashMap<(TrackId, String), Samples>,
-    latched: Vec<(TrackId, String)>,
-    writing: bool,
+    pub(crate) skipped: HashMap<(TrackId, String), Samples>,
+    /// Lanes whose run ended because they stopped being written: `last` still says where, and the
+    /// next point starts a new run (`pass::end_runs`).
+    ended: std::collections::HashSet<(TrackId, String)>,
+    pub(crate) latched: Vec<(TrackId, String)>,
+    /// The tracks that were in a writing mode when that was last looked at
+    /// (`pass::release_left_latches`): one in Latch that is not among them came from Read or Off.
+    in_writing: Vec<TrackId>,
+    /// Playback stopped since the write pass last ran (`playback_stopped`).
+    stopped: bool,
+    pub(crate) writing: bool,
+    /// How many frames a save question has waited for the running pass to end
+    /// (`pass::question_waits`).
+    question_wait: u32,
     pub points_written: usize,
     /// The tracks the running pass wrote to (thinned when the pass or their Write ends).
-    passed: Vec<TrackId>,
+    pub(crate) passed: Vec<TrackId>,
     /// Per written lane, the time spans the pass wrote (a locate starts a new span), and the undo
     /// counter after the pass's latest write: if it still holds at the end, the pass is the newest step.
-    spans: HashMap<(TrackId, String), Vec<(Samples, Samples)>>,
+    pub(crate) spans: HashMap<(TrackId, String), Vec<(Samples, Samples)>>,
     /// The session as it stood when the running pass began: the curve every guard of its curve
     /// protection holds (`pass::guard`).
     origin: Option<std::sync::Arc<transit_model::Session>>,
@@ -507,10 +522,14 @@ impl StudioApp {
         let writes =
             |m: AutomationMode| matches!(m, AutomationMode::Write | AutomationMode::Touch | AutomationMode::Latch | AutomationMode::TouchLatch);
         if self.auto.writing && self.auto.passed.contains(&t) && !writes(mode) {
-            // Leaving Write mid-pass: thin what it wrote, then change the mode, all in the pass's step.
+            // Leaving Write mid-pass: its runs end, what it wrote is thinned, then the mode changes,
+            // all in the pass's step.
+            end_track_runs(self, t);
             self.auto.passed.retain(|x| *x != t);
             thin_after_pass(self, &[t], false);
-            return self.execute_ui_merged("mix.automation_mode", &params, PASS).map_err(|e| e.to_string());
+            let r = self.execute_ui_merged("mix.automation_mode", &params, PASS).map_err(|e| e.to_string());
+            release_left_latches(self);
+            return r;
         }
         self.run("mix.automation_mode", params)
     }
@@ -526,18 +545,18 @@ impl StudioApp {
             str::to_string,
         );
         if own {
-            self.engine.end_merge();
+            self.end_gesture();
         }
         let mut res = Ok(());
         for (id, p) in cmds {
-            if let Err(e) = self.execute_ui_merged(id, &p, &key) {
+            if let Err(e) = self.execute_point_edit(id, &p, &key) {
                 self.status.set(e.to_string());
                 res = Err(e.to_string());
                 break;
             }
         }
         if own {
-            self.engine.end_merge();
+            self.end_gesture();
         }
         res
     }
@@ -853,7 +872,7 @@ fn lane_input(app: &mut StudioApp, ui: &mut Ui, s: &Session, t: &Track, lane: &L
                 let moving = |a: &Samples| app.auto.selection.iter().any(|q| q.track == t.id.0 && q.lane == lid && q.at == *a);
                 let group: Vec<(Samples, f32)> = pts.iter().filter(|p| moving(&p.0)).copied().collect();
                 let fixed: Vec<Samples> = pts.iter().map(|p| p.0).filter(|a| !moving(a)).collect();
-                app.engine.end_merge();
+                app.end_gesture();
                 app.auto.serial += 1;
                 let key = format!("autodrag:{}", app.auto.serial);
                 app.auto.gesture = Some(AutoGesture::Point(Box::new(PointDrag {
@@ -950,7 +969,7 @@ fn lane_input(app: &mut StudioApp, ui: &mut Ui, s: &Session, t: &Track, lane: &L
                     }
                 }
             }
-            Some(AutoGesture::Point(_)) => app.engine.end_merge(),
+            Some(AutoGesture::Point(_)) => app.end_gesture(),
             other => app.auto.gesture = other,
         }
     }

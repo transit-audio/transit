@@ -26,7 +26,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo clippy --locked -p transit-mix -p transit-plugin-host -p transit-dsp -p transit-rt -p transit-playback -- -D warnings   # lib targets only: the `testing` feature stays off (#215)
 cargo test --locked --workspace --no-fail-fast   # CI leaves out --no-fail-fast, so it stops at the first test binary that fails
-cargo test -p transit-rt --release   # no CI workflow runs this one
+cargo test -p transit-rt --release   # required for a code landing, which runs it; no CI workflow does
 cargo xtask layers      # crate layering and the no-UI-below-L6 rule; includes file-size and temp-dirs
 cargo xtask feature-leaks   # part of the workspace never builds a dependency again with other features
 cargo xtask assets      # every bundled asset has a row in ATTRIBUTION.md
@@ -55,10 +55,11 @@ CI also runs these, which the list leaves out:
 The native-backend features need no SDK. The Linux job of `.github/workflows/ci.yml` is the Linux
 compile proof. It needs `libasound2-dev` and `pkg-config`, adds the native JACK clippy and tests, and
 runs the plug-in editor window tests under Xvfb (`xvfb-run`). CI runs a strided subset of the oracle
-nulls; a release run sets `TRANSIT_FULL_ORACLE=1` for the full ones. The job lists are in
+nulls; `TRANSIT_FULL_ORACLE=1` runs the full ones ([where that happens](docs/contributing/evidence/gates.md#known-enforcement-gaps)). The job lists are in
 [`hardware-and-ci.md`](docs/contributing/evidence/hardware-and-ci.md#ci); details and the reasons are
 in [`gates.md`](docs/contributing/evidence/gates.md).
-A pull request from outside merges only on green CI.
+A pull request from outside merges only on green CI; the maintainer checks that before merging, and no
+repository setting does.
 
 Tests take scratch folders from `transit_test_support::TestDir` (removed when the test ends); `cargo xtask temp-dirs` rejects a direct system temp directory call. `transit-*` folders left in the system temp directory by older runs are safe to delete.
 
@@ -107,7 +108,7 @@ Rules:
 - No panics in non-test code; return errors.
 - No Rust file over 1500 lines (`cargo xtask file-size`); split by concern before adding to a file near the budget. A data table (a file that only holds a lookup table, kept whole) is exempt through a reviewed row in `DATA_TABLES` in `xtask/src/file_size.rs`; the gate checks the file holds data only.
 - Tests do not assert scheduling or real-clock outcomes, and a failing test is never rerun to make it pass
-  ([`gates.md`](docs/contributing/evidence/gates.md), [escapes](docs/escapes/)).
+  ([the rule on reruns](docs/contributing/evidence/gates.md#reruns), [escapes](docs/escapes/)).
 - A change under `.github/workflows/` or to the path-filter gate (`xtask/src/ci_path_filters*`, and how it is started) needs an
   independent review ([`ci-path-filters.md`](docs/contributing/evidence/ci-path-filters.md#changes-that-need-independent-review)).
 - Use American English in code, comments, UI strings and docs.

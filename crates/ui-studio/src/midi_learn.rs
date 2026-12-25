@@ -666,9 +666,7 @@ impl StudioApp {
             if let Some(what) = self.midi_learn.swept.take() {
                 log::info!("MIDI Learn: sweep ended at {what}");
             }
-            if !crate::automation::passing(self) {
-                self.engine.end_merge();
-            }
+            self.end_gesture();
         }
         // The worker cannot wake the UI, so while anything is mapped (or a learn waits) the UI looks
         // in now and then: at the normal rate while the controller is moving, a learn waits or a

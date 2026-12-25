@@ -240,9 +240,7 @@ pub(crate) fn begin_drag(app: &mut StudioApp, t: Target, height: f32) -> bool {
         return false;
     }
     // A write pass (slice 7) holds one undo step for the pass and the drags in it.
-    if !crate::automation::passing(app) {
-        app.engine.end_merge();
-    }
+    app.end_gesture();
     app.mixer.wheel = None;
     let raw = app.shown_value(t).map_or(0.0, |v| match t {
         Target::Pan(_) | Target::SendPan(..) => v,
