@@ -190,7 +190,8 @@ struct Counters {
     /// Echo route revocations so far; the echo route generation is this plus 1 (never 0).
     echo_revocations: AtomicU64,
     /// Note-ons not sent because their channel's restoration would have reached the synth more than
-    /// [`RESTORE_BOUND_NS`] after them (their note-offs are not sent either).
+    /// [`RESTORE_BOUND_NS`] after them (their note-offs are not sent either), and the bank selects and
+    /// programs whose bank was given up at [`opening::MAX_OWED`].
     withheld: AtomicU64,
     /// Note-ons sent late within the bound, behind their channel's restoration.
     restore_late: AtomicU64,

@@ -583,7 +583,6 @@ fn a_jump_ends_what_an_opening_still_owes() {
 /// later opening there on another bank: the program was written on the first one's bank, and its note
 /// sounds on that patch, also once more is owed than the port may owe.
 #[test]
-#[ignore = "#888: past 4,096 owed values the bank a neighbor's program waits for is dropped"]
 fn more_owed_than_a_port_may_owe_never_puts_a_neighbors_program_on_the_wrong_bank() {
     for openings in [1, 60] {
         let mut s = tracks([OPENED, BESIDE, APART]);
@@ -607,4 +606,38 @@ fn more_owed_than_a_port_may_owe_never_puts_a_neighbors_program_on_the_wrong_ban
         let beside: Vec<_> = patches(&wire, 0).into_iter().filter(|n| n.0 == 70).collect();
         assert_eq!(beside, [(70, Some(40), [Some(1), Some(2)])], "{openings} later openings: the neighbor's program and the bank it selects from");
     }
+}
+
+/// More bank and program groups than a port may owe, a neighbor's program and note behind each: the
+/// bound holds, the oldest programs are withheld and reported with their notes, and every other one
+/// selects from its own bank. A note on another channel is not held up meanwhile.
+#[test]
+fn more_programs_waiting_than_a_port_may_owe_groups_are_withheld_never_on_another_bank() {
+    let mut s = tracks([OPENED, BESIDE, APART]);
+    push(&mut s, [note_on(APART, B, 9, 80)]);
+    let over = 104;
+    let bank = |k: usize| [Some((k / 100) as u8), Some((k % 100) as u8)];
+    for k in 0..opening::MAX_OWED + over {
+        let group = transit_mix::BankProgram { selecting: bank(k), program: Some(5), latch: bank(k) };
+        let state = OutEvent { kind: Kind::RestorePatch { quiet: false, group }, delay_ns: YIELDS, ..message(OPENED, B, [0xB0, 0, 0]) };
+        push(&mut s, [state, program(B, 0), note_on(BESIDE, B, 0, 70)]);
+        if k % 1_000 == 999 {
+            s.at(B);
+        }
+    }
+    s.at(B);
+    assert_eq!(s.worker.owed.len(), opening::MAX_OWED);
+    assert_eq!(withheld(&s), 2 * over as u64, "a program and its note each");
+    assert_eq!(s.worker.withheld_on, [(1, BESIDE, 0, WithheldWhy::Restoring)]);
+    let apart = note_on(APART, B + 50 * MS, 9, 81);
+    push(&mut s, [apart]);
+    run(&mut s, B, B + 100 * MS);
+    let wire = on_wire(&s);
+    on_time(&wire, &[apart]);
+    let notes = patches(&wire, 0);
+    assert!(notes.len() >= 5, "{notes:?}");
+    for (k, note) in notes.iter().enumerate() {
+        assert_eq!(*note, (70, Some(40), bank(over + k)), "note {k} on the wire");
+    }
+    assert_eq!(s.worker.counters.dropped.load(Ordering::Relaxed), 0);
 }

@@ -25,12 +25,14 @@
 //! that selected the program, the program, the bank latched since. On a DIN port (320 us a byte) a
 //! message on the wire and such a group take 5.44 ms, 6.40 ms with one such note, 8.32 ms with three,
 //! 10.88 ms with two groups and one note; with the usual group of 8 bytes and no note, 3.52 ms. So a
-//! neighbor's program can go more than [`RESTORE_BOUND_NS`] late. It is late, never withheld, and what
+//! neighbor's program can go more than [`RESTORE_BOUND_NS`] late. It is late, and what
 //! queued behind it is too; the opened track's note that would start past that bound is withheld, and
 //! adds nothing. Nothing goes faster past a limit.
 //!
 //! What is owed is bounded: a newer value replaces the older one of its kind, unless something waiting
-//! between the two needs the older ([`Worker::merge_owed`]).
+//! between the two needs the older ([`Worker::merge_owed`]). Past [`MAX_OWED`] a bank and program group
+//! is given up only together with the programs that need it: withheld and reported, never sent on another
+//! bank.
 use super::restore::note_on;
 use super::*;
 
@@ -214,8 +216,9 @@ impl Worker {
     }
 
     /// Too much is owed on `port`: the notes that keep older values there are withheld and reported, and
-    /// of each kind only the newest value is kept. A bank and program group a neighbor's program waited
-    /// for is dropped and counted.
+    /// of each kind only the newest value is kept, but for the bank and program groups a waiting bank
+    /// select or program needs. Where those alone are too many, the oldest go
+    /// ([`Self::give_up_groups`]).
     fn shed(&mut self, port: usize) {
         let mut notes: Vec<Pending> = self.waiting.iter().map(|w| w.item).chain(self.pending.iter().copied()).collect();
         notes.retain(|p| p.event.kind == Kind::Message && self.on_port(p, port).is_some_and(|i| self.owes(i, p, true)));
@@ -230,7 +233,59 @@ impl Worker {
         kinds.sort_unstable();
         kinds.dedup();
         for kind in kinds {
-            self.merge(port, kind, true);
+            self.merge(port, kind, kind.1.is_some());
+        }
+        self.give_up_groups(port, self.owed_on(port).saturating_sub(MAX_OWED));
+    }
+
+    /// Drops the `excess` oldest of the bank and program groups owed on `port` that a newer one of their
+    /// channel follows. What needs a dropped group does not go on another bank: it is withheld and
+    /// reported, and what comes behind the newer group sounds on that.
+    fn give_up_groups(&mut self, port: usize, excess: usize) {
+        if excess == 0 {
+            return;
+        }
+        let mut groups: Vec<(u64, u8)> =
+            self.owed.iter().filter(|o| o.port == port && !o.begun && o.patch()).map(|o| (o.item.arrival, o.channel())).collect();
+        groups.sort_unstable();
+        let mut older = groups.iter();
+        let mut given_up = Vec::new();
+        while let Some(&(from, channel)) = older.next().filter(|_| given_up.len() < excess) {
+            given_up.extend(older.clone().find(|newer| newer.1 == channel).map(|&(to, _)| (from, to, channel)));
+        }
+        for &(from, to, channel) in &given_up {
+            self.withhold_behind_patch(port, channel, from, to);
+            for t in self.tracks.iter_mut().filter(|t| t.port == port && (from..to).contains(&t.opened)) {
+                t.opened = to;
+            }
+        }
+        self.owed.retain(|o| o.port != port || o.begun || !o.patch() || !given_up.iter().any(|g| (g.0, g.2) == (o.item.arrival, o.channel())));
+    }
+
+    /// Of what arrived between `from` and `to` for `channel` of `port`, every bank select and program,
+    /// and each note-on from the first of those on, is withheld and reported.
+    fn withhold_behind_patch(&mut self, port: usize, channel: u8, from: u64, to: u64) {
+        let depends = |p: &Pending| {
+            let sent = |i: &usize| p.origin == Origin::Playback || self.echoes(*i, p.event.message());
+            from < p.arrival
+                && p.arrival < to
+                && (changes_patch(p) || (p.event.kind == Kind::Message && note_on(p.event.message())))
+                && self.on_port(p, port).filter(sent).is_some_and(|i| self.channel_of(i, p) == channel)
+        };
+        let mut gone: Vec<Pending> = self.waiting.iter().map(|w| w.item).chain(self.pending.iter().copied()).filter(depends).collect();
+        let Some(first) = gone.iter().filter(|p| changes_patch(p)).map(|p| p.arrival).min() else { return };
+        gone.retain(|p| p.arrival >= first);
+        gone.sort_unstable_by_key(|p| p.arrival);
+        let goes = |p: &Pending| gone.binary_search_by_key(&p.arrival, |g| g.arrival).is_ok();
+        self.waiting.retain(|w| !goes(&w.item));
+        self.pending.retain(|p| !goes(p));
+        for p in &gone {
+            let Some(i) = self.place_of(p.event.track) else { continue };
+            if p.origin == Origin::Playback && note_on(p.event.message()) {
+                self.keep_back(i, p.event.message(), WithheldWhy::Restoring);
+            } else {
+                self.withhold(i, WithheldWhy::Restoring);
+            }
         }
     }
 
