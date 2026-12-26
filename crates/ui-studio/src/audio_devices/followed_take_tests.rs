@@ -152,7 +152,7 @@ impl Followed {
             let mut d = f.devices.borrow_mut();
             d.next = d.now() as f64;
         }
-        f.to_clock(80);
+        f.until_clock(80);
         assert!(!f.r.t.app.is_playing(), "stopped by the master");
         f
     }
@@ -175,7 +175,7 @@ impl Followed {
     }
 
     /// Host steps, one in four blocks (21 ms), until the master has sent `n` Clocks.
-    fn to_clock(&mut self, n: u64) {
+    fn until_clock(&mut self, n: u64) {
         while self.devices.borrow().clock < n {
             self.frame(4);
         }
@@ -184,18 +184,18 @@ impl Followed {
     /// Record pressed while the followed master plays, then `at_the_jump` from the master within one
     /// frame of the host, more than a beat into the take; the musician's Stop two beats later.
     fn record_over(mut self, at_the_jump: &[(u64, u8)]) -> Take {
-        self.to_clock(108);
+        self.until_clock(108);
         assert!(self.r.t.app.is_playing(), "the master's Continue plays");
         self.r.cmd("transport.record", json!({}));
         let pressed = self.r.block;
-        self.to_clock(JUMP - 2);
+        self.until_clock(JUMP - 2);
         self.devices.borrow_mut().master.extend(at_the_jump.iter().map(|&(before, byte)| (JUMP, before, byte)));
         while self.devices.borrow().clock < JUMP {
             self.frame(1);
         }
         let busy_from = self.devices.borrow().block;
         self.frame(13);
-        self.to_clock(200);
+        self.until_clock(200);
         let _ = self.r.t.app.run("transport.stop", json!({}));
         for _ in 0..20 {
             self.frame(4);
@@ -346,7 +346,7 @@ fn a_take_in_a_session_continued_just_before_its_handover_lies_where_it_was_play
 fn record_over(tag: &str, at_the_jump: &[(u64, u8)]) -> Take {
     let mut f = Followed::new(tag);
     f.devices.borrow_mut().master.push((88, 1_000_000, CONTINUE));
-    f.to_clock(90);
+    f.until_clock(90);
     let take = f.record_over(at_the_jump);
     take.right_before(tag);
     take
