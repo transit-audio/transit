@@ -6,7 +6,7 @@
 //! when each block, and each note, lies where transit played what was heard as it was played: a fixed
 //! time before it arrived. Around a jump that is not where transit played as it arrived: what arrives
 //! just after the jump was played to what sounded before it. And a take is whole when every block and
-//! note heard while transit played is in it once, and nothing heard while it stood still.
+//! note heard while transit played is in it once, and nothing heard while it stood still. It is cut to the frame where playback was heard to stop and start.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
@@ -36,6 +36,12 @@ const NOTE_OFF: i64 = 200;
 /// What a block of audio may lie off by: its first frame is known exactly and audio is placed by the frame.
 /// One for two roundings: the place its part begins at, and the published position it is compared with.
 const AUDIO_OFF: i64 = 1;
+/// How long before its arrival, in frames, an input frame was heard: the device's latency both ways and the
+/// delay of the inserts of the rig. A whole number, as device and session have one rate. Where a take is cut is
+/// judged by it to the frame, with nothing allowed: a cut is a count of input frames, so no position is read and
+/// nothing is rounded. Playback starts and stops between two callbacks: each renders one block (256 frames, and no
+/// cycle to cut it), and the follow step comes before it.
+const HEARD: i64 = 2_800;
 
 /// The devices: the audio driver, the master and the keyboard, all moved by [`Devices::block`].
 struct Devices {
@@ -247,6 +253,8 @@ impl Followed {
         let resumed = stretches.get(1).and_then(|jumped| d.position(jumped.0));
         // (The block it is, or the note's key; the block it arrived in; where it lies).
         let (mut audio, mut notes, mut others) = (Vec::new(), Vec::new(), Vec::new());
+        // The input frames each clip holds, counted since the device started.
+        let mut frames: Vec<(i64, i64)> = Vec::new();
         for clip in s.all_clips() {
             match &clip.content {
                 transit_model::ClipContent::Audio { source, offset, .. } => {
@@ -256,6 +264,7 @@ impl Followed {
                     let (from, len) = (usize::try_from(*offset).unwrap(), usize::try_from(clip.end() - clip.start).unwrap());
                     // The values come round after 255 blocks: counted through the file, not from the clip.
                     let mut block = pass.start.saturating_sub(24);
+                    let mut begins = None;
                     for i in 1..(from + len).min(file.len()) {
                         if file[i].to_bits() == file[i - 1].to_bits() || file[i].to_bits() == 0 {
                             continue;
@@ -263,9 +272,13 @@ impl Followed {
                         // The first frame of a block: the next one that carries this value.
                         block = (block..block + 255).find(|&b| signal(b).to_bits() == file[i].to_bits()).expect("an input block's value");
                         if i >= from {
-                            audio.push((block, block, clip.start + i64::try_from(i - from).unwrap()));
+                            let into = i64::try_from(i - from).unwrap();
+                            begins.get_or_insert(i64::from(block) * 256 - into);
+                            audio.push((block, block, clip.start + into));
                         }
                     }
+                    let begins = begins.expect("a clip in which an input block begins");
+                    frames.push((begins, begins + clip.end() - clip.start));
                 }
                 transit_model::ClipContent::Midi { sequence } => {
                     let start = s.tempo.samples_to_ticks(clip.start, s.sample_rate);
@@ -282,7 +295,8 @@ impl Followed {
                 }
             }
         }
-        let audio = Kept::of(&d, &stretches, pass, &audio, None, AUDIO_OFF);
+        let mut audio = Kept::of(&d, &stretches, pass, &audio, None, AUDIO_OFF);
+        audio.cuts = Cuts::of(frames, &stretches, pass);
         let played: Vec<_> = d.noted.iter().filter(|n| n.0 < HELD).map(|n| (u32::from(n.0), n.1)).collect();
         let notes = Kept::of(&d, &stretches, pass, &notes, Some(&played), NOTE_OFF);
         let ends = stretches.iter().map(|s| d.position(s.1).unwrap()).collect();
@@ -290,7 +304,42 @@ impl Followed {
     }
 }
 
-/// The blocks, or the notes, of a take against those heard over it. A block is told by its first frame.
+/// The input frames a take holds, against those heard over each stretch of playback.
+#[derive(Default, Debug)]
+struct Cuts {
+    /// What the clips hold, those that touch in the input as one.
+    kept: Vec<(i64, i64)>,
+    heard: Vec<(i64, i64)>,
+}
+
+impl Cuts {
+    fn of(mut clips: Vec<(i64, i64)>, stretches: &[(u32, u32)], pass: &Range<u32>) -> Self {
+        clips.sort_unstable();
+        let mut kept: Vec<(i64, i64)> = Vec::new();
+        for (from, to) in clips {
+            match kept.last_mut() {
+                Some(last) if last.1 == from => last.1 = to,
+                _ => kept.push((from, to)),
+            }
+        }
+        // The input frame that arrives with an output frame is the one of the block before.
+        let arrives = |block: u32| i64::from(block) * 256 - 256 + HEARD;
+        // Recording ends with what the musician's own Stop finds received.
+        let received = i64::from(pass.end) * 256;
+        let heard = stretches.iter().map(|s| (arrives(s.0), arrives(s.1 + 1).min(received))).filter(|(from, to)| from < to).collect();
+        Self { kept, heard }
+    }
+
+    /// Each stretch is kept from its first frame to its last. The take itself may begin earlier: today it does
+    /// with what was played, not heard, as Record latched.
+    fn right(&self) -> bool {
+        self.kept.len() == self.heard.len()
+            && self.kept.iter().zip(&self.heard).enumerate().all(|(n, (k, h))| k.1 == h.1 && (k.0 == h.0 || n == 0 && k.0 < h.0))
+    }
+}
+
+/// The blocks, or the notes, of a take against those heard over it. A block is told by its first frame; where
+/// between two of those the clips are cut is in `cuts`.
 #[derive(Default, Debug)]
 struct Kept {
     /// How far from where playback was as it arrived each lies that arrived before playback was first cut.
@@ -302,10 +351,13 @@ struct Kept {
     after: Vec<i64>,
     /// How many were heard over each stretch of playback, and how many more than that arrived after it.
     heard: Vec<(usize, usize)>,
-    /// Heard while transit played, arrived before the musician's Stop, and in no clip; in more than one place; in a clip though transit stood still.
+    /// Heard while transit played, arrived before the musician's Stop, and in no clip; in more than one place;
+    /// in a clip though transit stood still.
     missing: Vec<u32>,
     twice: Vec<u32>,
     unheard: Vec<u32>,
+    /// Of the audio only.
+    cuts: Cuts,
     allowed: i64,
 }
 
@@ -356,20 +408,22 @@ impl Kept {
 
     /// And all that was heard is kept once, with nothing else.
     fn whole(&self) -> bool {
-        self.right() && self.missing.is_empty() && self.twice.is_empty() && self.unheard.is_empty()
+        self.right() && self.cuts.right() && self.missing.is_empty() && self.twice.is_empty() && self.unheard.is_empty()
     }
 
     fn says(&self) -> String {
         let ends = |v: &Vec<i64>| format!("{} from {:?} to {:?}", v.len(), v.iter().min(), v.iter().max());
         let which = |v: &Vec<u32>| format!("{} ({:?} to {:?})", v.len(), v.first(), v.last());
         format!(
-            "off by: before {}, after {}; heard in each stretch, and arrived after it: {:?}; missing {}, twice {}, kept from silence {}",
+            "off by: before {}, after {}; heard in each stretch, and arrived after it: {:?}; missing {}, twice {}, kept from silence {}; input frames kept {:?}, heard {:?}",
             ends(&self.before),
             ends(&self.after),
             self.heard,
             which(&self.missing),
             which(&self.twice),
-            which(&self.unheard)
+            which(&self.unheard),
+            self.cuts.kept,
+            self.cuts.heard
         )
     }
 }
@@ -415,6 +469,7 @@ impl Take {
 
     /// All that was heard while transit played over the take is kept, once, where it was heard, and nothing else.
     fn whole(&self) {
+        assert!((self.audio.off + HEARD).abs() <= AUDIO_OFF, "heard {HEARD} frames before it arrives: {}", self.says());
         assert!(self.audio.whole() && self.notes.whole(), "{}", self.says());
     }
 
@@ -597,6 +652,8 @@ struct Wrong {
     silence: i64,
     /// Frames the second one lies late.
     late: i64,
+    /// Frames the first one ends late, and the second one begins late (in the file and in place) and ends late.
+    cuts: (i64, i64, i64),
     /// Blocks the held note runs on past the playback's end.
     held: i64,
     /// Frames into the second one it is cut once more, into two that touch (0: not).
@@ -634,10 +691,10 @@ fn the_judge_of_a_followed_take_accepts_two_takes_cut_where_the_playback_was_hea
                     // one block later.
                     let until = d.position(stopped).unwrap() - clip.start;
                     let gap = i64::from(jumped - stopped - 1) * 256;
-                    first.length = until + (wrong.silence - wrong.short.0) * 256;
-                    *offset += until + gap;
-                    second.length = clip.length - until - gap - wrong.short.1 * 256;
-                    second.start = begins + wrong.late;
+                    first.length = until + (wrong.silence - wrong.short.0) * 256 + wrong.cuts.0;
+                    *offset += until + gap + wrong.cuts.1;
+                    second.length = clip.length - until - gap - wrong.short.1 * 256 - wrong.cuts.1 + wrong.cuts.2;
+                    second.start = begins + wrong.late + wrong.cuts.1;
                     if wrong.cut > 0 {
                         assert!((*offset + wrong.cut) / 256 > 255, "the values have come round in the file");
                         let mut rest = second.clone();
@@ -693,6 +750,13 @@ fn the_judge_of_a_followed_take_accepts_two_takes_cut_where_the_playback_was_hea
         let take = by_hand(wrong);
         assert!(take.audio_right() && !take.audio.whole(), "{what}: {}", take.says());
         assert_eq!((take.audio.missing.len(), take.audio.unheard.len(), take.audio.twice.len()), (missing, unheard, 0), "{what}: {}", take.says());
+    }
+    // Cut away from where the playback was heard to stop or start, by less than a block: every block that begins
+    // in what was heard is still there once, in its place.
+    for cuts in [(-1, 0, 0), (-15, 0, 0), (-17, 0, 0), (-100, 0, 0), (1, 0, 0), (0, -100, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, -100)] {
+        let audio = by_hand(Wrong { cuts, ..Wrong::default() }).audio;
+        assert!(audio.right() && audio.missing.is_empty() && audio.twice.is_empty() && audio.unheard.is_empty(), "{cuts:?}: {}", audio.says());
+        assert!(!audio.cuts.right() && !audio.whole(), "cut {cuts:?} frames late: {}", audio.says());
     }
     for late in [2, -2, 256] {
         assert!(!by_hand(Wrong { late, ..Wrong::default() }).audio_right(), "{late} frames late");
