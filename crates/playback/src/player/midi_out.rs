@@ -34,7 +34,7 @@ const PORT_POLL: Duration = Duration::from_millis(250);
 /// The thread sleeps until this long before a deadline and yields for the rest.
 const SPIN_NS: u64 = 300_000;
 /// A send this late against its deadline counts as late.
-const LATE_NS: u64 = 2_000_000;
+pub(in crate::player) const LATE_NS: u64 = 2_000_000;
 /// The per-track deadline clamp (`Track::last`) never holds an event more than this past now, so
 /// one bogus far-future stamp cannot hold back the rest of a track's playback.
 const CLAMP_CAP_NS: u64 = 2_000_000_000;

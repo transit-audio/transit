@@ -143,11 +143,18 @@ sends it at `H + destination offset`.
   program and the controllers that queued behind it (`still_queued`); one that waited ahead of it is dropped.
   Other channels never wait for more than the message on the wire. A jump's restorations go as before, in one pass.
 - **A silent track's clips** end only what the track sent: a note-off if its note-on went out, a pedal-up (CC 64, 66, 67, 69) if
-  its press did, from the clips or a chase (`Held::pedals`, `holds_pedal` in `player/audio/external.rs`, by output channel). The
+  a value above 0 of its own did, a half pedal (1 to 63) included, from the clips or a chase (`Held::pedals`, `holds_pedal` in
+  `player/audio/external.rs`, by output channel). The
   claim on a pedal ends at value 0, not at the first value below 64, so a half-pedaling instrument gets the whole way up. CC 120,
   121 and 123 are not sent. Anything else would end what a neighbor on the port and channel holds, or cancel what it is owed.
   Limits, both on a shared channel: a pedal at rest between 1 and 63 is still the track's, so the ups after a later, unsent press
-  go out; and so does the up of a chase's press the output skipped because the port already had that value.
+  go out; and so does the up of a chase's press the output skipped because the port already had that value. A jump
+  lifts only a pressed pedal (64 or more), and Stop also sustain, so the claim on one resting between 1 and 63 is kept over them
+  (`Held::released`, `Held::stopped`) while the track plays at the same port and channel. A 0 still waiting at the output is discarded by
+  Stop, and by a jump when its block was rendered ahead and taken back; the claim comes back (`Held::up_at`, `Held::discarded`). At Stop a 0
+  due less than `LATE_NS` (2 ms) ago counts as discarded, for the audio side cannot know; if it did go out, the clip's
+  values from 1 to 63 and its next 0 go out once more in the next silence. Limit: a locate past the clip's 0 in the silence sends no 0;
+  and a press discarded that way counts as sent, so a half pedal under it is no longer the track's and, once muted, its 0 is held back (#931).
 - **Live input on a silent track** (`Worker::echoes`, the one answer, in `midi_out/worker.rs`): sent are the key-up of a key the
   echo holds, the up of a pedal it holds (`PEDALS`: CC 64, 66, 67 and 69, tracked for each origin and channel), and a controller's return
   to rest. Every release (Stop, panic, jump, move, end of the live route) lifts the pedals it finds held. What is not sent does not wait, hold a note back or stand for an owed
