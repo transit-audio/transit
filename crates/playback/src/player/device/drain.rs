@@ -48,6 +48,8 @@ pub(super) struct DeliveryHold {
     release: usize,
     /// The frames of the block to run as soon as the next `stop` is submitted.
     block_after_stop: Option<usize>,
+    /// What to run as soon as the next `replace_session` is called.
+    before_replacement: Option<Box<dyn FnOnce(&Player)>>,
 }
 
 /// A Player call a host test can make refuse with `Busy` (test-hooks only).
@@ -131,6 +133,19 @@ impl Player {
     /// device's callback can: it applies the Stop before the host has done anything after it.
     pub fn run_block_after_next_stop_for_test(&self, frames: usize) {
         self.delivery.borrow_mut().block_after_stop = Some(frames);
+    }
+
+    /// Test seam: the next `replace_session` first does `run`, for example the blocks a real device's
+    /// callback can run between the host's last look at it and the new session's handover.
+    pub fn run_before_next_replacement_for_test(&self, run: impl FnOnce(&Self) + 'static) {
+        self.delivery.borrow_mut().before_replacement = Some(Box::new(run));
+    }
+
+    pub(super) fn run_before_replacement(&self) {
+        let run = self.delivery.borrow_mut().before_replacement.take();
+        if let Some(run) = run {
+            run(self);
+        }
     }
 
     pub(super) fn run_block_after_stop(&self) {

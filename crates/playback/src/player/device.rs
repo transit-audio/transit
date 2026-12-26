@@ -242,6 +242,8 @@ impl Player {
     pub fn replace_session(&self, session: Arc<Session>) -> Result<SessionRequestId, PlayerError> {
         #[cfg(feature = "test-hooks")]
         self.test_refusal(drain::TestRefusal::UpdateSession)?;
+        #[cfg(feature = "test-hooks")]
+        self.run_before_replacement();
         // Counted again (#928, first by `begin_followed_session`): a reset whose Stop was refused lets
         // the old session be followed until here, and where that stopped is not the new one's place.
         self.shared.follow_cycle.count_session();

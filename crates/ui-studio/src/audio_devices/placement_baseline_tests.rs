@@ -664,6 +664,8 @@ fn placement_matches_the_baseline() {
 #[path = "existing_curve_tests.rs"]
 mod existing_curve_tests;
 
+#[path = "followed_take_tests.rs"]
+mod followed_take_tests;
 /// The press lead through the host, on this rig (ADR 0073 rules 3.12 and 3.13; the S5 lane's tests).
 #[path = "press_host_tests.rs"]
 mod press_host_tests;
