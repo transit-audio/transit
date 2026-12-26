@@ -202,6 +202,9 @@ impl Transport {
     /// A pass latched at `point`. One latched at a followed position begins its first part there; any other
     /// has no parts, and closes the one before it all the same.
     pub(super) fn boundary_latched(&mut self, ticket: start::Ticket, point: start::Point, session: &Session) {
+        if self.boundaries.is_none() {
+            return;
+        }
         let at = self.moment(point.output_frame);
         let followed = self.follow_pass.is_some();
         let Some(boundaries) = &mut self.boundaries else { return };
@@ -213,6 +216,9 @@ impl Transport {
 
     /// Playback stopped at the next output frame.
     pub(super) fn boundary_stopped(&mut self, session: &Session, why: EndedBy) {
+        if self.boundaries.is_none() {
+            return;
+        }
         let at = self.moment(self.timeline.next_output());
         if let Some(boundaries) = &mut self.boundaries {
             boundaries.stop(at, &placing(session), why);
@@ -221,6 +227,9 @@ impl Transport {
 
     /// The pass ends for good at the next output frame, if there is one.
     pub(super) fn boundary_closed(&mut self, session: &Session, why: ClosedBy) {
+        if self.boundaries.is_none() {
+            return;
+        }
         let at = self.moment(self.timeline.next_output());
         if let Some(boundaries) = &mut self.boundaries {
             boundaries.close(at, &placing(session), why);
@@ -270,6 +279,9 @@ impl Audio {
     /// A followed start at session sample `from` was applied and its first block is known: a pass whose
     /// last part ended begins the next one, at the frame that presents the start.
     pub(super) fn boundary_started(&mut self, from: Samples) {
+        if self.transport.boundaries.is_none() {
+            return;
+        }
         self.boundary_block();
         let state = &self.transport;
         let at = state.moment(state.hold.map_or(state.timeline.next_output(), |hold| hold.until));
