@@ -237,6 +237,50 @@ fn a_place_the_old_session_stopped_at_while_the_resets_stop_was_refused_is_not_t
     }
 }
 
+/// The same refused Stop, applied at last by the very block the master's Continue arrives for, after the
+/// old session was followed and stopped again: the retry tells of the replacement before its Stop.
+#[test]
+fn a_continue_in_the_block_of_the_resets_retried_stop_starts_at_the_new_sessions_start() {
+    for command in REPLACED_BY {
+        let (mut r, drum, ..) = rig_with_followers("follow-retried-stop", true);
+        let dir = transit_test_support::TestDir::new("follow-retried-stop-file");
+        let path = dir.path().join("Other.transit").to_string_lossy().into_owned();
+        r.run("session.save_as", json!({"path": path, "replace": true})).unwrap();
+        let (from, mut asked) = (host(r.frames()), false);
+        // The master plays five beats in all, so its beat falls on the session's start.
+        let trace = frame_loop(&mut r, &drum, 300, 120.0, &mut |n, r| match n {
+            24 => vec![(drum.clone(), -1_000_000, START)],
+            110 if !asked => {
+                asked = true;
+                r.app.player.as_ref().unwrap().refuse_stops_for_test(true);
+                r.run(command, json!({"path": path})).expect_err("the reset's Stop is refused");
+                Vec::new()
+            }
+            114 | 148 => vec![(drum.clone(), -1_000_000, STOP)],
+            118 => vec![(drum.clone(), -1_000_000, CONTINUE)],
+            _ => Vec::new(),
+        });
+        let clocks = trace.last().unwrap().0;
+        assert!((150..170).contains(&clocks) && asked, "{command}: {clocks} Clocks");
+        let due = from + clocks * 1_000_000_000 / 48;
+        while host(r.frames()) < due {
+            r.step();
+        }
+        let port = r.fake.input_port(&drum).unwrap();
+        assert!(port.deliver_at(0, due - 1_000_000, &[CONTINUE]) && port.deliver_at(0, due, &[0xf8]));
+        r.settle_ingress();
+        let player = r.app.player.as_ref().unwrap();
+        let stopped = player.position();
+        assert!(!player.is_playing() && stopped > 20_000, "{command}: the old session stopped again, at {stopped}");
+        player.refuse_stops_for_test(false);
+        player.run_block_after_next_stop_for_test(512);
+        r.app.poll_player();
+        let player = r.app.player.as_ref().unwrap();
+        assert!(player.is_playing(), "{command}: the Continue plays in the block of the Stop");
+        assert!(just_after(player.position(), 0), "{command}: plays from {}", player.position());
+    }
+}
+
 /// Within one session the place is kept: each Continue goes on, to the beat, where the master's Stop
 /// before it stopped playback.
 #[test]
