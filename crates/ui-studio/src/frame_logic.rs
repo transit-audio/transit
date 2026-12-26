@@ -254,6 +254,7 @@ impl StudioApp {
                         | "track.commit"
                         | "file.export_midi"
                         | "file.export_dawproject"
+                        | "file.bounce_stems"
                         | "file.bounce_consolidated"
                         | "clip.split_to_mono"
                         | "mix.record_arm"
