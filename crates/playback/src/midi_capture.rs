@@ -46,7 +46,14 @@ pub struct CapturedEvent {
     /// The sequence of the record-start ticket whose pass captured it (0: none, a pass without a
     /// ticket). T2 (c), the pass owns its press state: an event of an earlier pass is never taken
     /// into a later pass's capture.
-    pub ticket: u64,
+    pub ticket: u32,
+}
+
+/// A record-start ticket's sequence as an event carries it. Sequences count a runtime's Record presses
+/// in steps of eight, so 32 bits hold half a billion of them; one past that reads as the last, never as an
+/// earlier pass's.
+pub(crate) fn ticket_of(sequence: u64) -> u32 {
+    u32::try_from(sequence).unwrap_or(u32::MAX)
 }
 
 /// The event as it was before the lookahead and the mapping quality were recorded: the two fields
@@ -332,7 +339,7 @@ impl Capture {
         while let Ok(event) = self.queue.pop() {
             // T2 (c), the pass owns its press state: an event an earlier pass's ticket captured (a
             // stale replay that reached the queue after this pass began) is never this pass's.
-            if event.ticket != 0 && event.ticket <= self.floor {
+            if event.ticket != 0 && u64::from(event.ticket) <= self.floor {
                 continue;
             }
             if self.events.len() < CAPACITY {

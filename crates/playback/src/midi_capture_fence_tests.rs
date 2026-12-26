@@ -56,7 +56,7 @@ fn race(mut main: impl FnMut(&mut Capture, u64), check: impl Fn((u64, u64), u64)
                     return;
                 }
                 spin((r.wrapping_mul(2_654_435_761) >> 7) % 48);
-                let event = CapturedEvent { ticket: r, ..fence_event(r) };
+                let event = CapturedEvent { ticket: ticket_of(r), ..fence_event(r) };
                 assert!(sink.push(event), "the queue has room");
                 let saw = check(sink.press_checks(), r);
                 audio_saw.store(saw, Ordering::Relaxed);

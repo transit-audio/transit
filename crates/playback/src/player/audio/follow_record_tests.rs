@@ -151,7 +151,7 @@ fn record_at_the_start(clock: Presentation) {
     assert!(k.run.audio.transport.recording, "{clock:?}: the held Record latched with the master's Start");
     let (pass, latch_frame, _) = latch.expect("the pass latched at the followed start");
     k.capture.poll();
-    let got: Vec<(u64, Message)> = k.capture.events().iter().filter(|e| e.ticket == pass).map(|e| (e.frame, e.message)).collect();
+    let got: Vec<(u64, Message)> = k.capture.events().iter().filter(|e| u64::from(e.ticket) == pass).map(|e| (e.frame, e.message)).collect();
     eprintln!("{clock:?}: latch frame {latch_frame}; captured {got:?}");
     let keyed =
         |key: u8| got.iter().filter(|(_, m)| matches!(m, Message::NoteOn { key: k, .. } | Message::NoteOff { key: k, .. } if *k == key)).count();
@@ -241,7 +241,7 @@ fn record(
     assert!(k.run.audio.transport.recording, "the held Record latched with the master's Start");
     let (pass, latch_frame, _) = latch.expect("the pass latched at the followed start");
     k.capture.poll();
-    let got = k.capture.events().iter().filter(|e| e.ticket == pass).copied().collect();
+    let got = k.capture.events().iter().filter(|e| u64::from(e.ticket) == pass).copied().collect();
     (pass, latch_frame, got, adopted)
 }
 

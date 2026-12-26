@@ -958,7 +958,7 @@ impl Audio {
                 unmapped: mapped.is_none(),
                 press: pressed,
                 // The ticket whose pass captures it (T2 (c)); a replay names its own press's.
-                ticket: owner,
+                ticket: crate::midi_capture::ticket_of(owner),
             };
             if admitted
                 && (state.count_in.is_some() || (state.recording && state.playing) || pressed)

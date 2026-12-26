@@ -260,7 +260,11 @@ impl PressMidi {
                                 publisher.mark_press_lost(ticket);
                             }
                             if r.replay && r.arrival >= press && exact && (r.write.is_some() || !crate::live_controllers::held(&r.event.message)) {
-                                capture.push(crate::midi_capture::CapturedEvent { press: true, ticket: ticket.sequence(), ..r.event });
+                                capture.push(crate::midi_capture::CapturedEvent {
+                                    press: true,
+                                    ticket: crate::midi_capture::ticket_of(ticket.sequence()),
+                                    ..r.event
+                                });
                                 #[cfg(test)]
                                 {
                                     self.work.replayed += 1;
@@ -297,7 +301,7 @@ impl PressMidi {
                 continue;
             }
             // Its arrival stamp is the latch too (no lead): a HEARD take is placed by arrival.
-            capture.push(crate::midi_capture::CapturedEvent { ticket, frame: latch, lead: 0, ..r.event });
+            capture.push(crate::midi_capture::CapturedEvent { ticket: crate::midi_capture::ticket_of(ticket), frame: latch, lead: 0, ..r.event });
         }
         self.filled = 0;
         self.evicted = None;
