@@ -226,11 +226,11 @@ impl History {
         }
     }
 
-    /// The musical position at `frame` as an edge, and the rate there: `frame` may be the first one after the
+    /// The musical position at `frame` as an edge: `frame` may be the first one after the
     /// last block rendered, where a stop applied before the next block lies.
-    pub(super) fn edge(&self, frame: u64) -> Option<(f64, f64)> {
+    pub(super) fn edge(&self, frame: u64) -> Option<f64> {
         let entry = self.get(self.holding(frame)?)?;
-        (!entry.stopped() && frame <= entry.end()).then(|| (entry.at(frame), entry.v))
+        (!entry.stopped() && frame <= entry.end()).then(|| entry.at(frame))
     }
 }
 

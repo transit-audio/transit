@@ -161,7 +161,7 @@ fn each_boundary_says_where_and_when_playback_was_cut() {
             assert!((k.saturating_sub(1)..=k).any(|k| pass.seen[k].3 == received), "{what}: {r:?} in callback {k}: {}", pass.seen[k].3);
         }
         for pair in records.chunks(2).take(4) {
-            let (What::Begin { position: from, rate: v }, What::End { position: to, .. }) = (pair[0].what, pair[1].what) else { panic!("{pair:?}") };
+            let (What::Begin { position: from }, What::End { position: to, .. }) = (pair[0].what, pair[1].what) else { panic!("{pair:?}") };
             let seconds = (pair[1].output_frame - pair[0].output_frame) as f64 / f64::from(rate);
             let played = (to - from) as f64 / 48_000.0;
             // When the Clocks fail, playback runs on for the beat it takes to say so, or holds.
@@ -172,7 +172,6 @@ fn each_boundary_says_where_and_when_playback_was_cut() {
                 off.abs() < 0.005_3 || lost && off < 0.0 && played > 0.7 * 1.25 - 0.03,
                 "{what}: {played} s of the session in {seconds} s: {pair:?}"
             );
-            assert!((v * f64::from(rate) - 60.0).abs() < 0.7, "{what}: {v} ticks a frame");
             // The playhead published for the frame before the cut.
             if let Some(s) = pass.seen.iter().find(|s| s.0 == pair[1].output_frame && s.2) {
                 assert!((s.1 - to).abs() <= 2, "{what}: ends at {to}, {} published", s.1);
@@ -186,7 +185,7 @@ fn each_boundary_says_where_and_when_playback_was_cut() {
             let Heard::Played { part: Some(part), q } = pass.heard(pair[1].output_frame - 1) else { panic!("{what}: {pair:?}") };
             assert!(part == pair[0].part && (q * 1000.0 - to as f64).abs() < 3.0, "{what}: the last frame at {q}, the end at {to}");
         }
-        assert!(matches!(records[4].what, What::Begin { position, .. } if position < 2_000), "{what}: a Start is from the top");
+        assert!(matches!(records[4].what, What::Begin { position } if position < 2_000), "{what}: a Start is from the top");
         assert!(pass.history_agrees(&records) > 100, "{what}");
         assert!(pass.run.measured().iter().all(|h| h.allocs == 0 && h.frees == 0), "{what}: the callback allocates");
     }
@@ -279,7 +278,7 @@ fn a_pass_closes_where_the_next_one_begins_and_an_unfollowed_one_has_no_parts() 
     let second = pass.records(next);
     assert_eq!(ends(&second), [(0, "begin"), (0, "closed"), (0, "close")]);
     assert_eq!(second[2].what, What::Close { why: ClosedBy::Stop });
-    let (What::End { position: ended, .. }, What::Begin { position: began, .. }) = (first[1].what, second[0].what) else { panic!() };
+    let (What::End { position: ended, .. }, What::Begin { position: began }) = (first[1].what, second[0].what) else { panic!() };
     assert_eq!(first[1].output_frame, second[0].output_frame);
     assert_eq!(ended, began, "one frame has one position");
     assert_eq!(pass.heard(second[1].output_frame), Heard::Stopped);
@@ -328,9 +327,9 @@ fn a_part_cut_short_before_its_first_frame_is_empty_where_it_began() {
     assert_eq!(
         got,
         [
-            (0, What::Begin { position: 1_000, rate: 0.5 }),
+            (0, What::Begin { position: 1_000 }),
             (50, What::End { position: 26_000, why: EndedBy::MasterStop }),
-            (64, What::Begin { position: 7_000, rate: 0.5 }),
+            (64, What::Begin { position: 7_000 }),
             (60, What::End { position: 7_000, why: EndedBy::MasterStop }),
         ]
     );
@@ -414,7 +413,7 @@ fn every_part_begins_at_the_frame_that_presents_its_start() {
         let presented: Vec<_> = pass.seen.windows(2).filter(|w| w[1].2 && !w[0].2).map(|w| (w[1].0, w[0].1, w[1].1)).collect();
         assert_eq!(presented.len(), 3, "{rate} Hz");
         for (begin, (frame, held, shown)) in records.iter().step_by(2).zip(presented) {
-            let What::Begin { position, .. } = begin.what else { panic!("{begin:?}") };
+            let What::Begin { position } = begin.what else { panic!("{begin:?}") };
             assert!(!matches!(pass.heard(begin.output_frame - 1), Heard::Played { .. }), "{rate} Hz");
             if rate == 48_000 {
                 // Nothing leads in: the start is presented by the first frame after it was applied, which the

@@ -47,9 +47,8 @@ pub(super) struct Boundary {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum What {
-    /// Playback runs from here, at the session sample the history has for the frame. `rate`: Clock ticks per output frame of the block
-    /// there, or of the one before when none is rendered yet.
-    Begin { position: Samples, rate: f64 },
+    /// Playback runs from here, at the session sample the history has for the frame.
+    Begin { position: Samples },
     /// Playback stopped here: the session sample it had reached, read before it left playing.
     End { position: Samples, why: EndedBy },
     /// The pass takes no further part.
@@ -159,10 +158,8 @@ impl PassBoundaries {
     /// a block that is not.
     fn begin(&mut self, mut pass: Pass, at: Moment, place: &impl Fn(f64) -> Samples) {
         self.history.part_from(at.output_frame, Some(pass.part));
-        let (q, rate) = self.history.edge(at.output_frame).unzip();
-        pass.from = q.map_or(pass.from, place);
-        let rate = rate.unwrap_or(0.0);
-        self.write(pass, at, What::Begin { position: pass.from, rate });
+        pass.from = self.history.edge(at.output_frame).map_or(pass.from, place);
+        self.write(pass, at, What::Begin { position: pass.from });
         self.pass = Some(pass);
     }
 
@@ -170,7 +167,7 @@ impl PassBoundaries {
     fn end(&mut self, at: Moment, place: &impl Fn(f64) -> Samples, why: EndedBy) {
         let Some(pass) = self.pass.filter(|p| p.open) else { return };
         // Before its first frame (a start the converter led in to, cut short) a part is empty.
-        let position = self.history.edge(at.output_frame).map_or(pass.from, |(q, _)| place(q));
+        let position = self.history.edge(at.output_frame).map_or(pass.from, place);
         self.write(pass, at, What::End { position, why });
         self.history.part_from(at.output_frame, None);
         self.pass = Some(Pass { open: false, ..pass });

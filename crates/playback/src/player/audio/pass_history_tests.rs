@@ -125,7 +125,7 @@ fn a_frame_not_rendered_yet_has_no_position() {
     assert_eq!(history.at(99), Heard::Gone);
     assert_eq!(history.at(131), Heard::Played { part: None, q: 5.0 + 0.001 * 31.0 });
     assert_eq!(history.at(132), Heard::NotYet);
-    assert_eq!(history.edge(132), Some((5.0 + 0.001 * 32.0, 0.001)), "a stop there knows where playback had got to");
+    assert_eq!(history.edge(132), Some(5.0 + 0.001 * 32.0), "a stop there knows where playback had got to");
     assert_eq!(history.edge(133), None);
     // The next block is held: the frames after it are where it held, not on along the rate before.
     history.block(Block { first: 132, frames: 32, q: 5.032, v: 0.0 });
@@ -142,5 +142,5 @@ fn the_frames_before_a_starts_first_block_stay_silent() {
     history.part_from(196, Some(3));
     assert_eq!((history.at(80), history.at(196), history.at(199)), (Heard::Stopped, Heard::Stopped, Heard::Stopped));
     assert_eq!(history.at(200), Heard::Played { part: Some(3), q: 48.0 });
-    assert_eq!((history.edge(199), history.edge(200)), (None, Some((48.0, 0.25))));
+    assert_eq!((history.edge(199), history.edge(200)), (None, Some(48.0)));
 }
