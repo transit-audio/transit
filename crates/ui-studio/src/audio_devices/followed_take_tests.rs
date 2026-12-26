@@ -658,6 +658,8 @@ struct Wrong {
     held: i64,
     /// Frames into the second one it is cut once more, into two that touch (0: not).
     cut: i64,
+    /// The second one is on another playlist as well.
+    doubled: bool,
 }
 
 /// The judge accepts takes that are right: of what a take over a Start kept, two clips made by hand, on two
@@ -728,6 +730,11 @@ fn the_judge_of_a_followed_take_accepts_two_takes_cut_where_the_playback_was_hea
             let mut other = transit_model::Playlist::new("Take 1");
             other.clips.push(first);
             track.playlists.push(other);
+            if wrong.doubled && matches!(second.content, transit_model::ClipContent::Audio { .. }) {
+                let mut again = transit_model::Playlist::new("Take 2");
+                again.clips.push(second.clone());
+                track.playlists.push(again);
+            }
             let active = track.playlists.iter_mut().find(|p| p.clips.iter().any(|c| c.id == clip.id)).unwrap();
             active.clips = std::iter::once(second).chain(third).collect();
         }
@@ -751,6 +758,10 @@ fn the_judge_of_a_followed_take_accepts_two_takes_cut_where_the_playback_was_hea
         assert!(take.audio_right() && !take.audio.whole(), "{what}: {}", take.says());
         assert_eq!((take.audio.missing.len(), take.audio.unheard.len(), take.audio.twice.len()), (missing, unheard, 0), "{what}: {}", take.says());
     }
+    let doubled = by_hand(Wrong { doubled: true, ..Wrong::default() });
+    let second = two.audio.heard[1].0 - two.audio.heard[1].1;
+    assert!(doubled.audio_right() && !doubled.audio.whole(), "the second twice: {}", doubled.says());
+    assert_eq!((doubled.audio.twice.len(), doubled.audio.missing.len(), doubled.audio.unheard.len()), (second, 0, 0), "{}", doubled.says());
     // Cut away from where the playback was heard to stop or start, by less than a block: every block that begins
     // in what was heard is still there once, in its place.
     for cuts in [(-1, 0, 0), (-15, 0, 0), (-17, 0, 0), (-100, 0, 0), (1, 0, 0), (0, -100, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, -100)] {
