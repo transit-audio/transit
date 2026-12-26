@@ -74,6 +74,8 @@ impl Worker {
             pending: Vec::with_capacity(PENDING),
             owed: Vec::new(),
             waiting: Vec::new(),
+            banks: Vec::new(),
+            refused: Vec::new(),
             seq: 0,
             requested: None,
             plan: None,
@@ -485,6 +487,8 @@ impl Worker {
                     // Scheduled playback is audio that will not be heard: drop it, then release.
                     self.pending.retain(|p| p.origin == Origin::Echo);
                     self.forget_openings();
+                    self.banks.clear();
+                    self.refused.clear();
                     self.release_playback_and_reset();
                     self.forget_left();
                     self.tracks.iter_mut().for_each(|t| (t.last, t.hold) = (0, 0));
@@ -507,6 +511,7 @@ impl Worker {
                 }
                 Kind::Release => {
                     self.next_run();
+                    self.jump_refusals();
                     // One release per destination at the wrap instant plus that destination's
                     // offset, so a delayed destination ends its lap where its notes do.
                     // Playback scheduled at or after the jump belongs to a block the transport
@@ -522,12 +527,15 @@ impl Worker {
                         // The next lap is queued after the release, never before it.
                         track.last = deadline;
                         track.hold = 0;
-                        self.pending.retain(|p| !(p.origin == Origin::Playback && p.event.track == id && p.deadline >= deadline));
+                        let gone = |p: &Pending| p.origin == Origin::Playback && p.event.track == id && p.deadline >= deadline;
+                        self.bank_taken_back(gone);
+                        self.pending.retain(|p| !gone(p));
                         let release = OutEvent { kind: Kind::Release, track: id, ..event };
                         self.schedule(deadline, Origin::Playback, release);
                     }
                 }
                 Kind::Plan(plan) => self.adopt(plan, &event),
+                Kind::Banks { port, clips, live } => self.await_banks(event.track, port, clips, live),
                 Kind::Opened => {
                     let seq = self.seq;
                     if let Some(t) = self.tracks.iter_mut().find(|t| t.key == event.track) {
@@ -550,7 +558,9 @@ impl Worker {
                     let due = at.saturating_add_signed(track.destination.offset_ns).max(track.last.min(now.saturating_add(CLAMP_CAP_NS)));
                     track.last = due;
                     let deadline = due.max(track.hold);
-                    self.schedule_at(Pending { deadline, due, waited: false, seq: 0, arrival: 0, origin: Origin::Playback, event });
+                    let port = track.port;
+                    let awaited = if matches!(event.kind, Kind::RestorePatch { .. }) { self.bank_came(port, event.bytes[0] & 0x0F) } else { 0 };
+                    self.schedule_at(Pending { deadline, due, waited: false, seq: 0, arrival: 0, awaited, origin: Origin::Playback, event });
                 }
             }
         }
@@ -567,7 +577,7 @@ impl Worker {
     }
 
     pub(super) fn schedule(&mut self, deadline: u64, origin: Origin, event: OutEvent) {
-        self.schedule_at(Pending { deadline, due: deadline, waited: false, seq: 0, arrival: 0, origin, event });
+        self.schedule_at(Pending { deadline, due: deadline, waited: false, seq: 0, arrival: 0, awaited: 0, origin, event });
     }
 
     /// Schedules `pending` at its `deadline`, after everything already scheduled there.
@@ -575,6 +585,7 @@ impl Worker {
         let (deadline, event) = (pending.deadline, pending.event);
         if self.pending.len() >= PENDING && !event.protected() {
             self.counters.dropped.fetch_add(1, Ordering::Relaxed);
+            self.refuse_patch(&pending);
             return;
         }
         self.seq += 1;
@@ -596,6 +607,7 @@ impl Worker {
                 break;
             }
         }
+        self.end_waits();
         self.send_openings(self.now());
     }
 
@@ -644,7 +656,8 @@ impl Worker {
                     }
                 }
                 Kind::Message => {
-                    if self.queues(i, &p) {
+                    self.clip_selects(i, &p);
+                    if self.queues(i, &p) || self.meets_group_of(i, &p, &batch) {
                         self.wait_turn(i, p);
                     } else if p.origin == Origin::Echo {
                         self.play(i, &p);
@@ -660,10 +673,11 @@ impl Worker {
                 }
                 Kind::RestorePatch { quiet, group } => {
                     self.supersede(i, &p);
+                    self.group_goes(i, &p);
                     self.restore_patch(i, p.event, quiet, group);
                 }
                 Kind::Withheld { why } => self.withhold(i, why),
-                Kind::Stop | Kind::Opened | Kind::Plan(_) => {}
+                Kind::Stop | Kind::Opened | Kind::Plan(_) | Kind::Banks { .. } => {}
             }
         }
         if !added.is_empty() {

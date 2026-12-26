@@ -83,6 +83,24 @@ fn a_key_struck_again_inside_a_withheld_note_keeps_its_own_length() {
     assert_eq!(notes(&s), [(B + 100 * MS, vec![0x90, 60, 100]), (B + 200 * MS, vec![0x80, 60, 64])], "the audible note lasts 100 ms");
 }
 
+/// The other way round: the withheld note ends inside the one struck after it (B to B + 200 ms, and
+/// B + 100 ms to B + 1 s, one track, channel and key). The audible note sounds to its own end.
+#[test]
+#[ignore = "#888: the note-off of a withheld note ends a later note of its pitch early"]
+fn a_withheld_note_that_ends_inside_a_later_one_does_not_cut_it_short() {
+    let mut s = Scheduler::new(|key| vec![destination(1, key, MidiOutChannel::AsRecorded, 0)]);
+    let events = [note_on(1, B, 0, 60), note_on(1, B + 100 * MS, 0, 60), note_off(1, B + 200 * MS, 0, 60), note_off(1, B + 1_000 * MS, 0, 60)];
+    for e in burst(1, B, 1, Content::Full).into_iter().chain(events) {
+        assert!(s.playback.push(e));
+    }
+    for t in [B, B + 100 * MS, B + 200 * MS, B + 1_000 * MS] {
+        s.at(t);
+    }
+    assert_eq!(s.worker.counters.withheld.load(Ordering::Relaxed), 1, "the first note is withheld");
+    let ends: Vec<u64> = notes(&s).into_iter().filter(|(_, m)| m[0] == 0x80).map(|(t, _)| (t - B) / MS).collect();
+    assert_eq!(ends, [1_000], "the audible note, struck at 100 ms, ends at 1,000 ms and not with the withheld one at 200 ms");
+}
+
 /// Two tracks on one port and channel: "A" (offset `a_ms`) holds the program the chase restores,
 /// "B" (offset 0) the note at the locate. The wire: what left and when, and the worker's (late,
 /// withheld) counts.

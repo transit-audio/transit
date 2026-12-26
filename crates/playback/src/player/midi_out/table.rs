@@ -58,7 +58,7 @@ impl Worker {
     }
 
     /// Live input is echoed to track `i`, or no longer: what the echo holds then ends.
-    fn set_echo(&mut self, i: usize, echo: bool) {
+    pub(super) fn set_echo(&mut self, i: usize, echo: bool) {
         let Some(was) = self.tracks.get_mut(i).map(|t| std::mem::replace(&mut t.destination.echo, echo)) else { return };
         if was
             && !echo

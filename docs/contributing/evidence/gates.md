@@ -233,7 +233,7 @@ A gate class for ported DSP ([ADR 0033](../../adr/0033-built-in-instruments-muta
 
 ## Ignored tests
 
-No workflow and no landing step passes `--ignored`, so a test marked `#[ignore]` runs only by hand, or as a child process of a test that is not ignored. As of 2026-12-25 a workspace run lists 86 on Windows and 60 on Linux. By reason:
+No workflow and no landing step passes `--ignored`, so a test marked `#[ignore]` runs only by hand, or as a child process of a test that is not ignored. As of 2026-12-25 a workspace run lists 98 on Windows and 72 on Linux. By reason:
 
 | Group | Windows / Linux | Where | Owner | When it runs |
 |---|---|---|---|---|
@@ -242,12 +242,12 @@ No workflow and no landing step passes `--ignored`, so a test marked `#[ignore]`
 | Exhaustive sweep | 3 / 3 | `dsp/src/loudness_parity_tests.rs` 2, `math/tests/near_tie.rs` 1 | Whoever changes the loudness meter, or the gain conversion in `transit-math` | On demand with that change; no run is scheduled |
 | Timing measurement, bench or printed report | 24 / 24 | `playback` 10, `dsp` 7, `ui-studio` 3, `engine`, `mix`, `model` and `vst3-host` 1 each | Whoever makes the performance claim or needs the report | On demand; it is not a gate |
 | Writes a fixture or prints a table | 6 / 6 | `engine` 4 (corpus and fixture writers), `dsp/tests/resonator_shaper_off_digests.rs`, `math/tests/fft_pinned.rs` | The release, for `write_corpus_files` ([releasing](../../releasing.md)); for the others, whoever changes that fixture or table | At each release; otherwise on demand |
-| Known defect or stated limit: the test fails today | 16 / 16 | Listed below | The owner of the issue or known issue, where the list names one | With the fix, which removes the `#[ignore]` |
+| Known defect or stated limit: the test fails today | 28 / 28 | Listed below | The owner of the issue or known issue, where the list names one | With the fix, which removes the `#[ignore]` |
 | Documentation example, not a program | 1 / 1 | `rt/src/testing.rs` | None needed | Never |
 
 Three more need the JACK feature and are in neither count: two in `audio-jack/src/server_tests.rs` that start their own server and one in `audio-jack/src/tests.rs`. Whoever changes the JACK backend runs them by hand on Linux.
 
-The sixteen that fail today:
+The twenty-eight that fail today:
 
 - six reproductions of defects on [#808](https://github.com/transit-audio/transit/issues/808): `engine/tests/recorded_takes/audit_1212.rs`, `mix/src/audit_1212_tests.rs` (two), `playback/src/player/midi_out/sync/tests/audit_1212.rs`, `ui-studio/src/host/gates_audit_tests.rs` (two);
 - `ui-studio/src/automation/pass_gesture_tests.rs` and `pass_stop_tests.rs`, one test each: [#847](https://github.com/transit-audio/transit/issues/847) (a tempo drag splits an automation pass; Play while a stopped pass waits for its last reports drops the hold since the last report);
@@ -256,7 +256,9 @@ The sixteen that fail today:
 - `mix/src/chase_tests.rs`, one test: known issue [chase-latch-jump-whole-port](../../known-issues/entries/chase-latch-jump-whole-port.md);
 - `playback/src/player/audio/external_chase_tests.rs`, one test: known issue [chase-partial-bank-at-jump](../../known-issues/entries/chase-partial-bank-at-jump.md);
 - `playback/src/player/audio/external_solo_tests.rs`, one test: a muted track's clips hold back the return of pitch bend and mod wheel to rest, a known limit of [ADR 0058](../../adr/0058-one-gain-path-for-the-mixer.md) decision 6, tracked on [#818](https://github.com/transit-audio/transit/issues/818);
-- `playback/src/player/audio/external_silent_release_tests.rs`, one test: a pedal press that Stop or a locate discarded counts as sent, [#931](https://github.com/transit-audio/transit/issues/931);
+- eight on [#931](https://github.com/transit-audio/transit/issues/931), a note or program on another patch: `playback/src/player/midi_out/refused_tests.rs` (five: a live bank select the output refused, forgotten at a jump and at a Stop; a live and a clip's program, forgotten at a Stop; a bank select refused by live input's own ring), `playback/src/player/audio/external_unmute_bank_tests.rs` (two: the ring full to its last slot; a program handed over before the bank select the ring refused) and `playback/src/player/midi_out/opening_tests.rs` (one: a locate's bank due after a neighbor's program);
+- `playback/src/player/audio/external_silent_release_tests.rs`, three tests of pedals on a silenced hardware track: two on [#818](https://github.com/transit-audio/transit/issues/818), and one on [#931](https://github.com/transit-audio/transit/issues/931) (a press that Stop or a locate discarded counts as sent);
+- `playback/src/player/audio/external_unmute_rule_tests.rs` and `playback/src/player/midi_out/chase_order_tests.rs`, one test each: [#888](https://github.com/transit-audio/transit/issues/888) (an unmute during a locate's reading sends an unchanged program again; the note-off of a withheld note ends a later note of its pitch early);
 - `ui-studio/src/audio_devices/hardware_return_placement_tests.rs`, one test: known issue [master-hardware-insert-return-late](../../known-issues/entries/master-hardware-insert-return-late.md);
 - `ui-studio/src/placement_surface_tests.rs`, one test: in a track header the recording timing badge covers the right edge of S and a corner of the letter box of R.
 
