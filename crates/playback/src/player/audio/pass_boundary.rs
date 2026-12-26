@@ -104,6 +104,15 @@ struct Pass {
     open: bool,
 }
 
+/// The start of the playback a part began in, kept with the part: a note that arrives in a part shorter than the
+/// compensation is looked up after that part has ended, when playback has stopped or started again elsewhere.
+#[derive(Clone, Copy)]
+struct Began {
+    ticket: u64,
+    part: u16,
+    start: Option<(u64, Samples)>,
+}
+
 /// The output frames of a pass: from its first part's first one up to where it closed, once it did. Output frames
 /// only grow and passes do not overlap, so a frame here is of this pass and of no other. The history outlives a
 /// pass and has bare part numbers, which every pass counts from 0.
@@ -135,8 +144,12 @@ pub(super) struct PassBoundaries {
     pass: Option<Pass>,
     /// Of the pass, or of the last one until another latches.
     bounds: Option<Bounds>,
-    /// Where the present playback started: the first output frame that presents it, and its session sample.
+    /// Where the present playback started: the first output frame that presents it, and its session sample. A
+    /// followed start sets it, with a pass or without; a cycle's wrap and a punch leave it; any stop clears it. None
+    /// while playback stands, and in a playback that ran before the records were installed.
     start: Option<(u64, Samples)>,
+    /// The part begun last and the one before it.
+    began: [Option<Began>; 2],
     history: History,
 }
 
@@ -161,6 +174,7 @@ pub(super) fn pair(input: Option<Arc<InputHistory>>) -> (Box<PassBoundaries>, [R
             pass: None,
             bounds: None,
             start: None,
+            began: [None; 2],
             history: History::new(),
         }),
         readers,
@@ -207,6 +221,7 @@ impl PassBoundaries {
         if pass.part == 0 {
             self.bounds = Some(Bounds { first: at.output_frame, closed: None });
         }
+        self.began = [Some(Began { ticket: pass.ticket, part: pass.part, start: self.start }), self.began[0]];
         pass.from = self.history.edge(at.output_frame).map_or(pass.from, place);
         self.write(pass, at, What::Begin { position: pass.from });
         self.pass = Some(pass);
@@ -225,6 +240,7 @@ impl PassBoundaries {
     fn stop(&mut self, at: Moment, place: &impl Fn(f64) -> Samples, why: EndedBy) {
         self.end(at, place, why);
         self.history.stop(at.output_frame);
+        self.start = None;
     }
 
     fn close(&mut self, at: Moment, place: &impl Fn(f64) -> Samples, why: ClosedBy) {
@@ -239,9 +255,10 @@ impl PassBoundaries {
 
     /// Between the close of a pass and the latch of the next: the pass that closed is done with. Every event of its
     /// that waited for a block has its answer by now, since a frame at or after the close is in no part and one
-    /// before it was rendered; whoever keeps such events gives them up here. From here on its bounds are gone.
+    /// before it was rendered; whoever keeps such events gives them up here. From here on its bounds and its parts' starts are gone.
     fn settled(&mut self) {
         self.bounds = None;
+        self.began = [None; 2];
     }
 
     /// What an output frame presented, to the pass: the one way to ask for an event. `place`: the session sample
@@ -259,21 +276,25 @@ impl PassBoundaries {
         }
     }
 
-    /// Where a note played just before a part belongs, whose sound lies before the part's first frame: `None` when
-    /// playback stood still there or it is older than what is kept. `rates`: the session's and the device's.
+    /// Where a note belongs that is heard in no part of its pass ([`PassBoundaries::look_up`] comes first), whose
+    /// sound lies before the part that was open as it arrived: `ticket`'s `part`. `None`, and the note has no place:
+    /// that part is neither the last one nor the one before it, or nothing is known of the frame. `rates`: the
+    /// session's and the device's.
     ///
-    /// From the start of the present playback on it is where playback was, whatever began to record when. Before
-    /// that nothing of this playback was heard and the history has at most another one, from before a stop, at any
-    /// position: there one session sample is one sample of time, counted back from the start, not from the part.
-    pub(super) fn before_part(&self, frame: u64, place: &impl Fn(f64) -> Samples, rates: (u32, u32)) -> Option<Samples> {
-        let (first, position) = self.start?;
-        match first.checked_sub(frame) {
-            None | Some(0) => self.history.edge(frame).map(place),
-            Some(before) => {
+    /// From the start of the playback that part began in on it is where playback was, whatever began to record
+    /// when. Before that nothing of this playback was heard and the history has at most another one, from before a
+    /// stop, at any position: there one session sample is one sample of time, counted back from the start, not from
+    /// the part. A playback that ran before the records were installed has no known start. The installation is not
+    /// taken for one, as playback was heard before it: only what the history has is placed.
+    pub(super) fn before_part(&self, (ticket, part): (u64, u16), frame: u64, place: &impl Fn(f64) -> Samples, rates: (u32, u32)) -> Option<Samples> {
+        let began = self.began.iter().flatten().find(|b| (b.ticket, b.part) == (ticket, part))?;
+        match began.start {
+            Some((first, position)) if frame < first => {
                 let (session, device) = (u128::from(rates.0), u128::from(rates.1.max(1)));
-                let back = (u128::from(before) * session + device / 2) / device;
+                let back = (u128::from(first - frame) * session + device / 2) / device;
                 Samples::try_from(back).ok().and_then(|back| position.checked_sub(back))
             }
+            _ => self.history.edge(frame).map(place),
         }
     }
 }
