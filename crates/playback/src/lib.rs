@@ -202,12 +202,6 @@ impl FollowCycle {
     /// Control: another session begins, at `at`.
     fn begin_session(&self, at: transit_time::Samples) {
         self.resume.store(at, Ordering::Relaxed);
-        self.count_session();
-    }
-
-    /// Control: what was followed so far is of the session before; the place handed over last
-    /// ([`Self::set_resume`]) stays.
-    fn count_session(&self) {
         self.sessions.fetch_add(1, Ordering::Release);
     }
 

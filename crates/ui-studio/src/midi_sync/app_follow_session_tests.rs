@@ -158,7 +158,7 @@ fn followed_with_next(message: u8) -> (Rig, transit_test_support::TestDir, Strin
 }
 
 /// The master's Continue arrives for the very block that applies the reset's Stop: it is already the new
-/// session's. The audio thread is told of the replacement at the reset, not only when it is handed the new
+/// session's. The audio thread is told of the replacement at the reset, not when it is handed the new
 /// session, frames later. Its own position is read: what the host then shows and plays is #932.
 #[test]
 fn a_continue_in_the_block_of_the_resets_stop_starts_at_the_new_sessions_start() {
@@ -198,7 +198,8 @@ fn a_session_opened_in_the_block_of_the_masters_start_reaches_the_audio_thread()
 
 /// The reset's Stop is refused and tried again on later frames, and meanwhile the master stops and
 /// continues: the old session, still with the audio thread, is followed and stopped once more after the
-/// replacement was told. That place is not the new session's either: its Continue plays from its start.
+/// replacement was told, so the replacement is told again with each try. That place is not the new
+/// session's either: its Continue plays from its start.
 #[test]
 fn a_place_the_old_session_stopped_at_while_the_resets_stop_was_refused_is_not_the_new_sessions() {
     for command in REPLACED_BY {

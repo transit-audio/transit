@@ -313,7 +313,6 @@ fn replace(r: &mut Rig, command: &str) {
 /// playback would go back to the start under a take that runs on (#928). The notes played after the jump
 /// are lost in every session (#940), so only those before it are asserted here.
 #[test]
-#[ignore = "fails until nothing told at the handover ends the place of a session already followed (#928)"]
 fn a_take_in_a_session_continued_just_before_its_handover_lies_where_it_was_played() {
     for command in REPLACED_BY {
         let mut f = Followed::new("followed-take-handover");

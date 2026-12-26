@@ -244,9 +244,6 @@ impl Player {
         self.test_refusal(drain::TestRefusal::UpdateSession)?;
         #[cfg(feature = "test-hooks")]
         self.run_before_replacement();
-        // Counted again (#928, first by `begin_followed_session`): a reset whose Stop was refused lets
-        // the old session be followed until here, and where that stopped is not the new one's place.
-        self.shared.follow_cycle.count_session();
         self.owner()?.replace_session(session)
     }
     /// Whether the session last requested holds the same tempo events as `tempo` (ADR 0066 section
@@ -459,7 +456,9 @@ impl Player {
     }
     /// Clock follow (#928): the host is about to replace its session, and the new one begins at `at`.
     /// Called before the Stop that ends the old one: when that Stop is applied the callback knows
-    /// that the place following stopped at is not the new session's. Two atomic stores.
+    /// that the place following stopped at is not the new session's; and again before each retry of a
+    /// Stop that was refused. Never later: once the Stop is applied a master's Continue may already
+    /// play the new session, and a call then would end that session's own place. Two atomic stores.
     pub fn begin_followed_session(&self, at: Samples) {
         self.shared.follow_cycle.begin_session(at);
     }

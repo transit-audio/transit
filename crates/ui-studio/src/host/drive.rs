@@ -627,7 +627,15 @@ impl StudioApp {
 
     /// W1: an owed Stop retried on every host tick, its deadline checked first.
     pub(crate) fn retry_owed_stop(&mut self) {
-        if self.player.is_some() && self.lifecycle.requests.owed_since().is_some() {
+        if let Some(player) = &self.player
+            && self.lifecycle.requests.owed_since().is_some()
+        {
+            // A reset's Stop that was refused: the old session went on, and the master may have stopped
+            // and continued it since. The audio thread is told again that its place ends (#928), before
+            // the Stop, as at the reset itself.
+            if self.lifecycle.phase == (TransportPhase::StopPending { then: lc::AfterStop::Reset }) {
+                player.begin_followed_session(self.retained());
+            }
             let now = self.host_now;
             self.lifecycle_admit(Event::OwedStop { now }, None);
         }
