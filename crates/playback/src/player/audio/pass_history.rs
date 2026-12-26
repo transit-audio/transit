@@ -121,15 +121,13 @@ impl History {
 
     /// The block about to be rendered. It begins where the one before it ends, as long as the speed stays. When the
     /// speed changed between them, what was rendered ahead (up to the converter's reach, some 17 frames) is
-    /// presented over fewer frames or more than was written: fewer are cut here; for more there is no entry, and
-    /// [`History::at`] has no position there. The speed is 1 for as long as a pass is recorded.
+    /// presented over fewer frames or more than was written. Over fewer, the newer block has the frames both
+    /// reach; over more, there is no entry between them, and [`History::at`] has no position there. The speed is 1
+    /// for as long as a pass is recorded.
     pub(super) fn block(&mut self, block: Block) {
         let Block { first, frames, q, v } = block;
         while self.len > 0 && self.get(self.len - 1).is_some_and(|e| e.first > first && !e.stopped()) {
             self.pop();
-        }
-        if let Some(last) = self.len.checked_sub(1).and_then(|n| self.get_mut(n)) {
-            last.frames = last.frames.min(u32::try_from(first.saturating_sub(last.first)).unwrap_or(u32::MAX));
         }
         self.push(Entry { first, q, v, frames, part: self.part });
     }
