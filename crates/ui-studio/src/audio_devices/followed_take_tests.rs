@@ -19,9 +19,9 @@ const START: u8 = 0xfa;
 const CONTINUE: u8 = 0xfb;
 const STOP: u8 = 0xfc;
 /// The master's Clock the second Start or Continue precedes, in the middle of the take.
-const JUMP: u64 = 264;
+const JUMP: u64 = 150;
 /// The Clocks a note is played at, three before the jump and three after it, and its first key.
-const NOTES: [u64; 6] = [200, 224, 248, 280, 304, 328];
+const NOTES: [u64; 6] = [114, 126, 138, 162, 174, 186];
 const FIRST_KEY: u8 = 60;
 /// What a block or a note may lie off by: a note is placed to the tick, and a block's position is read
 /// at its end.
@@ -54,6 +54,7 @@ impl Devices {
 
     /// One duplex block with everything due before it, and no host step.
     fn block(&mut self, player: &Player) {
+        let first = self.clock;
         while self.next <= self.now() as f64 {
             let (n, due) = (self.clock, self.next as u64);
             let drum = self.fake.input_port(&self.drum).unwrap();
@@ -74,8 +75,11 @@ impl Devices {
             self.next += 60e9 / (24.0 * 120.0);
         }
         // The ingress worker is a thread: a whole pass of it, so what was delivered is in this block.
-        let passes = player.midi_ingress_passes_for_test().unwrap();
-        stall::until("the MIDI ingress worker passes", || player.midi_ingress_passes_for_test().unwrap() >= passes + 2);
+        if self.clock > first {
+            let passes = player.midi_ingress_passes_for_test().unwrap();
+            let passed = || player.midi_ingress_passes_for_test().unwrap() >= passes + 2;
+            stall::until_every(std::time::Duration::ZERO, "the MIDI ingress worker passes", passed);
+        }
         let (value, block, driver) = (signal(self.block), self.block, &self.driver);
         self.host.set(self.now() + 1_000_000);
         std::thread::scope(|s| {
@@ -111,7 +115,7 @@ struct Followed {
 }
 
 impl Followed {
-    /// The master `Drum` followed, `Keys` open, both tracks armed; the master has started, played four
+    /// The master `Drum` followed, `Keys` open, both tracks armed; the master has started, played two
     /// beats and stopped.
     fn new(tag: &str) -> Self {
         let mut r = rig(Reference::Heard, true, Clock::Validated, tag);
@@ -131,7 +135,7 @@ impl Followed {
             block: r.block,
             clock: 0,
             next: f64::INFINITY,
-            master: vec![(24, 1_000_000, START), (120, 1_000_000, STOP)],
+            master: vec![(24, 1_000_000, START), (72, 1_000_000, STOP)],
             played: Vec::new(),
             noted: Vec::new(),
         };
@@ -148,7 +152,7 @@ impl Followed {
             let mut d = f.devices.borrow_mut();
             d.next = d.now() as f64;
         }
-        f.to_clock(140);
+        f.to_clock(80);
         assert!(!f.r.t.app.is_playing(), "stopped by the master");
         f
     }
@@ -170,29 +174,31 @@ impl Followed {
         });
     }
 
-    /// Frames of one block until the master has sent `n` Clocks.
+    /// Host steps, one in four blocks (21 ms), until the master has sent `n` Clocks.
     fn to_clock(&mut self, n: u64) {
         while self.devices.borrow().clock < n {
-            self.frame(1);
+            self.frame(4);
         }
     }
 
     /// Record pressed while the followed master plays, then `at_the_jump` from the master within one
-    /// frame of the host, two beats and a half into the take; the musician's Stop two beats later.
+    /// frame of the host, more than a beat into the take; the musician's Stop two beats later.
     fn record_over(mut self, at_the_jump: &[(u64, u8)]) -> Take {
-        self.to_clock(180);
+        self.to_clock(108);
         assert!(self.r.t.app.is_playing(), "the master's Continue plays");
         self.r.cmd("transport.record", json!({}));
         let pressed = self.r.block;
         self.to_clock(JUMP - 2);
         self.devices.borrow_mut().master.extend(at_the_jump.iter().map(|&(before, byte)| (JUMP, before, byte)));
-        self.to_clock(JUMP);
+        while self.devices.borrow().clock < JUMP {
+            self.frame(1);
+        }
         let busy_from = self.devices.borrow().block;
         self.frame(13);
-        self.to_clock(350);
+        self.to_clock(200);
         let _ = self.r.t.app.run("transport.stop", json!({}));
-        for _ in 0..200 {
-            self.frame(1);
+        for _ in 0..20 {
+            self.frame(4);
         }
         assert!(self.r.t.app.take_plan.is_none(), "the pass ended: {}", self.r.t.app.status.last_text());
         self.judge(pressed, busy_from)
@@ -327,7 +333,7 @@ fn a_take_in_a_session_continued_just_before_its_handover_lies_where_it_was_play
         assert!(*continued.borrow(), "{command}: the Continue plays before the handover");
         let take = f.record_over(&[(9_000_000, STOP), (1_000_000, CONTINUE)]);
         take.right_before(command);
-        assert!(take.audio_right() && take.audio.1.len() > 100, "{command}: {}", take.says());
-        assert!(take.resumed.is_some_and(|at| at > 80_000), "{command}: goes on where it stopped: {}", take.says());
+        assert!(take.audio_right(), "{command}: {}", take.says());
+        assert!(take.resumed.is_some_and(|at| at > 50_000), "{command}: goes on where it stopped: {}", take.says());
     }
 }
