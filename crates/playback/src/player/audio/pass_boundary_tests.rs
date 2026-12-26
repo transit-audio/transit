@@ -29,8 +29,8 @@ struct Recorded {
     ticket: start::Ticket,
     readers: Option<[Reader; 2]>,
     input: Arc<InputHistory>,
-    /// After each callback: its next output frame, the session sample published for it, whether
-    /// playback was playing, and the input frames received before that callback.
+    /// After each callback: its next output frame, the session sample published for it, whether that frame
+    /// presents playback (not so while the converter leads in), and the input frames received before that callback.
     seen: Vec<(u64, Samples, bool, u64)>,
 }
 
@@ -281,7 +281,7 @@ fn a_pass_closes_where_the_next_one_begins_and_an_unfollowed_one_has_no_parts() 
     assert_eq!(second[2].what, What::Close { why: ClosedBy::Stop });
     let (What::End { position: ended, .. }, What::Begin { position: began, .. }) = (first[1].what, second[0].what) else { panic!() };
     assert_eq!(first[1].output_frame, second[0].output_frame);
-    assert!((ended - began).abs() <= 2, "the latch reads the timeline's whole sample: {ended} and {began}");
+    assert_eq!(ended, began, "one frame has one position");
     assert_eq!(pass.heard(second[1].output_frame), Heard::Stopped);
     // The source goes; a Record then is transit's own.
     pass.run.audio.set_follow(None);
@@ -318,10 +318,10 @@ fn a_part_cut_short_before_its_first_frame_is_empty_where_it_began() {
     let at = |output_frame| Moment { output_frame, host_ns: None };
     let place = |q: f64| (q * 1000.0) as Samples;
     boundaries.history.block(Block { first: 0, frames: 100, q: 1.0, v: 0.5 });
-    boundaries.begin(Pass { ticket: 1, part: 0, from: 1_000, open: true }, at(0));
+    boundaries.begin(Pass { ticket: 1, part: 0, from: 1_000, open: true }, at(0), &place);
     boundaries.stop(at(50), &place, EndedBy::MasterStop);
     boundaries.history.block(Block { first: 64, frames: 100, q: 7.0, v: 0.5 });
-    boundaries.begin(Pass { ticket: 1, part: 1, from: 7_000, open: true }, at(64));
+    boundaries.begin(Pass { ticket: 1, part: 1, from: 7_000, open: true }, at(64), &place);
     boundaries.stop(at(60), &place, EndedBy::MasterStop);
     let mut got = Vec::new();
     reader.drain(1, |r| got.push((r.output_frame, r.what)));
@@ -336,7 +336,7 @@ fn a_part_cut_short_before_its_first_frame_is_empty_where_it_began() {
     );
     assert_eq!((boundaries.heard(49), boundaries.heard(64)), (Heard::Played { part: Some(0), q: 25.5 }, Heard::Stopped));
     boundaries.close(at(70), &place, ClosedBy::Stop);
-    boundaries.begin(Pass { ticket: 2, part: 0, from: 0, open: true }, at(80));
+    boundaries.begin(Pass { ticket: 2, part: 0, from: 0, open: true }, at(80), &place);
     let mut got = Vec::new();
     reader.drain(2, |r| got.push(r.ticket));
     assert_eq!(got, [2]);
@@ -349,12 +349,12 @@ fn a_record_that_finds_no_room_marks_its_pass() {
     let at = Moment { output_frame: 0, host_ns: None };
     let place = |_: f64| 0;
     for _ in 0..RECORDS / 2 {
-        boundaries.begin(Pass { ticket: 1, part: 0, from: 0, open: true }, at);
+        boundaries.begin(Pass { ticket: 1, part: 0, from: 0, open: true }, at, &place);
         boundaries.end(at, &place, EndedBy::MasterStop);
         read.drain(1, |_| {});
     }
     assert!(!read.incomplete(1) && !unread.incomplete(1));
-    boundaries.begin(Pass { ticket: 2, part: 0, from: 0, open: true }, at);
+    boundaries.begin(Pass { ticket: 2, part: 0, from: 0, open: true }, at, &place);
     assert!(read.incomplete(2) && unread.incomplete(2) && !read.incomplete(3));
 }
 
@@ -391,6 +391,38 @@ fn every_output_frame_is_presented_by_one_block() {
                 }
                 expected = Some(first + over.frames);
                 offset += n;
+            }
+        }
+    }
+}
+
+/// A part begins at the frame that presents it, the first one after the converter's lead, and at the start's own
+/// sample: the first part as every later one. Callbacks of one frame find that frame without the records.
+#[test]
+fn every_part_begins_at_the_frame_that_presents_its_start() {
+    for rate in [48_000, 44_100, 96_000] {
+        let events = [(500, Ev::Start), (800, Ev::Stop), (900, Ev::Continue), (1_200, Ev::Start)];
+        let mut pass = Recorded::new(master(150.0, 1_500, &events), rate, 256, true);
+        for (ms, frames) in [(480, 256), (540, 1), (880, 256), (940, 1), (1_180, 256), (1_240, 1)] {
+            pass.run.callback = frames;
+            pass.until(ms);
+        }
+        let ticket = pass.ticket;
+        let records = pass.records(ticket);
+        assert_eq!(ends(&records), [(0, "begin"), (0, "stop"), (1, "begin"), (1, "restart"), (2, "begin")]);
+        // The first frame that presents each start, and the sample shown until then.
+        let presented: Vec<_> = pass.seen.windows(2).filter(|w| w[1].2 && !w[0].2).map(|w| (w[1].0, w[0].1, w[1].1)).collect();
+        assert_eq!(presented.len(), 3, "{rate} Hz");
+        for (begin, (frame, held, shown)) in records.iter().step_by(2).zip(presented) {
+            let What::Begin { position, .. } = begin.what else { panic!("{begin:?}") };
+            assert!(!matches!(pass.heard(begin.output_frame - 1), Heard::Played { .. }), "{rate} Hz");
+            if rate == 48_000 {
+                // Nothing leads in: the start is presented by the first frame after it was applied, which the
+                // callback of one frame has consumed when it is seen.
+                assert_eq!(begin.output_frame + 1, frame, "{rate} Hz");
+            } else {
+                assert_eq!(begin.output_frame, frame, "{rate} Hz, the first frame that is no longer lead");
+                assert!((position - held).abs() <= 1 && (position - shown).abs() <= 1, "{rate} Hz: {position}, {held} held, {shown} shown");
             }
         }
     }

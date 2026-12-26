@@ -132,22 +132,15 @@ fn a_frame_not_rendered_yet_has_no_position() {
     assert_eq!(history.at(150), Heard::Played { part: None, q: 5.032 });
 }
 
-/// A part that begins while the converter still leads in to its first block begins there, at the position
-/// read back from that block; one that ends there leaves the pause a pause.
+/// Frames that lead in to a start present none of it, whatever part is said to begin among them.
 #[test]
-fn a_part_that_begins_before_its_first_block_is_presented_reads_back_from_it() {
+fn the_frames_before_a_starts_first_block_stay_silent() {
     let mut history = History::new();
     history.block(Block { first: 0, frames: 100, q: 0.0, v: 0.5 });
     history.stop(80);
     history.block(Block { first: 200, frames: 100, q: 48.0, v: 0.25 });
     history.part_from(196, Some(3));
-    assert_eq!(history.at(195), Heard::Stopped);
-    assert_eq!(history.at(196), Heard::Played { part: Some(3), q: 47.0 });
+    assert_eq!((history.at(80), history.at(196), history.at(199)), (Heard::Stopped, Heard::Stopped, Heard::Stopped));
     assert_eq!(history.at(200), Heard::Played { part: Some(3), q: 48.0 });
-    assert_eq!(history.edge(196), Some((47.0, 0.25)));
-    history.stop(250);
-    history.part_from(260, None);
-    history.block(Block { first: 400, frames: 10, q: 0.0, v: 0.25 });
-    assert_eq!(history.at(399), Heard::Stopped);
-    assert_eq!(history.at(400), Heard::Played { part: None, q: 0.0 });
+    assert_eq!((history.edge(199), history.edge(200)), (None, Some((48.0, 0.25))));
 }

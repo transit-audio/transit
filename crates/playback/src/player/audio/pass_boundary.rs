@@ -34,7 +34,8 @@ pub(super) struct Boundary {
     pub(super) ticket: u64,
     /// The part it begins or ends; for a [`What::Close`] the last one.
     pub(super) part: u16,
-    /// The first output frame of the part, or the first one after it.
+    /// The first output frame that presents the part, or the first one after it. A start the converter leads in
+    /// to is presented some frames after the one it was applied at; the part begins there, the first one too.
     pub(super) output_frame: u64,
     /// When that frame is presented, while the device clock says so.
     pub(super) host_ns: Option<u64>,
@@ -46,7 +47,7 @@ pub(super) struct Boundary {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum What {
-    /// Playback runs from here, at this session sample. `rate`: Clock ticks per output frame of the block
+    /// Playback runs from here, at the session sample the history has for the frame. `rate`: Clock ticks per output frame of the block
     /// there, or of the one before when none is rendered yet.
     Begin { position: Samples, rate: f64 },
     /// Playback stopped here: the session sample it had reached, read before it left playing.
@@ -154,9 +155,13 @@ impl PassBoundaries {
         }
     }
 
-    fn begin(&mut self, pass: Pass, at: Moment) {
+    /// A part begins at `at`. Its block is in the history, which says where it was; `pass.from` stands in only for
+    /// a block that is not.
+    fn begin(&mut self, mut pass: Pass, at: Moment, place: &impl Fn(f64) -> Samples) {
         self.history.part_from(at.output_frame, Some(pass.part));
-        let rate = self.history.edge(at.output_frame).map_or(0.0, |(_, v)| v);
+        let (q, rate) = self.history.edge(at.output_frame).unzip();
+        pass.from = q.map_or(pass.from, place);
+        let rate = rate.unwrap_or(0.0);
         self.write(pass, at, What::Begin { position: pass.from, rate });
         self.pass = Some(pass);
     }
@@ -199,18 +204,24 @@ impl Transport {
         Moment { output_frame, host_ns: self.presented(output_frame) }
     }
 
-    /// A pass latched at `point`. One latched at a followed position begins its first part there; any other
-    /// has no parts, and closes the one before it all the same.
+    /// The first output frame at or after `output_frame` that presents followed music: a start being led in to is
+    /// presented where the converter reaches it.
+    fn presents_from(&self, output_frame: u64) -> Moment {
+        self.moment(self.hold.map_or(output_frame, |hold| hold.until.max(output_frame)))
+    }
+
+    /// A pass latched at `point`. One latched at a followed position begins its first part, at the frame that
+    /// presents it; any other has no parts, and closes the one before it all the same.
     pub(super) fn boundary_latched(&mut self, ticket: start::Ticket, point: start::Point, session: &Session) {
         if self.boundaries.is_none() {
             return;
         }
-        let at = self.moment(point.output_frame);
+        let (at, begins) = (self.moment(point.output_frame), self.presents_from(point.output_frame));
         let followed = self.follow_pass.is_some();
         let Some(boundaries) = &mut self.boundaries else { return };
         boundaries.close(at, &placing(session), ClosedBy::AnotherRecord);
         if followed {
-            boundaries.begin(Pass { ticket: ticket.sequence(), part: 0, from: point.position.sample, open: true }, at);
+            boundaries.begin(Pass { ticket: ticket.sequence(), part: 0, from: point.position.sample, open: true }, begins, &placing(session));
         }
     }
 
@@ -284,11 +295,11 @@ impl Audio {
         }
         self.boundary_block();
         let state = &self.transport;
-        let at = state.moment(state.hold.map_or(state.timeline.next_output(), |hold| hold.until));
+        let at = state.presents_from(state.timeline.next_output());
         let Some(boundaries) = &mut self.transport.boundaries else { return };
         let Some(pass) = boundaries.pass.filter(|p| !p.open) else { return };
         if pass.part + 1 < PARTS {
-            boundaries.begin(Pass { part: pass.part + 1, from, open: true, ..pass }, at);
+            boundaries.begin(Pass { part: pass.part + 1, from, open: true, ..pass }, at, &placing(self.plans.engine().session()));
         } else {
             // One part more than the records hold.
             boundaries.incomplete.fetch_max(pass.ticket, Ordering::AcqRel);

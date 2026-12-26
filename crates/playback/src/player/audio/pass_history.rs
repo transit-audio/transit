@@ -152,7 +152,7 @@ impl History {
     }
 
     /// From `frame` on, playback belongs to `part` (none: to no part). `frame` lies in a block already
-    /// rendered, at the end of the last one, or before the first one of a start the converter leads in to.
+    /// rendered or at the end of the last one.
     /// Bounded by the blocks the converter renders ahead.
     pub(super) fn part_from(&mut self, frame: u64, part: Option<u16>) {
         self.part = part.unwrap_or(NO_PART);
@@ -165,25 +165,8 @@ impl History {
                 entry.part = part;
             }
         }
-        let holds = n.checked_sub(1).and_then(|n| self.get(n)).copied();
-        if let Some(entry) = holds
-            && !entry.stopped()
-        {
-            if frame < entry.end() {
-                self.divide(n - 1, frame);
-            }
-            return;
-        }
-        // The converter leads in: the part begins before the frame that presents its first block. Its
-        // position there is read back from that block, and so are the frames between.
-        if part.is_some()
-            && let Some(block) = self.get_mut(n)
-            && block.first > frame
-        {
-            let ahead = block.first - frame;
-            block.q -= block.v * ahead as f64;
-            block.frames = block.frames.saturating_add(u32::try_from(ahead).unwrap_or(u32::MAX));
-            block.first = frame;
+        if n.checked_sub(1).and_then(|n| self.get(n)).is_some_and(|e| !e.stopped() && frame < e.end()) {
+            self.divide(n - 1, frame);
         }
     }
 
