@@ -589,3 +589,23 @@ fn a_count_in_and_a_fault_close_the_pass_that_plays() {
         assert_eq!(pass.heard(records[2].output_frame), Heard::Stopped);
     }
 }
+
+/// Playback follows at another speed for a while, on a device whose converter renders ahead: blocks part and
+/// overlap where the speed changes, no more than the converter's reach, and everywhere else the history stays on the
+/// published playhead.
+#[test]
+fn a_change_of_speed_parts_two_blocks_by_no_more_than_the_converters_reach() {
+    let mut pass = Recorded::new(master(150.0, 3_000, &[(500, Ev::Start)]), 44_100, 256, true);
+    pass.until(1_000);
+    let slowed = pass.run.next_frame();
+    pass.run.audio.shared.speed.store(500, Ordering::Relaxed);
+    pass.until(1_300);
+    let faster = pass.run.next_frame();
+    pass.run.audio.shared.speed.store(1_000, Ordering::Relaxed);
+    pass.until(1_600);
+    let end = pass.run.next_frame();
+    let unknown: Vec<u64> = (slowed - 1_000..end).filter(|f| pass.heard(*f) == Heard::Gone).collect();
+    eprintln!("slowed at {slowed}, faster at {faster}, unknown {unknown:?}");
+    assert!(!unknown.is_empty() && unknown.len() <= 40, "{unknown:?}");
+    assert!(unknown.iter().all(|f| (slowed..slowed + 600).contains(f)), "only where it slowed: {unknown:?}");
+}

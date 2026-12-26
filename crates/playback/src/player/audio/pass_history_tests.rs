@@ -16,6 +16,7 @@ impl Frames {
     }
 
     fn block(&mut self, b: Block) {
+        // Frames between a stop and the next block; two blocks always meet here.
         while self.end() < b.first {
             self.was.push(Heard::Stopped);
         }
@@ -143,4 +144,24 @@ fn the_frames_before_a_starts_first_block_stay_silent() {
     assert_eq!((history.at(80), history.at(196), history.at(199)), (Heard::Stopped, Heard::Stopped, Heard::Stopped));
     assert_eq!(history.at(200), Heard::Played { part: Some(3), q: 48.0 });
     assert_eq!((history.edge(199), history.edge(200)), (None, Some(48.0)));
+}
+
+/// The speed changes between two blocks: what the first was presented over more frames has no position, and over
+/// fewer the next block has them. The rate before is never carried on.
+#[test]
+fn blocks_a_change_of_speed_parted_or_overlapped_leave_nothing_guessed() {
+    let block = |first, q| Block { first, frames: 32, q, v: 0.001 };
+    let played = |q| Heard::Played { part: None, q };
+    let mut history = History::new();
+    history.block(block(100, 5.0));
+    history.block(block(140, 5.032));
+    assert_eq!([131, 132, 139, 140].map(|f| history.at(f)), [played(5.031), Heard::Gone, Heard::Gone, played(5.032)]);
+    assert_eq!((history.edge(132), history.edge(133)), (Some(5.032), None));
+    history.block(block(160, 6.0));
+    assert_eq!([159, 160].map(|f| history.at(f)), [played(5.032 + 0.019), played(6.0)]);
+    // A block shorter than what was rendered ahead: the new one begins before it.
+    history.block(block(192, 6.032));
+    history.block(Block { frames: 2, ..block(224, 6.064) });
+    history.block(block(200, 7.0));
+    assert_eq!([199, 200, 224, 231, 232].map(|f| history.at(f)), [played(6.032 + 0.007), played(7.0), played(7.024), played(7.031), Heard::NotYet]);
 }

@@ -122,7 +122,7 @@ pub(super) enum Presented {
     Outside,
     /// The block holding the frame is not rendered yet.
     NotYet,
-    /// Older than what is kept.
+    /// Older than what is kept, or not known for another reason ([`Heard::Gone`]).
     Gone,
 }
 
