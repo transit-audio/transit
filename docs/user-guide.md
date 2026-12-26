@@ -827,8 +827,9 @@ same; the devices themselves, routing, groups and parameter automation are
 not exported separately, so opening the project elsewhere, or in transit again, does not rebuild that
 processing. Track and master volume/pan automation is omitted in favor of the static
 mixer values. Muted and empty tracks have no stem; inactive tracks are omitted. A track whose group or
-VCA is muted keeps its stem, silent as the track is in the mix; the export then ends by naming those
-tracks and the group or VCA (unmute it and export again to get their sound). External Instrument
+VCA is muted keeps its stem, silent as the track is in the mix, and so does one that reaches the main
+output only through a muted group or aux; the export then ends by naming those tracks and what is
+muted (unmute it and export again to get their sound). External Instrument
 audio cannot render offline; those tracks keep their MIDI and are named in the result. Solo is written
 for each exported track as its own button stands (a solo-safe track, or one in a solo-safe group, is written as soloed while anything is
 soloed); Solo on a group, VCA or aux is not carried, and the result names those tracks. The confirmation
@@ -886,8 +887,8 @@ import too.
 
 The control channel command `file.bounce_stems` writes one file per audio, instrument and MIDI track
 that is active and not muted, as each sounds in the mix. A stem that is silent because the track's group
-or VCA is muted, by its button or by Mute automation over the whole range, is named with the cause in the
-reply: `notice` says it in short and `silent_stems` lists every one. `file.export_dawproject` replies the
+or VCA, or a group or aux on every way from the track to the main output, is muted, by its button or by
+Mute automation over the whole range, is named with the cause in the reply: `notice` says it in short and `silent_stems` lists every one. `file.export_dawproject` replies the
 same. Consolidated tracks disregard every Mute, so they have nothing to say.
 
 The control channel's `file.bounce_mix`, `file.bounce_stems`, `file.bounce_consolidated`,
