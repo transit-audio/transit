@@ -254,7 +254,6 @@ impl StudioApp {
                         | "track.commit"
                         | "file.export_midi"
                         | "file.export_dawproject"
-                        | "file.bounce_stems"
                         | "file.bounce_consolidated"
                         | "clip.split_to_mono"
                         | "mix.record_arm"
@@ -267,8 +266,9 @@ impl StudioApp {
                 if id == "options.click" {
                     self.say_dead_output();
                 }
-                // Edit-locked clips a command kept out of a selection, from any command (#819).
-                if v.get("kept_locked").is_some()
+                // Edit-locked clips a command kept out of a selection (#819) and stems silent under a muted
+                // group or VCA (#942), from any command.
+                if (v.get("kept_locked").is_some() || v.get("silent_stems").is_some())
                     && let Some(notice) = v["notice"].as_str()
                 {
                     self.status.set(notice.to_string());
