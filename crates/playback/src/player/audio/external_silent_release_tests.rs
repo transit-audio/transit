@@ -317,59 +317,61 @@ fn a_half_pedal_left_at_another_port_lifts_nothing_at_the_new_one() {
 }
 
 /// One track on a channel of its own rests `pedal` at 40 (never pressed fully, or eased up from 127) and
-/// is muted. The clip's 0 at beat 2 is rendered and still waits at the output, 4,096 samples ahead,
-/// when `drop` discards it; the clip then plays from beat 1.5 again. The values before and after.
-fn dropped(pedal: u8, first: i32, drop: impl Fn(&mut Rig)) -> (Vec<u8>, Vec<u8>) {
+/// is muted. The clip's 0 at beat 2 is rendered and still waits at the output, about 4 ms ahead or as long
+/// by the track's MIDI `offset`, when `drop` discards it; the clip then plays from beat 1.5 again. The
+/// values before and after.
+fn dropped(pedal: u8, first: i32, offset: bool, drop: impl Fn(&mut Rig)) -> (Vec<u8>, Vec<u8>) {
     let mut s = Session::default();
     let clip = vec![cc(1.0, 0, pedal, first), cc(1.25, 0, pedal, 40), cc(2.0, 0, pedal, 0)];
     let a = add_track(&mut s, &port("Synth"), MidiOutChannel::Channel(0), clip, Vec::new());
-    let mut rig = Rig::new(s, 512);
-    rig.ahead = 4_096;
+    if offset {
+        s.track_mut(a).unwrap().midi_output = MidiOutput::External { port: port("Synth"), channel: MidiOutChannel::Channel(0), offset_ms: 4.0 };
+    }
+    let mut rig = Rig::planned(s, 512);
+    rig.ahead = if offset { 0 } else { 4_096 };
     rig.play(at(1.5));
     rig.edit(|s| mute(s, a, true));
     rig.play(at(2.0));
     rig.play(at(2.0) + 512);
-    let before = rig.wire.received().iter().filter(|m| m[..2] == [0xB0, pedal]).map(|m| m[2]).collect();
+    let before: Vec<u8> = rig.wire.received().iter().filter(|m| m[..2] == [0xB0, pedal]).map(|m| m[2]).collect();
     drop(&mut rig);
     rig.pos = at(1.5);
-    rig.play(at(4.0));
+    rig.play(at(5.0));
     (before, values(&mut rig, pedal))
 }
 
 /// Stop discards what still waits at the output. A 0 among it lifted nothing: the clip's 0 goes out in
 /// the next lap. Sustain, which Stop lifts itself, is not lifted again.
 #[test]
-#[ignore = "#818: a pedal-up that Stop discarded still counts as sent"]
 fn a_half_pedals_zero_that_stop_discards_goes_out_in_the_next_lap() {
     let mut wrong = Vec::new();
     for pedal in PEDALS {
-        for first in [40, 127] {
-            let (before, sent) = dropped(pedal, first, Rig::stop);
+        for (first, offset) in [(40, false), (127, false), (40, true), (127, true)] {
+            let (before, sent) = dropped(pedal, first, offset, Rig::stop);
             assert_eq!(before, [first as u8, 40], "pedal {pedal}: the 0 waits as the transport stops");
             if sent != [first as u8, 40, 0] {
-                wrong.push((pedal, first, sent));
+                wrong.push((pedal, first, offset, sent));
             }
         }
     }
-    assert!(wrong.is_empty(), "not lifted once (pedal, first value, sent): {wrong:?}");
+    assert!(wrong.is_empty(), "not lifted once (pedal, first value, by offset, sent): {wrong:?}");
 }
 
 /// The same for a locate that takes back the last block, rendered ahead: the output discards that
 /// block's messages at the jump.
 #[test]
-#[ignore = "#818: a pedal-up that a locate discarded still counts as sent"]
 fn a_half_pedals_zero_that_a_locate_discards_goes_out_in_the_next_lap() {
     let mut wrong = Vec::new();
     for pedal in PEDALS {
-        for first in [40, 127] {
-            let (before, sent) = dropped(pedal, first, |rig| rig.rendered -= 512);
+        for (first, offset) in [(40, false), (127, false), (40, true), (127, true)] {
+            let (before, sent) = dropped(pedal, first, offset, |rig| rig.rendered -= 512);
             assert_eq!(before, [first as u8, 40], "pedal {pedal}: the 0 waits as the locate is made");
             if sent != [first as u8, 40, 0] {
-                wrong.push((pedal, first, sent));
+                wrong.push((pedal, first, offset, sent));
             }
         }
     }
-    assert!(wrong.is_empty(), "not lifted once (pedal, first value, sent): {wrong:?}");
+    assert!(wrong.is_empty(), "not lifted once (pedal, first value, by offset, sent): {wrong:?}");
 }
 
 /// A 0 that went out before Stop ended the track's claim: after Play the silent clip's 0 is not sent
@@ -392,5 +394,20 @@ fn a_half_pedal_lifted_before_stop_is_not_lifted_again() {
         rig.pos = at(1.5);
         rig.play(at(2.5));
         assert_eq!(values(&mut rig, pedal)[stopped..], [127], "pedal {pedal}: the neighbor holds it");
+    }
+}
+
+/// The same with a loop wrap between the 0 and Stop: at the wrap the 0 still waits and is kept, and the
+/// Stop just after it discards it.
+#[test]
+fn a_half_pedals_zero_that_stop_discards_after_a_wrap_goes_out_in_the_next_lap() {
+    for pedal in PEDALS {
+        let (before, sent) = dropped(pedal, 40, false, |rig| {
+            let end = rig.pos;
+            rig.wrap(0, end);
+            rig.play(512);
+            rig.stop();
+        });
+        assert_eq!((before, sent), (vec![40, 40], vec![40, 40, 0]), "pedal {pedal}: lifted once");
     }
 }

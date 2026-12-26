@@ -6,7 +6,7 @@
 //! first render frame mapped through the converter phase to an output-device frame, and that
 //! frame through the device clock map (or, while the map is unavailable, the host time at
 //! callback entry plus the frames between). See `docs/contributing/knowledge/midi-output.md`.
-use crate::player::midi_out::{Kind, MAX_DESTINATIONS, OutEvent, PEDALS, Producer, YIELDS, pedal};
+use crate::player::midi_out::{Kind, LATE_NS, MAX_DESTINATIONS, OutEvent, PEDALS, Producer, YIELDS, pedal};
 use transit_mix::PlanGeneration;
 use transit_mix::WithheldWhy;
 use transit_model::{MidiOutput, Session, Track};
@@ -145,6 +145,9 @@ struct Held {
     pedals: [u16; PEDALS.len()],
     /// Of those, the ones last sent 64 or more: what the output's release at a jump or Stop lifts.
     pressed: [u16; PEDALS.len()],
+    /// For each of them and each channel, when the 0 that took back a value from 1 to 63 is due at the
+    /// output, the track's offset included; 0: none, or at once. Until then the output may discard it.
+    up_at: [[u64; 16]; PEDALS.len()],
 }
 
 /// The place in [`PEDALS`] and the channel, as a bit, of the pedal `message` moves. A clip's events and
@@ -153,18 +156,34 @@ fn pedal_of(message: &[u8]) -> Option<(usize, u16)> {
     Some((pedal(message)?, 1 << (message.first()? & 0x0F)))
 }
 
-/// `message` of `track` went to the output, from its clips or from a chase. Every value above 0 is the
+/// The message of `event` went to the output for `track`, from its clips or from a chase. Every value above 0 is the
 /// track's to take back, not only a press (64 or more): a half-pedaling instrument is up at 0 alone.
-fn note_pedal(held: &mut Vec<Held>, track: &Track, message: &[u8]) {
+fn note_pedal(held: &mut Vec<Held>, track: &Track, event: &OutEvent) {
+    let message = event.message();
     let Some((place, channel)) = pedal_of(message) else { return };
     let up = message.get(2) == Some(&0);
     let slot = if up { held.iter().position(|h| h.track == track.id.0) } else { held_slot(held, track) };
     let Some(h) = slot.and_then(|i| held.get_mut(i)) else { return };
+    let was = |table: &[u16; PEDALS.len()]| table.get(place).is_some_and(|on| on & channel != 0);
+    // A pressed pedal needs no 0 of the clip's: the output lifts it with what it discards.
+    let rested = was(&h.pedals) && !was(&h.pressed);
+    if (!up || rested)
+        && let Some(at) = h.up_at.get_mut(place).and_then(|c| c.get_mut(channel.trailing_zeros() as usize))
+    {
+        *at = if up { due(track, event.at_ns) } else { 0 };
+    }
     for (table, on) in [(&mut h.pedals, !up), (&mut h.pressed, !transit_midi_io::is_release(message))] {
         if let Some(channels) = table.get_mut(place) {
             *channels = if on { *channels | channel } else { *channels & !channel };
         }
     }
+}
+
+/// When the output sends what `track` is stamped `at_ns` with ([`Destination`]'s offset); 0: at once.
+///
+/// [`Destination`]: crate::player::midi_out::Destination
+fn due(track: &Track, at_ns: u64) -> u64 {
+    if at_ns == 0 { 0 } else { at_ns.saturating_add_signed((f64::from(track.midi_out_offset_ms()) * 1e6) as i64) }
 }
 
 /// Whether `track` sent the pedal `message` moves a value above 0 and has not taken it back to 0.
@@ -175,19 +194,37 @@ fn holds_pedal(held: &[Held], track: &Track, message: &[u8]) -> bool {
 }
 
 impl Held {
+    /// The output discarded what was due from `from` on: a 0 among it lifted nothing, so the pedal
+    /// rests where it did and is still the track's.
+    fn discarded(&mut self, from: u64) {
+        for (on, up_at) in self.pedals.iter_mut().zip(&mut self.up_at) {
+            for (channel, at) in up_at.iter_mut().enumerate().filter(|(_, at)| **at != 0 && **at >= from) {
+                *on |= 1 << channel;
+                *at = 0;
+            }
+        }
+    }
+
     /// The output released what playback holds: the notes ended and the pedals that were pressed went
     /// up. One that rests between 1 and 63 was not lifted, so it is still the track's to take back.
-    /// Whether there is one.
+    /// Whether there is one, or a 0 that may still wait.
     fn released(&mut self) -> bool {
         (self.open, self.unsent) = ([[0; 128]; 16], [[0; 128]; 16]);
         for (on, pressed) in self.pedals.iter_mut().zip(&mut self.pressed) {
             *on &= !std::mem::take(pressed);
         }
-        self.pedals.iter().any(|on| *on != 0)
+        self.pedals.iter().any(|on| *on != 0) || self.up_at.iter().flatten().any(|at| *at != 0)
     }
 
-    /// The output stopped: as [`Self::released`], and it sent sustain up wherever playback was.
-    fn stopped(&mut self) -> bool {
+    /// The output stopped at the host time `now`: as [`Self::released`], and it sent sustain up wherever
+    /// playback was. Before that it discarded all that still waited. What it had sent by then is not
+    /// known here, so a 0 due less than [`LATE_NS`] ago counts as discarded: at worst one 0 more goes out
+    /// in a silence, not a pedal left part way down.
+    fn stopped(&mut self, now: Option<u64>) -> bool {
+        if let Some(now) = now {
+            self.discarded(now.saturating_sub(LATE_NS));
+        }
+        self.up_at = [[0; 16]; PEDALS.len()];
         for (_, on) in PEDALS.iter().zip(&mut self.pedals).filter(|(number, _)| **number == 64) {
             *on = 0;
         }
@@ -297,6 +334,7 @@ fn held_slot(held: &mut Vec<Held>, track: &Track) -> Option<usize> {
             unsent: [[0; 128]; 16],
             pedals: [0; PEDALS.len()],
             pressed: [0; PEDALS.len()],
+            up_at: [[0; 16]; PEDALS.len()],
         });
         held.len() - 1
     })
@@ -460,7 +498,8 @@ impl External {
             // it leaves part way down is still its track's.
             // The start after it chases every port from what it finds, so nothing of the hearing is
             // carried over: a move made while stopped is no move when it plays (#888).
-            self.held.retain_mut(Held::stopped);
+            let now = self.anchor.map(|(now, _)| now);
+            self.held.retain_mut(|h| h.stopped(now));
             self.sent.clear();
             self.hearing.clear();
             self.announced = None;
@@ -481,7 +520,15 @@ impl External {
             // P(R) of the wrap: each destination adds A / r if its notes carry it.
             self.out.push(OutEvent { kind: Kind::Release, at_ns: at(0), delay_ns: block.delay_ns, ..OutEvent::default() });
             // The release ends what playback holds; the chase below starts what sounds on.
-            self.held.retain_mut(|h| h.released() && still_there(session, h).is_some());
+            // It first discards what is due from the jump on: a block rendered ahead and taken back.
+            self.held.retain_mut(|h| {
+                let Some(track) = still_there(session, h) else { return false };
+                let from = due(track, block.stamp(block.host_for(track.external_instrument().is_some()), 0));
+                if from != 0 {
+                    h.discarded(from);
+                }
+                h.released()
+            });
             self.sent.clear();
             own.clear();
         } else if edited && self.was_playing {
@@ -625,7 +672,7 @@ impl External {
                 let pushed = out.push(event);
                 // A pedal the chase moved off 0 for a track is that track's to lift, in a silence too.
                 if pushed && matches!(event.kind, Kind::Restore { .. }) {
-                    note_pedal(held, track, event.message());
+                    note_pedal(held, track, &event);
                 }
                 pushed
             });
@@ -797,7 +844,7 @@ impl External {
                     },
                     _ => {
                         if out.push(message) {
-                            note_pedal(held, track, event.message());
+                            note_pedal(held, track, &message);
                             if let Some(port) = port {
                                 pending.played(port, event.message());
                             }
