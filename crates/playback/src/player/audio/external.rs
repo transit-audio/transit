@@ -218,8 +218,9 @@ impl Held {
 
     /// The output stopped at the host time `now`: as [`Self::released`], and it sent sustain up wherever
     /// playback was. Before that it discarded all that still waited. What it had sent by then is not
-    /// known here, so a 0 due less than [`LATE_NS`] ago counts as discarded: at worst one 0 more goes out
-    /// in a silence, not a pedal left part way down.
+    /// known here, so a 0 due less than [`LATE_NS`] ago counts as discarded. If it did go out, the next
+    /// silence sends the clip's values from 1 to 63 and its next 0 once more than needed: a pedal that was
+    /// up goes part way down again, until that 0, and stays there if playback never reaches it.
     fn stopped(&mut self, now: Option<u64>) -> bool {
         if let Some(now) = now {
             self.discarded(now.saturating_sub(LATE_NS));

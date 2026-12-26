@@ -132,7 +132,8 @@ sends it at `H + destination offset`.
   lifts only a pressed pedal (64 or more), and Stop also sustain, so the claim on one resting between 1 and 63 is kept over them
   (`Held::released`, `Held::stopped`) while the track plays at the same port and channel. A 0 still waiting at the output is discarded by
   Stop, and by a jump when its block was rendered ahead and taken back; the claim comes back (`Held::up_at`, `Held::discarded`). At Stop a 0
-  due less than `LATE_NS` (2 ms) ago counts as discarded, for the audio side cannot know. Limit: a locate past the clip's 0 in the silence sends no 0.
+  due less than `LATE_NS` (2 ms) ago counts as discarded, for the audio side cannot know; if it did go out, the clip's
+  values from 1 to 63 and its next 0 go out once more in the next silence. Limit: a locate past the clip's 0 in the silence sends no 0.
 - **Live input on a silent track** (`Worker::echoes`, the one answer, in `midi_out/worker.rs`): sent are the key-up of a key the
   echo holds, the up of a pedal it holds (`PEDALS`: CC 64, 66, 67 and 69, tracked for each origin and channel), and a controller's return
   to rest. Every release (Stop, panic, jump, move, end of the live route) lifts the pedals it finds held. What is not sent does not wait, hold a note back or stand for an owed
