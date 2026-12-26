@@ -322,6 +322,25 @@ pub fn subjects_text(g: &Group<'_>) -> String {
     }
 }
 
+/// The words for `events` of one class said of tracks: one sentence per distinct reason, in the order
+/// first said, each with the tracks it happened on ("... took longer than 6 ms. Tracks: Bass, Lead."),
+/// past three tracks two named and the rest counted. Every event is accounted for.
+pub fn track_sentences<'a>(events: impl IntoIterator<Item = &'a Event>) -> Vec<String> {
+    let mut by_reason: Vec<Group<'a>> = Vec::new();
+    for e in events {
+        match by_reason.iter_mut().find(|g| g.events.first().is_some_and(|first| first.reason == e.reason)) {
+            Some(g) => g.events.push(e),
+            None => by_reason.push(Group { class: e.class, events: vec![e] }),
+        }
+    }
+    let sentence = |g: &Group<'a>| {
+        let reason = g.events.first().map_or("", |e| e.reason.as_str());
+        let label = if g.subjects().len() > 1 { "Tracks" } else { "Track" };
+        format!("{reason}. {label}: {}.", subjects_text(g))
+    };
+    by_reason.iter().map(sentence).collect()
+}
+
 /// The groups' summaries in one line, worst first, separated by " · ".
 pub fn summary_line(groups: &[Group<'_>]) -> String {
     groups.iter().map(summary).collect::<Vec<_>>().join(" · ")
