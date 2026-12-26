@@ -3,7 +3,9 @@
 //! 120 BPM, an armed audio track and an armed MIDI track in one pass.
 //!
 //! Every input block carries its own value, so the clip shows which block lies where. A take is right
-//! when each block, and each note, lies one fixed distance from where transit played as it arrived.
+//! when each block, and each note, lies where transit played what was heard as it was played: a fixed
+//! time before it arrived. Around a jump that is not where transit played as it arrived: what arrives
+//! just after the jump was played to what sounded before it.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
@@ -106,6 +108,13 @@ impl Devices {
     fn position(&self, block: u32) -> Option<i64> {
         self.played.iter().find(|p| p.0 == block).map(|p| p.1)
     }
+
+    /// Where playback was `back` frames before the end of `block`; none while it stood still.
+    fn position_before(&self, block: u32, back: i64) -> Option<i64> {
+        let blocks = back.div_euclid(256);
+        let at = self.position(u32::try_from(i64::from(block) - blocks).ok()?)?;
+        Some(at - back.rem_euclid(256))
+    }
 }
 
 /// The host beside the devices.
@@ -183,51 +192,62 @@ impl Followed {
 
     /// Record pressed while the followed master plays, then `at_the_jump` from the master within one
     /// frame of the host, more than a beat into the take; the musician's Stop two beats later.
-    fn record_over(mut self, at_the_jump: &[(u64, u8)]) -> Take {
+    fn record_over(self, at_the_jump: &[(u64, u8)]) -> Take {
+        let messages: Vec<_> = at_the_jump.iter().map(|&(before, byte)| (JUMP, before, byte)).collect();
+        let (f, pressed) = self.record_over_messages(&messages, 13);
+        f.judge(pressed, &f.r.t.app.engine.session_arc())
+    }
+
+    /// [`Self::record_over`] with each message before a Clock of its own, all of them within `blocks` blocks
+    /// without a host step; the block Record was pressed at.
+    fn record_over_messages(mut self, messages: &[(u64, u64, u8)], blocks: usize) -> (Self, u32) {
         self.until_clock(108);
         assert!(self.r.t.app.is_playing(), "the master's Continue plays");
         self.r.cmd("transport.record", json!({}));
         let pressed = self.r.block;
         self.until_clock(JUMP - 2);
-        self.devices.borrow_mut().master.extend(at_the_jump.iter().map(|&(before, byte)| (JUMP, before, byte)));
+        self.devices.borrow_mut().master.extend_from_slice(messages);
         while self.devices.borrow().clock < JUMP {
             self.frame(1);
         }
-        let busy_from = self.devices.borrow().block;
-        self.frame(13);
+        self.frame(blocks);
         self.until_clock(200);
         let _ = self.r.t.app.run("transport.stop", json!({}));
         for _ in 0..20 {
             self.frame(4);
         }
         assert!(self.r.t.app.take_plan.is_none(), "the pass ended: {}", self.r.t.app.status.last_text());
-        self.judge(pressed, busy_from)
+        (self, pressed)
     }
 
-    /// Where the pass's clips put what arrived, against where transit played as it did.
-    fn judge(&self, pressed: u32, busy_from: u32) -> Take {
-        let (d, s) = (self.devices.borrow(), self.r.t.app.engine.session_arc());
+    /// Where the clips of every playlist of `s` put what arrived, against where transit played what was
+    /// heard then. How long before its arrival a block or a note was heard is read off those that arrived
+    /// before the jump: what they lie off by.
+    fn judge(&self, pressed: u32, s: &transit_model::Session) -> Take {
+        let d = self.devices.borrow();
         // The jump: the first block that plays again after one that did not.
-        let again = d.played.windows(2).find(|w| w[1].0 > busy_from && w[1].0 > w[0].0 + 1);
-        let jumped = again.expect("the master's second Start or Continue plays")[1].0;
+        let again = d.played.windows(2).find(|w| w[0].0 > pressed && w[1].0 > w[0].0 + 1);
+        let jumped = again.map_or(u32::MAX, |w| w[1].0);
         let mut take = Take { resumed: d.position(jumped), ..Take::default() };
-        for clip in s.tracks.iter().flat_map(transit_model::Track::clips) {
+        // (The block it arrived for, where it lies).
+        let (mut audio, mut notes) = (Vec::new(), Vec::new());
+        for clip in s.all_clips() {
             match &clip.content {
                 transit_model::ClipContent::Audio { source, offset, .. } => {
                     let path = &s.sources.iter().find(|x| x.id == *source).unwrap().path;
-                    let (_, audio) = transit_audio_io::decode(&std::fs::read(path).unwrap(), Some("wav")).unwrap();
-                    let audio = &audio.channels[0];
+                    let (_, file) = transit_audio_io::decode(&std::fs::read(path).unwrap(), Some("wav")).unwrap();
+                    let file = &file.channels[0];
                     let (from, len) = (usize::try_from(*offset).unwrap(), usize::try_from(clip.end() - clip.start).unwrap());
+                    // The values come round after 255 blocks: counted through the file, not from the clip.
                     let mut block = pressed.saturating_sub(24);
-                    for i in from + 1..(from + len).min(audio.len()) {
-                        if audio[i].to_bits() == audio[i - 1].to_bits() || audio[i].to_bits() == 0 {
+                    for i in 1..(from + len).min(file.len()) {
+                        if file[i].to_bits() == file[i - 1].to_bits() || file[i].to_bits() == 0 {
                             continue;
                         }
                         // The first frame of a block: the next one that carries this value.
-                        block = (block..block + 255).find(|&b| signal(b).to_bits() == audio[i].to_bits()).expect("an input block's value");
-                        if let Some(at) = d.position(block) {
-                            let off = clip.start + i64::try_from(i - from).unwrap() - at;
-                            if block < jumped { take.audio.0.push(off) } else { take.audio.1.push(off) }
+                        block = (block..block + 255).find(|&b| signal(b).to_bits() == file[i].to_bits()).expect("an input block's value");
+                        if i > from {
+                            audio.push((block, clip.start + i64::try_from(i - from).unwrap()));
                         }
                     }
                 }
@@ -235,25 +255,37 @@ impl Followed {
                     let start = s.tempo.samples_to_ticks(clip.start, s.sample_rate);
                     for note in &sequence.notes {
                         let arrived = d.noted.iter().find(|n| n.0 == note.pitch).unwrap().1;
-                        let off = s.tempo.tick_to_samples(start + note.start, s.sample_rate) - d.position(arrived).unwrap();
-                        if arrived < jumped { take.notes.0.push(off) } else { take.notes.1.push(off) }
+                        notes.push((arrived, s.tempo.tick_to_samples(start + note.start, s.sample_rate)));
                     }
                 }
             }
+        }
+        for (what, offs) in [(&audio, &mut take.audio), (&notes, &mut take.notes)] {
+            offs.0 = what.iter().filter(|w| w.0 < jumped).filter_map(|w| Some(w.1 - d.position(w.0)?)).collect();
+            let mut before = offs.0.clone();
+            before.sort_unstable();
+            let Some(&off) = before.get(before.len() / 2) else { continue };
+            for &(block, at) in what.iter().filter(|w| w.0 >= jumped) {
+                // Off as those before the jump are, when it lies where what was heard was played.
+                offs.1.extend(d.position_before(block, -off).map(|heard| at - heard + off));
+            }
+            take.unheard += what.iter().filter(|w| d.position_before(w.0, -off).is_none()).count();
         }
         take.status = self.r.t.app.status.last_text();
         take
     }
 }
 
-/// How far each audio block and each note lies from where transit played as it arrived, before the jump
-/// and after it.
+/// How far each audio block and each note lies from where transit played, those that arrived before the
+/// jump from where it played then, those after it as [`Followed::judge`] says.
 #[derive(Default, Debug)]
 struct Take {
     /// Where playback went on after the jump.
     resumed: Option<i64>,
     audio: (Vec<i64>, Vec<i64>),
     notes: (Vec<i64>, Vec<i64>),
+    /// Blocks and notes in a clip that were played while transit stood still.
+    unheard: usize,
     status: String,
 }
 
@@ -261,12 +293,13 @@ impl Take {
     fn says(&self) -> String {
         let ends = |v: &Vec<i64>| format!("{} from {:?} to {:?}", v.len(), v.iter().min(), v.iter().max());
         format!(
-            "playback went on at {:?}; audio blocks lie off by: before {}, after {}; notes: before {}, after {}; status {:?}",
+            "playback went on at {:?}; audio blocks lie off by: before {}, after {}; notes: before {}, after {}; {} played to silence; status {:?}",
             self.resumed,
             ends(&self.audio.0),
             ends(&self.audio.1),
             ends(&self.notes.0),
             ends(&self.notes.1),
+            self.unheard,
             self.status
         )
     }
@@ -277,7 +310,7 @@ impl Take {
         assert!(together(&self.audio.0) && together(&self.notes.0), "{what}: before the jump: {}", self.says());
     }
 
-    /// Every audio block the take kept after the jump lies as those before it. (A take that ended at the
+    /// Every audio block the takes kept after the jump lies as those before it. (A take that ended at the
     /// jump keeps none.)
     fn audio_right(&self) -> bool {
         together(&[&self.audio.0[..], &self.audio.1[..]].concat())
@@ -286,6 +319,12 @@ impl Take {
     /// The MIDI goes on for as long as the audio does, and lies as before the jump.
     fn notes_right(&self) -> bool {
         together(&[&self.notes.0[..], &self.notes.1[..]].concat()) && (self.audio.1.is_empty() || self.notes.1.len() == 3)
+    }
+
+    /// What was played after the jump is kept, all of it where it was played.
+    fn right_after(&self) {
+        assert!(self.audio.1.len() > 100 && self.notes.1.len() == 3, "all of it is kept: {}", self.says());
+        assert!(self.audio_right() && self.notes_right(), "{}", self.says());
     }
 }
 
@@ -352,11 +391,23 @@ fn record_over(tag: &str, at_the_jump: &[(u64, u8)]) -> Take {
     take
 }
 
-/// After the master's second Start: played from the start again, and what the take kept lies where it
-/// was played. A take that ended at the Start is right too.
+/// [`record_over`] with the pause a master makes: the host does not look from before the first message
+/// until after the last.
+fn record_over_messages(tag: &str, messages: &[(u64, u64, u8)], blocks: usize) -> Take {
+    let mut f = Followed::new(tag);
+    f.devices.borrow_mut().master.push((88, 1_000_000, CONTINUE));
+    f.until_clock(90);
+    let (f, pressed) = f.record_over_messages(messages, blocks);
+    let take = f.judge(pressed, &f.r.t.app.engine.session_arc());
+    take.right_before(tag);
+    take
+}
+
+/// After the master's second Start: played from the start again, and all that was played over it is kept
+/// and lies where it was played.
 fn right_after_a_restart(take: &Take) {
     assert!(take.resumed.is_some_and(|at| at < 4_000), "played from the start again: {}", take.says());
-    assert!(take.audio_right() && take.notes_right(), "{}", take.says());
+    take.right_after();
 }
 
 /// The master sends Start while it plays and transit records, with no Stop before it.
@@ -374,14 +425,104 @@ fn a_take_over_a_stop_and_start_within_one_frame_lies_where_it_was_played() {
 }
 
 /// The master stops and continues while transit records, and the host looks once: playback goes on where
-/// it stopped and the audio lies right, but the notes end at the Stop. (A take that ended
-/// at the Stop is right too.)
+/// it stopped and the audio lies right, but the notes end at the Stop.
 #[test]
 #[ignore = "#940: after the master's Stop and Continue during a take, within one frame of the host, the notes are lost"]
 fn the_notes_of_a_take_go_on_as_long_as_its_audio_over_a_stop_and_continue() {
-    let take = record_over("followed-take-notes", &[(9_000_000, STOP), (1_000_000, CONTINUE)]);
-    assert!(take.audio_right(), "the audio: {}", take.says());
-    assert!(take.notes_right(), "the notes: {}", take.says());
+    record_over("followed-take-notes", &[(9_000_000, STOP), (1_000_000, CONTINUE)]).right_after();
+}
+
+/// The same with a pause of 112 ms between the two, many blocks long.
+#[test]
+#[ignore = "#940: after the master's Stop, a pause and its Continue during a take, the audio lies the pause's length late and the notes are lost"]
+fn a_take_over_a_pause_and_a_continue_lies_where_it_was_played() {
+    record_over_messages("followed-take-pause", &[(150, 9_000_000, STOP), (155, 1_000_000, CONTINUE)], 40).right_after();
+}
+
+/// And with a Start after the pause.
+#[test]
+#[ignore = "#940: after the master's Stop, a pause and its Start during a take, the audio lies seconds away from where it was played and the notes are lost"]
+fn a_take_over_a_pause_and_a_start_lies_where_it_was_played() {
+    right_after_a_restart(&record_over_messages("followed-take-pause-start", &[(150, 9_000_000, STOP), (155, 1_000_000, START)], 40));
+}
+
+/// A Start, then a Stop, a Continue and a Start again: four stretches of playback under one take.
+#[test]
+#[ignore = "#940: after several of the master's restarts during a take, the audio lies away from where it was played and the notes are lost"]
+fn a_take_over_three_restarts_lies_where_it_was_played() {
+    let messages = [(150, 1_000_000, START), (154, 9_000_000, STOP), (157, 1_000_000, CONTINUE), (160, 1_000_000, START)];
+    right_after_a_restart(&record_over_messages("followed-take-four", &messages, 60));
+}
+
+/// The master stops for good while the host is busy: the take ends where the playback did.
+#[test]
+#[ignore = "#940: after the master's Stop during a take, the audio goes on until the host looks"]
+fn a_take_ends_where_the_master_stopped_it_though_the_host_looks_later() {
+    let take = record_over_messages("followed-take-stop", &[(150, 9_000_000, STOP)], 120);
+    assert!(take.unheard == 0, "{}", take.says());
+}
+
+/// The judge accepts takes that are right: of what a take over a Start kept, two clips made by hand, on two
+/// playlists, each from where its stretch of the playback was first heard, with the notes that belong there.
+/// It rejects the one clip there is, and the two with the second a block off. (What arrived in the 2,800
+/// frames after the Start was played to what sounded before it, and is in the first clip.)
+#[test]
+fn the_judge_of_a_followed_take_accepts_two_takes_cut_where_the_playback_was_heard_to_jump() {
+    let mut f = Followed::new("followed-take-judge");
+    f.devices.borrow_mut().master.push((88, 1_000_000, CONTINUE));
+    f.until_clock(90);
+    let (f, pressed) = f.record_over_messages(&[(JUMP, 1_000_000, START)], 13);
+    let recorded = f.r.t.app.engine.session_arc();
+    let one = f.judge(pressed, &recorded);
+    one.right_before("one clip");
+    assert!(!one.audio_right(), "the one clip is wrong after the Start: {}", one.says());
+    let by_hand = |second_off: i64| {
+        let mut s = (*recorded).clone();
+        let d = f.devices.borrow();
+        let jumped = d.played.windows(2).find(|w| w[0].0 > pressed && w[1].0 > w[0].0 + 1).unwrap()[1].0;
+        let stopped = d.played.iter().rev().find(|p| p.0 < jumped).unwrap().0;
+        let begins = d.position(jumped).unwrap() - 256;
+        for track in &mut s.tracks {
+            let Some(clip) = track.clips().first().cloned() else { continue };
+            let (mut first, mut second) = (clip.clone(), clip.clone());
+            match (&mut first.content, &mut second.content) {
+                (transit_model::ClipContent::Audio { .. }, transit_model::ClipContent::Audio { offset, .. }) => {
+                    // The playback's end lies in the clip where it was heard; the second stretch was heard
+                    // one block later.
+                    first.length = d.position(stopped).unwrap() - clip.start;
+                    let gap = i64::from(jumped - stopped - 1) * 256;
+                    *offset += first.length + gap;
+                    second.length = clip.length - first.length - gap;
+                    second.start = begins + second_off;
+                }
+                (transit_model::ClipContent::Midi { .. }, transit_model::ClipContent::Midi { sequence }) => {
+                    // As far from the playback as the notes before the jump.
+                    second.start = begins + second_off;
+                    let note = sequence.notes[0];
+                    sequence.notes = (0..3)
+                        .map(|k| {
+                            let (pitch, arrived) = d.noted[3 + k];
+                            let at = d.position(arrived).unwrap() + one.notes.0[0] - begins;
+                            transit_midi::Note { pitch, start: s.tempo.samples_to_ticks(at, s.sample_rate), ..note }
+                        })
+                        .collect();
+                    second.length = 96_000;
+                }
+                _ => unreachable!("one kind of clip"),
+            }
+            let mut other = transit_model::Playlist::new("Take 1");
+            other.clips.push(first);
+            track.playlists.push(other);
+            let active = track.playlists.iter_mut().find(|p| p.clips.iter().any(|c| c.id == clip.id)).unwrap();
+            active.clips = vec![second];
+        }
+        drop(d);
+        f.judge(pressed, &s)
+    };
+    let two = by_hand(0);
+    two.right_before("two clips");
+    two.right_after();
+    assert!(!by_hand(256).audio_right(), "a block off: {}", by_hand(256).says());
 }
 
 /// Record pressed in the same frame as New or Open, with no clock followed: it records, or the status
