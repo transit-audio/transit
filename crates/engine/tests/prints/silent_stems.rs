@@ -147,7 +147,7 @@ fn a_member_of_a_muted_group_is_named_with_its_group() {
     check(
         "the group muted",
         |e| mute(e, "Drums"),
-        Some("Stem silent because the group \"Drums\" is muted. Tracks: Kick, Snare."),
+        Some("Stems silent because the group \"Drums\" is muted. Tracks: Kick, Snare."),
         &["Kick: the group \"Drums\" is muted", "Snare: the group \"Drums\" is muted"],
         &[],
     );
@@ -169,7 +169,7 @@ fn a_member_of_a_muted_vca_is_named_with_its_vca() {
 #[test]
 fn every_group_and_vca_whose_mute_reaches_a_track_is_named() {
     let (drums, band) = ("the group \"Drums\" is muted", "the group \"Band\" is muted");
-    let both = |why: &str| (format!("Stem silent because {why}. Tracks: Kick, Snare."), [format!("Kick: {why}"), format!("Snare: {why}")]);
+    let both = |why: &str| (format!("Stems silent because {why}. Tracks: Kick, Snare."), [format!("Kick: {why}"), format!("Snare: {why}")]);
     let case = |what: &str, set: &dyn Fn(&mut Engine), why: &str| {
         let (notice, list) = both(why);
         check(what, set, Some(&notice), &[&list[0], &list[1]], &[]);
@@ -404,7 +404,7 @@ fn many_silent_stems_are_one_notice_with_the_full_list_beside_it() {
         let (reply, _) = export(&mut e, cmd, &dir);
         assert_eq!(
             reply["notice"],
-            "Stem silent because the VCA \"Voices\" is muted. Track: Vocal. Stem silent because the group \"Drums\" is muted. Tracks: Kick, Snare and 2 more.",
+            "Stem silent because the VCA \"Voices\" is muted. Track: Vocal. Stems silent because the group \"Drums\" is muted. Tracks: Kick, Snare and 2 more.",
             "{cmd}"
         );
         let mut list: Vec<String> = reply["silent_stems"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
@@ -450,5 +450,5 @@ fn an_external_instrument_left_out_is_not_named_again() {
     let reply = run(&mut e, "file.bounce_stems", args);
     assert_eq!(reply["left_out"], json!(["Synth"]));
     assert_eq!(reply["files"].as_array().unwrap().len(), 5, "Synth's file is written: {reply}");
-    assert_eq!(reply["notice"], "Stem silent because the group \"Drums\" is muted. Tracks: Kick, Snare.");
+    assert_eq!(reply["notice"], "Stems silent because the group \"Drums\" is muted. Tracks: Kick, Snare.");
 }

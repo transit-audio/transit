@@ -327,6 +327,12 @@ pub fn subjects_text(g: &Group<'_>) -> String {
 /// first said, each with the tracks it happened on ("... took longer than 6 ms. Tracks: Bass, Lead."),
 /// past three tracks two named and the rest counted. Every event is accounted for.
 pub fn track_sentences<'a>(events: impl IntoIterator<Item = &'a Event>) -> Vec<String> {
+    track_sentences_worded(events, |reason, _| reason.to_string())
+}
+
+/// [`track_sentences`] with the words of each reason from `words`, which is given the reason as the events
+/// have it and whether the sentence is about several tracks.
+pub fn track_sentences_worded<'a>(events: impl IntoIterator<Item = &'a Event>, words: impl Fn(&str, bool) -> String) -> Vec<String> {
     let mut by_reason: Vec<Group<'a>> = Vec::new();
     for e in events {
         match by_reason.iter_mut().find(|g| g.events.first().is_some_and(|first| first.reason == e.reason)) {
@@ -336,8 +342,9 @@ pub fn track_sentences<'a>(events: impl IntoIterator<Item = &'a Event>) -> Vec<S
     }
     let sentence = |g: &Group<'a>| {
         let reason = g.events.first().map_or("", |e| e.reason.as_str());
-        let label = if g.subjects().len() > 1 { "Tracks" } else { "Track" };
-        format!("{reason}. {label}: {}.", subjects_text(g))
+        let several = g.subjects().len() > 1;
+        let label = if several { "Tracks" } else { "Track" };
+        format!("{}. {label}: {}.", words(reason, several), subjects_text(g))
     };
     by_reason.iter().map(sentence).collect()
 }

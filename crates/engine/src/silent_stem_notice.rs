@@ -59,7 +59,7 @@ fn muted(by: &transit_mix::MutedBy<'_>) -> String {
 impl Engine {
     /// Say the stems one finished export wrote silent: each is an event of its own, and the complete list
     /// goes to the log. Returns the one notice for all of them, a sentence for each cause with its tracks
-    /// ([`crate::notice::track_sentences`]); `None` when there is nothing to say.
+    /// ([`crate::notice::track_sentences_worded`]); `None` when there is nothing to say.
     pub fn say_silent_stems(&mut self, silent: &[SilentStem]) -> Option<String> {
         if silent.is_empty() {
             return None;
@@ -72,6 +72,7 @@ impl Engine {
         }
         let said: Vec<&Event> = self.notices.since(mark).collect();
         log::warn!("export: {}", crate::notice::report(said.iter().copied()));
-        Some(crate::notice::track_sentences(said).join(" "))
+        let words = |reason: &str, several: bool| if several { reason.replacen("Stem", "Stems", 1) } else { reason.to_string() };
+        Some(crate::notice::track_sentences_worded(said, words).join(" "))
     }
 }
