@@ -609,3 +609,66 @@ fn a_change_of_speed_parts_two_blocks_by_no_more_than_the_converters_reach() {
     assert!(!unknown.is_empty() && unknown.len() <= 40, "{unknown:?}");
     assert!(unknown.iter().all(|f| (slowed..slowed + 600).contains(f)), "only where it slowed: {unknown:?}");
 }
+
+/// Two output frames follow one another by one frame's worth of music, across every edge of a block: a block's
+/// first output frame reads it where the frame falls, up to one render frame in.
+#[test]
+fn the_position_runs_on_evenly_from_block_to_block() {
+    for (rate, callback) in [(44_100, 256), (96_000, 256), (44_100, 97), (88_200, 128)] {
+        let mut pass = Recorded::new(master(150.0, 3_000, &[(500, Ev::Start)]), rate, callback, true);
+        pass.until(2_500);
+        let ticket = pass.ticket;
+        let begin = pass.records(ticket)[0].output_frame;
+        let samples = |frame| match pass.heard(frame) {
+            Heard::Played { q, .. } => q * 1000.0,
+            other => panic!("frame {frame}: {other:?}"),
+        };
+        // Session samples in one output frame; the follower corrects its rate by 1 percent at most.
+        let step = 1.25 * 48_000.0 / f64::from(rate);
+        for frame in begin..begin + u64::from(rate) {
+            let went = samples(frame + 1) - samples(frame);
+            assert!((went - step).abs() < 0.011 * step, "{rate} Hz, {callback} frames, frame {frame}: {went} samples, not {step}");
+        }
+    }
+}
+
+/// The master stops and goes on, or starts again, a millisecond later: often before a block sees the Stop. The part
+/// ends and the next one begins all the same, at the same places whichever happened.
+#[test]
+fn a_stop_and_a_start_within_one_callback_part_the_pass() {
+    let mut unseen = 0;
+    for (rate, callback) in [(48_000, 256), (44_100, 256), (96_000, 512), (44_100, 97), (48_000, 1024)] {
+        for phase in [0, 1, 3, 5, 7] {
+            let what = format!("{rate} Hz, {callback} frames, {phase} ms");
+            let events =
+                [(500, Ev::Start), (1_200 + phase, Ev::Stop), (1_201 + phase, Ev::Continue), (2_000 + phase, Ev::Stop), (2_001 + phase, Ev::Start)];
+            let mut pass = Recorded::new(master(150.0, 3_000, &events), rate, callback, true);
+            pass.until(2_600);
+            pass.send(Command::Recording(false));
+            pass.until(2_700);
+            let ticket = pass.ticket;
+            let records = pass.records(ticket);
+            let shape: Vec<_> =
+                records.iter().map(|r| (r.part, matches!(r.what, What::Begin { .. }), matches!(r.what, What::Close { .. }))).collect();
+            let want =
+                [(0, true, false), (0, false, false), (1, true, false), (1, false, false), (2, true, false), (2, false, false), (2, false, true)];
+            assert_eq!(shape, want, "{what}: {records:?}");
+            unseen += records.iter().filter(|r| matches!(r.what, What::End { why: EndedBy::Restart, .. })).count();
+            let position = |r: &Boundary| match r.what {
+                What::Begin { position } | What::End { position, .. } => position,
+                What::Close { .. } => panic!("{r:?}"),
+            };
+            for pair in records.chunks(2).take(3) {
+                let time = (pair[1].output_frame - pair[0].output_frame) as f64 * 48_000.0 / f64::from(rate);
+                let played = (position(&pair[1]) - position(&pair[0])) as f64;
+                assert!((played - time * 1.25).abs() < 0.011 * time, "{what}: {played} samples in {time}");
+            }
+            // A Continue goes on within half a beat of where it stopped, a Start from the top: within the blocks and
+            // the Clock (at 150 BPM 16.7 ms) that go by before it is applied.
+            assert!((position(&records[2]) - position(&records[1])).abs() <= 12_000, "{what}: {records:?}");
+            assert!((0..6_000).contains(&position(&records[4])), "{what}: {records:?}");
+            assert!(pass.history_agrees(&records) > 50, "{what}");
+        }
+    }
+    assert!(unseen > 5, "no block saw the Stop in {unseen} of 50");
+}
