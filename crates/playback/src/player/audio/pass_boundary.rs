@@ -40,7 +40,9 @@ pub(super) struct Boundary {
     /// When that frame is presented, while the device clock says so.
     pub(super) host_ns: Option<u64>,
     /// The input frames received when the callback began. All of them were heard before anything this
-    /// callback or a later one presents. None without an input, or before its first block.
+    /// callback or a later one presents. Of one input the count only grows, so while the input has no answer (its
+    /// history was cut) the last one stands: still true, only lower. None without an input, or before its first
+    /// block.
     pub(super) input_seen: Option<u64>,
     pub(super) what: What,
 }
@@ -326,8 +328,10 @@ impl Transport {
 
     /// The callback begins: what the input has received by now.
     pub(super) fn boundary_input(&mut self) {
-        if let Some(boundaries) = &mut self.boundaries {
-            boundaries.input_seen = boundaries.input.as_ref().and_then(|input| input.committed()).map(|c| c.end);
+        if let Some(boundaries) = &mut self.boundaries
+            && let Some(committed) = boundaries.input.as_ref().and_then(|input| input.committed())
+        {
+            boundaries.input_seen = Some(committed.end);
         }
     }
 }

@@ -532,3 +532,17 @@ fn a_punch_is_reached_back_from_the_start_of_the_playback_it_is_in() {
         assert!((half - 30_000).abs() < 300, "{rate} Hz, half a second after it: {half}");
     }
 }
+
+/// The input's history is cut in the middle of a pass: what it had received by then stays received.
+#[test]
+fn the_last_count_of_received_input_stands_when_the_input_is_cut() {
+    let mut pass = Recorded::new(master(150.0, 1_500, &[(500, Ev::Start), (1_000, Ev::Stop)]), 48_000, 256, true);
+    pass.until(800);
+    let received = pass.seen.last().unwrap().3;
+    pass.input.cut();
+    pass.until(1_200);
+    assert_eq!(pass.input.committed(), None);
+    let ticket = pass.ticket;
+    let records = pass.records(ticket);
+    assert_eq!((ends(&records), records[1].input_seen), (vec![(0, "begin"), (0, "stop")], Some(received)));
+}
