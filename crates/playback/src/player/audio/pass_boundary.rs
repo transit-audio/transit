@@ -215,6 +215,13 @@ impl PassBoundaries {
         }
     }
 
+    /// Between the close of a pass and the latch of the next: the pass that closed is done with. Every event of its
+    /// that waited for a block has its answer by now, since a frame at or after the close is in no part and one
+    /// before it was rendered; whoever keeps such events gives them up here. From here on its bounds are gone.
+    fn settled(&mut self) {
+        self.bounds = None;
+    }
+
     /// What an output frame presented, to the pass: the one way to ask for an event. `place`: the session sample
     /// of a musical position. The pass's bounds come before the part number, which may be an earlier pass's.
     pub(super) fn look_up(&self, frame: u64, place: &impl Fn(f64) -> Samples) -> Presented {
@@ -257,6 +264,7 @@ impl Transport {
         let followed = self.follow_pass.is_some();
         let Some(boundaries) = &mut self.boundaries else { return };
         boundaries.close(at, &placing(session), ClosedBy::AnotherRecord);
+        boundaries.settled();
         if followed {
             boundaries.begin(Pass { ticket: ticket.sequence(), part: 0, from: point.position.sample, open: true }, begins, &placing(session));
         }

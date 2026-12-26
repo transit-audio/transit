@@ -460,3 +460,28 @@ fn a_frame_of_the_pass_before_is_in_no_part_of_this_one() {
     boundaries.begin(pass(2, 1), at(400), &place);
     assert_eq!([285, 295, 400].map(|f| boundaries.look_up(f, &place)), [part(0, 2_850), Presented::Outside, part(1, 4_000)]);
 }
+
+/// When a pass closes nothing it asks for is still to come, wherever the close falls: in the block being
+/// presented, in one rendered ahead, at the end of the last one or in a pause. And a pass that began at no followed
+/// position leaves nothing of the one before it.
+#[test]
+fn nothing_waits_from_one_pass_into_the_next() {
+    let at = |output_frame| Moment { output_frame, host_ns: None };
+    let place = |q: f64| (q * 1000.0).round() as Samples;
+    for (closed, stopped) in [(120, false), (190, false), (200, false), (260, false), (300, false), (260, true)] {
+        let (mut boundaries, _readers) = pair(None);
+        for first in [100, 200] {
+            boundaries.history.block(Block { first, frames: 100, q: first as f64 / 100.0, v: 0.01 });
+        }
+        boundaries.begin(Pass { ticket: 1, part: 0, from: 0, open: true }, at(100), &place);
+        assert_eq!(boundaries.look_up(300, &place), Presented::NotYet, "it waits while the pass is open");
+        if stopped {
+            boundaries.stop(at(230), &place, EndedBy::MasterStop);
+        }
+        boundaries.close(at(closed), &place, ClosedBy::AnotherRecord);
+        let waits = (90..1_000).filter(|f| boundaries.look_up(*f, &place) == Presented::NotYet).count();
+        assert_eq!(waits, 0, "closed at {closed}");
+        boundaries.settled();
+        assert!((90..1_000).all(|f| boundaries.look_up(f, &place) == Presented::Outside));
+    }
+}
