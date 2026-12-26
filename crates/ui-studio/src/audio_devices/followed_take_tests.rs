@@ -282,6 +282,11 @@ impl Take {
     fn audio_right(&self) -> bool {
         together(&[&self.audio.0[..], &self.audio.1[..]].concat())
     }
+
+    /// The MIDI goes on for as long as the audio does, and lies as before the jump.
+    fn notes_right(&self) -> bool {
+        together(&[&self.notes.0[..], &self.notes.1[..]].concat()) && (self.audio.1.is_empty() || self.notes.1.len() == 3)
+    }
 }
 
 fn together(off: &[i64]) -> bool {
@@ -334,5 +339,65 @@ fn a_take_in_a_session_continued_just_before_its_handover_lies_where_it_was_play
         take.right_before(command);
         assert!(take.audio_right(), "{command}: {}", take.says());
         assert!(take.resumed.is_some_and(|at| at > 50_000), "{command}: goes on where it stopped: {}", take.says());
+    }
+}
+
+/// A session the master continued, recorded over what it does `at_the_jump` within one frame of the host.
+fn record_over(tag: &str, at_the_jump: &[(u64, u8)]) -> Take {
+    let mut f = Followed::new(tag);
+    f.devices.borrow_mut().master.push((88, 1_000_000, CONTINUE));
+    f.to_clock(90);
+    let take = f.record_over(at_the_jump);
+    take.right_before(tag);
+    take
+}
+
+/// After the master's second Start: played from the start again, and what the take kept lies where it
+/// was played. A take that ended at the Start is right too.
+fn right_after_a_restart(take: &Take) {
+    assert!(take.resumed.is_some_and(|at| at < 4_000), "played from the start again: {}", take.says());
+    assert!(take.audio_right() && take.notes_right(), "{}", take.says());
+}
+
+/// The master sends Start while it plays and transit records, with no Stop before it.
+#[test]
+#[ignore = "#940: after the master's Start during a take, the audio lies seconds away from where it was played and the notes are lost"]
+fn a_take_over_a_start_without_a_stop_lies_where_it_was_played() {
+    right_after_a_restart(&record_over("followed-take-start", &[(1_000_000, START)]));
+}
+
+/// The master stops and starts again while transit records, and the host looks once.
+#[test]
+#[ignore = "#940: after the master's Stop and Start during a take, the audio lies seconds away from where it was played and the notes are lost"]
+fn a_take_over_a_stop_and_start_within_one_frame_lies_where_it_was_played() {
+    right_after_a_restart(&record_over("followed-take-restart", &[(9_000_000, STOP), (1_000_000, START)]));
+}
+
+/// The master stops and continues while transit records, and the host looks once: playback goes on where
+/// it stopped and the audio lies right, but the notes end at the Stop. (A take that ended
+/// at the Stop is right too.)
+#[test]
+#[ignore = "#940: after the master's Stop and Continue during a take, within one frame of the host, the notes are lost"]
+fn the_notes_of_a_take_go_on_as_long_as_its_audio_over_a_stop_and_continue() {
+    let take = record_over("followed-take-notes", &[(9_000_000, STOP), (1_000_000, CONTINUE)]);
+    assert!(take.audio_right(), "the audio: {}", take.says());
+    assert!(take.notes_right(), "the notes: {}", take.says());
+}
+
+/// Record pressed in the same frame as New or Open, with no clock followed: it records, or the status
+/// line says why it does not.
+#[test]
+#[ignore = "#941: Record in the same frame as New or Open never records, and says nothing"]
+fn a_record_in_the_frame_of_a_new_session_records_or_says_why_not() {
+    for command in REPLACED_BY {
+        let mut r = rig(Reference::Heard, true, Clock::Validated, "record-with-a-new-session");
+        r.run(30);
+        replace(&mut r, command);
+        r.t.app.status.clear();
+        let answer = r.t.app.run("transport.record", json!({}));
+        r.run(60);
+        let (phase, status) = (r.t.app.lifecycle.phase, r.t.app.status.last_text());
+        let recording = matches!(phase, crate::host::lifecycle::TransportPhase::Recording { .. });
+        assert!(recording || !status.is_empty(), "{command}: Record answered {answer:?}, then {phase:?}, status {status:?}");
     }
 }
