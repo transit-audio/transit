@@ -107,6 +107,12 @@ pub enum Kind {
     /// in the ring is for the destinations of the plan before, every one after it for this plan's
     /// ([`crate::plan_bridge::MapBook::destinations`], #888).
     Plan(transit_mix::PlanGeneration),
+    /// The bank and program groups of the zero-based channels `live` (one bit each) of the port of `track`
+    /// are still to come, for a track that became heard or after a jump: a live bank select or program
+    /// that arrives there after this waits for the group ([`opening`], #888), on the channels `clips` (all
+    /// of them in `live` too) also playback's, until a later event for the same `port` (its key at the
+    /// audio side) no longer names the channel.
+    Banks { port: u64, clips: u16, live: u16 },
 }
 
 /// [`OutEvent::delay_ns`] of a restoration for a track that became heard while playing.
@@ -131,7 +137,7 @@ pub struct WithheldOn {
     /// is empty for a track past the [`MAX_DESTINATIONS`] served, which has no port there.
     pub port: usize,
     pub label: String,
-    /// The first withheld note's reason here.
+    /// The first withheld note's reason here; [`WithheldWhy::PatchRefused`], once it happens, in its place.
     pub why: WithheldWhy,
 }
 
@@ -166,7 +172,8 @@ impl OutEvent {
         matches!(self.kind, Kind::Restore { .. } | Kind::RestorePatch { .. }) && self.delay_ns == YIELDS
     }
     fn protected(&self) -> bool {
-        matches!(self.kind, Kind::Release | Kind::Stop | Kind::Plan(_)) || (self.kind == Kind::Message && transit_midi_io::is_release(self.message()))
+        matches!(self.kind, Kind::Release | Kind::Stop | Kind::Plan(_) | Kind::Banks { .. })
+            || (self.kind == Kind::Message && transit_midi_io::is_release(self.message()))
     }
 }
 
@@ -190,7 +197,8 @@ struct Counters {
     /// Echo route revocations so far; the echo route generation is this plus 1 (never 0).
     echo_revocations: AtomicU64,
     /// Note-ons not sent because their channel's restoration would have reached the synth more than
-    /// [`RESTORE_BOUND_NS`] after them (their note-offs are not sent either).
+    /// [`RESTORE_BOUND_NS`] after them (their note-offs are not sent either), and the bank selects and
+    /// programs whose bank did not come, with the notes behind them ([`opening`], [`refused`]).
     withheld: AtomicU64,
     /// Note-ons sent late within the bound, behind their channel's restoration.
     restore_late: AtomicU64,
@@ -205,6 +213,9 @@ pub struct Producer {
     /// Test seam: this many of the next restorations find the ring full, and room is there again after.
     #[cfg(test)]
     pub(in crate::player) refuse: usize,
+    /// The same for the next bank select of a clip.
+    #[cfg(test)]
+    pub(in crate::player) refuse_bank: bool,
 }
 
 impl Producer {
@@ -215,6 +226,9 @@ impl Producer {
         #[cfg(test)]
         let room = if self.refuse > 0 && matches!(event.kind, Kind::Restore { .. } | Kind::RestorePatch { .. }) {
             self.refuse -= 1;
+            false
+        } else if self.refuse_bank && matches!(event, OutEvent { kind: Kind::Message, bytes: [0xB0..=0xBF, 0 | 32, _], .. }) {
+            self.refuse_bank = false;
             false
         } else {
             room
@@ -330,8 +344,10 @@ pub struct OutputStatus {
     pub audio_thread_sends: u64,
     /// Echo events dropped by route generation (a note-on that lost the race with a release).
     pub stale_echo: u64,
-    /// Note-ons withheld because restoring their synth's state would have made them later than
-    /// [`RESTORE_BOUND_NS`] (ADR 0071 C2); their note-offs are not sent either.
+    /// Messages withheld and reported, not only note-ons. Note-ons: those that restoring their synth's
+    /// state would have made later than [`RESTORE_BOUND_NS`] (ADR 0071 C2) or that the audio side held
+    /// back (their note-offs are not sent either), and those whose program was not sent. And the bank
+    /// selects and programs themselves whose bank did not come: given up, or refused at a limit.
     pub withheld: u64,
     /// The tracks and ports with a withheld note in the current playing run and the one before it
     /// (kept past Stop until the next run starts, so a report made just before Stop is still read).
@@ -476,12 +492,16 @@ impl Out {
                 counters: Arc::clone(&counters),
                 #[cfg(test)]
                 refuse: 0,
+                #[cfg(test)]
+                refuse_bank: false,
             },
             Producer {
                 tx: echo_tx,
                 counters,
                 #[cfg(test)]
                 refuse: 0,
+                #[cfg(test)]
+                refuse_bank: false,
             },
         )
     }
@@ -712,8 +732,19 @@ struct Pending {
     /// `seq` when first scheduled, kept when scheduled again behind a restoration: the order events
     /// arrived from the rings in.
     arrival: u64,
+    /// Of a bank and program group that was waited for before it came ([`Kind::Banks`]), since when; 0:
+    /// it was not ([`Pending::since`]). Of a message, not 0: it was played live, and its route ended
+    /// while it waited ([`Worker::end_echo`]).
+    awaited: u64,
     origin: Origin,
     event: OutEvent,
+}
+
+impl Pending {
+    /// A bank select or program that arrived after this waits for this bank and program group.
+    fn since(&self) -> u64 {
+        if self.awaited == 0 { self.arrival } else { self.awaited }
+    }
 }
 
 struct Port {
@@ -826,6 +857,10 @@ struct Worker {
     /// order ([`opening`]).
     owed: Vec<opening::Owed>,
     waiting: Vec<opening::Waiting>,
+    /// The channels whose bank and program group is still to come ([`Kind::Banks`]).
+    banks: Vec<opening::BankToCome>,
+    /// The channels a bank select, a program or a group of them was refused for ([`refused`]).
+    refused: Vec<refused::Refused>,
     seq: u64,
     /// The destinations control asked for last, and the plan whose destinations `tracks` holds
     /// (`None`: no plan was announced, `tracks` follows control; [`table`]).
@@ -860,6 +895,7 @@ struct Worker {
 }
 
 mod opening;
+mod refused;
 mod restore;
 pub mod sync;
 pub mod sync_host;
@@ -872,7 +908,7 @@ mod worker;
 #[cfg(test)]
 pub(super) fn test_ring(capacity: usize) -> (Producer, rtrb::Consumer<OutEvent>) {
     let (tx, rx) = rtrb::RingBuffer::new(capacity);
-    (Producer { tx, counters: Arc::default(), refuse: 0 }, rx)
+    (Producer { tx, counters: Arc::default(), refuse: 0, refuse_bank: false }, rx)
 }
 
 #[cfg(any(test, feature = "test-hooks"))]

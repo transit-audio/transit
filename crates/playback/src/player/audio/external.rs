@@ -16,6 +16,10 @@ use transit_time::Samples;
 mod hearing;
 use hearing::Hearing;
 
+#[path = "external_banks.rs"]
+mod banks;
+use banks::Banks;
+
 #[cfg(test)]
 std::thread_local! {
     /// Test seam (#226): on the calling thread (the test's device callback), the callback-entry
@@ -97,6 +101,8 @@ pub(in crate::player) struct External {
     follow_span: Option<i64>,
     /// Which hardware tracks are silent, and which just became heard (#888).
     hearing: Hearing,
+    /// The channels the output holds bank selects and programs back on, behind a group to come.
+    banks: Banks,
 }
 
 /// The tracks this path plays, with their index in the session.
@@ -328,6 +334,7 @@ impl External {
             wrap_next: None,
             follow_span: None,
             hearing: Hearing::new(),
+            banks: Banks::new(),
         }
     }
 
@@ -421,7 +428,8 @@ impl External {
         let edited = self.plan.replace(block.plan).is_some_and(|p| p != block.plan);
         if !block.playing {
             if self.was_playing {
-                self.out.push(OutEvent { kind: Kind::Stop, at_ns: at(0), ..OutEvent::default() });
+                let stopped = self.out.push(OutEvent { kind: Kind::Stop, at_ns: at(0), ..OutEvent::default() });
+                self.banks.stop(stopped);
             }
             // Stop ends every playback note at the output thread, and retires a pending chase.
             // The start after it chases every port from what it finds, so nothing of the hearing is
@@ -437,6 +445,9 @@ impl External {
             self.was_playing = false;
             self.next = None;
             return;
+        }
+        if edited {
+            self.chase.edited();
         }
         let jump = self.was_playing && self.next != Some(block.position);
         if jump {
@@ -464,6 +475,7 @@ impl External {
         self.wrap_next = None;
         self.chase.serve(hardware(session).nth(MAX_DESTINATIONS).map_or(usize::MAX, |(i, _)| i as usize));
         if chase {
+            self.banks.jumped();
             // ADR 0071 C2: every port is chased from the jump's position (a jump while a chase
             // continues restarts it). From Stop nothing sounds yet, so it goes out at once; a wrap's
             // is quiet about what each port has.
@@ -517,6 +529,7 @@ impl External {
         let start = to_frame(part.from);
         let any_solo = transit_mix::any_solo(session);
         self.hearing.at(session, any_solo, position, &part);
+        self.banks.next_part();
         if !part.told {
             self.hearing.hold_all();
         }
@@ -539,6 +552,7 @@ impl External {
                 self.jumped.push(track.id.0);
             }
             self.chase.start_track(track, position);
+            self.banks.jumped();
             let host = block.host_for(track.external_instrument().is_some());
             if let Some(h) = self.held.iter_mut().find(|h| h.track == track.id.0) {
                 h.unsent = [[0; 128]; 16];
@@ -564,7 +578,7 @@ impl External {
         // landing stamp of the track it travels with (a start's at once), so at equal deadlines the
         // output thread sends it ahead of the first note that depends on it.
         if part.told && self.chase.pending() {
-            let (out, held) = (&mut self.out, &mut self.held);
+            let (out, held, banks) = (&mut self.out, &mut self.held, &mut self.banks);
             self.chase.part(session, own, position, part.frames, |track, jump, restore| {
                 let at_ns =
                     if jump == transit_mix::Jump::Start { 0 } else { block.stamp(block.host_for(track.external_instrument().is_some()), start) };
@@ -589,6 +603,9 @@ impl External {
                 if pushed && matches!(event.kind, Kind::Restore { .. }) {
                     note_pedal(held, track, event.message());
                 }
+                if let (false, transit_mix::Restore::Patch { channel, .. }) = (pushed, restore) {
+                    banks.refuse(track, channel);
+                }
                 pushed
             });
             for &track in self.chase.opened() {
@@ -607,6 +624,12 @@ impl External {
                 }
             }
         }
+        // Ahead of the part's own bank selects and programs: which of them, and of those played live, wait
+        // at the output for a bank still to come. Where it could not be told (the ring is full), the
+        // tracks whose clips would have waited send nothing in this part.
+        if part.told {
+            self.banks.tell(session, &self.chase, &mut self.out, &mut self.hearing);
+        }
         for (k, (index, track)) in hardware(session).enumerate() {
             let host = block.host_for(track.external_instrument().is_some());
             // ADR 0058 decision 6 as amended 2026-12-13 to 2026-12-22 (#818), one rule with the chase's.
@@ -615,10 +638,12 @@ impl External {
             // lanes are collected here, once for the part.
             let lanes = transit_mix::MuteLanesOf::new(session, track);
             // Held back from its first silent event on: only in the block's last part does silence change
-            // inside a part.
+            // inside a part. Or from a bank select or program on the ring refused (`full`): what follows
+            // depends on it.
             let mut held_back = false;
+            let mut full = false;
             let opened = self.hearing.opened(k);
-            let (out, held, sent, pending) = (&mut self.out, &mut self.held, &mut self.sent, &mut self.chase);
+            let (out, held, sent, pending, banks) = (&mut self.out, &mut self.held, &mut self.sent, &mut self.chase, &mut self.banks);
             // A kind playback sends is not chased after it (ADR 0071 C2).
             let port = transit_mix::port_key(&track.midi_output);
             let mut none = transit_mix::MidiOwnership::default();
@@ -650,7 +675,8 @@ impl External {
                 // A muted track still ends its notes, and lifts the pedals it pressed. Past the last cut the track is held back from the
                 // first silent event to the block's end.
                 let silent_now = lanes.silent(position.saturating_add(event.offset as Samples));
-                held_back |= silent_now;
+                full |= !silent && !silent_now && !held_back && port.is_some_and(|key| banks.lacks(key, event.message()));
+                held_back |= silent_now | full;
                 // What it did not press it does not lift, nor does it end what the channel's other tracks
                 // hold: a message of the channel (CC 120, 121, 123) is not its own.
                 let release = transit_midi_io::is_release(event.message())
@@ -691,7 +717,8 @@ impl External {
                     // Heard again past the last cut: late openings wait for the next block, and each of
                     // their notes is reported. One of a track silent by the session's own rules is not.
                     if status & 0xF0 == 0x90 && !event.restarted && !transit_mix::external_silent(session, track, any_solo) {
-                        out.push(OutEvent { kind: Kind::Withheld { why: WithheldWhy::Toggled }, ..message });
+                        let why = if full { WithheldWhy::Busy } else { WithheldWhy::Toggled };
+                        out.push(OutEvent { kind: Kind::Withheld { why }, ..message });
                     }
                     return;
                 }
@@ -763,6 +790,9 @@ impl External {
                             if let Some(port) = port {
                                 pending.played(port, event.message());
                             }
+                        } else if port.is_some_and(|key| banks.miss(key, event.message())) {
+                            full = true;
+                            held_back = true;
                         }
                     }
                 }
@@ -842,6 +872,10 @@ mod unmute_tests;
 #[cfg(test)]
 #[path = "external_unmute_rule_tests.rs"]
 mod unmute_rule_tests;
+
+#[cfg(test)]
+#[path = "external_unmute_bank_tests.rs"]
+mod unmute_bank_tests;
 
 #[cfg(test)]
 #[path = "external_unmute_reach_tests.rs"]
