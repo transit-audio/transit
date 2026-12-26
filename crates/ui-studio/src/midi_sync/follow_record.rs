@@ -51,9 +51,7 @@ pub(crate) fn cut_midi(events: &mut Vec<transit_engine::midi_take::RecEvent>, ap
         Some(end) if following => {
             let last = end.saturating_sub(1).max(0);
             for e in events {
-                // The cut decides what the pass keeps; where it was heard stands.
-                let over = (e.offset - last).max(0);
-                (e.offset, e.tempo_shift) = (e.offset - over, e.tempo_shift - over);
+                e.offset = e.offset.min(last);
             }
         }
         Some(applied) => events.retain(|e| e.offset < applied),
@@ -63,24 +61,49 @@ pub(crate) fn cut_midi(events: &mut Vec<transit_engine::midi_take::RecEvent>, ap
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
     use transit_engine::midi_take::{Msg, RecEvent};
+    use transit_engine::take_placement::{Shifts, TrackShift};
 
-    /// While following, an event at or past the record-off is kept at the take's last sample, and what
-    /// its track takes off for the delay it was heard with gives back the difference: it still lies where
-    /// it was heard. Control: the offset alone lowered puts it that much earlier.
-    #[test]
-    fn an_event_kept_at_the_end_still_lies_where_it_was_heard() {
-        let at = |offset, tempo_shift| RecEvent {
-            track: transit_model::TrackId(1),
-            channel: 0,
-            offset,
-            tempo_shift,
-            msg: Msg::NoteOn { pitch: 60, velocity: 90 },
-        };
-        let mut events = vec![at(9_000, 600), at(10_100, 600)];
+    /// The clip of a followed pass latched at 96,000 (120 BPM: a tick is 25 samples) and punched out at
+    /// 10,000, on a track heard 2,400 late: a note at 4,000 and one stamped `late` samples past the
+    /// record-off, each with `tempo_shift`. Its range and its notes' starts in session samples.
+    fn placed(late: Samples, tempo_shift: Samples) -> (transit_time::Range, Vec<Samples>) {
+        let mut e = transit_engine::Engine::default();
+        let made = e.execute("track.new", &serde_json::json!({"kind": "midi", "name": "Keys"})).unwrap();
+        let track = transit_model::TrackId(made["tracks"][0].as_u64().unwrap());
+        let on = |offset, pitch| RecEvent { track, channel: 0, offset, tempo_shift, msg: Msg::NoteOn { pitch, velocity: 90 } };
+        let mut events = vec![on(4_000, 60), RecEvent { msg: Msg::NoteOff { pitch: 60, velocity: 0 }, ..on(5_000, 60) }, on(10_000 + late, 62)];
         cut_midi(&mut events, Some(10_000), true);
-        assert_eq!(events, vec![at(9_000, 600), at(9_999, 499)]);
-        assert_eq!(events[1].offset - events[1].tempo_shift, 10_100 - 600);
+        let plan = transit_engine::io::Recording { count_in: Some(0), end: Some(10_000), ..transit_engine::io::Recording::new(96_000) };
+        let shifts = [TrackShift { track, shift: 2_400 }];
+        let midi = transit_engine::io::MidiPass { shifts: Shifts(&shifts), plan: &plan, events: &events, stop: 10_000, wrap: None, held: &[] };
+        let transit_engine::io::MidiOutcome::Placed(ids) = transit_engine::io::place_pass(&mut e, &plan, Vec::new(), false, Some(midi)).midi else {
+            panic!("the pass is placed")
+        };
+        let clip = e.session().find_clip(ids[0]).unwrap().1.clone();
+        let transit_model::ClipContent::Midi { sequence } = &clip.content else { panic!("a MIDI clip") };
+        (clip.range(), sequence.notes.iter().map(|n| clip.start + n.start * 25).collect())
+    }
+
+    /// At the session's tempo a note stamped past the record-off is placed at the take's last sample, less
+    /// the track's shift, however far past it was: the take ends where the record-off was heard, 103,600,
+    /// plus the tick a note is at least long. Control: giving the clamp back through the tempo shift moves
+    /// the note and the take's end 500 later.
+    #[test]
+    fn a_note_past_the_record_off_does_not_extend_the_take_at_the_sessions_tempo() {
+        for late in [0, 1, 500] {
+            assert_eq!(placed(late, 0), (transit_time::Range::new(96_000, 103_625), vec![97_600, 103_600]), "{late} past the record-off");
+        }
+    }
+
+    /// The master at 150 BPM: the delay was 3,000 session samples, so the record-off was heard at 103,000
+    /// and the take ends there, the tick again added.
+    #[test]
+    fn a_note_past_the_record_off_does_not_extend_the_take_at_another_tempo() {
+        for late in [0, 1, 500] {
+            assert_eq!(placed(late, 600), (transit_time::Range::new(96_000, 103_025), vec![97_000, 103_000]), "{late} past the record-off");
+        }
     }
 }
