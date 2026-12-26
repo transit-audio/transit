@@ -119,6 +119,7 @@ pub(super) fn scene(dir: &Path, cause: Cause, timing: Timing) -> Scene {
         approximate: false,
         msg,
         lead: 0,
+        tempo_shift: 0,
         unmapped: false,
         press: false,
     };
@@ -143,6 +144,7 @@ pub(super) fn held(sc: &mut Scene) {
         approximate: false,
         msg: Msg::NoteOn { pitch: 67, velocity: 90 },
         lead: 0,
+        tempo_shift: 0,
         unmapped: false,
         press: false,
     };

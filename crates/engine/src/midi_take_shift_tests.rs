@@ -10,7 +10,7 @@ const T: TrackId = TrackId(1);
 
 // The default session: 120 bpm at 48 kHz, so a tick is 25 samples (a quarter, 24,000, is 960).
 fn ev(offset: Samples, msg: Msg) -> RecEvent {
-    RecEvent { track: T, channel: 0, offset, msg }
+    RecEvent { track: T, channel: 0, offset, tempo_shift: 0, msg }
 }
 fn on(offset: Samples, pitch: u8) -> RecEvent {
     ev(offset, Msg::NoteOn { pitch, velocity: 90 })
@@ -172,7 +172,7 @@ fn a_midi_pass_wholly_in_its_lead_is_a_visible_clip_where_it_was_played() {
 fn a_midi_pass_wholly_in_its_lead_is_placed_by_stop_and_said() {
     let mut e = crate::Engine::default();
     let t = TrackId(e.execute("track.new", &serde_json::json!({"kind": "midi", "name": "Keys"})).unwrap()["tracks"][0].as_u64().unwrap());
-    let at = |offset, msg| RecEvent { track: t, channel: 0, offset, msg };
+    let at = |offset, msg| RecEvent { track: t, channel: 0, offset, tempo_shift: 0, msg };
     let events = [at(400, Msg::NoteOn { pitch: 60, velocity: 90 }), at(900, Msg::NoteOff { pitch: 60, velocity: 0 })];
     let plan = crate::io::Recording { count_in: Some(0), ..crate::io::Recording::new(96_000) };
     let shifts = [TrackShift { track: t, shift: 2_400 }];

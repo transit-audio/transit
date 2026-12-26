@@ -63,6 +63,7 @@ fn note_journal(path: &Path, track: TrackId) {
         approximate: false,
         msg: crate::midi_take::Msg::NoteOn { pitch: 60, velocity: 90 },
         lead: 0,
+        tempo_shift: 0,
         unmapped: false,
         press: false,
     };

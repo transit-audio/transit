@@ -177,6 +177,7 @@ fn note(frame: u64, track: TrackId, on: bool) -> transit_playback::midi_capture:
         message,
         approximate: false,
         lead: 0,
+        tempo_shift: 0,
         unmapped: false,
         press: false,
         ticket: 0,

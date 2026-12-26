@@ -572,6 +572,7 @@ fn cycle_recording_ends_at_its_lap_limit_with_every_lap_a_take_issue_522() {
         },
         approximate: false,
         lead: 0,
+        tempo_shift: 0,
         unmapped: false,
         press: false,
         ticket: 0,

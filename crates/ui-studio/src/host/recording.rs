@@ -1483,5 +1483,5 @@ fn rec_event(offset: Samples, e: &transit_playback::midi_capture::CapturedEvent)
         Message::Program { program } => Msg::Program { program },
         Message::Control14 { .. } => return None,
     };
-    Some(transit_engine::midi_take::RecEvent { track: e.track, channel: e.channel, offset, msg })
+    Some(transit_engine::midi_take::RecEvent { track: e.track, channel: e.channel, offset, tempo_shift: e.tempo_shift.into(), msg })
 }

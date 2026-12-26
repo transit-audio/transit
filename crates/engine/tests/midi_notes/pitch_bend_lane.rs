@@ -136,7 +136,7 @@ fn a_recorded_bend_survives_edit_undo_disk_roundtrip_and_playback() {
         (10000, Msg::PitchBend { value: 8191 }),
         (40000, Msg::NoteOff { pitch: 60, velocity: 64 }),
     ]
-    .map(|(offset, msg)| RecEvent { track, channel: 0, offset, msg });
+    .map(|(offset, msg)| RecEvent { track, channel: 0, offset, tempo_shift: 0, msg });
     let plan = io::Recording {
         start: 0,
         pass: None,

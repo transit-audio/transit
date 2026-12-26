@@ -96,7 +96,7 @@ fn journal_bytes(dir: &Path, keys: TrackId, p: &Pass) -> (Vec<u8>, Vec<usize>, V
         match *line {
             Line::Note { at, pitch, on, lead, press } => {
                 let msg = if on { Msg::NoteOn { pitch, velocity: 90 } } else { Msg::NoteOff { pitch, velocity: 0 } };
-                let r = Record { frame: frame(at), track: keys, channel: 0, approximate: false, msg, lead, unmapped: false, press };
+                let r = Record { frame: frame(at), track: keys, channel: 0, approximate: false, msg, lead, tempo_shift: 0, unmapped: false, press };
                 w.append(&header, &[r], i + 1).unwrap();
                 kinds.push(Kind::Record);
             }

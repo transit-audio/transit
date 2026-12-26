@@ -54,7 +54,7 @@ fn plan(start: i64, pass: Option<i64>, end: i64) -> Recording {
 
 /// A note on `t` in each of `laps` (`at` samples into the lap).
 fn notes(t: TrackId, laps: &[i64], at: i64) -> Vec<RecEvent> {
-    let ev = |offset, msg| RecEvent { track: t, channel: 0, offset, msg };
+    let ev = |offset, msg| RecEvent { track: t, channel: 0, offset, tempo_shift: 0, msg };
     laps.iter()
         .flat_map(|k| [ev(k * L + at, Msg::NoteOn { pitch: 60, velocity: 90 }), ev(k * L + at + 1_000, Msg::NoteOff { pitch: 60, velocity: 0 })])
         .collect()
@@ -367,6 +367,7 @@ fn crashed(root: &Path, s: &transit_model::Session, a: TrackId, m: Option<TrackI
                 approximate: false,
                 msg: r.msg,
                 lead: 0,
+                tempo_shift: 0,
                 unmapped: false,
                 press: false,
             })

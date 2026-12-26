@@ -35,6 +35,7 @@ pub(crate) fn on(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
         message: Message::NoteOn { key, velocity: 100, id: NoteId::NONE },
         approximate: false,
         lead: 0,
+        tempo_shift: 0,
         unmapped: false,
         press: false,
         ticket: 0,

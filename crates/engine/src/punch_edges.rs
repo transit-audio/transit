@@ -87,11 +87,12 @@ fn edge(plan: &Recording, built: &Built) -> Option<Samples> {
 ///
 /// The edge is a placed position and an event's offset is as captured: an event is before the edge
 /// when it is PLACED before it, `o − s < edge − start` (round 3's L3). With a shift, what was played
-/// inside the shift is placed before a punch-in's latch and is the state the take enters with.
+/// inside the shift is placed before a punch-in's latch and is the state the take enters with. (`s` is
+/// each event's own while a clock at another tempo was followed: [`RecEvent::back`].)
 pub(crate) fn entry(built: &mut [Built], plan: &Recording, events: &[RecEvent], held: &[Held], shifts: crate::take_placement::Shifts<'_>) {
     for b in built.iter_mut() {
         let Some(at) = edge(plan, b) else { continue };
-        let before = at.saturating_sub(plan.start).saturating_add(shifts.of(b.track).samples);
+        let (before, shift) = (at.saturating_sub(plan.start), shifts.of(b.track).samples);
         let mut state: BTreeMap<(u8, u16), (CtrlEvent, usize)> = BTreeMap::new();
         let mut order = 0;
         let mut fold = |channel: u8, msg: Msg| {
@@ -105,7 +106,7 @@ pub(crate) fn entry(built: &mut [Built], plan: &Recording, events: &[RecEvent], 
         for h in snapshot {
             fold(h.channel, h.msg);
         }
-        let mut played: Vec<&RecEvent> = events.iter().filter(|e| e.track == b.track && e.offset < before).collect();
+        let mut played: Vec<&RecEvent> = events.iter().filter(|e| e.track == b.track && e.offset.saturating_sub(e.back(shift)) < before).collect();
         played.sort_by_key(|e| e.offset);
         for e in played {
             fold(e.channel, e.msg);

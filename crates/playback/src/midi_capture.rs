@@ -36,6 +36,10 @@ pub struct CapturedEvent {
     /// A1): `frame` is its delivery stamp, `frame - lead` its arrival stamp. Recorded only;
     /// delivery reads neither.
     pub lead: u32,
+    /// Session samples a track placed as heard takes off its arrival beyond its shift: while a clock
+    /// is followed at another tempo than the session's, the heard delay is a longer or shorter stretch
+    /// of the session than its length in samples. 0 in every other pass; read only with that shift.
+    pub tempo_shift: i32,
     /// The event's OWN arrival could not be mapped through the device clock (no map, or an
     /// expired one): its stamps are the approximate fallback. Independent of `approximate`,
     /// which also says when live source ordering postponed it behind an earlier unclocked event.
@@ -559,6 +563,7 @@ mod tests {
             message: Message::NoteOn { key: 60, velocity: 100, id: NoteId::NONE },
             approximate: false,
             lead: 0,
+            tempo_shift: 0,
             unmapped: false,
             press: false,
             ticket: 0,

@@ -955,6 +955,7 @@ impl Audio {
                 message: packet.message,
                 approximate: result == ActionResult::MidiBufferedApproximate,
                 lead: packet.lookahead,
+                tempo_shift: 0,
                 unmapped: mapped.is_none(),
                 press: pressed,
                 // The ticket whose pass captures it (T2 (c)); a replay names its own press's.

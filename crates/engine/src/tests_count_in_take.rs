@@ -16,7 +16,7 @@ const BEAT: Samples = 24_000;
 const BAR: Samples = 4 * BEAT;
 
 fn ev(t: TrackId, offset: Samples, msg: Msg) -> RecEvent {
-    RecEvent { track: t, channel: 0, offset, msg }
+    RecEvent { track: t, channel: 0, offset, tempo_shift: 0, msg }
 }
 fn on(t: TrackId, offset: Samples, pitch: u8) -> RecEvent {
     ev(t, offset, Msg::NoteOn { pitch, velocity: 90 })

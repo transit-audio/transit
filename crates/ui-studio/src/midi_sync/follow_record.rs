@@ -51,10 +51,36 @@ pub(crate) fn cut_midi(events: &mut Vec<transit_engine::midi_take::RecEvent>, ap
         Some(end) if following => {
             let last = end.saturating_sub(1).max(0);
             for e in events {
-                e.offset = e.offset.min(last);
+                // The cut decides what the pass keeps; where it was heard stands.
+                let over = (e.offset - last).max(0);
+                (e.offset, e.tempo_shift) = (e.offset - over, e.tempo_shift - over);
             }
         }
         Some(applied) => events.retain(|e| e.offset < applied),
         None => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use transit_engine::midi_take::{Msg, RecEvent};
+
+    /// While following, an event at or past the record-off is kept at the take's last sample, and what
+    /// its track takes off for the delay it was heard with gives back the difference: it still lies where
+    /// it was heard. Control: the offset alone lowered puts it that much earlier.
+    #[test]
+    fn an_event_kept_at_the_end_still_lies_where_it_was_heard() {
+        let at = |offset, tempo_shift| RecEvent {
+            track: transit_model::TrackId(1),
+            channel: 0,
+            offset,
+            tempo_shift,
+            msg: Msg::NoteOn { pitch: 60, velocity: 90 },
+        };
+        let mut events = vec![at(9_000, 600), at(10_100, 600)];
+        cut_midi(&mut events, Some(10_000), true);
+        assert_eq!(events, vec![at(9_000, 600), at(9_999, 499)]);
+        assert_eq!(events[1].offset - events[1].tempo_shift, 10_100 - 600);
     }
 }

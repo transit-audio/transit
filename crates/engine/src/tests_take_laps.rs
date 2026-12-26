@@ -64,7 +64,7 @@ fn clips_of(e: &Engine, t: TrackId) -> Vec<(i64, i64, i64)> {
 }
 
 fn ev(offset: Samples, msg: Msg) -> RecEvent {
-    RecEvent { track: TrackId(1), channel: 0, offset, msg }
+    RecEvent { track: TrackId(1), channel: 0, offset, tempo_shift: 0, msg }
 }
 fn on(offset: Samples) -> RecEvent {
     ev(offset, Msg::NoteOn { pitch: 60, velocity: 90 })
@@ -190,10 +190,10 @@ fn a_midi_note_after_lap_1000_is_kept_issue_522() {
 }
 
 fn on_at(track: TrackId, offset: Samples, pitch: u8) -> RecEvent {
-    RecEvent { track, channel: 0, offset, msg: Msg::NoteOn { pitch, velocity: 90 } }
+    RecEvent { track, channel: 0, offset, tempo_shift: 0, msg: Msg::NoteOn { pitch, velocity: 90 } }
 }
 fn off_at(track: TrackId, offset: Samples, pitch: u8) -> RecEvent {
-    RecEvent { track, channel: 0, offset, msg: Msg::NoteOff { pitch, velocity: 0 } }
+    RecEvent { track, channel: 0, offset, tempo_shift: 0, msg: Msg::NoteOff { pitch, velocity: 0 } }
 }
 fn midi_track(e: &mut Engine) -> TrackId {
     TrackId(e.execute("track.new", &json!({"kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap())

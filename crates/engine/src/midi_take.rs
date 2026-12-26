@@ -78,7 +78,19 @@ pub struct RecEvent {
     pub track: TrackId,
     pub channel: u8,
     pub offset: Samples,
+    /// Session samples it is placed before `offset` less its track's shift, on a track that has one:
+    /// a clock was followed at another tempo than the session's, so the delay the shift stands for was
+    /// a longer (or, below 0, shorter) stretch of the session. What the pass keeps is decided on
+    /// `offset`, as for the shift.
+    pub tempo_shift: Samples,
     pub msg: Msg,
+}
+
+impl RecEvent {
+    /// How far before its offset the event is placed on a track shifted by `shift`.
+    pub(crate) fn back(&self, shift: Samples) -> Samples {
+        if shift > 0 { shift.saturating_add(self.tempo_shift) } else { 0 }
+    }
 }
 
 /// One entry of the live controller snapshot (ADR 0069 section 4.3, S1): the last value `track`'s
@@ -237,20 +249,24 @@ fn build_laps(tempo: &TempoMap, sr: SampleRate, events: &[RecEvent], cut: &Cut, 
     (built.into_iter().map(|(b, _)| b).collect(), merged)
 }
 
-/// One track's take where it is placed (ADR 0073 rule 3.5): every event at `o - s`, after
-/// [`taken`] decided on `o` unshifted what is kept, dropped or a pickup. With a pickup the first
-/// stretch starts where the count-in start is placed; without one it starts at the latch, and
+/// One track's take where it is placed (ADR 0073 rule 3.5): every event at `o - s` ([`RecEvent::back`]:
+/// further back or less far while a clock at another tempo was followed), after [`taken`] decided on `o`
+/// unshifted what is kept, dropped or a pickup. With a pickup the first stretch starts where the count-in start is placed; without one it starts at the latch, and
 /// what is placed before it (the count-in's controllers, and the events with `0 <= o < s`, notes
 /// included) is kept hidden before the clip's start, never dropped. A shift of 0 changes nothing.
 fn shifted(t: Taken, s: Samples) -> Taken {
     if s <= 0 {
         return t;
     }
-    let place = |e: RecEvent| RecEvent { offset: e.offset.saturating_sub(s), ..e };
+    let place = |e: RecEvent| RecEvent { offset: e.offset.saturating_sub(e.back(s)), ..e };
     let mut events: Vec<RecEvent> = t.events.into_iter().map(place).collect();
+    // In placed order: the distances can differ by event.
+    events.sort_by_key(|e| e.offset);
     let mut hidden: Vec<RecEvent> = t.hidden.into_iter().map(place).collect();
     if t.lead < 0 {
-        return Taken { lead: t.lead.saturating_sub(s), events, hidden };
+        // From the first event on when a followed tempo places it before the lead's start: never dropped.
+        let first = events.first().map_or(0, |e| e.offset);
+        return Taken { lead: t.lead.saturating_sub(s).min(first), events, hidden };
     }
     let after = events.split_off(events.partition_point(|e| e.offset < 0));
     // A pass whose every event lies in its lead holds only what was played before the latch where
@@ -281,11 +297,12 @@ fn lead_only(events: &[RecEvent], cut: &Cut, shifts: Shifts<'_>, end: Samples) -
             let shift = shifts.of(track).samples;
             // Only what the pass keeps: before its end as captured, as `build_takes` filters (#808).
             let t = taken(events.iter().filter(|e| e.track == track && e.offset < end).collect(), cut);
-            if shift <= 0 || t.lead < 0 || t.events.is_empty() || t.events.iter().any(|e| e.offset >= shift) {
+            if shift <= 0 || t.lead < 0 || t.events.is_empty() || t.events.iter().any(|e| e.offset >= e.back(shift)) {
                 return None;
             }
-            let (first, last) = (t.events[0].offset, t.events[t.events.len() - 1].offset);
-            Some((track, first - shift, last - first))
+            let at = |e: &RecEvent| e.offset - e.back(shift);
+            let (first, last) = (at(&t.events[0]), at(&t.events[t.events.len() - 1]));
+            Some((track, first, last - first))
         })
         .collect()
 }
@@ -334,12 +351,17 @@ fn build_takes(
             (Vec::new(), taken_track)
         } else {
             let (before, after): (Vec<RecEvent>, Vec<RecEvent>) = taken_track.events.into_iter().partition(|e| e.offset < 0);
-            (before.into_iter().map(|e| RecEvent { offset: e.offset.saturating_sub(shift), ..e }).collect(), Taken { events: after, ..taken_track })
+            (
+                before.into_iter().map(|e| RecEvent { offset: e.offset.saturating_sub(e.back(shift)), ..e }).collect(),
+                Taken { events: after, ..taken_track },
+            )
         };
+        // The pass's end was heard as its last event was (the rate its shift was taken at).
+        let end_shift = taken_track.events.last().or(taken_track.hidden.last()).map_or(shift, |e| e.back(shift));
         let Taken { lead, events: mut mine, hidden } = shifted(taken_track, shift);
         mine.splice(0..0, lead_apart);
         // Stop and the end where they are placed (`end` counts as captured: `Recording::end`).
-        let (cut, placed_end) = (&Cut { stop: cut.stop.saturating_sub(shift), ..*cut }, end.saturating_sub(shift));
+        let (cut, placed_end) = (&Cut { stop: cut.stop.saturating_sub(end_shift), ..*cut }, end.saturating_sub(end_shift));
         let mine: Vec<&RecEvent> = mine.iter().collect();
         let last = mine.last().map_or(0, |e| e.offset);
         // Laps as an audio take of the same pass is cut (#567), through the track's placed end.
@@ -882,3 +904,6 @@ mod midi_press_tests;
 #[cfg(test)]
 #[path = "midi_take_shift_tests.rs"]
 mod shift_tests;
+#[cfg(test)]
+#[path = "midi_take_tempo_shift_tests.rs"]
+mod tempo_shift_tests;

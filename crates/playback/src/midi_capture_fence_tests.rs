@@ -91,6 +91,7 @@ fn fence_event(frame: u64) -> CapturedEvent {
         message: Message::NoteOn { key: 60, velocity: 100, id: transit_mix::NoteId::NONE },
         approximate: false,
         lead: 0,
+        tempo_shift: 0,
         unmapped: false,
         press: true,
         ticket: 0,

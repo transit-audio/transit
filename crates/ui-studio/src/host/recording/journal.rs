@@ -108,6 +108,7 @@ pub(super) fn journal_record(e: &transit_playback::midi_capture::CapturedEvent) 
         approximate: e.approximate,
         msg: kept.msg,
         lead: e.lead,
+        tempo_shift: e.tempo_shift,
         unmapped: e.unmapped,
         press: e.press,
     })
@@ -127,6 +128,7 @@ pub(super) fn held_of(take: &transit_playback::MidiTake) -> Vec<transit_engine::
                 message: h.message,
                 approximate: false,
                 lead: 0,
+                tempo_shift: 0,
                 unmapped: false,
                 press: false,
                 ticket: 0,

@@ -1178,6 +1178,7 @@ fn a_driver_reset_while_recording_ends_the_take_keeps_it_and_then_reopens() {
         message,
         approximate: false,
         lead: 0,
+        tempo_shift: 0,
         unmapped: false,
         press: false,
         ticket: 0,
@@ -1391,8 +1392,7 @@ fn an_asio_listing_that_does_not_answer_is_given_up_with_a_note_not_waited_for()
     latch.open();
 }
 
-/// A saved ASIO driver that is no longer installed opens nothing else: the status says so and
-/// lists the installed drivers.
+/// A saved ASIO driver that is no longer installed opens nothing else: the status says so and lists those that are.
 #[test]
 fn a_saved_asio_driver_that_is_no_longer_installed_is_said_not_replaced() {
     let driver = scarlett_driver().strict_names();

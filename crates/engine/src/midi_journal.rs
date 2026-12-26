@@ -187,6 +187,11 @@ pub struct Record {
     /// before it was recorded; never inferred.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub lead: u32,
+    /// Session samples a track placed as heard takes off the arrival beyond its shift, while a clock at
+    /// another tempo was followed ([`RecEvent::tempo_shift`]). Absent (0) in every other pass and in a
+    /// journal written before it was recorded. Older builds ignore the field.
+    #[serde(default, skip_serializing_if = "is_unshifted")]
+    pub tempo_shift: i32,
     /// The event's own arrival had no device clock mapping: its frame is the fallback stamp.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unmapped: bool,
@@ -197,6 +202,10 @@ pub struct Record {
 }
 
 fn is_zero(v: &u32) -> bool {
+    *v == 0
+}
+
+fn is_unshifted(v: &i32) -> bool {
     *v == 0
 }
 
@@ -574,7 +583,13 @@ impl Journal {
                 let lead = if h.arrival.contains(&r.track) { i128::from(r.lead) } else { 0 };
                 let frames = i128::from(r.frame) - lead - i128::from(h.output_frame);
                 let samples = (frames * i128::from(h.session_rate) + rate / 2).div_euclid(rate);
-                Some(RecEvent { track: r.track, channel: r.channel, offset: i64::try_from(samples).ok()?, msg: r.msg })
+                Some(RecEvent {
+                    track: r.track,
+                    channel: r.channel,
+                    offset: i64::try_from(samples).ok()?,
+                    tempo_shift: r.tempo_shift.into(),
+                    msg: r.msg,
+                })
             })
             .collect()
     }
@@ -785,7 +800,7 @@ mod tests {
         Header::new(latch, &plan, None, tracks)
     }
     fn rec(frame: u64, msg: Msg) -> Record {
-        Record { frame, track: TrackId(1), channel: 0, approximate: false, msg, lead: 0, unmapped: false, press: false }
+        Record { frame, track: TrackId(1), channel: 0, approximate: false, msg, lead: 0, tempo_shift: 0, unmapped: false, press: false }
     }
     /// ADR 0073 amendment A1 (S1-λ): a record keeps its event's lookahead and whether its own
     /// arrival was unmapped; a record without either writes exactly the line it wrote before (so a
@@ -1050,7 +1065,17 @@ mod tests {
         // controller lands in the second lap.
         let records: Vec<Record> = msgs
             .iter()
-            .map(|&(frame, msg)| Record { frame, track: t, channel: 0, approximate: false, msg, lead: 0, unmapped: false, press: false })
+            .map(|&(frame, msg)| Record {
+                frame,
+                track: t,
+                channel: 0,
+                approximate: false,
+                msg,
+                lead: 0,
+                tempo_shift: 0,
+                unmapped: false,
+                press: false,
+            })
             .collect();
         let mut w = Writer::new(path.clone());
         w.append(&header, &records, records.len()).unwrap();
