@@ -27,8 +27,9 @@ const JUMP: u64 = 150;
 /// The Clocks a note is played at, three before the jump and three after it, and its first key.
 const NOTES: [u64; 6] = [114, 126, 138, 162, 174, 186];
 const FIRST_KEY: u8 = 60;
-/// A key only some takes play, its Clocks chosen by each.
+/// Keys only some takes play, their Clocks chosen by each.
 const HELD: u8 = 72;
+const PAUSED: u8 = 73;
 /// What a note may lie off by, frames: it arrives anywhere in the block its position is read from the end of
 /// (those before the jump lie within 78 frames of each other), and is placed to the tick.
 const NOTE_OFF: i64 = 200;
@@ -380,7 +381,7 @@ struct Take {
     resumed: Option<i64>,
     audio: Kept,
     notes: Kept,
-    /// The notes of [`HELD`]: (key, how far it begins from where playback was as it arrived,
+    /// The notes of [`HELD`] and [`PAUSED`]: (key, how far it begins from where playback was as it arrived,
     /// where it ends).
     others: Vec<(u8, Option<i64>, i64)>,
     /// Where playback had got to at the end of each stretch.
@@ -564,6 +565,27 @@ fn a_take_ends_where_the_master_stopped_it_though_the_host_looks_later() {
     let take = record_over_messages("followed-take-stop", &[(150, 9_000_000, STOP)], 120, &[]);
     take.whole();
     assert!(take.audio.heard.len() == 1 && take.audio.heard[0].1 >= 8, "blocks heard before the stop arrive after it: {}", take.says());
+}
+
+/// A key held from before the master's Start until after it: the note is in the first take and ends where that
+/// take's playback did. The second one does not take it up again.
+#[test]
+#[ignore = "#940: after the master's Start during a take, a note held over it is not ended where its part ended, and the rest of the take is misplaced"]
+fn a_note_held_over_a_restart_ends_with_its_part() {
+    let take = record_over_messages("followed-take-held", &[(JUMP, 1_000_000, START)], 13, &[(HELD, 147, 165)]);
+    right_after_a_restart(&take, 2);
+    assert!(take.held_until_its_part_ended(), "{}", take.says());
+}
+
+/// A key played while the master stands still and released after it plays again: transit stood still, so there is
+/// no place for the note and no take has it. The notes after it are whole.
+#[test]
+#[ignore = "#940: after a pause of the master's during a take, the notes after it are lost and the audio is misplaced"]
+fn a_note_played_in_a_pause_is_in_no_take() {
+    let messages = [(150, 9_000_000, STOP), (155, 1_000_000, START)];
+    let take = record_over_messages("followed-take-paused-note", &messages, 40, &[(PAUSED, 152, 158)]);
+    right_after_a_restart(&take, 2);
+    assert!(take.others.is_empty(), "{}", take.says());
 }
 
 /// How two clips made by hand differ from the right ones.
