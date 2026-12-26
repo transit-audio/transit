@@ -173,6 +173,7 @@ mod midi;
 mod midi_entry;
 mod midi_fx;
 mod midi_own;
+mod mute_causes;
 mod note_delay;
 mod note_view;
 mod offline;
@@ -302,6 +303,7 @@ pub use midi_fx::{
     MIDI_FX_BLOCK, MIDI_FX_CARRY, MIDI_FX_NOTES, MIDI_FX_RETRY, MidiFxCounts, Silence as StageSilence, SilentStage, note_view_dropped_total,
 };
 pub use midi_own::{ExternalOwnership, MidiOwnership};
+pub use mute_causes::{MutedBy, muted_throughout_by};
 pub use offline::{
     MAX_RENDER_SAMPLES, RUN_IN_SECONDS, RangeRender, RenderBuilder, prepare_track_pre_fader, render_bus, render_range, render_track_pre_fader,
     render_track_pre_fader_timed, source_channels,

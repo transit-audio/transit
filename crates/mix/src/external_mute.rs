@@ -40,19 +40,27 @@ pub struct MuteLanesOf<'s> {
 impl<'s> MuteLanesOf<'s> {
     #[must_use]
     pub fn new(s: &'s Session, t: &'s Track) -> Self {
-        let mut found = MuteLanesOf { lanes: [&[]; MOST], len: 0 };
-        let mut add = |t: &'s Track| {
-            let points = crate::compile::ruling_mute_lane(t);
-            if !points.is_empty()
-                && let Some(slot) = found.lanes.get_mut(found.len)
-            {
-                *slot = points;
-                found.len += 1;
-            }
-        };
-        add(t);
-        s.mute_controllers(t, add);
+        let mut found = Self::own(t);
+        s.mute_controllers(t, |c| found.add(c));
         found
+    }
+
+    /// `t`'s own ruling Mute lane alone, without those that reach `t` from elsewhere.
+    #[must_use]
+    pub(crate) fn own(t: &'s Track) -> Self {
+        let mut found = MuteLanesOf { lanes: [&[]; MOST], len: 0 };
+        found.add(t);
+        found
+    }
+
+    fn add(&mut self, t: &'s Track) {
+        let points = crate::compile::ruling_mute_lane(t);
+        if !points.is_empty()
+            && let Some(slot) = self.lanes.get_mut(self.len)
+        {
+            *slot = points;
+            self.len += 1;
+        }
     }
 
     /// Whether any of the lanes is muted at the session position `at`.
