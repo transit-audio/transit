@@ -180,7 +180,8 @@ pub struct Capture {
     injected_held: Vec<SnapshotEntry>,
     held_lost_seen: u64,
     dropped_seen: u64,
-    /// Events the take list refused (it holds [`CAPACITY`]).
+    /// Events the take list refused: past the [`CAPACITY`] it holds, or past the last ticket an event can
+    /// name ([`ticket_of`]).
     overflow: u64,
     /// The last ticket issued before this pass's capture was begun ([`Capture::begin_pass_after`]):
     /// an event of a ticket at or below it belongs to an earlier pass and is never taken (T2 (c)).
@@ -344,6 +345,10 @@ impl Capture {
             // T2 (c), the pass owns its press state: an event an earlier pass's ticket captured (a
             // stale replay that reached the queue after this pass began) is never this pass's.
             if event.ticket != 0 && u64::from(event.ticket) <= self.floor {
+                // Past the 32 bits no pass can be told from an earlier one: lost, so counted.
+                if event.ticket == u32::MAX {
+                    self.overflow += 1;
+                }
                 continue;
             }
             if self.events.len() < CAPACITY {
@@ -583,6 +588,23 @@ mod tests {
         capture.poll();
         assert_eq!(capture.events().iter().map(|e| e.frame).collect::<Vec<_>>(), (0..10).map(|i| i * 100).collect::<Vec<_>>());
         assert_eq!(capture.dropped(), 0);
+    }
+
+    /// A ticket whose sequence does not fit the event's 32 bits reads as the last one, so an event past
+    /// them is never taken into another pass; it is counted as lost. An earlier pass's event left over
+    /// within them is not this pass's loss. Control: keeping the low 32 bits gives it an early pass's
+    /// ticket, uncounted.
+    #[test]
+    fn an_event_past_the_ticket_limit_is_dropped_and_counted_never_another_passs() {
+        let limit = u64::from(u32::MAX);
+        assert_eq!([0, 8, limit - 7, limit].map(ticket_of), [0, 8, u32::MAX - 7, u32::MAX]);
+        assert_eq!([limit + 1, limit + 9, u64::MAX].map(ticket_of), [u32::MAX; 3], "past it: the last, not a wrapped one");
+        let (mut capture, mut sink) = pair(64);
+        capture.begin_pass_after(&[], limit + 1);
+        assert!(sink.push(CapturedEvent { ticket: ticket_of(limit + 9), ..on(100) }));
+        assert!(sink.push(CapturedEvent { ticket: ticket_of(limit - 7), ..on(200) }));
+        capture.poll();
+        assert_eq!((capture.events().len(), capture.dropped()), (0, 1), "the event past the limit is lost; the earlier pass's is not");
     }
 
     #[test]
