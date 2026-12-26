@@ -20,6 +20,7 @@
 //! display's readout, from the same state ([`FollowSnapshot::of`]).
 
 use super::follow_played::{Played, Stretch};
+use super::pass_boundary::ClosedBy;
 use super::*;
 use std::sync::atomic::{AtomicU64, fence};
 
@@ -438,11 +439,11 @@ pub(in crate::player) enum Arrangement {
 /// since the start through the block.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(in crate::player) struct Playhead {
-    from: Samples,
-    offset: i64,
-    q: f64,
-    v: f64,
-    next: i64,
+    pub(super) from: Samples,
+    pub(super) offset: i64,
+    pub(super) q: f64,
+    pub(super) v: f64,
+    pub(super) next: i64,
     /// The block before (its `offset`, `q` and `v`): the frames the render lead has not yet
     /// presented are still the previous block's (across a wrap, its position is not the next one's
     /// extrapolated back).
@@ -475,7 +476,7 @@ fn tick_of(tempo: &transit_time::TempoMap, sr: transit_time::SampleRate, x: Samp
 }
 
 /// The saved map's session sample of a musical position `q` (Clock ticks from the top).
-fn sample_of(tempo: &transit_time::TempoMap, sr: transit_time::SampleRate, q: f64) -> f64 {
+pub(super) fn sample_of(tempo: &transit_time::TempoMap, sr: transit_time::SampleRate, q: f64) -> f64 {
     let x = q * SESSION_TICKS_PER_CLOCK;
     let k = x.floor();
     let a = tempo.tick_to_samples_f(k as i64, sr);
@@ -578,7 +579,7 @@ impl FollowStamp {
 pub(in crate::player) struct Follow {
     slot: Option<Arc<FollowSlot>>,
     /// The last snapshot adopted (all three domains as published).
-    adopted: Option<FollowSnapshot>,
+    pub(super) adopted: Option<FollowSnapshot>,
     /// A newer snapshot than the rate was computed for.
     fresh: bool,
     /// The anchor whose Start was consumed (played, or seen already running when following began):
@@ -614,7 +615,7 @@ pub(in crate::player) struct Follow {
     /// session that replaced another one and was not followed yet. None before any replacement.
     session_at: Option<f64>,
     /// Where the musical playhead is while following plays (none: not playing by following).
-    playhead: Option<Playhead>,
+    pub(super) playhead: Option<Playhead>,
     /// Where playback was since it started.
     played: Played,
     /// The device's measured host time per output frame (rig run 8): the base rate's clock.
@@ -1283,6 +1284,9 @@ impl Audio {
                 {
                     self.transport.record_start.cancel(held.ticket);
                 }
+                if !self.shared.follow_cycle.owned() {
+                    self.transport.boundary_closed(self.plans.engine().session(), ClosedBy::SourceWithdrawn);
+                }
                 None
             }
             Step::Idle => None,
@@ -1290,9 +1294,11 @@ impl Audio {
                 if let Some(to) = self.follow.wrap_to {
                     self.follow_wrap(to)?;
                 }
+                self.boundary_block();
                 Some(span)
             }
             Step::Stop => {
+                self.transport.boundary_stopped(self.plans.engine().session(), self.follow.ended_by());
                 self.follow_stop()?;
                 None
             }
@@ -1300,6 +1306,7 @@ impl Audio {
                 // Taken first: the start ends any count-in or waiting start, which would withdraw it.
                 let held = self.transport.follow_record.take();
                 self.follow_start(from)?;
+                self.boundary_started(from);
                 if let Some(held) = held {
                     self.follow_latch(held);
                 }

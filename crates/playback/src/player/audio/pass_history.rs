@@ -9,7 +9,6 @@
 //!
 //! Allocated on Main. A block writes one entry and a lookup is a binary search, so the audio thread
 //! neither allocates nor does unbounded work.
-#![cfg_attr(not(test), expect(dead_code, reason = "nothing writes the history yet"))]
 
 /// The entries kept: 2.7 seconds of 32-frame blocks at 48 kHz, longer with larger blocks.
 pub(super) const KEPT: usize = 4096;

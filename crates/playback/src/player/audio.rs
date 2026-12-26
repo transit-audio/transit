@@ -20,6 +20,7 @@ mod align;
 pub mod applied;
 mod external;
 mod heard;
+mod pass_boundary;
 mod pass_history;
 mod pass_pairing;
 /// A punch's press on the audio thread (ADR 0073 rule 3.13).
@@ -215,6 +216,9 @@ struct Transport {
     /// Applied transport evidence (ADR 0043 section 5), when Main installed a publisher; nothing in
     /// production installs one before the record's activation, and without one nothing is published.
     applied: Option<applied::Publisher>,
+    /// The boundaries of a pass over a followed clock (#940), when Main installed them; nothing in
+    /// production does, and without them nothing is kept or written.
+    boundaries: Option<Box<pass_boundary::PassBoundaries>>,
     /// The action whose application is under way (its evidence carries it); `None` otherwise.
     cause: Option<action_lane::Sequence>,
     /// The Record command that began the count-in under way, for its start's evidence.
@@ -516,6 +520,7 @@ impl Audio {
                     realign: false,
                     aligned: true,
                     applied: None,
+                    boundaries: None,
                     cause: None,
                     count_in_cause: None,
                     heard,

@@ -1,4 +1,5 @@
 //! The callback's transport: start latches, record and count-in, transport changes, commands and the consumed position.
+use super::pass_boundary::{ClosedBy, EndedBy};
 use super::*;
 
 impl Transport {
@@ -310,6 +311,7 @@ impl Transport {
                 _ => None,
             };
         }
+        self.boundary_latched(ticket, point, live.engine().session());
         self.recording = true;
         self.pass = Some(ticket);
         // The press path's view of this pass's press from now on (`Audio::follow_press`).
@@ -512,6 +514,9 @@ impl Transport {
             }
             action_lane::Event::Action { payload: Command::Recording(on), .. } => {
                 self.recording = on;
+                if !on {
+                    self.boundary_closed(live.engine().session(), ClosedBy::RecordOff);
+                }
                 // A record-off ends the pass at the frame it is applied at: the next one consumed,
                 // the first this block renders, which no longer captures (ADR 0069 section 1.5).
                 if let (false, Some(ticket)) = (on, self.pass.take()) {
@@ -523,6 +528,8 @@ impl Transport {
                 return ActionResult::Event(live.queue_event(&event));
             }
             action_lane::Event::Stop { .. } => {
+                self.boundary_closed(live.engine().session(), ClosedBy::Stop);
+                self.boundary_stopped(live.engine().session(), EndedBy::Closed);
                 self.end_count_in();
                 let result = self.change(None, false, None);
                 self.playing = false;

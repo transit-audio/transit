@@ -1,0 +1,397 @@
+//! The boundaries of a pass over a followed clock, through the callback: the harness of `follow_tests` (the
+//! follower, the callback's slot, `Audio::fill` block by block) with the records installed. Where a boundary
+//! says playback was is checked against the playhead the callback published meanwhile and against the
+//! master's own time line, neither of which reads the records.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+use super::follow::Presentation;
+use super::follow_tests::{BASE, Ev, Run};
+use super::*;
+use transit_mix::EngineEpoch;
+use transit_time::TempoMap;
+
+const MS: u64 = 1_000_000;
+
+/// The master's Clocks at `bpm` until `until` (ms from [`BASE`]), and `events` at theirs.
+fn master(bpm: f64, until: u64, events: &[(u64, Ev)]) -> Vec<(u64, Ev)> {
+    let period = 60e9 / (24.0 * bpm);
+    let mut out: Vec<(u64, Ev)> =
+        (0..).map(|k| BASE + (f64::from(k) * period) as u64).take_while(|t| *t < BASE + until * MS).map(|t| (t, Ev::Clock)).collect();
+    out.extend(events.iter().map(|(ms, e)| (BASE + ms * MS, *e)));
+    out.sort_by_key(|(t, _)| *t);
+    out
+}
+
+/// A 120 BPM session under a master, with a pass held for its first Start.
+struct Recorded {
+    run: Run,
+    script: Vec<(u64, Ev)>,
+    start: start::Control,
+    ticket: start::Ticket,
+    readers: Option<[Reader; 2]>,
+    input: Arc<InputHistory>,
+    /// After each callback: its next output frame, the session sample published for it, whether
+    /// playback was playing, and the input frames received before that callback.
+    seen: Vec<(u64, Samples, bool, u64)>,
+}
+
+/// The published playhead reads the timeline's whole sample, so between two rates it lags by up to one render
+/// frame (1.25 samples of the session at 150 BPM over 120), and is rounded to a sample.
+const ROUNDED: f64 = 1.76;
+
+/// Input frames received between two callbacks.
+const RECEIVED: usize = 100;
+
+impl Recorded {
+    fn new(script: Vec<(u64, Ev)>, device_rate: u32, callback: usize, installed: bool) -> Self {
+        let mut s = Session { tempo: TempoMap::new(120.0, 4, 4).unwrap(), ..Session::default() };
+        s.edit.click = true;
+        let mut run = Run::with_device(Presentation::Map, s, device_rate);
+        let (mut start, publisher) = start::pair(EngineEpoch(1));
+        run.audio.transport.record_start = publisher;
+        let input = Arc::new(InputHistory::new(48_000, 1));
+        let readers = installed.then(|| {
+            let (boundaries, readers) = pair(Some(Arc::clone(&input)));
+            run.audio.set_pass_boundaries(boundaries);
+            readers
+        });
+        run.block(&[], false);
+        run.callback = callback;
+        let ticket = start.prepare().unwrap().ticket();
+        let mut pass = Self { run, script, start, ticket, readers, input, seen: Vec::new() };
+        pass.until(100);
+        pass.send(Command::Record { ticket, from: Some(0), end: None, looped: None, count_in: None });
+        pass
+    }
+
+    fn send(&mut self, command: Command) {
+        self.run.control.send_action(command, true).unwrap();
+    }
+
+    /// Runs callbacks until the next one's first frame is presented `ms` after [`BASE`].
+    fn until(&mut self, ms: u64) {
+        while self.run.presented_at(self.run.next_frame()) < BASE + ms * MS {
+            let received = (self.seen.len() * RECEIVED) as u64;
+            self.input.write(received, &[0.0; RECEIVED]);
+            self.run.block(&self.script, true);
+            let audio = &self.run.audio;
+            let playing = audio.transport.playing && audio.transport.hold.is_none();
+            self.seen.push((self.run.next_frame(), audio.shared.read_position().0, playing, received + RECEIVED as u64));
+        }
+    }
+
+    /// The pass's records so far, from both rings.
+    fn records(&mut self, ticket: start::Ticket) -> Vec<Boundary> {
+        let [a, b] = self.readers.as_mut().unwrap().each_mut().map(|reader| {
+            let mut out = Vec::new();
+            reader.drain(ticket.sequence(), |boundary| out.push(boundary));
+            assert!(!reader.incomplete(ticket.sequence()));
+            out
+        });
+        assert_eq!(a, b, "both readers are told the same");
+        a
+    }
+
+    fn heard(&self, frame: u64) -> Heard {
+        self.run.audio.transport.boundaries.as_ref().unwrap().heard(frame)
+    }
+
+    /// Every position published while playing is what the history has for its frame, but for one published for
+    /// a frame that a boundary then took.
+    fn history_agrees(&self, records: &[Boundary]) -> usize {
+        let mut checked = 0;
+        for &(frame, sample, playing, _) in &self.seen {
+            if !playing || frame >= self.run.next_frame() || records.iter().any(|r| r.output_frame == frame) {
+                continue;
+            }
+            let Heard::Played { q, .. } = self.heard(frame) else { panic!("frame {frame}, published at {sample}: {:?}", self.heard(frame)) };
+            // 120 BPM at 48 kHz: 1,000 samples a tick.
+            assert!((q * 1000.0 - sample as f64).abs() <= ROUNDED, "frame {frame}: {} in the history, {sample} published", q * 1000.0);
+            checked += 1;
+        }
+        checked
+    }
+}
+
+fn ends(records: &[Boundary]) -> Vec<(u16, &'static str)> {
+    records
+        .iter()
+        .map(|r| {
+            let what = match r.what {
+                What::Begin { .. } => "begin",
+                What::End { why: EndedBy::MasterStop, .. } => "stop",
+                What::End { why: EndedBy::Restart, .. } => "restart",
+                What::End { why: EndedBy::ClockLost, .. } => "lost",
+                What::End { why: EndedBy::SourceGone, .. } => "gone",
+                What::End { why: EndedBy::Closed, .. } => "closed",
+                What::Close { .. } => "close",
+            };
+            (r.part, what)
+        })
+        .collect()
+}
+
+/// A Stop and, a pause later, a Continue; a Start with no Stop; Clocks that fail and a new Start; the
+/// record-off. Each boundary is written where it was applied, whatever the device's rate, and says where
+/// playback was: at 150 BPM over a session at 120, five quarters of the time that went by.
+#[test]
+fn each_boundary_says_where_and_when_playback_was_cut() {
+    for (rate, callback) in [(48_000, 256), (44_100, 256), (96_000, 512), (44_100, 97), (48_000, 1024)] {
+        let what = format!("{rate} Hz, {callback} frames");
+        let mut script = master(150.0, 6_000, &[(500, Ev::Start), (1_700, Ev::Stop), (2_100, Ev::Continue), (3_000, Ev::Start), (4_600, Ev::Start)]);
+        script.retain(|(t, e)| *e != Ev::Clock || !(BASE + 3_700 * MS..BASE + 4_550 * MS).contains(t));
+        let mut pass = Recorded::new(script, rate, callback, true);
+        pass.until(5_500);
+        pass.send(Command::Recording(false));
+        pass.until(5_600);
+        let ticket = pass.ticket;
+        let records = pass.records(ticket);
+        eprintln!("{what}: {records:#?}");
+        let want = [(0, "begin"), (0, "stop"), (1, "begin"), (1, "restart"), (2, "begin"), (2, "lost"), (3, "begin"), (3, "closed"), (3, "close")];
+        assert_eq!(ends(&records), want, "{what}");
+        assert_eq!(records.last().unwrap().what, What::Close { why: ClosedBy::RecordOff });
+        assert!(records.windows(2).all(|w| w[0].output_frame <= w[1].output_frame), "{what}: in order");
+        for r in &records {
+            assert_eq!(r.ticket, ticket.sequence());
+            let at = pass.run.presented_at(r.output_frame);
+            assert!(r.host_ns.unwrap().abs_diff(at) < 2_000, "{what}: {r:?} is presented at {at}");
+            // The callback that applied it is the first one to end past it, or the one before when a start
+            // leads in.
+            let k = pass.seen.partition_point(|s| s.0 <= r.output_frame);
+            let received = r.input_seen.unwrap();
+            assert!((k.saturating_sub(1)..=k).any(|k| pass.seen[k].3 == received), "{what}: {r:?} in callback {k}: {}", pass.seen[k].3);
+        }
+        for pair in records.chunks(2).take(4) {
+            let (What::Begin { position: from, rate: v }, What::End { position: to, .. }) = (pair[0].what, pair[1].what) else { panic!("{pair:?}") };
+            let seconds = (pair[1].output_frame - pair[0].output_frame) as f64 / f64::from(rate);
+            let played = (to - from) as f64 / 48_000.0;
+            // When the Clocks fail, playback runs on for the beat it takes to say so, or holds.
+            let lost = matches!(pair[1].what, What::End { why: EndedBy::ClockLost, .. });
+            // A quarter of a tick at 120 BPM.
+            let off = played - seconds * 1.25;
+            assert!(
+                off.abs() < 0.005_3 || lost && off < 0.0 && played > 0.7 * 1.25 - 0.03,
+                "{what}: {played} s of the session in {seconds} s: {pair:?}"
+            );
+            assert!((v * f64::from(rate) - 60.0).abs() < 0.7, "{what}: {v} ticks a frame");
+            // The playhead published for the frame before the cut.
+            if let Some(s) = pass.seen.iter().find(|s| s.0 == pair[1].output_frame && s.2) {
+                assert!((s.1 - to).abs() <= 2, "{what}: ends at {to}, {} published", s.1);
+            }
+            // After a record-off playback goes on, outside the pass.
+            let after = pass.heard(pair[1].output_frame);
+            let on = matches!(pair[1].what, What::End { why: EndedBy::Closed, .. }) && matches!(after, Heard::Played { part: None, .. });
+            assert!(on || after == Heard::Stopped, "{what}: {after:?} after {pair:?}");
+            let Heard::Played { part: Some(part), .. } = pass.heard(pair[0].output_frame) else { panic!("{what}: {pair:?}") };
+            assert_eq!(part, pair[0].part);
+            let Heard::Played { part: Some(part), q } = pass.heard(pair[1].output_frame - 1) else { panic!("{what}: {pair:?}") };
+            assert!(part == pair[0].part && (q * 1000.0 - to as f64).abs() < 3.0, "{what}: the last frame at {q}, the end at {to}");
+        }
+        assert!(matches!(records[4].what, What::Begin { position, .. } if position < 2_000), "{what}: a Start is from the top");
+        assert!(pass.history_agrees(&records) > 100, "{what}");
+        assert!(pass.run.measured().iter().all(|h| h.allocs == 0 && h.frees == 0), "{what}: the callback allocates");
+    }
+}
+
+/// The master slows from 150 to 60 BPM at once: transit holds its blocks at the Clocks it has. The history
+/// has the rates played, not those proposed, so it stays on the published playhead.
+#[test]
+fn a_block_the_follow_step_held_is_in_the_history_as_it_was_played() {
+    for (rate, callback) in [(48_000, 256), (44_100, 128), (96_000, 256)] {
+        let mut script: Vec<_> = master(150.0, 2_000, &[(500, Ev::Start)]);
+        script.extend((0..80).map(|k| (BASE + 2_000 * MS + k * 41_666_667, Ev::Clock)));
+        script.push((BASE + 5_000 * MS, Ev::Stop));
+        script.sort_by_key(|(t, _)| *t);
+        let mut pass = Recorded::new(script, rate, callback, true);
+        pass.until(5_200);
+        assert!(pass.run.audio.follow.held > 3, "{} blocks held", pass.run.audio.follow.held);
+        let ticket = pass.ticket;
+        let records = pass.records(ticket);
+        assert_eq!(ends(&records), [(0, "begin"), (0, "stop")]);
+        assert!(pass.history_agrees(&records) > 300);
+    }
+}
+
+/// With the records installed and without them: the same output, bit for bit, the same playhead, the same
+/// answers of the pass.
+#[test]
+fn the_records_change_nothing_that_is_played() {
+    for (rate, callback) in [(48_000, 256), (44_100, 97)] {
+        let events = [(500, Ev::Start), (1_200, Ev::Stop), (1_500, Ev::Continue), (2_100, Ev::Start)];
+        let [with, without] = [true, false].map(|installed| {
+            let mut pass = Recorded::new(master(150.0, 3_000, &events), rate, callback, installed);
+            pass.until(1_000);
+            let latched = (pass.run.audio.transport.follow_pass, pass.run.audio.transport.pass.map(start::Ticket::sequence));
+            pass.until(3_000);
+            assert_eq!(pass.run.audio.transport.boundaries.is_some(), installed);
+            let bits: Vec<u32> = pass.run.left.iter().map(|x| x.to_bits()).collect();
+            (bits, pass.seen, latched)
+        });
+        assert!(with.0.iter().any(|x| f32::from_bits(*x) != 0.0) && with.2.0.is_some());
+        assert!(with == without);
+    }
+}
+
+/// 256 parts with nobody reading are all kept; what would be one more is not written, and the pass says
+/// that its records are not complete. The next pass is not touched by it.
+#[test]
+fn as_many_parts_as_a_pass_may_have_fit_without_a_reader() {
+    let restarts = u64::from(PARTS) - 1;
+    let every = 60;
+    let last = 500 + restarts * every;
+    let events: Vec<(u64, Ev)> = (0..=restarts + 1).map(|k| (500 + k * every, Ev::Start)).collect();
+    let mut pass = Recorded::new(master(300.0, last + 800, &events), 48_000, 256, true);
+    pass.until(last + 50);
+    let sequence = pass.ticket.sequence();
+    assert!(pass.readers.as_ref().unwrap().iter().all(|r| !r.incomplete(sequence)), "all of 256 parts have records");
+    pass.until(last + 300);
+    let next = pass.start.prepare().unwrap().ticket();
+    pass.send(Command::Record { ticket: next, from: None, end: None, looped: None, count_in: None });
+    pass.until(last + 400);
+    for reader in pass.readers.as_mut().unwrap() {
+        assert!(reader.incomplete(sequence) && !reader.incomplete(next.sequence()));
+        let mut records = Vec::new();
+        reader.drain(sequence, |r| records.push(r));
+        assert_eq!(records.len(), 2 * usize::from(PARTS) + 1);
+        for (k, r) in records.iter().enumerate().take(2 * usize::from(PARTS)) {
+            assert_eq!((usize::from(r.part), matches!(r.what, What::Begin { .. })), (k / 2, k % 2 == 0), "record {k}");
+        }
+        assert_eq!(records.last().unwrap().what, What::Close { why: ClosedBy::AnotherRecord });
+    }
+    let begun = pass.records(next);
+    assert_eq!(ends(&begun), [(0, "begin")]);
+    assert_eq!(begun[0].part, 0, "a pass counts its own parts");
+}
+
+/// Another Record while a pass plays ends and closes it, at the frame the new one begins; transit's Stop
+/// closes that one. A pass that did not begin at a followed position has no records.
+#[test]
+fn a_pass_closes_where_the_next_one_begins_and_an_unfollowed_one_has_no_parts() {
+    let mut pass = Recorded::new(master(150.0, 3_000, &[(500, Ev::Start)]), 44_100, 256, true);
+    pass.until(1_000);
+    let next = pass.start.prepare().unwrap().ticket();
+    pass.send(Command::Record { ticket: next, from: None, end: None, looped: None, count_in: None });
+    pass.until(1_500);
+    let ticket = pass.ticket;
+    let first = pass.records(ticket);
+    assert_eq!(ends(&first), [(0, "begin"), (0, "closed"), (0, "close")]);
+    pass.run.control.stop().unwrap();
+    pass.until(1_600);
+    let second = pass.records(next);
+    assert_eq!(ends(&second), [(0, "begin"), (0, "closed"), (0, "close")]);
+    assert_eq!(second[2].what, What::Close { why: ClosedBy::Stop });
+    let (What::End { position: ended, .. }, What::Begin { position: began, .. }) = (first[1].what, second[0].what) else { panic!() };
+    assert_eq!(first[1].output_frame, second[0].output_frame);
+    assert!((ended - began).abs() <= 2, "the latch reads the timeline's whole sample: {ended} and {began}");
+    assert_eq!(pass.heard(second[1].output_frame), Heard::Stopped);
+    // The source goes; a Record then is transit's own.
+    pass.run.audio.set_follow(None);
+    let own = pass.start.prepare().unwrap().ticket();
+    pass.send(Command::Record { ticket: own, from: Some(0), end: None, looped: None, count_in: None });
+    pass.until(1_700);
+    assert!(pass.run.audio.transport.recording);
+    assert_eq!(pass.records(own), []);
+}
+
+/// A source that goes away ends the part; the host following none closes the pass. Following on with the source
+/// missing, the pass waits.
+#[test]
+fn a_pass_closes_when_its_source_is_withdrawn_not_while_it_is_missing() {
+    for owned in [true, false] {
+        let mut pass = Recorded::new(master(150.0, 1_000, &[(500, Ev::Start)]), 48_000, 256, true);
+        pass.run.audio.shared.follow_cycle.set_owned(owned);
+        // The last Clock is in, so the follower publishes no more.
+        pass.until(1_010);
+        pass.run.slot.clear();
+        pass.until(1_100);
+        let ticket = pass.ticket;
+        let records = pass.records(ticket);
+        let want: &[_] = if owned { &[(0, "begin"), (0, "gone")] } else { &[(0, "begin"), (0, "gone"), (0, "close")] };
+        assert_eq!(ends(&records), want);
+    }
+}
+
+/// A part whose start was still being led in to when it was cut short is empty, at the place it began. A reader
+/// of a later pass drops what an earlier one left.
+#[test]
+fn a_part_cut_short_before_its_first_frame_is_empty_where_it_began() {
+    let (mut boundaries, [mut reader, _other]) = pair(None);
+    let at = |output_frame| Moment { output_frame, host_ns: None };
+    let place = |q: f64| (q * 1000.0) as Samples;
+    boundaries.history.block(Block { first: 0, frames: 100, q: 1.0, v: 0.5 });
+    boundaries.begin(Pass { ticket: 1, part: 0, from: 1_000, open: true }, at(0));
+    boundaries.stop(at(50), &place, EndedBy::MasterStop);
+    boundaries.history.block(Block { first: 64, frames: 100, q: 7.0, v: 0.5 });
+    boundaries.begin(Pass { ticket: 1, part: 1, from: 7_000, open: true }, at(64));
+    boundaries.stop(at(60), &place, EndedBy::MasterStop);
+    let mut got = Vec::new();
+    reader.drain(1, |r| got.push((r.output_frame, r.what)));
+    assert_eq!(
+        got,
+        [
+            (0, What::Begin { position: 1_000, rate: 0.5 }),
+            (50, What::End { position: 26_000, why: EndedBy::MasterStop }),
+            (64, What::Begin { position: 7_000, rate: 0.5 }),
+            (60, What::End { position: 7_000, why: EndedBy::MasterStop }),
+        ]
+    );
+    assert_eq!((boundaries.heard(49), boundaries.heard(64)), (Heard::Played { part: Some(0), q: 25.5 }, Heard::Stopped));
+    boundaries.close(at(70), &place, ClosedBy::Stop);
+    boundaries.begin(Pass { ticket: 2, part: 0, from: 0, open: true }, at(80));
+    let mut got = Vec::new();
+    reader.drain(2, |r| got.push(r.ticket));
+    assert_eq!(got, [2]);
+}
+
+/// A ring with no room marks the pass and loses that record only.
+#[test]
+fn a_record_that_finds_no_room_marks_its_pass() {
+    let (mut boundaries, [mut read, unread]) = pair(None);
+    let at = Moment { output_frame: 0, host_ns: None };
+    let place = |_: f64| 0;
+    for _ in 0..RECORDS / 2 {
+        boundaries.begin(Pass { ticket: 1, part: 0, from: 0, open: true }, at);
+        boundaries.end(at, &place, EndedBy::MasterStop);
+        read.drain(1, |_| {});
+    }
+    assert!(!read.incomplete(1) && !unread.incomplete(1));
+    boundaries.begin(Pass { ticket: 2, part: 0, from: 0, open: true }, at);
+    assert!(read.incomplete(2) && unread.incomplete(2) && !read.incomplete(3));
+}
+
+/// At any pair of rates and any cut into blocks, every output frame belongs to one block and reads it where the
+/// published playhead does.
+#[test]
+fn every_output_frame_is_presented_by_one_block() {
+    for (render, device) in
+        [(48_000u64, 48_000u64), (48_000, 44_100), (48_000, 96_000), (44_100, 48_000), (96_000, 44_100), (48_000, 192_000), (48_000, 8_000)]
+    {
+        let rate = Rate::new(render, device).unwrap();
+        let (num, den) = (i128::from(rate.numerator()), i128::from(rate.denominator()));
+        for next_output in [0i128, 1, 77] {
+            // What the timeline says at output frame `next_output` of playback that began at sample 1,000.
+            let parts = next_output * num;
+            let at = Position {
+                sample: 1_000 + i64::try_from(parts.div_euclid(den)).unwrap(),
+                fraction: parts.rem_euclid(den) as u64,
+                denominator: den as u64,
+            };
+            let (mut offset, mut expected) = (0i64, None);
+            for n in [1, 32, 7, 0, 64, 255, 1, 1, 128, 3] {
+                let over = presented_over((offset, offset + n), (at, 1_000), rate);
+                let first = next_output + over.first;
+                assert_eq!(first, expected.unwrap_or(first), "{render}/{device}: no gap and no overlap");
+                for frame in first..first + over.frames {
+                    let read = frame * num;
+                    assert!(
+                        read >= i128::from(offset) * den && read < i128::from(offset + n) * den,
+                        "{render}/{device}: frame {frame} in {offset}+{n}"
+                    );
+                    let into = over.into + (frame - first) as f64 * num as f64 / den as f64;
+                    assert!((into - (read as f64 / den as f64 - offset as f64)).abs() < 1e-6);
+                }
+                expected = Some(first + over.frames);
+                offset += n;
+            }
+        }
+    }
+}

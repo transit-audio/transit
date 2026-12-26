@@ -338,6 +338,7 @@ impl Audio {
             self.transport.clock_map = Some(map);
         }
         self.follow_entry();
+        self.transport.boundary_input();
         if let Some(external) = &mut self.external {
             let now = self.transport.clock_now.or_else(|| self.clock_origin.now_ns());
             #[cfg(test)]
