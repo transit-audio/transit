@@ -418,3 +418,36 @@ fn a_half_pedals_zero_that_stop_discards_after_a_wrap_goes_out_in_the_next_lap()
         assert_eq!((before, sent), (vec![40, 40], vec![40, 40, 0]), "pedal {pedal}: lifted once");
     }
 }
+
+/// One track on a channel of its own rests `pedal` at 40; its clip then presses it, and that 127 still
+/// waits at the output when Stop, or a locate that takes its block back, discards it. The track is then
+/// muted. The pedal still rests where the 40 left it, so the clip's 0 goes out in the next lap.
+#[test]
+#[ignore = "#931: a press that Stop or a locate discarded counts as sent, so the clip's 0 is held back"]
+fn a_half_pedal_whose_press_was_discarded_goes_up_in_the_silence() {
+    let mut wrong = Vec::new();
+    for (pedal, stop) in PEDALS.into_iter().flat_map(|p| [(p, true), (p, false)]) {
+        let mut s = Session::default();
+        let clip = vec![cc(1.0, 0, pedal, 40), cc(2.0, 0, pedal, 127), cc(3.0, 0, pedal, 0)];
+        let a = add_track(&mut s, &port("Synth"), MidiOutChannel::Channel(0), clip, Vec::new());
+        let mut rig = Rig::planned(s, 512);
+        rig.ahead = 4_096;
+        rig.play(at(2.0));
+        rig.play(at(2.0) + 512);
+        let before = rig.wire.received().iter().filter(|m| m[..2] == [0xB0, pedal]).count();
+        assert_eq!(before, 1, "pedal {pedal}: only the 40 went out, the press waits");
+        if stop {
+            rig.stop();
+        } else {
+            rig.rendered -= 512;
+        }
+        rig.edit(|s| mute(s, a, true));
+        rig.pos = at(1.5);
+        rig.play(at(5.0));
+        let sent = values(&mut rig, pedal);
+        if sent != [40, 0] {
+            wrong.push((pedal, stop, sent));
+        }
+    }
+    assert!(wrong.is_empty(), "not lifted once (pedal, by Stop, sent): {wrong:?}");
+}
