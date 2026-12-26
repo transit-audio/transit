@@ -162,6 +162,32 @@ fn an_event_whose_delay_spans_a_tempo_change_lies_where_it_was_heard() {
     }
 }
 
+/// A Record held for the master's Start: what was heard as it latched is published by the block that start
+/// renders, in the same callback, so every event taken live after the latch knows the delay. Control:
+/// leaving it to the next block's render finds none.
+#[test]
+fn a_followed_start_knows_the_heard_delay_before_the_next_midi_is_taken() {
+    for device_rate in [48_000, 44_100, 96_000] {
+        let mut s = transit_model::Session::default();
+        s.edit.click = false;
+        let (script, _) = script_at((150.0, 2), (150.0, 0), 0, false);
+        let mut run = Run::with_device(Presentation::Map, s, device_rate);
+        let (mut start, publisher) = start::pair(EngineEpoch(1));
+        run.audio.transport.record_start = publisher;
+        let ticket = start.prepare().unwrap().ticket();
+        while !run.audio.follow.active() {
+            run.block(&script, false);
+        }
+        run.control.send_action(Command::Record { ticket, from: Some(0), end: None, looped: None, count_in: None }, true).unwrap();
+        while run.audio.transport.follow_pass.is_none() {
+            assert!(run.presented_at(run.next_frame()) < script.last().unwrap().0, "{device_rate} Hz: the pass latched");
+            run.block(&script, false);
+        }
+        let published = run.audio.transport.heard_delay.map(|(pass, _)| pass);
+        assert_eq!(published, Some(ticket.sequence()), "{device_rate} Hz: known at the end of the latching callback");
+    }
+}
+
 /// At the session's own tempo nothing changed: the lead is the 128 frames it was and there is no tempo
 /// shift, so every placement is the sample it was before the tempo was read.
 #[test]
