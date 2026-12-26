@@ -20,6 +20,7 @@ mod align;
 pub mod applied;
 mod external;
 mod heard;
+mod pass_history;
 /// A punch's press on the audio thread (ADR 0073 rule 3.13).
 mod press;
 #[cfg(test)]
