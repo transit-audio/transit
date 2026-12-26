@@ -230,8 +230,8 @@ fn the_records_change_nothing_that_is_played() {
     }
 }
 
-/// 256 parts with nobody reading are all kept; what would be one more is not written, and the pass says
-/// that its records are not complete. The next pass is not touched by it.
+/// 256 parts with nobody reading all have their records. The start that would make one more closes them, so
+/// they are complete and each part can be placed. Playback goes on, and the next pass counts from 0.
 #[test]
 fn as_many_parts_as_a_pass_may_have_fit_without_a_reader() {
     let restarts = u64::from(PARTS) - 1;
@@ -242,19 +242,28 @@ fn as_many_parts_as_a_pass_may_have_fit_without_a_reader() {
     pass.until(last + 50);
     let sequence = pass.ticket.sequence();
     assert!(pass.readers.as_ref().unwrap().iter().all(|r| !r.incomplete(sequence)), "all of 256 parts have records");
+    let transport = |pass: &Recorded| {
+        let transport = &pass.run.audio.transport;
+        (transport.recording, transport.pass.map(start::Ticket::sequence))
+    };
+    let before = transport(&pass);
     pass.until(last + 300);
+    assert!(pass.run.audio.transport.playing);
+    assert_eq!(transport(&pass), before, "closing the records tells the transport nothing");
     let next = pass.start.prepare().unwrap().ticket();
     pass.send(Command::Record { ticket: next, from: None, end: None, looped: None, count_in: None });
     pass.until(last + 400);
     for reader in pass.readers.as_mut().unwrap() {
-        assert!(reader.incomplete(sequence) && !reader.incomplete(next.sequence()));
+        assert!(!reader.incomplete(sequence) && !reader.incomplete(next.sequence()));
         let mut records = Vec::new();
         reader.drain(sequence, |r| records.push(r));
         assert_eq!(records.len(), 2 * usize::from(PARTS) + 1);
         for (k, r) in records.iter().enumerate().take(2 * usize::from(PARTS)) {
             assert_eq!((usize::from(r.part), matches!(r.what, What::Begin { .. })), (k / 2, k % 2 == 0), "record {k}");
         }
-        assert_eq!(records.last().unwrap().what, What::Close { why: ClosedBy::AnotherRecord });
+        let (end, close) = (records[records.len() - 2], records[records.len() - 1]);
+        assert_eq!(close.what, What::Close { why: ClosedBy::TooManyParts });
+        assert!(close.output_frame > end.output_frame, "at the start that is one too many");
     }
     let begun = pass.records(next);
     assert_eq!(ends(&begun), [(0, "begin")]);

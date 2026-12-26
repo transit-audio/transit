@@ -6,7 +6,8 @@
 //!
 //! **Nothing in transit installs or reads this yet**: without [`Audio::set_pass_boundaries`] every call
 //! below returns at once, and a pass still ends at the followed stop. What ends a pass whose master
-//! stopped, and a pass of more parts than [`PARTS`], is decided where the records are first read.
+//! stopped, and what a pass of [`PARTS`] parts does at the next start, is decided where the records are first
+//! read: here its records close, and the transport is told nothing.
 //!
 //! Everything is allocated on Main. The audio thread copies records into two rings and entries into the
 //! history of what was played ([`pass_history`]): no allocation, no lock, no wait.
@@ -79,6 +80,8 @@ pub(super) enum ClosedBy {
     AnotherRecord,
     /// The host no longer follows a clock.
     SourceWithdrawn,
+    /// The master started again and there were [`PARTS`] parts. All of them have their records.
+    TooManyParts,
 }
 
 /// Where in the output a boundary lies.
@@ -383,8 +386,7 @@ impl Audio {
         if pass.part + 1 < PARTS {
             boundaries.begin(Pass { part: pass.part + 1, from, open: true, ..pass }, at, &placing(self.plans.engine().session()));
         } else {
-            // One part more than the records hold.
-            boundaries.incomplete.fetch_max(pass.ticket, Ordering::AcqRel);
+            boundaries.close(at, &placing(self.plans.engine().session()), ClosedBy::TooManyParts);
         }
     }
 }
