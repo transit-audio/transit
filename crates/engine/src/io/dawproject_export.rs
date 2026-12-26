@@ -23,6 +23,8 @@ pub struct DawprojectReport {
     pub notes: Vec<String>,
     pub left_out: Vec<String>,
     pub notice: Option<String>,
+    /// The stems a muted group or VCA leaves silent (#942).
+    pub silent_stems: Vec<crate::silent_stem_notice::SilentStem>,
 }
 
 #[derive(Debug)]

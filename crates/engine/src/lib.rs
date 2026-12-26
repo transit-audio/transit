@@ -43,6 +43,7 @@ pub mod recording_notice;
 pub mod retime;
 pub mod score;
 pub mod shifted_writing;
+pub mod silent_stem_notice;
 pub mod slice_detect;
 pub mod step_input;
 pub mod take_laps;

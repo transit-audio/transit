@@ -88,8 +88,9 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "file.bounce_stems", "Export Stems...", [], None, "{dir, format?: wav|aiff|flac|opus, bit_depth?: 16|24|32f, bitrate?: kb/s (Opus), start?, end?, fold_down?: stereo, mode?: offline_without_external, without_external?: false}", has_tracks, |e, p| {
             // On the command's thread (`transit-cli`, a script, automation): the job to completion.
             let (job, left_out) = bounce_stems_job(e, p)?;
+            let silent = job.silent_stems().to_vec();
             let (files, issues) = job.run()?;
-            Ok(stems_reply(&files, &issues, &left_out))
+            Ok(with_silent_stems(e, stems_reply(&files, &issues, &left_out), &silent))
         }),
         cmd!(noundo "file.bounce_consolidated", "Consolidated Stems from Session Start...", [], None, "{dir, format?: wav|aiff|flac|opus, bit_depth?: 16|24|32f, bitrate?: kb/s (Opus), fold_down?: stereo, mode?: offline_without_external, without_external?: false} — full-length track stems, one MIDI file per MIDI track and a tempo-only MIDI file", has_tracks, |e, p| {
             let job = bounce_consolidated_job(e, p)?;
@@ -119,7 +120,8 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(noundo "file.export_dawproject", "DAWproject...", ["File", "Export"], None, "{path, replace?: false} — tracks, mixer, note clips and MIDI expression, tempo and meter, markers, and full-length WAV stems for audible audio/instrument tracks; External Instrument audio is left out and named", always, |e, p| {
             // On the command's thread (`transit-cli`, a script, automation): the job to completion.
-            Ok(dawproject_reply(&export_dawproject_job(e, p)?.run()?))
+            let done = export_dawproject_job(e, p)?.run()?;
+            Ok(dawproject_reply(e, &done))
         }),
         cmd!(noundo "file.export_session_text", "Session Info as Text...", ["File", "Export"], None, "{path?}", always, |e, p| {
             let text = crate::inspect::session_text(e);
@@ -535,13 +537,27 @@ pub fn export_dawproject_job(e: &Engine, p: &Value) -> Result<crate::io::Dawproj
     crate::io::DawprojectJob::new(e, &path.to_string_lossy())
 }
 
-/// `file.export_dawproject`'s reply.
-pub fn dawproject_reply(r: &crate::io::DawprojectReport) -> Value {
+/// `reply` of a finished stem export with what is said of the stems a muted group or VCA left silent
+/// (#942): its `notice`, after any other the reply has, and every such stem with its cause in
+/// `silent_stems`. Unchanged when there is none.
+fn with_silent_stems(e: &mut Engine, mut reply: Value, silent: &[crate::silent_stem_notice::SilentStem]) -> Value {
+    let Some(said) = e.say_silent_stems(silent) else { return reply };
+    let notice = match reply["notice"].as_str() {
+        Some(other) => format!("{other} {said}"),
+        None => said,
+    };
+    reply["notice"] = json!(notice);
+    reply["silent_stems"] = silent.iter().map(|x| format!("{}: {}", x.name, x.why)).collect();
+    reply
+}
+
+/// `file.export_dawproject`'s reply to a finished export, its silent stems said ([`Engine::say_silent_stems`]).
+pub fn dawproject_reply(e: &mut Engine, r: &crate::io::DawprojectReport) -> Value {
     let mut reply = json!({"path": r.path, "tracks": r.tracks, "clips": r.clips, "stems": r.stems, "notes": r.notes, "left_out": r.left_out});
     if let Some(notice) = &r.notice {
         reply["notice"] = json!(notice);
     }
-    reply
+    with_silent_stems(e, reply, &r.silent_stems)
 }
 
 /// The consolidated export `file.bounce_consolidated` runs for `p`, not rendered yet.
