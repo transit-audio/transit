@@ -16,7 +16,7 @@ const COMMANDS: [&str; 2] = ["file.bounce_stems", "file.export_dawproject"];
 
 /// A stereo audio track playing `level` on both channels for `LEN` samples into the main mix.
 fn dc(s: &mut Session, name: &str, level: f32) -> TrackId {
-    let audio = AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; LEN]; 2] };
+    let audio = AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![vec![level; LEN]; 2] };
     let src = transit_engine::io::add_source(s, name, audio, None, FileFormat::Wav);
     let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some(name));
     let clip = s.new_clip_id();
@@ -31,7 +31,12 @@ fn run(e: &mut Engine, cmd: &str, args: Value) -> Value {
 /// `Kick` and `Snare` in the group `Drums`, itself in the group `Band`; Snare is routed around both.
 /// `Vocal` on the VCA `Voices`, which is assigned to the VCA `All`; `Bass` beside them.
 fn rig() -> Engine {
-    let mut s = Session::default();
+    rig_at(48_000)
+}
+
+/// [`rig`] at `rate` Hz.
+fn rig_at(rate: u32) -> Engine {
+    let mut s = Session { sample_rate: transit_time::SampleRate::new(rate).unwrap(), ..Session::default() };
     for name in ["Kick", "Snare", "Vocal", "Bass"] {
         dc(&mut s, name, 0.25);
     }
@@ -197,6 +202,30 @@ fn a_track_silent_for_another_reason_or_not_silent_is_not_named() {
         let t = s.track_by_name("Drums").unwrap().id;
         s.track_mut(t).unwrap().mixer.automation_mode = transit_model::AutomationMode::Off;
     });
+}
+
+/// A Mute lane that closes shortly before the exported range fades the stem out into it (the gate takes 5 ms,
+/// whatever the sample rate), so the stem is named only from the sample the gate is shut at. At the end of the
+/// range a lane may open on the sample after the last one, and not one sooner.
+#[test]
+fn a_stem_that_fades_at_an_edge_of_the_range_is_not_named() {
+    // The group's lane is muted over [1000, 3000).
+    for (rate, shut) in [(48_000, 1239), (96_000, 1479)] {
+        for (start, end, named) in [(shut, 3000, true), (shut - 1, 3000, false), (1000, 3000, false), (shut, 3001, false)] {
+            let what = format!("{rate} Hz, {start} to {end}");
+            let dir = transit_test_support::TestDir::created("silent-stems-edge");
+            let mut e = rig_at(rate);
+            mute_lane(&mut e, "Drums", &[(0, false), (1000, true), (3000, false)]);
+            let args = json!({"dir": dir.to_string_lossy(), "format": "wav", "bit_depth": "32f", "start": start, "end": end});
+            let reply = run(&mut e, "file.bounce_stems", args);
+            let kick = reply["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).find(|f| f.contains("Kick")).unwrap();
+            let (_, audio) = transit_audio_io::decode(&std::fs::read(kick).unwrap(), Some("wav")).unwrap();
+            let sounding = audio.channels.iter().flatten().filter(|v| **v != 0.0).count();
+            assert_eq!(sounding == 0, named, "{what}: {sounding} samples of Kick's stem sound");
+            let said = reply["silent_stems"].as_array().is_some_and(|l| l.iter().any(|x| x.as_str().unwrap().starts_with("Kick: ")));
+            assert_eq!(said, named, "{what}: {reply}");
+        }
+    }
 }
 
 /// One notice for the whole export, however many stems: a sentence for each cause, past three tracks two
