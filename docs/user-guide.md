@@ -829,8 +829,9 @@ processing. Track and master volume/pan automation is omitted in favor of the st
 mixer values. Muted and empty tracks have no stem; inactive tracks are omitted. A track whose group or
 VCA is muted keeps its stem, silent as the track is in the mix, and so does one that reaches the main
 output only through a muted group or aux; the export then ends by naming those tracks and what is
-muted, except a track that has no way to the main output at all. Unmute what is named and export again
-to get their sound; if another muted group or aux comes after it, that export names it. External Instrument
+muted, except a track that has no way to the main output at all. Every muted group a track is inside
+is named, nested ones included; along the routing only the first muted group or aux is, so unmute
+what is named and export again to get the sound or the name of the next. External Instrument
 audio cannot render offline; those tracks keep their MIDI and are named in the result. Solo is written
 for each exported track as its own button stands (a solo-safe track, or one in a solo-safe group, is written as soloed while anything is
 soloed); Solo on a group, VCA or aux is not carried, and the result names those tracks. The confirmation
