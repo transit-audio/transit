@@ -317,15 +317,15 @@ fn a_half_pedal_left_at_another_port_lifts_nothing_at_the_new_one() {
 }
 
 /// One track on a channel of its own rests `pedal` at 40 (never pressed fully, or eased up from 127) and
-/// is muted. The clip's 0 at beat 2 is rendered and still waits at the output, about 4 ms ahead or as long
-/// by the track's MIDI `offset`, when `drop` discards it; the clip then plays from beat 1.5 again. The
+/// is muted. The clip's 0 at beat 2 is rendered and still waits at the output, 4 ms ahead or 10 ms by the
+/// track's MIDI `offset`, when `drop` discards it; the clip then plays from beat 1.5 again. The
 /// values before and after.
 fn dropped(pedal: u8, first: i32, offset: bool, drop: impl Fn(&mut Rig)) -> (Vec<u8>, Vec<u8>) {
     let mut s = Session::default();
     let clip = vec![cc(1.0, 0, pedal, first), cc(1.25, 0, pedal, 40), cc(2.0, 0, pedal, 0)];
     let a = add_track(&mut s, &port("Synth"), MidiOutChannel::Channel(0), clip, Vec::new());
     if offset {
-        s.track_mut(a).unwrap().midi_output = MidiOutput::External { port: port("Synth"), channel: MidiOutChannel::Channel(0), offset_ms: 4.0 };
+        s.track_mut(a).unwrap().midi_output = MidiOutput::External { port: port("Synth"), channel: MidiOutChannel::Channel(0), offset_ms: 10.0 };
     }
     let mut rig = Rig::planned(s, 512);
     rig.ahead = if offset { 0 } else { 4_096 };
@@ -347,7 +347,14 @@ fn a_half_pedals_zero_that_stop_discards_goes_out_in_the_next_lap() {
     let mut wrong = Vec::new();
     for pedal in PEDALS {
         for (first, offset) in [(40, false), (127, false), (40, true), (127, true)] {
-            let (before, sent) = dropped(pedal, first, offset, Rig::stop);
+            let (before, sent) = dropped(pedal, first, offset, |rig| {
+                if offset {
+                    // 4 ms on, twice what the audio side allows for a late send.
+                    let on = rig.pos + 4_096;
+                    rig.play(on);
+                }
+                rig.stop();
+            });
             assert_eq!(before, [first as u8, 40], "pedal {pedal}: the 0 waits as the transport stops");
             if sent != [first as u8, 40, 0] {
                 wrong.push((pedal, first, offset, sent));
