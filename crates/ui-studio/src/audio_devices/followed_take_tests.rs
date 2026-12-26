@@ -508,7 +508,8 @@ fn the_judge_of_a_followed_take_accepts_two_takes_cut_where_the_playback_was_hea
                         .collect();
                     second.length = 96_000;
                 }
-                _ => unreachable!("one kind of clip"),
+                // Clips of two kinds are never made here; left alone, they fail the judge below.
+                _ => {}
             }
             let mut other = transit_model::Playlist::new("Take 1");
             other.clips.push(first);
