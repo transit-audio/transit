@@ -96,6 +96,28 @@ struct Pass {
     open: bool,
 }
 
+/// The output frames of a pass: from its first part's first one up to where it closed, once it did. Output frames
+/// only grow and passes do not overlap, so a frame here is of this pass and of no other. The history outlives a
+/// pass and has bare part numbers, which every pass counts from 0.
+#[derive(Clone, Copy)]
+struct Bounds {
+    first: u64,
+    closed: Option<u64>,
+}
+
+/// What an output frame presented, to the pass: see [`PassBoundaries::look_up`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Presented {
+    /// This session sample, in this part.
+    Part { part: u16, position: Samples },
+    /// None of its parts: before the first, in a pause, or from its close on.
+    Outside,
+    /// The block holding the frame is not rendered yet.
+    NotYet,
+    /// Older than what is kept.
+    Gone,
+}
+
 /// The audio thread's side.
 pub(super) struct PassBoundaries {
     rings: [rtrb::Producer<Boundary>; 2],
@@ -103,6 +125,8 @@ pub(super) struct PassBoundaries {
     input: Option<Arc<InputHistory>>,
     input_seen: Option<u64>,
     pass: Option<Pass>,
+    /// Of the pass, or of the last one until another latches.
+    bounds: Option<Bounds>,
     history: History,
 }
 
@@ -118,7 +142,7 @@ pub(super) fn pair(input: Option<Arc<InputHistory>>) -> (Box<PassBoundaries>, [R
     let ((a, a_rx), (b, b_rx)) = (rtrb::RingBuffer::new(RECORDS), rtrb::RingBuffer::new(RECORDS));
     let reader = |ring| Reader { ring, incomplete: Arc::clone(&incomplete) };
     let readers = [reader(a_rx), reader(b_rx)];
-    (Box::new(PassBoundaries { rings: [a, b], incomplete, input, input_seen: None, pass: None, history: History::new() }), readers)
+    (Box::new(PassBoundaries { rings: [a, b], incomplete, input, input_seen: None, pass: None, bounds: None, history: History::new() }), readers)
 }
 
 impl Reader {
@@ -158,6 +182,9 @@ impl PassBoundaries {
     /// a block that is not.
     fn begin(&mut self, mut pass: Pass, at: Moment, place: &impl Fn(f64) -> Samples) {
         self.history.part_from(at.output_frame, Some(pass.part));
+        if pass.part == 0 {
+            self.bounds = Some(Bounds { first: at.output_frame, closed: None });
+        }
         pass.from = self.history.edge(at.output_frame).map_or(pass.from, place);
         self.write(pass, at, What::Begin { position: pass.from });
         self.pass = Some(pass);
@@ -182,12 +209,25 @@ impl PassBoundaries {
         self.end(at, place, EndedBy::Closed);
         if let Some(pass) = self.pass.take() {
             self.write(pass, at, What::Close { why });
+            if let Some(bounds) = &mut self.bounds {
+                bounds.closed = Some(at.output_frame);
+            }
         }
     }
 
-    /// What an output frame presented, in this pass or outside it.
-    pub(super) fn heard(&self, output_frame: u64) -> Heard {
-        self.history.at(output_frame)
+    /// What an output frame presented, to the pass: the one way to ask for an event. `place`: the session sample
+    /// of a musical position. The pass's bounds come before the part number, which may be an earlier pass's.
+    pub(super) fn look_up(&self, frame: u64, place: &impl Fn(f64) -> Samples) -> Presented {
+        let within = |b: Bounds| b.first <= frame && b.closed.is_none_or(|closed| frame < closed);
+        if !self.bounds.is_some_and(within) {
+            return Presented::Outside;
+        }
+        match self.history.at(frame) {
+            Heard::Played { part: Some(part), q } => Presented::Part { part, position: place(q) },
+            Heard::Played { part: None, .. } | Heard::Stopped => Presented::Outside,
+            Heard::NotYet => Presented::NotYet,
+            Heard::Gone => Presented::Gone,
+        }
     }
 }
 

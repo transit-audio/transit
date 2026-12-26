@@ -92,7 +92,7 @@ impl Recorded {
     }
 
     fn heard(&self, frame: u64) -> Heard {
-        self.run.audio.transport.boundaries.as_ref().unwrap().heard(frame)
+        self.run.audio.transport.boundaries.as_ref().unwrap().history.at(frame)
     }
 
     /// Every position published while playing is what the history has for its frame, but for one published for
@@ -333,7 +333,7 @@ fn a_part_cut_short_before_its_first_frame_is_empty_where_it_began() {
             (60, What::End { position: 7_000, why: EndedBy::MasterStop }),
         ]
     );
-    assert_eq!((boundaries.heard(49), boundaries.heard(64)), (Heard::Played { part: Some(0), q: 25.5 }, Heard::Stopped));
+    assert_eq!((boundaries.history.at(49), boundaries.history.at(64)), (Heard::Played { part: Some(0), q: 25.5 }, Heard::Stopped));
     boundaries.close(at(70), &place, ClosedBy::Stop);
     boundaries.begin(Pass { ticket: 2, part: 0, from: 0, open: true }, at(80), &place);
     let mut got = Vec::new();
@@ -425,4 +425,38 @@ fn every_part_begins_at_the_frame_that_presents_its_start() {
             }
         }
     }
+}
+
+/// A note early in a pass, taken back by its compensation, reaches into the pass before: into a part of the same
+/// number. It is in none of this one's. So is what lies at or after a close, at once and with no block awaited.
+#[test]
+fn a_frame_of_the_pass_before_is_in_no_part_of_this_one() {
+    let (mut boundaries, _readers) = pair(None);
+    let at = |output_frame| Moment { output_frame, host_ns: None };
+    let place = |q: f64| (q * 1000.0).round() as Samples;
+    let pass = |ticket, part| Pass { ticket, part, from: 0, open: true };
+    let part = |part, position| Presented::Part { part, position };
+    let block = |first| Block { first, frames: 100, q: first as f64 / 100.0, v: 0.01 };
+    assert_eq!(boundaries.look_up(0, &place), Presented::Outside, "no pass");
+    boundaries.history.block(block(100));
+    boundaries.begin(pass(1, 0), at(150), &place);
+    boundaries.history.block(block(200));
+    assert_eq!([149, 150, 299, 300].map(|f| boundaries.look_up(f, &place)), [Presented::Outside, part(0, 1_500), part(0, 2_990), Presented::NotYet]);
+    boundaries.close(at(250), &place, ClosedBy::RecordOff);
+    // Closed, and no other installed: its own events still have their places, and none waits.
+    assert_eq!(
+        [249, 250, 300, 9_999].map(|f| boundaries.look_up(f, &place)),
+        [part(0, 2_490), Presented::Outside, Presented::Outside, Presented::Outside]
+    );
+    boundaries.begin(pass(2, 0), at(280), &place);
+    assert_eq!(boundaries.history.at(200), Heard::Played { part: Some(0), q: 2.0 }, "the history has a part 0 there");
+    assert_eq!(
+        [200, 249, 279, 280].map(|f| boundaries.look_up(f, &place)),
+        [Presented::Outside, Presented::Outside, Presented::Outside, part(0, 2_800)]
+    );
+    // A later part leaves the bound at the first.
+    boundaries.stop(at(290), &place, EndedBy::MasterStop);
+    boundaries.history.block(block(400));
+    boundaries.begin(pass(2, 1), at(400), &place);
+    assert_eq!([285, 295, 400].map(|f| boundaries.look_up(f, &place)), [part(0, 2_850), Presented::Outside, part(1, 4_000)]);
 }
