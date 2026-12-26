@@ -238,8 +238,8 @@ fn a_place_the_old_session_stopped_at_while_the_resets_stop_was_refused_is_not_t
 }
 
 /// The same refused Stop, between two frames of the host: the master stops the old session, and its
-/// Continue arrives for the very block that applies the retried Stop. No earlier try can have told of the
-/// replacement after that place was kept, so the last one tells of it before its Stop.
+/// Continue arrives for the very block that applies the retried Stop. Being told while the old session
+/// played is enough: the place it stopped at is given up at the next block that finds it stopped.
 #[test]
 fn a_continue_in_the_block_of_the_resets_retried_stop_starts_at_the_new_sessions_start() {
     for command in REPLACED_BY {
