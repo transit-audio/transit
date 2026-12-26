@@ -1,4 +1,5 @@
 //! The device callback's render path: the block loop, the external MIDI block and the fill entry point.
+use super::pass_boundary::{ClosedBy, EndedBy};
 use super::*;
 
 impl Audio {
@@ -290,6 +291,8 @@ impl Audio {
                 // A faulted runtime publishes nothing more: its consumers treat it as loss.
                 publisher.runtime_fault();
             }
+            self.transport.boundary_closed(self.plans.engine().session(), ClosedBy::Fault);
+            self.transport.boundary_stopped(self.plans.engine().session(), EndedBy::Closed);
             self.faulted = true;
             self.transport.playing = false;
             self.shared.playing.store(false, Ordering::Relaxed);

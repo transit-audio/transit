@@ -82,6 +82,9 @@ pub(super) enum ClosedBy {
     SourceWithdrawn,
     /// The master started again and there were [`PARTS`] parts. All of them have their records.
     TooManyParts,
+    /// The runtime faulted: nothing is rendered any more. The callback that failed is silent, and up to all of it
+    /// may still count as played.
+    Fault,
 }
 
 /// Where in the output a boundary lies.

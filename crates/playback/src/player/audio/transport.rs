@@ -355,6 +355,8 @@ impl Transport {
             return ActionResult::RecordingCancelled;
         }
         self.end_count_in();
+        self.boundary_closed(live.engine().session(), ClosedBy::AnotherRecord);
+        self.boundary_stopped(live.engine().session(), EndedBy::Closed);
         let was_playing = self.playing;
         if let Err(error) = self.change(Some(from), false, None) {
             self.record_start.fail(ticket, StartFailure::of(ActionResult::Timeline(error)));

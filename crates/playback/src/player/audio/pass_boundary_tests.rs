@@ -555,3 +555,37 @@ fn the_last_count_of_received_input_stands_when_the_input_is_cut() {
     let records = pass.records(ticket);
     assert_eq!((ends(&records), records[1].input_seen), (vec![(0, "begin"), (0, "stop")], Some(received)));
 }
+
+/// A Record with a count-in parks the transport, and a fault ends it: either closes a pass that plays, at the
+/// frame it is applied at. (A count-in comes to an open pass only in the callback that sees the source go.)
+#[test]
+fn a_count_in_and_a_fault_close_the_pass_that_plays() {
+    for fault in [false, true] {
+        let mut pass = Recorded::new(master(150.0, 1_500, &[(500, Ev::Start)]), 48_000, 256, true);
+        pass.until(1_000);
+        let at = pass.run.next_frame();
+        if fault {
+            pass.run.audio.fail_next_fill = true;
+            // The second callback finds the fault there and plays silence.
+            for fails in [true, false] {
+                let mut out = [0.0f32; 512];
+                let filled = pass.run.audio.fill(&mut out, 2, &mut plan_bridge::callback_scope(), &mut action_lane::callback_scope());
+                assert_eq!(filled.is_err(), fails);
+            }
+        } else {
+            let own = pass.start.prepare().unwrap().ticket();
+            pass.run.audio.set_follow(None);
+            let count_in = Some(CountIn { frames: 48_000, beat: 24_000, per_bar: 4 });
+            pass.send(Command::Record { ticket: own, from: Some(0), end: None, looped: None, count_in });
+            pass.until(1_100);
+            assert!(pass.run.audio.transport.count_in.is_some());
+        }
+        let ticket = pass.ticket;
+        let records = pass.records(ticket);
+        assert_eq!(ends(&records), [(0, "begin"), (0, "closed"), (0, "close")]);
+        let why = if fault { ClosedBy::Fault } else { ClosedBy::AnotherRecord };
+        assert_eq!(records[2].what, What::Close { why });
+        assert!((at..=at + 256).contains(&records[2].output_frame), "at {}, not about {at}", records[2].output_frame);
+        assert_eq!(pass.heard(records[2].output_frame), Heard::Stopped);
+    }
+}
