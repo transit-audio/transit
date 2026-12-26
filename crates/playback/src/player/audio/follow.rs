@@ -19,6 +19,7 @@
 //! [`FollowSlot::publish`]: the ingress worker's follower (`ingress/follow_source.rs`), beside the
 //! display's readout, from the same state ([`FollowSnapshot::of`]).
 
+use super::follow_played::{Played, Stretch};
 use super::*;
 use std::sync::atomic::{AtomicU64, fence};
 
@@ -487,7 +488,8 @@ fn sample_of(tempo: &transit_time::TempoMap, sr: transit_time::SampleRate, q: f6
 /// sample its output frame presents minus the latch's sample) at the device rate. Every reader of
 /// the frame (the take's offsets, the live draw, the MIDI journal and recovery) measures it from the
 /// latch's frame at the device rate, so each reads the followed position; a press lead (captured
-/// before the latch) keeps its own frame. Copied before a MIDI service; bounded: one tempo lookup.
+/// before the latch) keeps its own frame. Copied before a MIDI service; bounded: three tempo lookups
+/// and four searches of [`Played`].
 #[derive(Clone, Copy)]
 pub(in crate::player) struct FollowStamp {
     latch_frame: u64,
@@ -497,36 +499,76 @@ pub(in crate::player) struct FollowStamp {
     /// Session samples per output frame (the transport's rate).
     rate: f64,
     device_rate: u32,
+    /// The delay of what was heard when the pass latched, in session samples: the shift of a track
+    /// placed as heard (none: not known yet, or 0).
+    delay: Option<Samples>,
+}
+
+/// What [`FollowStamp::place`] gives a captured event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::player) struct Placed {
+    pub(in crate::player) frame: u64,
+    pub(in crate::player) lead: u32,
+    pub(in crate::player) tempo_shift: i32,
 }
 
 impl FollowStamp {
-    /// The stamped frame of an event at `output`, mapped as the published playhead is (the
-    /// unit-rate timeline position of `output`, [`Follow::shown_q`], the saved map's sample); `None`
-    /// when following does not play (the event keeps `output`). The take's start is the earliest
-    /// position: an event mapped before the latch is placed at it, except a press lead (`press`,
-    /// placed before the latch by design), so nothing captured live sorts before what was
-    /// replayed at the latch.
-    pub(in crate::player) fn frame(
+    /// The unit-rate timeline position of output frame `output`.
+    fn unit(&self, output: u64) -> Samples {
+        let ahead = (i128::from(output) - i128::from(self.next_output)) as f64 * self.rate;
+        self.position.saturating_add(ahead.round() as i64)
+    }
+
+    /// The frame a unit-rate clock from the latch gives session sample `sample`.
+    fn stamped(&self, sample: f64, sr: transit_time::SampleRate) -> Option<u64> {
+        let frame = self.latch_frame as f64 + (sample - self.latch_sample as f64) * f64::from(self.device_rate) / f64::from(sr.hz().max(1));
+        (frame.is_finite() && frame >= 0.0).then(|| frame.round() as u64)
+    }
+
+    /// The stamps of an event delivered at `output`, `lead` frames after it arrived; `None` when
+    /// following does not play (the event keeps its own).
+    ///
+    /// Every distance before the delivery is counted in the frames that were rendered and only then
+    /// read as a position: `lead` and the heard delay are lengths of real time, and while the master
+    /// runs at another tempo than the session's a frame is not one session sample.
+    ///
+    /// - `frame`: the delivery's followed position, mapped as the published playhead is
+    ///   ([`Follow::shown_q`], the saved map's sample).
+    /// - `lead`: from there back to the followed position of the arrival, `frame - lead`.
+    /// - `tempo_shift`: how much further than the delay itself a track placed as heard moves back from
+    ///   its arrival, in session samples, so that it lands on the position rendered `delay` before.
+    ///
+    /// The take's start is the earliest position: an event mapped before the latch is placed at it,
+    /// except a press lead (`press`, placed before the latch by design), so nothing captured live sorts
+    /// before what was replayed at the latch.
+    pub(in crate::player) fn place(
         &self,
-        output: u64,
-        press: bool,
+        (output, lead, press): (u64, u32, bool),
         follow: &Follow,
         tempo: &transit_time::TempoMap,
         sr: transit_time::SampleRate,
-    ) -> Option<u64> {
-        let ahead = (i128::from(output) - i128::from(self.next_output)) as f64 * self.rate;
-        let q = follow.playing_q(self.position.saturating_add(ahead.round() as i64))?;
-        let sample = sample_of(tempo, sr, q.max(0.0));
-        let frame = self.latch_frame as f64 + (sample - self.latch_sample as f64) * f64::from(self.device_rate) / f64::from(sr.hz().max(1));
-        let frame = (frame.is_finite() && frame >= 0.0).then(|| frame.round() as u64)?;
-        Some(if press { frame } else { frame.max(self.latch_frame) })
-    }
-
-    /// The lead of an event stamped at `frame` ([`FollowStamp::frame`]): its arrival stamp, `frame -
-    /// lead`, is not before the latch either (a HEARD take is placed by arrival), except for a press
-    /// lead, which keeps its own.
-    pub(in crate::player) fn lead(&self, frame: u64, lead: u32, press: bool) -> u32 {
-        if press { lead } else { lead.min(u32::try_from(frame.saturating_sub(self.latch_frame)).unwrap_or(u32::MAX)) }
+    ) -> Option<Placed> {
+        let delivery = self.unit(output);
+        let q = follow.playing_q(delivery)?;
+        let frame = self.stamped(sample_of(tempo, sr, q.max(0.0)), sr)?;
+        let frame = if press { frame } else { frame.max(self.latch_frame) };
+        let mut arrival = self.unit(output.saturating_sub(u64::from(lead)));
+        if !press {
+            arrival = arrival.max(self.unit(self.latch_frame));
+        }
+        let before = |back: Samples| follow.sample_before(delivery, back, tempo, sr);
+        let back = delivery.saturating_sub(arrival);
+        let arrived = before(back).and_then(|at| self.stamped(at, sr)).filter(|at| *at <= frame);
+        let lead = arrived.map_or(lead, |at| u32::try_from(frame - at).unwrap_or(u32::MAX));
+        // The arrival stamp is not before the latch either, except for a press lead.
+        let lead = if press { lead } else { lead.min(u32::try_from(frame - self.latch_frame).unwrap_or(u32::MAX)) };
+        // What arrived before the latch is placed through the press's own pieces.
+        let offset = crate::player::device::latch_offset(frame.saturating_sub(u64::from(lead)), self.latch_frame, self.device_rate, sr.hz());
+        let tempo_shift = self.delay.zip(offset.filter(|o| *o >= 0)).and_then(|(delay, offset)| {
+            let heard = before(back.saturating_add(delay))? - self.latch_sample as f64;
+            i32::try_from(offset.saturating_sub(delay).saturating_sub(heard.round() as i64)).ok()
+        });
+        Some(Placed { frame, lead, tempo_shift: tempo_shift.unwrap_or(0) })
     }
 }
 
@@ -573,6 +615,8 @@ pub(in crate::player) struct Follow {
     session_at: Option<f64>,
     /// Where the musical playhead is while following plays (none: not playing by following).
     playhead: Option<Playhead>,
+    /// Where playback was since it started.
+    played: Played,
     /// The device's measured host time per output frame (rig run 8): the base rate's clock.
     pub(in crate::player) device: DeviceRate,
     /// The cycle while following (slice 3) as last read, and the range it was read from.
@@ -894,6 +938,7 @@ impl Follow {
         self.next_sample = from;
         self.arrangement = Arrangement::Playing { q, base };
         self.playhead = Some(Playhead { from, offset: 0, q: p, v: self.v_seg, next: 0, prev: None });
+        self.played.start();
         Step::Start(from)
     }
 
@@ -1022,6 +1067,7 @@ impl Follow {
         self.frames = n;
         self.arrangement = Arrangement::Playing { q: end, base };
         if let Some(p) = &mut self.playhead {
+            self.played.push(Stretch { from: p.next, q, v, shift: self.shift });
             *p = Playhead { prev: Some((p.offset, p.q, p.v)), offset: p.next, q: p0, v, next: p.next.saturating_add(n as i64), ..*p };
         }
         Step::Play(span.max(0))
@@ -1067,11 +1113,24 @@ impl Follow {
         match self.arrangement {
             Arrangement::Playing { .. } => self.playhead.map(|p| {
                 let rendered = position.saturating_sub(p.from);
+                // Older than the two blocks the playhead keeps: where it was played.
+                if (0..p.prev.map_or(0, |prev| prev.0)).contains(&rendered)
+                    && let Some((q, shift)) = self.played.at(rendered)
+                {
+                    return q - shift;
+                }
                 let (offset, q, v) = p.prev.filter(|_| rendered < p.offset).unwrap_or((p.offset, p.q, p.v));
                 q + v * rendered.saturating_sub(offset) as f64
             }),
             Arrangement::Idle => self.retained,
         }
+    }
+
+    /// The block last rendered: the position playback started at, and its first frame since then, musical
+    /// position and rate.
+    #[cfg(test)]
+    pub(in crate::player) fn playhead_block(&self) -> Option<(Samples, i64, f64, f64)> {
+        self.playhead.map(|p| (p.from, p.offset, p.q, p.v))
     }
 
     /// S7 B3: the master's start in host time: the arrival of the running count's first Clock as
@@ -1089,6 +1148,19 @@ impl Follow {
             Arrangement::Playing { .. } => self.shown_q(position),
             Arrangement::Idle => None,
         }
+    }
+
+    /// While following plays, the saved map's session sample playback was at `back` samples before the
+    /// frame whose unit-rate timeline position is `position`. Counted straight back in the lap that frame
+    /// is in (the cycle's wraps are the reader's), and before playback started one sample per sample:
+    /// nothing was heard there, and events keep their order and their distance.
+    fn sample_before(&self, position: Samples, back: Samples, tempo: &transit_time::TempoMap, sr: transit_time::SampleRate) -> Option<f64> {
+        let (Arrangement::Playing { .. }, Some(p)) = (self.arrangement, self.playhead) else { return None };
+        let rendered = position.saturating_sub(p.from);
+        let (_, shift) = self.played.at(rendered)?;
+        let then = rendered.saturating_sub(back);
+        let (q, _) = self.played.at(then.max(0))?;
+        Some(sample_of(tempo, sr, q - shift) + then.min(0) as f64)
     }
 
     /// The callback's diagnostics to the slot (relaxed stores).
@@ -1353,7 +1425,9 @@ impl Audio {
         }
         let rate = state.rate.numerator() as f64 / state.rate.denominator().max(1) as f64;
         let position = state.timeline.position().ok()?.sample;
-        Some(FollowStamp { latch_frame, latch_sample, next_output: state.timeline.next_output(), position, rate, device_rate: self.device_rate })
+        let delay = state.heard_delay.filter(|(pass, delay)| *pass == ticket && *delay > 0).map(|(_, delay)| delay);
+        let next_output = state.timeline.next_output();
+        Some(FollowStamp { latch_frame, latch_sample, next_output, position, rate, device_rate: self.device_rate, delay })
     }
 
     /// S7: the recording latch of a Record held for the followed start, right after that start in

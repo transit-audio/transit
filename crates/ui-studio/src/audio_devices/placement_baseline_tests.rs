@@ -684,3 +684,7 @@ mod press_midi_host_tests;
 /// N7's failure isolation and combined report through the host, on this rig.
 #[path = "press_isolation_host_tests.rs"]
 mod press_isolation_host_tests;
+
+/// Notes recorded while a MIDI clock is followed at another tempo than the session's, on this rig.
+#[path = "followed_midi_compensation_tests.rs"]
+mod followed_midi_compensation_tests;

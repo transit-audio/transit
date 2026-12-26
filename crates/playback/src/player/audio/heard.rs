@@ -168,6 +168,7 @@ impl Transport {
     pub(super) fn publish_heard_delay(&mut self) {
         let Some((ticket, frame)) = self.heard_latch else { return };
         let Some(d) = self.heard.heard_delay_at(frame) else { return };
+        self.heard_delay = Some((ticket.sequence(), Samples::try_from(d.latency).unwrap_or(0)));
         self.record_start.heard_delay(ticket, d);
         self.heard_latch = None;
     }

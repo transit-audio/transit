@@ -41,7 +41,7 @@ fn script(beats120: u64, beats180: u64, jitter_ns: u64, stop: bool) -> (Vec<(u64
 
 /// [`script`] at any two tempos: half a second of Clocks at the first while stopped, the Start,
 /// `a.1` beats at `a.0` BPM and `b.1` at `b.0`, the Stop.
-fn script_at(a: (f64, u64), b: (f64, u64), jitter_ns: u64, stop: bool) -> (Vec<(u64, Ev)>, Vec<u64>) {
+pub(super) fn script_at(a: (f64, u64), b: (f64, u64), jitter_ns: u64, stop: bool) -> (Vec<(u64, Ev)>, Vec<u64>) {
     let (pa, pb) = (60e9 / (24.0 * a.0), 60e9 / (24.0 * b.0));
     let (beats120, beats180) = (a.1, b.1);
     let mut out = Vec::new();

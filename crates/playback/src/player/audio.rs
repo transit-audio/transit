@@ -29,6 +29,7 @@ pub(in crate::player) use external::FRAME_PRESENTATION;
 #[cfg(test)]
 pub(in crate::player) use external::MEASURE_NOTE_STAMPS;
 pub(in crate::player) mod follow;
+mod follow_played;
 mod midi;
 mod render;
 mod tempo;
@@ -158,6 +159,9 @@ struct Transport {
     /// published once a block keyed at or after that frame was rendered (ADR 0073 definition 1.3,
     /// [`Transport::publish_heard_delay`]).
     heard_latch: Option<(start::Ticket, u64)>,
+    /// The heard delay last published ([`Transport::publish_heard_delay`]), in session samples, with its
+    /// ticket's sequence.
+    heard_delay: Option<(u64, Samples)>,
     end: Option<Samples>,
     looped: Option<Range>,
     loop_engaged: bool,
@@ -486,6 +490,7 @@ impl Audio {
                     pass: None,
                     pass_press: None,
                     heard_latch: None,
+                    heard_delay: None,
                     end: None,
                     looped: None,
                     loop_engaged: false,
@@ -973,8 +978,8 @@ impl Audio {
                 let event = stamp
                     .and_then(|s| {
                         let session = live.engine().session();
-                        let frame = s.frame(output, event.press, follow, &session.tempo, session.sample_rate)?;
-                        Some(crate::midi_capture::CapturedEvent { frame, lead: s.lead(frame, event.lead, event.press), ..event })
+                        let at = s.place((output, event.lead, event.press), follow, &session.tempo, session.sample_rate)?;
+                        Some(crate::midi_capture::CapturedEvent { frame: at.frame, lead: at.lead, tempo_shift: at.tempo_shift, ..event })
                     })
                     .unwrap_or(event);
                 capture.push(event);
@@ -1054,6 +1059,8 @@ pub(crate) fn next_loop_revision() -> u64 {
 
 #[cfg(test)]
 mod follow_audio_tests;
+#[cfg(test)]
+mod follow_compensation_tests;
 #[cfg(test)]
 mod follow_cycle_tests;
 #[cfg(test)]

@@ -84,7 +84,7 @@ impl MidiTake {
 
 /// Session samples from the latch at device frame `latch` to device frame `frame` (negative
 /// before the latch), rounded to the nearest sample.
-fn latch_offset(frame: u64, latch: u64, device_rate: u32, session_rate: u32) -> Option<i64> {
+pub(in crate::player) fn latch_offset(frame: u64, latch: u64, device_rate: u32, session_rate: u32) -> Option<i64> {
     let rate = i128::from(device_rate.max(1));
     let frames = i128::from(frame) - i128::from(latch);
     i64::try_from((frames * i128::from(session_rate) + rate / 2).div_euclid(rate)).ok()
