@@ -92,7 +92,7 @@ mod tests {
         app.status.to_string()
     }
 
-    /// The export from the menu ends by naming the stem a muted group or VCA left silent (#942).
+    /// The export from the menu ends by naming the stem a muted group, VCA or aux left silent (#942).
     #[test]
     fn a_stem_silent_under_a_muted_group_or_vca_is_said_in_the_status_line() {
         let said = exported_with_muted("Drums");

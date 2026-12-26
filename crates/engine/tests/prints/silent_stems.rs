@@ -1,5 +1,5 @@
-//! Export Stems and the DAWproject export say which stems are silent because a group or a VCA is muted
-//! (#942): one notice in the reply, naming the stems and the group or VCA, and the full list beside it.
+//! Export Stems and the DAWproject export say which stems are silent because a group, a VCA or an aux is
+//! muted (#942): one notice in the reply, naming the stems and what is muted, and the full list beside it.
 //! The stems themselves are what they were. Every stem the notice names is read back and holds no sound;
 //! a track silent for a reason of its own is not named.
 
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 use transit_audio_io::{AudioBuffer, FileFormat};
 use transit_engine::Engine;
-use transit_model::{AutoParam, AutomationLane, ChannelFormat, Clip, Session, TrackId, TrackKind};
+use transit_model::{AutoParam, AutomationLane, ChannelFormat, Clip, Route, SendSlot, Session, TrackId, TrackKind};
 
 const LEN: usize = 4800;
 const COMMANDS: [&str; 2] = ["file.bounce_stems", "file.export_dawproject"];
@@ -67,6 +67,29 @@ fn mute_lane(e: &mut Engine, name: &str, points: &[(i64, bool)]) {
         lane.set_point(*at, f32::from(u8::from(*on)));
     }
     s.track_mut(t).unwrap().automation.push(lane);
+}
+
+/// An aux `name` playing into the main mix: the bus it reads.
+fn aux(e: &mut Engine, name: &str) -> Route {
+    let s = e.session_mut();
+    let bus = Route::Bus(s.add_bus(&format!("{name} In"), ChannelFormat::Stereo));
+    let id = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some(name));
+    let m = &mut s.track_mut(id).unwrap().mixer;
+    (m.input, m.output) = (bus.clone(), Route::Main);
+    bus
+}
+
+fn output(e: &mut Engine, name: &str, to: Route) {
+    let s = e.session_mut();
+    let id = s.track_by_name(name).unwrap().id;
+    s.track_mut(id).unwrap().mixer.output = to;
+}
+
+/// A send of `name` to `to` at 0 dB.
+fn send(e: &mut Engine, name: &str, to: Route, pre_fader: bool) {
+    let s = e.session_mut();
+    let id = s.track_by_name(name).unwrap().id;
+    s.track_mut(id).unwrap().mixer.sends[0] = Some(SendSlot { level_db: 0.0, pre_fader, ..SendSlot::new(to) });
 }
 
 /// Runs `cmd` over the song into `dir`: its reply, and each written stem's track name and peak.
@@ -169,6 +192,140 @@ fn every_group_and_vca_whose_mute_reaches_a_track_is_named() {
         run(e, "mix.solo_safe", json!({"tracks": ["Snare"], "value": true}));
     };
     case("the muted group and a member soloed, the other solo-safe", &set, drums);
+}
+
+/// `Bass`, in no group and on no VCA, is silent when something muted shuts every path its audio takes to the
+/// main mix, and what is muted is named.
+#[test]
+fn a_track_whose_every_path_runs_through_something_muted_is_named() {
+    let case = |what: &str, set: &dyn Fn(&mut Engine), why: &str| {
+        check(what, set, Some(&format!("Stem silent because {why}. Track: Bass.")), &[&format!("Bass: {why}")], &[]);
+    };
+    // Kick and Snare leave the group, which makes Bass the only one silent.
+    let into_drums = |e: &mut Engine| {
+        let drums = e.session().track_by_name("Kick").unwrap().mixer.output.clone();
+        for name in ["Kick", "Snare"] {
+            output(e, name, Route::Main);
+            let s = e.session_mut();
+            let id = s.track_by_name(name).unwrap().id;
+            s.track_mut(id).unwrap().folder = None;
+        }
+        output(e, "Bass", drums);
+    };
+    let set = |e: &mut Engine| {
+        into_drums(e);
+        mute(e, "Drums");
+    };
+    case("routed into a muted group it is not in", &set, "the group \"Drums\" is muted");
+    let set = |e: &mut Engine| {
+        into_drums(e);
+        mute(e, "Band");
+    };
+    case("routed into a group inside a muted group", &set, "the group \"Band\" is muted");
+    let set = |e: &mut Engine| {
+        into_drums(e);
+        let verb = aux(e, "Verb");
+        let drums = e.session().track_by_name("Drums").unwrap().id.0;
+        run(e, "track.move_to_folder", json!({"tracks": ["Verb"], "folder": drums}));
+        output(e, "Verb", Route::Main);
+        output(e, "Bass", verb);
+        mute(e, "Drums");
+    };
+    case("routed into an aux inside a muted group, itself routed around the group", &set, "the group \"Drums\" is muted");
+    let through = |e: &mut Engine| {
+        let verb = aux(e, "Verb");
+        output(e, "Bass", verb);
+    };
+    let set = |e: &mut Engine| {
+        through(e);
+        mute(e, "Verb");
+    };
+    case("a muted aux", &set, "the aux \"Verb\" is muted");
+    let set = |e: &mut Engine| {
+        through(e);
+        mute_lane(e, "Verb", &[(0, true)]);
+    };
+    case("an aux muted by its lane", &set, "the aux \"Verb\" is muted by automation");
+    let set = |e: &mut Engine| {
+        through(e);
+        run(e, "track.vca", json!({"tracks": ["Verb"], "vca": "All"}));
+        mute(e, "All");
+    };
+    case("an aux on a muted VCA", &set, "the VCA \"All\" is muted");
+    let set = |e: &mut Engine| {
+        through(e);
+        let room = aux(e, "Room");
+        output(e, "Verb", room);
+        mute(e, "Room");
+    };
+    case("a muted aux behind an open one", &set, "the aux \"Room\" is muted");
+    for pre in [false, true] {
+        let set = |e: &mut Engine| {
+            through(e);
+            let room = aux(e, "Room");
+            send(e, "Bass", room, pre);
+            mute(e, "Verb");
+            mute(e, "Room");
+        };
+        case("the output and a send each into a muted aux", &set, "the aux \"Verb\" is muted and the aux \"Room\" is muted");
+    }
+    let set = |e: &mut Engine| {
+        through(e);
+        let room = aux(e, "Room");
+        output(e, "Room", Route::None);
+        send(e, "Bass", room, false);
+        mute(e, "Verb");
+        mute(e, "Room");
+    };
+    case("a muted aux that plays into nothing beside the one that counts", &set, "the aux \"Verb\" is muted");
+}
+
+/// One path to the main mix that nothing muted shuts keeps a stem out of the notice; so does having no path
+/// at all, muted or not.
+#[test]
+fn a_track_with_an_open_path_or_none_is_not_named() {
+    let none = |what: &str, quiet: &[&str], set: &dyn Fn(&mut Engine)| check(what, set, None, &[], quiet);
+    for pre in [false, true] {
+        none("the output into a muted aux, a send to an open one", &[], &|e| {
+            let (verb, room) = (aux(e, "Verb"), aux(e, "Room"));
+            output(e, "Bass", verb);
+            send(e, "Bass", room, pre);
+            mute(e, "Verb");
+        });
+        none("a send to a muted aux, the output open", &[], &|e| {
+            let verb = aux(e, "Verb");
+            send(e, "Bass", verb, pre);
+            mute(e, "Verb");
+        });
+    }
+    none("a send past a muted aux from the open one before it", &[], &|e| {
+        let (verb, room, hall) = (aux(e, "Verb"), aux(e, "Room"), aux(e, "Hall"));
+        output(e, "Bass", verb);
+        output(e, "Verb", room);
+        send(e, "Verb", hall, false);
+        mute(e, "Room");
+    });
+    none("an aux whose lane opens in the range", &[], &|e| {
+        let verb = aux(e, "Verb");
+        output(e, "Bass", verb);
+        mute_lane(e, "Verb", &[(0, true), (2400, false)]);
+    });
+    none("an inactive muted aux, which passes nothing on, muted or not", &["Bass"], &|e| {
+        let verb = aux(e, "Verb");
+        output(e, "Bass", verb);
+        mute(e, "Verb");
+        run(e, "track.make_inactive", json!({"tracks": ["Verb"], "inactive": true}));
+    });
+    none("a member of a muted VCA that plays into nothing", &["Vocal"], &|e| {
+        output(e, "Vocal", Route::None);
+        mute(e, "Voices");
+    });
+    none("a muted aux that plays into nothing", &["Bass"], &|e| {
+        let verb = aux(e, "Verb");
+        output(e, "Bass", verb);
+        output(e, "Verb", Route::None);
+        mute(e, "Verb");
+    });
 }
 
 /// Stems that are not silent for a muted group or VCA say nothing, whether they sound or not.

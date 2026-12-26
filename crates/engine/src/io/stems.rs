@@ -78,7 +78,7 @@ impl StemsJob {
         self.stems.iter().map(|(_, p)| p.clone()).collect()
     }
 
-    /// The stems of [`Self::files`] that a muted group or VCA leaves silent (#942).
+    /// The stems of [`Self::files`] that a muted group, VCA or aux leaves silent (#942).
     pub fn silent_stems(&self) -> &[SilentStem] {
         &self.silent
     }

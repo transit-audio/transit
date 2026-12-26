@@ -267,7 +267,7 @@ impl StudioApp {
                     self.say_dead_output();
                 }
                 // Edit-locked clips a command kept out of a selection (#819) and stems silent under a muted
-                // group or VCA (#942), from any command.
+                // group, VCA or aux (#942), from any command.
                 if (v.get("kept_locked").is_some() || v.get("silent_stems").is_some())
                     && let Some(notice) = v["notice"].as_str()
                 {

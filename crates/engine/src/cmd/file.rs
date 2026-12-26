@@ -537,7 +537,7 @@ pub fn export_dawproject_job(e: &Engine, p: &Value) -> Result<crate::io::Dawproj
     crate::io::DawprojectJob::new(e, &path.to_string_lossy())
 }
 
-/// `reply` of a finished stem export with what is said of the stems a muted group or VCA left silent
+/// `reply` of a finished stem export with what is said of the stems a muted group, VCA or aux left silent
 /// (#942): its `notice`, after any other the reply has, and every such stem with its cause in
 /// `silent_stems`. Unchanged when there is none.
 fn with_silent_stems(e: &mut Engine, mut reply: Value, silent: &[crate::silent_stem_notice::SilentStem]) -> Value {
