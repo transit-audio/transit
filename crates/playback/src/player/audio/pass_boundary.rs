@@ -127,6 +127,8 @@ pub(super) struct PassBoundaries {
     pass: Option<Pass>,
     /// Of the pass, or of the last one until another latches.
     bounds: Option<Bounds>,
+    /// Where the present playback started: the first output frame that presents it, and its session sample.
+    start: Option<(u64, Samples)>,
     history: History,
 }
 
@@ -142,7 +144,19 @@ pub(super) fn pair(input: Option<Arc<InputHistory>>) -> (Box<PassBoundaries>, [R
     let ((a, a_rx), (b, b_rx)) = (rtrb::RingBuffer::new(RECORDS), rtrb::RingBuffer::new(RECORDS));
     let reader = |ring| Reader { ring, incomplete: Arc::clone(&incomplete) };
     let readers = [reader(a_rx), reader(b_rx)];
-    (Box::new(PassBoundaries { rings: [a, b], incomplete, input, input_seen: None, pass: None, bounds: None, history: History::new() }), readers)
+    (
+        Box::new(PassBoundaries {
+            rings: [a, b],
+            incomplete,
+            input,
+            input_seen: None,
+            pass: None,
+            bounds: None,
+            start: None,
+            history: History::new(),
+        }),
+        readers,
+    )
 }
 
 impl Reader {
@@ -234,6 +248,24 @@ impl PassBoundaries {
             Heard::Played { part: None, .. } | Heard::Stopped => Presented::Outside,
             Heard::NotYet => Presented::NotYet,
             Heard::Gone => Presented::Gone,
+        }
+    }
+
+    /// Where a note played just before a part belongs, whose sound lies before the part's first frame: `None` when
+    /// playback stood still there or it is older than what is kept. `rates`: the session's and the device's.
+    ///
+    /// From the start of the present playback on it is where playback was, whatever began to record when. Before
+    /// that nothing of this playback was heard and the history has at most another one, from before a stop, at any
+    /// position: there one session sample is one sample of time, counted back from the start, not from the part.
+    pub(super) fn before_part(&self, frame: u64, place: &impl Fn(f64) -> Samples, rates: (u32, u32)) -> Option<Samples> {
+        let (first, position) = self.start?;
+        match first.checked_sub(frame) {
+            None | Some(0) => self.history.edge(frame).map(place),
+            Some(before) => {
+                let (session, device) = (u128::from(rates.0), u128::from(rates.1.max(1)));
+                let back = (u128::from(before) * session + device / 2) / device;
+                Samples::try_from(back).ok().and_then(|back| position.checked_sub(back))
+            }
         }
     }
 }
@@ -342,6 +374,7 @@ impl Audio {
         let state = &self.transport;
         let at = state.presents_from(state.timeline.next_output());
         let Some(boundaries) = &mut self.transport.boundaries else { return };
+        boundaries.start = Some((at.output_frame, from));
         let Some(pass) = boundaries.pass.filter(|p| !p.open) else { return };
         if pass.part + 1 < PARTS {
             boundaries.begin(Pass { part: pass.part + 1, from, open: true, ..pass }, at, &placing(self.plans.engine().session()));

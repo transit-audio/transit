@@ -485,3 +485,50 @@ fn nothing_waits_from_one_pass_into_the_next() {
         assert!((90..1_000).all(|f| boundaries.look_up(f, &place) == Presented::Outside));
     }
 }
+
+/// A note whose sound lies before the part it belongs to. Playback starts at frame 1,000 and is recorded from
+/// 2,000 on, at 150 BPM over 120. After the start it was played to playback, five samples for four frames; before it
+/// to nothing, a sample a frame: 100 frames before the start is 100 samples before its position, not 150 after it.
+#[test]
+fn a_note_from_before_a_part_lies_by_playback_and_before_that_by_time() {
+    let (mut boundaries, _readers) = pair(None);
+    let place = |q: f64| (q * 1000.0).round() as Samples;
+    let at = |output_frame| Moment { output_frame, host_ns: None };
+    assert_eq!(boundaries.before_part(900, &place, (48_000, 48_000)), None, "nothing was ever started");
+    // An earlier playback, somewhere else, up to frame 950.
+    boundaries.history.block(Block { first: 0, frames: 1_000, q: 700.0, v: 0.001_25 });
+    boundaries.stop(at(950), &place, EndedBy::MasterStop);
+    let start = 10_000;
+    boundaries.start = Some((1_000, start));
+    boundaries.history.block(Block { first: 1_000, frames: 1_500, q: 10.0, v: 0.001_25 });
+    boundaries.begin(Pass { ticket: 1, part: 0, from: 0, open: true }, at(2_000), &place);
+    assert_eq!(boundaries.look_up(2_000, &place), Presented::Part { part: 0, position: start + 1_250 });
+    let back = |frame, rates| boundaries.before_part(frame, &place, rates).unwrap() - start;
+    assert_eq!([900, 999, 1_000, 1_400, 1_996].map(|f| back(f, (48_000, 48_000))), [-100, -1, 0, 500, 1_245]);
+    // Device frames are not session samples.
+    assert_eq!([back(559, (48_000, 44_100)), back(808, (48_000, 96_000)), back(1_400, (48_000, 44_100))], [-480, -96, 500]);
+}
+
+/// The callback keeps where the present playback started, not where the pass began: a punch a second into it.
+#[test]
+fn a_punch_is_reached_back_from_the_start_of_the_playback_it_is_in() {
+    for rate in [48_000u32, 44_100, 96_000] {
+        let mut pass = Recorded::new(master(150.0, 3_000, &[(500, Ev::Start), (1_000, Ev::Stop), (1_200, Ev::Start)]), rate, 256, true);
+        pass.until(2_000);
+        let first = pass.ticket;
+        let records = pass.records(first);
+        let (What::Begin { position }, frame) = (records[2].what, records[2].output_frame) else { panic!("{records:?}") };
+        let next = pass.start.prepare().unwrap().ticket();
+        pass.send(Command::Record { ticket: next, from: None, end: None, looped: None, count_in: None });
+        pass.until(2_100);
+        let begun = pass.records(next)[0].output_frame;
+        assert!(begun > frame + u64::from(rate) / 2);
+        let boundaries = pass.run.audio.transport.boundaries.as_ref().unwrap();
+        let place = |q: f64| (q * 1000.0).round() as Samples;
+        let back = |frame| boundaries.before_part(frame, &place, (48_000, rate)).unwrap();
+        let ten_ms = u64::from(rate) / 100;
+        assert_eq!(back(frame - ten_ms), position - 480, "{rate} Hz, 10 ms before the start");
+        let half = back(frame + u64::from(rate) / 2) - position;
+        assert!((half - 30_000).abs() < 300, "{rate} Hz, half a second after it: {half}");
+    }
+}
