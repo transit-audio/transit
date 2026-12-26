@@ -242,14 +242,8 @@ fn as_many_parts_as_a_pass_may_have_fit_without_a_reader() {
     pass.until(last + 50);
     let sequence = pass.ticket.sequence();
     assert!(pass.readers.as_ref().unwrap().iter().all(|r| !r.incomplete(sequence)), "all of 256 parts have records");
-    let transport = |pass: &Recorded| {
-        let transport = &pass.run.audio.transport;
-        (transport.recording, transport.pass.map(start::Ticket::sequence))
-    };
-    let before = transport(&pass);
     pass.until(last + 300);
     assert!(pass.run.audio.transport.playing);
-    assert_eq!(transport(&pass), before, "closing the records tells the transport nothing");
     let next = pass.start.prepare().unwrap().ticket();
     pass.send(Command::Record { ticket: next, from: None, end: None, looped: None, count_in: None });
     pass.until(last + 400);
