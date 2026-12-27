@@ -238,22 +238,20 @@ fn switching_cycle_on_during_a_followed_take_does_not_wrap_playback_under_it() {
 
 /// While a followed record operation is engaged, waiting for the master's Start and recording,
 /// every way to switch Cycle on is refused with the reason: the toggle, the explicit switch, the
-/// loop command, the loop strip's new region (which switches Cycle on with it) and a mapped
-/// controller's Cycle button. The switch stays off and the region is not changed. After the take
-/// Cycle switches on again.
+/// loop command and a mapped controller's Cycle button. The switch stays off and the region is not
+/// changed. The loop strip's new region (a region with the switch) sets its region, one undo step,
+/// and leaves the switch off with the same reason: playback runs through the new region's end
+/// without wrapping. After the take the regions undo and Cycle switches on again.
 #[test]
 fn cycle_cannot_be_switched_on_while_a_followed_record_is_engaged() {
     let (mut r, drum) = rig("follow-cycle-switch-refused", Follow::Clock, false);
     teach(&mut r, 61, "cycle");
-    fn refused(r: &mut Rig, when: &str) {
+    fn refused(r: &mut Rig, when: &str, new_region: (i64, i64)) {
         let region = r.app.engine.session().edit.loop_range;
         let undo = r.app.engine.undo_pushes();
-        for (id, params) in [
-            ("options.loop_playback", json!({})),
-            ("options.loop_playback", json!({"value": true})),
-            ("transport.loop", json!({"enabled": true})),
-            ("transport.loop", json!({"start": 96_000, "end": 192_000, "enabled": true})),
-        ] {
+        for (id, params) in
+            [("options.loop_playback", json!({})), ("options.loop_playback", json!({"value": true})), ("transport.loop", json!({"enabled": true}))]
+        {
             r.app.status.set("before");
             assert_eq!(r.run(id, params.clone()).unwrap_err(), CYCLE_REFUSED, "{when}: {id} {params}");
             assert_eq!(r.app.status, CYCLE_REFUSED, "{when}: {id} {params}: the status line");
@@ -272,6 +270,15 @@ fn cycle_cannot_be_switched_on_while_a_followed_record_is_engaged() {
         // Switching off, and moving the region with Cycle off, are not refused.
         r.run("options.loop_playback", json!({"value": false})).unwrap();
         r.run("transport.loop", json!({"enabled": false})).unwrap();
+        // The loop strip's new region: the region is set, the switch is not.
+        r.app.status.set("before");
+        let reply = r.run("transport.loop", json!({"start": new_region.0, "end": new_region.1, "enabled": true})).unwrap();
+        assert_eq!((reply["enabled"].as_bool(), reply["notice"].as_str()), (Some(false), Some(CYCLE_REFUSED)), "{when}: the reply: {reply}");
+        assert_eq!(r.app.status, CYCLE_REFUSED, "{when}: a new region says why Cycle stays off");
+        assert!(!cycle_on(r), "{when}: a new region leaves the switch off");
+        let now = r.app.engine.session().edit.loop_range;
+        assert_eq!((now.start, now.end), new_region, "{when}: the new region is set");
+        assert_eq!(r.app.engine.undo_pushes(), undo + 1, "{when}: the new region is one undo step");
     }
     let mut seen: Vec<Seen> = Vec::new();
     let master = drum.clone();
@@ -281,7 +288,7 @@ fn cycle_cannot_be_switched_on_while_a_followed_record_is_engaged() {
             10 => {
                 r.run("transport.record", json!({})).unwrap();
                 assert!(matches!(r.app.lifecycle.phase, TransportPhase::WaitingForClock { .. } | TransportPhase::RecordPending { .. }));
-                refused(r, "Record just pressed");
+                refused(r, "Record just pressed", (96_000, 144_000));
             }
             18 => {
                 assert!(
@@ -289,12 +296,13 @@ fn cycle_cannot_be_switched_on_while_a_followed_record_is_engaged() {
                     "waiting for the master: {:?}",
                     r.app.lifecycle.phase
                 );
-                refused(r, "waiting for the master's Start");
+                refused(r, "waiting for the master's Start", (48_000, 120_000));
             }
             24 => return vec![(master.clone(), -1_000_000, START)],
             60 => {
                 assert!(recording(r), "recording: {:?}", r.app.lifecycle.phase);
-                refused(r, "recording");
+                // The playhead is before this region's end and passes it during the take.
+                refused(r, "recording", (60_000, 100_000));
             }
             200 => {
                 r.run("transport.stop", json!({})).unwrap();
@@ -305,7 +313,19 @@ fn cycle_cannot_be_switched_on_while_a_followed_record_is_engaged() {
     });
     span(&seen, 40, 200, "the take records on, playback not wrapped", &|s| s.1 && s.2);
     assert_eq!(wraps(&seen, 40, 200), 0, "playback wrapped under the recording");
+    let reached = seen.iter().filter(|s| s.0 < 200).map(|s| s.4).max().unwrap();
+    assert!(reached > 100_000 + 48_000, "playback ran on past the new region's end: it reached {reached}");
     span(&seen, 215, 240, "the local Stop ended the take", &|s| !s.1 && !s.2 && !s.3);
+    let region = |r: &Rig| (r.app.engine.session().edit.loop_range.start, r.app.engine.session().edit.loop_range.end);
+    assert_eq!(region(&r), (60_000, 100_000), "the region set during the take is kept");
+    r.until("the take is finished", |r| r.app.history_disabled_reason().is_none());
+    // The regions set during the take undo as usual, back to the one before Record.
+    let mut undone = vec![region(&r)];
+    while *undone.last().unwrap() != REGION && undone.len() < 8 {
+        r.run("edit.undo", json!({})).unwrap();
+        undone.push(region(&r));
+    }
+    assert!(undone.ends_with(&[(48_000, 120_000), (96_000, 144_000), REGION]), "the regions undo in order: {undone:?}");
     r.run("options.loop_playback", json!({})).unwrap();
     assert!(cycle_on(&r), "after the take Cycle switches on again");
 }

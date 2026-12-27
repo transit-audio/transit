@@ -49,6 +49,16 @@ impl StudioApp {
         // Cycle is not switched on under a recording made while following an external clock (#946).
         if let Some(reason) = self.follow_cycle_switch_refusal(id, &params) {
             log::warn!("{id}: {reason}");
+            // A region given with the switch is set by itself, one undo step as ever; the reply
+            // shows the switch off and carries the reason.
+            if let Some(region) = crate::midi_sync::follow_cycle::region_alone(id, &params) {
+                let mut reply = self.run_follow_up(id, region)?;
+                self.status.set(reason);
+                if let Some(fields) = reply.as_object_mut() {
+                    fields.insert("notice".into(), reason.into());
+                }
+                return Ok(reply);
+            }
             self.status.set(reason);
             return Err(reason.into());
         }

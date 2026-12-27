@@ -10,6 +10,8 @@
 //! - while a record operation is engaged, Cycle cannot be switched on ([`CYCLE_REFUSED`]): the
 //!   switch stays off, so the cycle handed to the audio callback on every host step
 //!   (`StudioApp::push_clock_follow`) stays empty and playback never wraps under the recording.
+//!   A region given with the switch (the loop strip's new region) is still set ([`region_alone`]):
+//!   setting a region is its own operation and plays no part with Cycle off.
 //!
 //! The Cycle switch is `edit.loop_playback`, what the transport's Cycle button shows; both
 //! refusals read it, so the button never shows on while playback ignores it. Following is
@@ -23,6 +25,18 @@ pub(crate) const RECORD_REFUSED: &str = "Cannot record: Cycle is on while follow
 
 /// Cycle's refusal while a record operation is engaged and transit follows (status line and log).
 pub(crate) const CYCLE_REFUSED: &str = "Cannot switch Cycle on: Record is on while following an external clock. Press Stop, then switch Cycle on.";
+
+/// What is left of a `transport.loop` whose switch is refused: its region, when it gives one, as
+/// the same command without the switch.
+pub(crate) fn region_alone(id: &str, params: &Value) -> Option<Value> {
+    let gives = |key: &str| params.get(key).is_some_and(|v| !v.is_null());
+    if id != "transport.loop" || !gives("start") || !gives("end") {
+        return None;
+    }
+    let mut region = params.clone();
+    region.as_object_mut()?.remove("enabled");
+    Some(region)
+}
 
 impl StudioApp {
     /// Transit follows an external clock on a Player: the callback plays on the master's clock.
