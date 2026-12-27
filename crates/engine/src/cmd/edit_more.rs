@@ -121,7 +121,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "To Current Automation Type",
             ["Edit", "Paste Special"],
             None,
-            "{tracks?, at?, param?} — pastes copied automation into the shown lane (track view) or `param`, rescaled to its range",
+            "{tracks?, at?, param?} — pastes copied automation into the shown lane (track view) or `param`, rescaled to its range; the Master has no Mute lane: it is skipped and `notice` says so",
             has_automation_clipboard,
             paste_to_current_automation
         ),

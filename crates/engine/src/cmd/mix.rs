@@ -186,7 +186,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             set_point
         ),
-        cmd!("automation.write_range", "Write Automation", [], None, "{track?, param, start?, end?, value}", has_selection, write_range),
+        cmd!(
+            "automation.write_range",
+            "Write Automation",
+            [],
+            None,
+            "{track?, param, start?, end?, value}; the Master has no Mute lane: it is skipped and `notice` says so",
+            has_selection,
+            write_range
+        ),
         cmd!("automation.clear", "Clear Automation", [], None, "{track?, param?, start?, end?}", has_selection, clear_lane),
         cmd!(
             "automation.thin",
@@ -198,12 +206,24 @@ pub fn specs() -> Vec<CommandSpec> {
             |e, p| thin(e, p, false)
         ),
         cmd!("automation.thin_all", "Thin All", ["Edit", "Automation"], None, "{tolerance?: 0.1}", has_tracks, |e, p| thin(e, p, true)),
-        cmd!("automation.write_to_current", "Write to Current", ["Edit", "Automation"], Some("Cmd+/"), "{tracks?}", has_range, |e, p| write_current(
-            e, p, false
-        )),
-        cmd!("automation.write_to_all", "Write to All Enabled", ["Edit", "Automation"], Some("Cmd+Alt+/"), "{tracks?}", has_range, |e, p| {
-            write_current(e, p, true)
-        }),
+        cmd!(
+            "automation.write_to_current",
+            "Write to Current",
+            ["Edit", "Automation"],
+            Some("Cmd+/"),
+            "{tracks?}; a Master on its Mute view is skipped and `notice` says so",
+            has_range,
+            |e, p| write_current(e, p, false)
+        ),
+        cmd!(
+            "automation.write_to_all",
+            "Write to All Enabled",
+            ["Edit", "Automation"],
+            Some("Cmd+Alt+/"),
+            "{tracks?}; the Master gets no Mute lane and `notice` says so",
+            has_range,
+            |e, p| { write_current(e, p, true) }
+        ),
         cmd!(
             "automation.volume_to_clip_gain",
             "Convert Volume Automation to Clip Gain",

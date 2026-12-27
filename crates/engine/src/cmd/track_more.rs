@@ -55,7 +55,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Load Track Preset",
             [],
             None,
-            "{path, tracks?} — applies a saved track preset's mixer, inserts, sends and instrument (retired devices replaced or removed as a session load does); a Sampler's samples are found by file, missing ones load silent and are named in `notice`; a kit this version cannot load refuses the whole preset",
+            "{path, tracks?} — applies a saved track preset's mixer, inserts, sends and instrument (retired devices replaced or removed as a session load does); a Sampler's samples are found by file, missing ones load silent and are named in `notice`; a kit this version cannot load refuses the whole preset; the Master keeps the mute it stores, and `notice` says so when the preset mutes",
             has_selection,
             load_preset
         ),

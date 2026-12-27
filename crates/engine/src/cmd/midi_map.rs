@@ -18,7 +18,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "MIDI Learn",
             [],
             None,
-            "{target: \"track:<id>:volume|pan|mute|solo|arm|send:<slot>|plugin:<slot a..j|instrument>:<param id>\", scope?: session|profile} — the next controller message maps it",
+            "{target: \"track:<id>:volume|pan|mute|solo|arm|send:<slot>|plugin:<slot a..j|instrument>:<param id>\", scope?: session|profile} — the next controller message maps it; the Master's mute is refused: it has none",
             always,
             learn
         ),
@@ -32,7 +32,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Map MIDI Control",
             [],
             None,
-            "{source: {port, channel?: 1..16|any, kind: cc|note, number: 0..127}, target, mode?: pickup|jump|scaled, range?: [min, max] (0..1), toggle?: bool, pass_through?: bool (also reach the track's routes; default false), scope?: session|profile, from?: {target, scope?, port? (a transport target's port)} (move: that mapping goes in the same step)}",
+            "{source: {port, channel?: 1..16|any, kind: cc|note, number: 0..127}, target, mode?: pickup|jump|scaled, range?: [min, max] (0..1), toggle?: bool, pass_through?: bool (also reach the track's routes; default false), scope?: session|profile, from?: {target, scope?, port? (a transport target's port)} (move: that mapping goes in the same step)}; the Master's mute is refused: it has none",
             always,
             map
         ),
