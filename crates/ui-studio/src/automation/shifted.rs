@@ -139,7 +139,8 @@ impl StudioApp {
     }
 
     /// Says that automation writing is unavailable on `tracks` during this recording, and how to
-    /// resolve it, on the status line (the same text shown again is not restarted); the first time
+    /// resolve it, on the status line (the same text shown again is not restarted), after a start of
+    /// this recording that was not placed ([`Self::say_while_recording`]); the first time
     /// for a track in this pass it is also logged and said in the notice log, one event per track
     /// and pass ([`transit_engine::shifted_writing::UNAVAILABLE`]).
     pub(crate) fn shift_notice(&mut self, tracks: &[TrackId]) -> String {
@@ -155,7 +156,7 @@ impl StudioApp {
             #[cfg(test)]
             self.auto.shift_notices.push(text.clone());
         }
-        self.status.set(&text);
+        self.say_while_recording(text.clone());
         text
     }
 

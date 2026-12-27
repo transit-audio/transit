@@ -592,6 +592,8 @@ impl StudioApp {
         let watched = self.player.as_ref().and_then(Player::midi_recording_reader);
         let plan = self.take_plan.take();
         let pass_id = self.pass_id.take();
+        // The recording is over: its report says what became of a start that was not placed.
+        self.start_not_placed = None;
         let replaced = self.take_replaced_document();
         // What the engine says while this pass is placed; the lap notes among it end the status line.
         let said = self.lap_mark();

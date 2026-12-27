@@ -156,7 +156,7 @@ impl StudioApp {
                     log::warn!("recording: input lost while recording: {}", r.loss_report().unwrap_or_else(|| format!("{lost} ms")));
                 }
                 self.lost_shown = lost;
-                self.status.set(format!("This take has lost {lost} ms of input so far; it keeps its timing with silence there."));
+                self.say_while_recording(format!("This take has lost {lost} ms of input so far; it keeps its timing with silence there."));
             }
             self.say_input_failed();
             return;
@@ -260,7 +260,16 @@ impl StudioApp {
         };
         let audio = named(&mut self.take_plan.iter().flat_map(|plan| &plan.takes).map(|take| take.track));
         let midi = named(&mut self.take_plan.iter().filter(|_| failed).flat_map(|plan| &plan.midi_tracks).copied());
-        self.status.set(super::recording::still_recording_note(why, &audio, &midi));
+        let said = super::recording::still_recording_note(why, &audio, &midi);
+        self.status.set(said.as_str());
+        self.start_not_placed = Some(said);
+    }
+
+    /// Say `notice` of the recording under way. That its start was not placed is said once and stays
+    /// true until Stop, so it goes first and the notice follows it: a notice never takes its place
+    /// (#954). A later notice takes the place of an earlier one, as ever.
+    pub(crate) fn say_while_recording(&mut self, notice: String) {
+        self.status.set(crate::status::together(self.start_not_placed.iter().cloned().chain([notice])));
     }
 
     /// Reopen audio with editors closed before teardown. Never interrupt a recording.
