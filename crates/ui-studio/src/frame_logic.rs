@@ -376,6 +376,9 @@ impl StudioApp {
         ns.midi_fx_sections = std::mem::take(&mut self.ui.midi_fx_sections);
         ns.auto_shown = std::mem::take(&mut self.ui.auto_shown);
         ns.auto_lanes = std::mem::take(&mut self.ui.auto_lanes);
+        ns.show_shortcuts = self.ui.show_shortcuts;
+        ns.shortcuts_filter = std::mem::take(&mut self.ui.shortcuts_filter);
+        ns.show_history = self.ui.show_history;
         let before = std::mem::replace(&mut self.ui, ns);
         if before.middle_c != self.ui.middle_c {
             self.apply_middle_c();
