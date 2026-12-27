@@ -92,6 +92,7 @@ fn the_main_bus_m_is_the_ghost_of_a_main_bus_without_a_fader_and_takes_no_click(
     frames(&mut app, &ctx, 4, &mut time);
     assert!(!app.engine.session().track(m).unwrap().mixer.mute, "the click set nothing");
     assert_eq!(undo_len(&mut app), undo, "and is no undo step");
+    assert_ne!(status(&app).as_deref(), Some(NOTICE), "it ran no command: nothing answered it");
     // A right-click offers no MIDI mapping for it.
     right_click(&mut app, mid(main.mute));
     frames(&mut app, &ctx, 4, &mut time);
@@ -163,6 +164,7 @@ fn the_masters_m_in_the_arrangement_is_a_ghost_in_its_place_at_both_header_heigh
         assert_eq!(*app.engine.session().track(m).unwrap(), before, "compact {compact}");
         assert_eq!(undo_len(&mut app), undo, "compact {compact}");
         assert_eq!(row(&app, m).mute_lit, Lit::Off, "compact {compact}");
+        assert_ne!(status(&app).as_deref(), Some(NOTICE), "compact {compact}: it ran no command, so nothing answered it");
         // Control: the track's M takes the click and lights.
         // The click lands a frame or two after it is sent; the row is repainted after that.
         click(&mut app, mid(ra.mute));
