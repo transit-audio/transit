@@ -111,3 +111,37 @@ fn write_to_current_with_the_master_on_its_mute_view_is_refused() {
     assert!(points(&e, kick, &AutoParam::Mute) > 0, "the track's Mute lane is written");
     assert!(lane(&e, master, &AutoParam::Mute).is_none());
 }
+
+/// Copies a Mute lane's points off Kick (Automation Follows Edit on), for a paste.
+fn copy_kicks_mute(e: &mut Engine, kick: TrackId) {
+    e.session_mut().edit.automation_follows_edit = true;
+    for at in [100, 200] {
+        e.execute("automation.set_point", &json!({"track": kick.0, "param": "mute", "at": at, "value": 1.0})).unwrap();
+    }
+    e.execute("edit.copy", &json!({"tracks": [kick.0], "start": 50, "end": 250})).unwrap();
+    assert!(e.clipboard.automation.iter().flatten().any(|l| l.param == AutoParam::Mute && l.points.len() == 2), "the copy holds the lane");
+}
+
+#[test]
+fn a_paste_into_the_masters_mute_lane_is_refused() {
+    let (mut e, [kick, snare, master]) = rig();
+    copy_kicks_mute(&mut e, kick);
+    // By name, and by the view the Master was left on.
+    refused_alone(&mut e, "edit.paste_to_current_automation", &json!({"tracks": [master.0], "param": "mute", "at": 1000}));
+    view_mute(&mut e, master);
+    refused_alone(&mut e, "edit.paste_to_current_automation", &json!({"tracks": [master.0], "at": 1000}));
+    let r = e.execute("edit.paste_to_current_automation", &json!({"tracks": [snare.0, master.0], "param": "mute", "at": 1000})).unwrap();
+    assert_eq!(r, json!({"points": 2, "notice": NO_MASTER_MUTE}));
+    assert_eq!([snare, master].map(|t| points(&e, t, &AutoParam::Mute)), [2, 0]);
+}
+
+#[test]
+fn a_paste_with_automation_does_not_bring_a_mute_lane_to_the_master() {
+    let (mut e, [kick, snare, master]) = rig();
+    copy_kicks_mute(&mut e, kick);
+    e.execute("edit.paste", &json!({"tracks": [master.0], "at": 1000})).unwrap();
+    assert!(lane(&e, master, &AutoParam::Mute).is_none());
+    // Control: the same paste onto a track brings the lane.
+    e.execute("edit.paste", &json!({"tracks": [snare.0], "at": 1000})).unwrap();
+    assert_eq!(points(&e, snare, &AutoParam::Mute), 2);
+}
