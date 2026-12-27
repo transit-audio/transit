@@ -631,7 +631,14 @@ impl Audio {
 
     /// After the follow step of a block, whose start still counts: a pass whose master has not started again for
     /// [`RESTART_SECONDS`] of output closes. Counted in output frames, so the host has no part in it.
-    pub(super) fn boundary_waited(&mut self) {}
+    pub(super) fn boundary_waited(&mut self) {
+        let state = &self.transport;
+        let frame = state.timeline.next_output();
+        let limit = RESTART_SECONDS * u64::from(self.device_rate);
+        if state.boundaries.as_ref().is_some_and(|b| b.pass.is_some_and(|p| !p.open) && frame.saturating_sub(b.ended) >= limit) {
+            self.transport.boundary_closed(self.plans.engine().session(), ClosedBy::NotContinued);
+        }
+    }
 
     /// A followed start at session sample `from` was applied and its first block is known: a pass whose
     /// last part ended begins the next one, at the frame that presents the start.

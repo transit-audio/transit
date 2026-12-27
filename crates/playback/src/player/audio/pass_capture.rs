@@ -12,7 +12,6 @@
 //!   note played after it.
 //!
 //! No allocation, no lock, no wait. An event costs one entry of the pairing and at most three lookups.
-#![allow(dead_code, unused_imports, reason = "not used until events are captured")]
 
 use super::super::pass_pairing::{Attack, Pairing, Release};
 use super::*;
@@ -168,13 +167,60 @@ impl PassBoundaries {
 
     /// One live event, captured or not.
     pub(in crate::player::audio) fn arrived(&mut self, arrived: Arrived, place: &impl Fn(f64) -> Samples) {
-        let _ = (arrived, place);
+        let Arrived { event, input, .. } = arrived;
+        self.capture.wrote = arrived.wrote.unwrap_or(self.capture.wrote);
+        let mut attack = None;
+        match event.message {
+            Message::NoteOn { key, .. } => attack = Some(self.capture.pairing.attack(input, event.channel, key)),
+            Message::NoteOff { key, .. } => {
+                if self.capture.pairing.release(input, event.channel, key) == Release::Nothing {
+                    return;
+                }
+            }
+            Message::Control { cc: CC_ALL_NOTES_OFF | CC_ALL_SOUND_OFF, .. } => self.capture.pairing.clear_channel(input, event.channel),
+            _ => {}
+        }
+        if !arrived.admitted {
+            return;
+        }
+        let present = self.pass.map(|p| p.ticket);
+        if event.press && present != Some(arrived.owner) {
+            if attack != Some(Attack::Unplaced) {
+                self.pressed(arrived.owner, input, event);
+            }
+            return;
+        }
+        let Some(pass) = self.pass else { return };
+        let open = pass.open.then_some(pass.part);
+        if attack == Some(Attack::Unplaced) && open.is_some() {
+            self.count(|losses| losses.unplaced_notes = losses.unplaced_notes.saturating_add(1));
+            return;
+        }
+        let event = self.moved_to_begin(event, open, arrived.with_clock, place);
+        let mut waiting = Waiting { ticket: pass.ticket, order: 0, input, event, open, spots: [None; 3] };
+        self.look(&mut waiting, place);
+        if open.is_none() && !waiting.spots.iter().any(|s| matches!(s, Some(Spot::Part { .. }))) {
+            if attack.is_some() {
+                self.count(|losses| losses.paused_notes = losses.paused_notes.saturating_add(1));
+            }
+            return;
+        }
+        waiting.order = self.next_order();
+        self.wait(waiting);
     }
 
     /// An event played since the press of `ticket`'s pass, which may not have latched yet. Only a pass that has its set
     /// staged by then has a use for it.
     pub(in crate::player::audio) fn pressed(&mut self, ticket: u64, input: u16, event: CapturedEvent) {
-        let _ = (ticket, input, event);
+        let latched = self.pass.is_some_and(|p| p.ticket == ticket);
+        if !latched && !self.staged.peek().is_ok_and(|set| set.ticket == ticket) {
+            return;
+        }
+        if latched && let Message::NoteOn { key, .. } = event.message {
+            let _ = self.capture.pairing.taken_into_part(input, event.channel, key);
+        }
+        let order = self.next_order();
+        self.wait(Waiting { ticket, order, input, event: CapturedEvent { press: true, ..event }, open: Some(0), spots: [None; 3] });
     }
 
     /// What was played with the master's start and arrived before the first frame that presents it belongs to
@@ -192,12 +238,29 @@ impl PassBoundaries {
 
     /// A note played with the master's start, which was applied after it: taken into the part that began.
     pub(in crate::player::audio) fn replayed(&mut self, input: u16, event: CapturedEvent, place: &impl Fn(f64) -> Samples) {
-        let _ = (input, event, place);
+        let (Some(pass), Some(began)) = (self.pass.filter(|p| p.open), self.began[0]) else { return };
+        if let Message::NoteOn { key, .. } = event.message
+            && self.capture.pairing.taken_into_part(input, event.channel, key) == Attack::Unplaced
+        {
+            self.count(|losses| losses.unplaced_notes = losses.unplaced_notes.saturating_add(1));
+            return;
+        }
+        if pass.part > 0 && matches!(event.message, Message::NoteOn { .. }) {
+            // Counted as played into the pause when it arrived.
+            self.count(|losses| losses.paused_notes = losses.paused_notes.saturating_sub(1));
+        }
+        let event = CapturedEvent { frame: began.first, lead: 0, ..event };
+        let order = self.next_order();
+        let mut waiting = Waiting { ticket: pass.ticket, order, input, event, open: Some(pass.part), spots: [None; 3] };
+        self.look(&mut waiting, place);
+        self.wait(waiting);
     }
 
     /// A controller that changed while the master was stopped, as the present part begins.
     fn state(&mut self, entry: StreamEntry) {
-        let _ = entry;
+        let Some((part, frame)) = self.pass.zip(self.began[0]).map(|(p, b)| (p.part, b.first)) else { return };
+        let order = self.next_order();
+        self.keep(Captured::State { part, order, entry }, frame);
     }
 
     fn next_order(&mut self) -> u32 {
@@ -294,7 +357,26 @@ impl PassBoundaries {
     /// Looks up every event that waits, at a block, a stop or the close (`closed`), at which none can go on waiting.
     /// `presented`: the first output frame not presented yet.
     pub(super) fn look_again(&mut self, presented: u64, closed: bool, place: &impl Fn(f64) -> Samples) {
-        let _ = (presented, closed, place);
+        self.capture.presented = presented;
+        let Some(ticket) = self.pass.map(|p| p.ticket) else { return };
+        let mut n = 0;
+        while let Some(mut waiting) = self.capture.waiting.get(n).copied() {
+            if waiting.ticket == ticket {
+                self.look(&mut waiting, place);
+                if closed {
+                    waiting.spots = waiting.spots.map(|spot| Some(spot.unwrap_or(Spot::Nowhere)));
+                }
+                if self.settle(&waiting) {
+                    // The order of capture is in the event.
+                    self.capture.waiting.swap_remove(n);
+                    continue;
+                }
+                if let Some(slot) = self.capture.waiting.get_mut(n) {
+                    *slot = waiting;
+                }
+            }
+            n += 1;
+        }
     }
 
     /// A pass latched: of the events that wait, only those played since its press are its own.
