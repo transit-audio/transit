@@ -402,8 +402,8 @@ fn recording_with_cycle_on_at_transits_own_tempo_is_unchanged() {
     ] {
         let (mut r, _drum) = rig(&format!("follow-cycle-own-tempo-{}", what.replace([' ', ','], "-")), follow, true);
         if ext_off {
+            // No host step is waited for: transit's transport is its own from the next command.
             r.run("midi.sync_follow", json!({"value": false})).unwrap();
-            r.steps(2);
         }
         assert!(!r.app.following_clock(), "{what}: transit keeps its own tempo");
         r.run("transport.record", json!({})).unwrap();
@@ -521,8 +521,8 @@ fn following_cannot_begin_during_a_recording_with_cycle_on() {
     for ext_off in [false, true] {
         let (mut r, drum) = rig(&format!("follow-cycle-other-order-{ext_off}"), if ext_off { Follow::Clock } else { Follow::Off }, true);
         if ext_off {
+            // No host step is waited for: transit's transport is its own from the next command.
             r.run("midi.sync_follow", json!({"value": false})).unwrap();
-            r.steps(2);
         }
         assert!(!r.app.following_clock());
         r.run("transport.record", json!({})).unwrap();
