@@ -660,6 +660,34 @@ struct Wrong {
     cut: i64,
     /// The second one is on another playlist as well.
     doubled: bool,
+    /// Blocks a third one holds, where they belong, of what was heard before the musician's Stop and received
+    /// after it, from the second such block on.
+    after_stop: i64,
+}
+
+/// A clip of `blocks` input blocks received after the take's end, where they were heard: from the second one
+/// after `last`, the take's last clip, on, in a file made longer by them.
+fn received_later(sources: &mut Vec<transit_model::Source>, last: &transit_model::Clip, pass: &Range<u32>, blocks: i64) -> transit_model::Clip {
+    let mut clip = last.clone();
+    let transit_model::ClipContent::Audio { source, offset, .. } = &mut clip.content else { panic!("audio") };
+    let mut longer = sources.iter().find(|x| x.id == *source).unwrap().clone();
+    let (_, mut file) = transit_audio_io::decode(&std::fs::read(&longer.path).unwrap(), Some("wav")).unwrap();
+    let end = file.channels[0].len();
+    assert_eq!(end as i64, *offset + last.length, "the file ends with the take");
+    for channel in &mut file.channels {
+        channel.extend((pass.end..).take(blocks as usize + 2).flat_map(|b| [signal(b); 256]));
+    }
+    let mut bytes = transit_audio_io::wav_float_header(2, 48_000, file.channels[0].len() as u64).unwrap();
+    bytes.extend((0..file.channels[0].len()).flat_map(|i| file.channels.iter().flat_map(move |c| c[i].to_le_bytes())));
+    longer.path = longer.path.replace(".wav", " longer.wav");
+    std::fs::write(&longer.path, bytes).unwrap();
+    longer.id = transit_model::SourceId(u64::MAX);
+    *source = longer.id;
+    sources.push(longer);
+    *offset = end as i64 + 256;
+    clip.start = last.end() + 256;
+    clip.length = blocks * 256;
+    clip
 }
 
 /// The judge accepts takes that are right: of what a take over a Start kept, two clips made by hand, on two
@@ -687,6 +715,7 @@ fn the_judge_of_a_followed_take_accepts_two_takes_cut_where_the_playback_was_hea
         for track in &mut s.tracks {
             let Some(clip) = track.clips().first().cloned() else { continue };
             let (mut first, mut second, mut third) = (clip.clone(), clip.clone(), None);
+            let mut late = None;
             match (&mut first.content, &mut second.content) {
                 (transit_model::ClipContent::Audio { .. }, transit_model::ClipContent::Audio { offset, .. }) => {
                     // The playback's end lies in the clip where it was heard; the second stretch was heard
@@ -706,6 +735,9 @@ fn the_judge_of_a_followed_take_accepts_two_takes_cut_where_the_playback_was_hea
                         rest.length -= wrong.cut;
                         second.length = wrong.cut;
                         third = Some(rest);
+                    }
+                    if wrong.after_stop > 0 {
+                        late = Some(received_later(&mut s.sources, &second, &pass, wrong.after_stop));
                     }
                 }
                 (transit_model::ClipContent::Midi { sequence: held }, transit_model::ClipContent::Midi { sequence }) => {
@@ -736,7 +768,7 @@ fn the_judge_of_a_followed_take_accepts_two_takes_cut_where_the_playback_was_hea
                 track.playlists.push(again);
             }
             let active = track.playlists.iter_mut().find(|p| p.clips.iter().any(|c| c.id == clip.id)).unwrap();
-            active.clips = std::iter::once(second).chain(third).collect();
+            active.clips = std::iter::once(second).chain(third).chain(late).collect();
         }
         drop(d);
         f.judge(&pass, &s)
@@ -769,6 +801,11 @@ fn the_judge_of_a_followed_take_accepts_two_takes_cut_where_the_playback_was_hea
         assert!(audio.right() && audio.missing.is_empty() && audio.twice.is_empty() && audio.unheard.is_empty(), "{cuts:?}: {}", audio.says());
         assert!(!audio.cuts.right() && !audio.whole(), "cut {cuts:?} frames late: {}", audio.says());
     }
+    // More than was recorded, in its right place: what was heard before the musician's Stop and received after it
+    // is in no take, and nothing but the number of ranges tells this one from a right take.
+    let late = by_hand(Wrong { after_stop: 4, ..Wrong::default() }).audio;
+    assert!(late.right() && late.missing.is_empty() && late.twice.is_empty() && late.unheard.is_empty(), "{}", late.says());
+    assert!(late.cuts.kept[..2] == two.audio.cuts.kept[..] && late.cuts.kept.len() == 3 && !late.whole(), "{}", late.says());
     for late in [2, -2, 256] {
         assert!(!by_hand(Wrong { late, ..Wrong::default() }).audio_right(), "{late} frames late");
     }
