@@ -311,8 +311,8 @@ fn audio_with_no_known_place_is_said_and_the_rest_placed() {
     assert_eq!(
         r.notices(),
         vec![
-            "The last 60 ms before the 1st restart could not be placed. They are in Vox_01.wav.".to_string(),
-            "The take after the 1st restart could not be placed. It is in Vox_01.wav from 1:12.".to_string(),
+            "The last 60 ms before the 1st restart could not be placed. They are in Vox_01.wav. \
+             The take after the 1st restart could not be placed. It is in Vox_01.wav from 1:12."
         ]
     );
 }

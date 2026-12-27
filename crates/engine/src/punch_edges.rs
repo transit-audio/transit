@@ -93,32 +93,38 @@ pub(crate) fn entry(built: &mut [Built], plan: &Recording, events: &[RecEvent], 
     for b in built.iter_mut() {
         let Some(at) = edge(plan, b) else { continue };
         let (before, shift) = (at.saturating_sub(plan.start), shifts.of(b.track).samples);
-        let mut state: BTreeMap<(u8, u16), (CtrlEvent, usize)> = BTreeMap::new();
-        let mut order = 0;
-        let mut fold = |channel: u8, msg: Msg| {
-            if let Some(c) = ctrl_of(channel, msg) {
-                order += 1;
-                state.insert((channel, kind_key(c.kind)), (c, order));
-            }
-        };
-        let mut snapshot: Vec<&Held> = held.iter().filter(|h| h.track == b.track).collect();
-        snapshot.sort_by_key(|h| h.order);
-        for h in snapshot {
-            fold(h.channel, h.msg);
-        }
         let mut played: Vec<&RecEvent> = events.iter().filter(|e| e.track == b.track && e.offset.saturating_sub(e.back(shift)) < before).collect();
         played.sort_by_key(|e| e.offset);
-        for e in played {
-            fold(e.channel, e.msg);
-        }
-        let mut written: Vec<(CtrlEvent, usize)> = state.into_values().filter(|(c, _)| !pedal(c.kind) || c.value >= 64).collect();
-        written.sort_by_key(|(_, order)| *order);
-        // Ahead of the take's own events at its first tick (`Sequence::sort` is stable).
-        let mut ctrls: Vec<CtrlEvent> = written.into_iter().map(|(c, _)| c).collect();
-        ctrls.append(&mut b.sequence.ctrls);
-        b.sequence.ctrls = ctrls;
-        b.sequence.sort();
+        write_entry(b, held, played.into_iter().map(|e| (e.channel, e.msg)));
     }
+}
+
+/// Write the controller state at the start of `b` as events at its first tick: the pass's snapshot
+/// `held`, then what was `played` before that start, in order.
+pub(crate) fn write_entry(b: &mut Built, held: &[Held], played: impl Iterator<Item = (u8, Msg)>) {
+    let mut state: BTreeMap<(u8, u16), (CtrlEvent, usize)> = BTreeMap::new();
+    let mut order = 0;
+    let mut fold = |channel: u8, msg: Msg| {
+        if let Some(c) = ctrl_of(channel, msg) {
+            order += 1;
+            state.insert((channel, kind_key(c.kind)), (c, order));
+        }
+    };
+    let mut snapshot: Vec<&Held> = held.iter().filter(|h| h.track == b.track).collect();
+    snapshot.sort_by_key(|h| h.order);
+    for h in snapshot {
+        fold(h.channel, h.msg);
+    }
+    for (channel, msg) in played {
+        fold(channel, msg);
+    }
+    let mut written: Vec<(CtrlEvent, usize)> = state.into_values().filter(|(c, _)| !pedal(c.kind) || c.value >= 64).collect();
+    written.sort_by_key(|(_, order)| *order);
+    // Ahead of the take's own events at its first tick (`Sequence::sort` is stable).
+    let mut ctrls: Vec<CtrlEvent> = written.into_iter().map(|(c, _)| c).collect();
+    ctrls.append(&mut b.sequence.ctrls);
+    b.sequence.ctrls = ctrls;
+    b.sequence.sort();
 }
 
 /// One write in force: its value, the recorded channel it was written on, and its place in time

@@ -14,9 +14,11 @@
 //! - A pass of one part is placed as any straight pass, an overdub into one clip included.
 
 use crate::midi_take::Msg;
+use crate::press_lead::Piece;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use transit_model::TrackId;
-use transit_time::Samples;
+use transit_time::{Range, Samples};
 
 /// Where playback started or stopped: the output frame, and the session's position there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +107,73 @@ impl PassParts {
         let unknown = |p: &Part| matches!(p.audio, PartAudio::NotKnown { .. });
         let some = |p: &Part| matches!(p.audio, PartAudio::Heard { from, to, .. } if to > from);
         self.heard().next().is_some_and(unknown) || !self.heard().any(some)
+    }
+}
+
+/// The clips a take of `frames` samples becomes, one per part it holds something of, and what of it is
+/// not placed. `lead`: the take's origin after its first sample.
+pub(crate) fn pieces(parts: &PassParts, lead: Samples, frames: Samples, punch: Option<Range>) -> (Vec<Piece>, Vec<Loss>) {
+    let (mut out, mut losses) = (Vec::new(), Vec::new());
+    // What a crash left unaccounted for is not placed either.
+    let placed = parts.rest_from.map_or(frames, |from| frames.min(from));
+    let last = parts.heard().count();
+    for (k, p) in parts.heard().enumerate() {
+        match p.audio {
+            PartAudio::Heard { from, to, late, unplaced } => {
+                let at = p.begin.position.saturating_add(late);
+                let whole = Range::new(at, at.saturating_add(to.saturating_sub(from)));
+                let kept = punch.map_or(Some(whole), |q| whole.intersect(&q));
+                let Some(kept) = kept.filter(|r| !r.is_empty()) else { continue };
+                let offset = lead.saturating_add(from).saturating_add(kept.start - whole.start);
+                let len = kept.len().min(placed.saturating_sub(offset));
+                if len > 0 {
+                    out.push(Piece { offset, at: kept.start, len, lap: i64::from(p.number) });
+                }
+                if unplaced > 0 {
+                    losses.push(Loss::End { samples: unplaced, restart: (k + 1 < last).then_some(k + 1) });
+                }
+            }
+            PartAudio::NotKnown { after } => losses.push(Loss::Whole { restart: k, at: lead.saturating_add(after) }),
+        }
+    }
+    if let Some(rest) = Some(frames - placed).filter(|rest| *rest > 0) {
+        losses.push(Loss::Rest { samples: rest });
+    }
+    (out, losses)
+}
+
+/// What of a take is in its file and not on the timeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Loss {
+    /// The part after the `restart`th restart, from `at` samples into the file.
+    Whole { restart: usize, at: Samples },
+    /// The last `samples` before the `restart`th restart; none: before the recording's end.
+    End { samples: Samples, restart: Option<usize> },
+    /// The last `samples` of a take recovered after a crash.
+    Rest { samples: Samples },
+}
+
+impl Loss {
+    /// What the musician reads of the take on `track`.
+    pub(crate) fn text(self, track: &str, file: &Path, rate: u32) -> String {
+        let file = file.file_name().map_or_else(|| file.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let rate = i64::from(rate.max(1));
+        match self {
+            Loss::Whole { restart, at } => {
+                let seconds = at / rate;
+                let which = if restart == 0 { "first take".to_string() } else { format!("take after the {} restart", ordinal(restart)) };
+                format!("The {which} could not be placed. It is in {file} from {}:{:02}.", seconds / 60, seconds % 60)
+            }
+            Loss::End { samples, restart } => {
+                let ms = (samples.saturating_mul(1_000) + rate - 1) / rate;
+                let of = restart.map_or_else(|| "of the recording".to_string(), |n| format!("before the {} restart", ordinal(n)));
+                format!("The last {ms} ms {of} could not be placed. They are in {file}.")
+            }
+            Loss::Rest { samples } => {
+                let tenths = (samples.saturating_mul(10) + rate - 1) / rate;
+                format!("Recovered {track}. Its last {}.{} s are in {file}, not on the timeline.", tenths / 10, tenths % 10)
+            }
+        }
     }
 }
 

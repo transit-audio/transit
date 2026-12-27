@@ -340,6 +340,26 @@ pub(crate) fn reconciled<T>(
     (adjusted, kept, unplaced, said)
 }
 
+/// Every take of `audio` kept unplaced: where in the files the recording began is not known. Returns
+/// those the plan does not name, which cannot be listed for the pass.
+pub(crate) fn keep_apart(
+    plan: &Recording,
+    audio: Vec<(TrackId, PathBuf)>,
+    unplaced: &mut Vec<Unplaced>,
+    said: &mut Vec<Said>,
+) -> Vec<(TrackId, PathBuf)> {
+    let mut left = Vec::new();
+    for (track, path) in audio {
+        let Some(member) = plan.takes.iter().position(|t| t.track == track && t.path == path) else {
+            left.push((track, path));
+            continue;
+        };
+        said.push(Said::new(track, Reason::Unplaced(path.clone())).of_file(&path));
+        unplaced.push(Unplaced { track, path, member, why: "where in its file the recording began is not known" });
+    }
+    left
+}
+
 /// Lists the takes reconciliation kept unplaced in `e`'s document, tagged with the pass `pass`
 /// when it has an identity, never retried on open.
 pub(crate) fn list_unplaced(e: &mut Engine, unplaced: Vec<Unplaced>, pass: Option<transit_model::PassId>) {
