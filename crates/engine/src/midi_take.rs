@@ -373,108 +373,141 @@ fn build_takes(
                 .map(|l| Segment { window: l.window, range: l.range, origin: l.range.start, hold: l.range.end, edge: l.range.end })
                 .collect()
         } else {
-            // Stop never cuts off what was captured: the transport can halt at a punch end or
-            // the end of the session before Stop, leaving the position behind the events.
-            let stop = cut.stop.max(last);
-            let reach = cut.start.saturating_add(clip_reach(&mine, cut.stop));
-            let from = cut.start + lead;
-            let at = |o: Samples| cut.start.saturating_add(o);
-            // A free right edge plays its last event. A punch-out is a fixed boundary: a take that
-            // stops before it extends up to it at most. The end of a cycle the pass did not reach
-            // bounds it too, and no lap opens for it.
-            // `recorded`: where the recording itself ends, inside the punch.
-            let (start, recorded, bound) = match cut.punch {
-                Some(p) => (p.start.max(cut.start), p.end.min(reach), Some(p.end)),
-                None => (from, reach, wrap.filter(|w| !w.is_empty() && cut.start < w.end).map(|w| w.end)),
-            };
-            let free = playable_end(tempo, sr, &mine, at, start, recorded, bound);
-            let range = Range::new(start, track_of.map_or(free, |s| bound_end(s, track, start, recorded, free)));
-            let hold = range.end.min(reach);
-            let edge = track_of.and_then(|s| overdub_end(s, track, Range::new(range.start, hold))).map_or(range.end, |d| d.max(range.end));
-            vec![Segment { window: Range::new(lead, stop.saturating_add(1)), range, origin: from, hold, edge }]
+            vec![straight(tempo, sr, &mine, cut, wrap, lead, track_of.map(|s| (s, track)))]
         };
         let segments: Vec<Segment> = apart.into_iter().chain(laps).collect();
-        // Held notes survive wraps: (channel, pitch, start offset, velocity, hidden before the
-        // first clip's start: ADR 0073 rule 3.5's lead). The earliest matching note-on wins,
-        // including notes carried from a previous lap.
-        let mut held: Vec<(u8, u8, Samples, u8, bool)> = Vec::new();
-        for (k, seg) in segments.into_iter().enumerate() {
-            let Segment { window, range, origin, hold, edge } = seg;
-            if range.is_empty() {
-                continue;
-            }
-            let at = |offset: Samples| origin.saturating_add(offset - window.start);
-            let base = tempo.samples_to_ticks(range.start, sr);
-            let tick = |sample: Samples| tempo.samples_to_ticks(sample.clamp(range.start, range.end), sr) - base;
-            let mut sequence = Sequence::default();
-            // Before the clip's start (hidden lead), unclamped: at least a tick before it.
-            let before = |sample: Samples| (tempo.samples_to_ticks(sample.min(range.end), sr) - base).min(-1);
-            let close = |sequence: &mut Sequence, held_note: (u8, u8, Samples, u8, bool), end: Samples, release: u8| {
-                let (channel, pitch, started, velocity, lead) = held_note;
-                if lead {
-                    let (a, b) = (before(at(started)), tempo.samples_to_ticks(end.min(range.end), sr) - base);
-                    sequence.notes.push(Note { pitch, velocity, release_velocity: release, channel, start: a, length: (b - a).max(1) });
-                    return;
-                }
-                // A release exactly at the wrap closes the previous lap without a new note.
-                if started < window.start && end == origin {
-                    return;
-                }
-                let (a, b) = (tick(at(started.max(window.start))), tick(end));
+        let (built, dropped) = fill(tempo, sr, track, &mine, &hidden, cut.start, segments);
+        out.extend(built);
+        unplayable += dropped;
+    }
+    (out, merged, unplayable)
+}
+
+/// The one stretch of a take that played straight through: `mine`, its events in order, from `lead` on.
+/// With `track_of`, the session and track it is placed on, as [`build_takes`] reads them.
+fn straight(
+    tempo: &TempoMap,
+    sr: SampleRate,
+    mine: &[&RecEvent],
+    cut: &Cut,
+    wrap: Option<Range>,
+    lead: Samples,
+    track_of: Option<(&transit_model::Session, TrackId)>,
+) -> Segment {
+    // Stop never cuts off what was captured: the transport can halt at a punch end or
+    // the end of the session before Stop, leaving the position behind the events.
+    let stop = cut.stop.max(mine.last().map_or(0, |e| e.offset));
+    let reach = cut.start.saturating_add(clip_reach(mine, cut.stop));
+    let from = cut.start + lead;
+    let at = |o: Samples| cut.start.saturating_add(o);
+    // A free right edge plays its last event. A punch-out is a fixed boundary: a take that
+    // stops before it extends up to it at most. The end of a cycle the pass did not reach
+    // bounds it too, and no lap opens for it.
+    // `recorded`: where the recording itself ends, inside the punch.
+    let (start, recorded, bound) = match cut.punch {
+        Some(p) => (p.start.max(cut.start), p.end.min(reach), Some(p.end)),
+        None => (from, reach, wrap.filter(|w| !w.is_empty() && cut.start < w.end).map(|w| w.end)),
+    };
+    let free = playable_end(tempo, sr, mine, at, start, recorded, bound);
+    let range = Range::new(start, track_of.map_or(free, |(s, track)| bound_end(s, track, start, recorded, free)));
+    let hold = range.end.min(reach);
+    let edge = track_of.and_then(|(s, track)| overdub_end(s, track, Range::new(range.start, hold))).map_or(range.end, |d| d.max(range.end));
+    Segment { window: Range::new(lead, stop.saturating_add(1)), range, origin: from, hold, edge }
+}
+
+/// The clips of one track's `segments`, filled from its events in order (`mine`) and, in the first,
+/// what is kept hidden before its start (`hidden`, offsets from `start`), each with where its recording
+/// ends, and how many events no tick of their clip can sound.
+fn fill(
+    tempo: &TempoMap,
+    sr: SampleRate,
+    track: TrackId,
+    mine: &[&RecEvent],
+    hidden: &[RecEvent],
+    start: Samples,
+    segments: Vec<Segment>,
+) -> (Vec<(Built, Samples)>, usize) {
+    let (mut out, mut unplayable) = (Vec::new(), 0);
+    // Held notes survive wraps: (channel, pitch, start offset, velocity, hidden before the
+    // first clip's start: ADR 0073 rule 3.5's lead). The earliest matching note-on wins,
+    // including notes carried from a previous lap.
+    let mut held: Vec<(u8, u8, Samples, u8, bool)> = Vec::new();
+    for (k, seg) in segments.into_iter().enumerate() {
+        let Segment { window, range, origin, hold, edge } = seg;
+        if range.is_empty() {
+            continue;
+        }
+        let at = |offset: Samples| origin.saturating_add(offset - window.start);
+        let base = tempo.samples_to_ticks(range.start, sr);
+        let tick = |sample: Samples| tempo.samples_to_ticks(sample.clamp(range.start, range.end), sr) - base;
+        let mut sequence = Sequence::default();
+        // Before the clip's start (hidden lead), unclamped: at least a tick before it.
+        let before = |sample: Samples| (tempo.samples_to_ticks(sample.min(range.end), sr) - base).min(-1);
+        let close = |sequence: &mut Sequence, held_note: (u8, u8, Samples, u8, bool), end: Samples, release: u8| {
+            let (channel, pitch, started, velocity, lead) = held_note;
+            if lead {
+                let (a, b) = (before(at(started)), tempo.samples_to_ticks(end.min(range.end), sr) - base);
                 sequence.notes.push(Note { pitch, velocity, release_velocity: release, channel, start: a, length: (b - a).max(1) });
-            };
-            // The first clip keeps what is placed before its start, hidden by its left edge: the
-            // controllers of a count-in where nothing was played, and with a shift the lead's
-            // notes and controllers (ADR 0073 rule 3.5), at least a tick before it.
-            if k == 0 {
-                for e in &hidden {
-                    match e.msg {
-                        Msg::NoteOn { pitch, velocity } => held.push((e.channel, pitch, e.offset, velocity.clamp(1, 127), true)),
-                        Msg::NoteOff { pitch, velocity } => {
-                            if let Some(i) = held.iter().position(|h| h.0 == e.channel && h.1 == pitch) {
-                                let note = held.remove(i);
-                                close(&mut sequence, note, at(e.offset), if velocity == 0 { 64 } else { velocity.min(127) });
-                            }
-                        }
-                        _ => sequence.ctrls.extend(ctrl_event(e, before(cut.start.saturating_add(e.offset)))),
-                    }
-                }
+                return;
             }
-            // The events are sorted by offset: the window's are one run of them.
-            let (lo, hi) = (mine.partition_point(|e| e.offset < window.start), mine.partition_point(|e| e.offset < window.end));
-            for e in mine.get(lo..hi).unwrap_or_default() {
-                let sample = at(e.offset);
-                if !range.contains(sample) && !matches!(e.msg, Msg::NoteOff { .. }) {
-                    continue;
-                }
+            // A release exactly at the wrap closes the previous lap without a new note.
+            if started < window.start && end == origin {
+                return;
+            }
+            let (a, b) = (tick(at(started.max(window.start))), tick(end));
+            sequence.notes.push(Note { pitch, velocity, release_velocity: release, channel, start: a, length: (b - a).max(1) });
+        };
+        // The first clip keeps what is placed before its start, hidden by its left edge: the
+        // controllers of a count-in where nothing was played, and with a shift the lead's
+        // notes and controllers (ADR 0073 rule 3.5), at least a tick before it.
+        if k == 0 {
+            for e in hidden {
                 match e.msg {
-                    Msg::NoteOn { pitch, velocity } => held.push((e.channel, pitch, e.offset, velocity.clamp(1, 127), false)),
+                    Msg::NoteOn { pitch, velocity } => held.push((e.channel, pitch, e.offset, velocity.clamp(1, 127), true)),
                     Msg::NoteOff { pitch, velocity } => {
                         if let Some(i) = held.iter().position(|h| h.0 == e.channel && h.1 == pitch) {
                             let note = held.remove(i);
-                            close(&mut sequence, note, sample.min(range.end), if velocity == 0 { 64 } else { velocity.min(127) });
+                            close(&mut sequence, note, at(e.offset), if velocity == 0 { 64 } else { velocity.min(127) });
                         }
                     }
-                    _ => sequence.ctrls.extend(ctrl_event(e, tick(sample))),
+                    _ => sequence.ctrls.extend(ctrl_event(e, before(start.saturating_add(e.offset)))),
                 }
             }
-            // Close this lap, retaining held notes so the next lap resumes them at offset zero (a
-            // hidden lead note resumes as any held note does).
-            for &note in &held {
-                close(&mut sequence, note, hold, 64);
-            }
-            for h in &mut held {
-                h.4 = false;
-            }
-            if sequence.notes.is_empty() && sequence.ctrls.is_empty() {
+        }
+        // The events are sorted by offset: the window's are one run of them.
+        let (lo, hi) = (mine.partition_point(|e| e.offset < window.start), mine.partition_point(|e| e.offset < window.end));
+        for e in mine.get(lo..hi).unwrap_or_default() {
+            let sample = at(e.offset);
+            if !range.contains(sample) && !matches!(e.msg, Msg::NoteOff { .. }) {
                 continue;
             }
-            unplayable += play_early(&mut sequence, range.start, edge, tempo, sr);
-            sequence.sort();
-            out.push((Built { track, pass: k, range, sequence }, hold));
+            match e.msg {
+                Msg::NoteOn { pitch, velocity } => held.push((e.channel, pitch, e.offset, velocity.clamp(1, 127), false)),
+                Msg::NoteOff { pitch, velocity } => {
+                    if let Some(i) = held.iter().position(|h| h.0 == e.channel && h.1 == pitch) {
+                        let note = held.remove(i);
+                        close(&mut sequence, note, sample.min(range.end), if velocity == 0 { 64 } else { velocity.min(127) });
+                    }
+                }
+                _ => sequence.ctrls.extend(ctrl_event(e, tick(sample))),
+            }
         }
+        // Close this lap, retaining held notes so the next lap resumes them at offset zero (a
+        // hidden lead note resumes as any held note does).
+        for &note in &held {
+            close(&mut sequence, note, hold, 64);
+        }
+        for h in &mut held {
+            h.4 = false;
+        }
+        if sequence.notes.is_empty() && sequence.ctrls.is_empty() {
+            continue;
+        }
+        unplayable += play_early(&mut sequence, range.start, edge, tempo, sr);
+        sequence.sort();
+        out.push((Built { track, pass: k, range, sequence }, hold));
     }
-    (out, merged, unplayable)
+    (out, unplayable)
 }
 
 /// Place a finished MIDI recording as one undo step ("Record") and return the clips it created
