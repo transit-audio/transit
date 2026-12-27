@@ -7,6 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use crate::arrange::TrackRow;
+use crate::automation::{Lane, LaneView, choices};
 use crate::mixer::StripLayout;
 use crate::tests::*;
 use crate::widgets::toggle::Lit;
@@ -162,4 +163,42 @@ fn the_masters_m_in_the_arrangement_is_a_ghost_in_its_place_at_both_header_heigh
         assert!(app.engine.session().track(a).unwrap().mixer.mute, "compact {compact}");
         assert_eq!(row(&app, a).mute_lit, Lit::On, "compact {compact}");
     }
+}
+
+/// The lane ids the picker offers for `t`.
+fn offered(app: &mut StudioApp, t: TrackId) -> Vec<String> {
+    let s = app.engine.session_arc();
+    choices(app, &s, s.track(t).unwrap()).into_iter().map(|c| c.2).collect()
+}
+
+/// The lanes drawn under `t`.
+fn drawn(app: &StudioApp, t: TrackId) -> Vec<String> {
+    app.auto.layout.lanes.iter().filter(|l| l.track == t.0).map(|l| l.lane.clone()).collect()
+}
+
+#[test]
+fn no_mute_lane_is_offered_for_the_master_and_a_stored_one_is_kept_and_not_shown() {
+    let (mut app, ctx, mut time, a, m) = arrangement();
+    let mute = Lane::Mute.id();
+    assert!(offered(&mut app, a).contains(&mute), "a track is offered its Mute lane");
+    let for_master = offered(&mut app, m);
+    assert!(for_master.contains(&Lane::Volume.id()) && !for_master.contains(&mute), "{for_master:?}");
+    // What an earlier build left: the lane in the session, and its view open under the track.
+    for t in [a, m] {
+        store_mute(&mut app, t);
+        app.ui.auto_shown.push(t);
+        app.ui.auto_lanes.push(LaneView { track: t, lane: Lane::Volume.id(), height: 60.0 });
+        app.ui.auto_lanes.push(LaneView { track: t, lane: mute.clone(), height: 60.0 });
+    }
+    frames(&mut app, &ctx, 4, &mut time);
+    assert_eq!(drawn(&app, a), [Lane::Volume.id(), mute.clone()], "a track's Mute lane is drawn");
+    assert_eq!(drawn(&app, m), [Lane::Volume.id()], "the Master's is not");
+    // "+" on the Master's lane opens another parameter, never Mute.
+    app.add_lane(m, &Lane::Volume.id());
+    frames(&mut app, &ctx, 4, &mut time);
+    let lanes = drawn(&app, m);
+    assert!(lanes.len() == 2 && !lanes.contains(&mute), "{lanes:?}");
+    // Nothing was deleted: the session holds the mute and the lane, and the view state its entry.
+    assert_eq!(stored(&app, m), (true, 1));
+    assert!(app.ui.auto_lanes.iter().any(|v| v.track == m && v.lane == mute), "{:?}", app.ui.auto_lanes);
 }
