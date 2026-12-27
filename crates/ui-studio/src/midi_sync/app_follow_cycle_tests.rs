@@ -511,6 +511,29 @@ fn play_after_ext_off_plays_whatever_the_ingress_worker_has_taken() {
     }
 }
 
+/// Following again after it ended: EXT off, a Play and a Stop of transit's own, EXT on. The
+/// callback follows the device again: the master's Start plays, as before EXT was switched off.
+#[test]
+fn following_again_after_ext_off_follows_the_masters_start() {
+    let (mut r, drum) = rig("follow-off-then-on", Follow::Clock, false);
+    r.run("midi.sync_follow", json!({"value": false})).unwrap();
+    r.run("transport.play", json!({})).unwrap();
+    r.until("playing", |r| r.app.is_playing());
+    r.run("transport.stop", json!({})).unwrap();
+    r.until("stopped, nothing outstanding", |r| !r.app.is_playing() && r.app.sync_not_exclusive().is_none());
+    r.run("midi.sync_follow", json!({"value": true})).unwrap();
+    r.until("following", |r| r.app.follow_view(&r.app.sync_world()).state == "following");
+    r.until("the followed port is open", |r| r.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|g| g.source_opening.is_some()));
+    let mut seen: Vec<Seen> = Vec::new();
+    let master = drum.clone();
+    frame_loop(&mut r, &drum, 500, 120.0, &mut |n, r| {
+        seen.push(seen_now(n, r));
+        if n == 24 { vec![(master.clone(), -1_000_000, START)] } else { Vec::new() }
+    });
+    span(&seen, 0, 24, "transit waits for the master", &|s| !s.1 && !s.3);
+    span(&seen, 40, 240, "the master's Start plays", &|s| s.1 && !s.3);
+}
+
 /// The other order cannot be reached: following cannot begin while a recording runs. During a
 /// take with Cycle on at transit's own tempo, choosing Transport and Clock for the device and
 /// switching EXT on are both refused (sync settings change only while the transport is stopped
