@@ -809,7 +809,9 @@ it is; a stereo file on a mono track plays the average of its two sides (the loa
 file and track whose counts differ with more than two channels on either side are left out, never
 folded.
 Anything the importer does not support (fades, loops and stretching warps on audio clips, devices,
-sends, groups, automation) is counted in the load report. An audio clip that cannot be imported,
+sends, groups, automation) is counted in the load report. So is a muted master channel: the Master
+has no mute, so the project's master comes in playing, and a master whose only setting is its mute
+adds no master track. An audio clip that cannot be imported,
 or that links to audio elsewhere in the project (not played in this version), still covers the clips
 under it with silence, and the report says so. Opening a project exported from transit
 brings back its audio tracks; for instrument tracks the rendered sound is not imported; the notes play
@@ -826,7 +828,7 @@ stem as wide as the main output, is named in the result, and its panned level ma
 same; the devices themselves, routing, groups and parameter automation are
 not exported separately, so opening the project elsewhere, or in transit again, does not rebuild that
 processing. Track and master volume/pan automation is omitted in favor of the static
-mixer values. Muted and empty tracks have no stem; inactive tracks are omitted. A track whose group or
+mixer values. The Master is always written as not muted: it has no mute. Muted and empty tracks have no stem; inactive tracks are omitted. A track whose group or
 VCA is muted keeps its stem, silent as the track is in the mix, and so does one that reaches the main
 output only through a muted group or aux; the export then ends by naming those tracks and what is
 muted, except a track that has no way to the main output at all. Every muted group a track is inside
@@ -1370,7 +1372,15 @@ last one's after it. A master fader stored above +12 dB plays at +12 dB.
 
 ## Main bus monitoring
 
-The main bus strip (the rightmost strip in the mixer) has a monitoring set beside its M: **Mono**,
+The Master has a fader and no mute. The **M** on the main bus strip and on the Master's
+arrangement header is grayed out and does nothing, and a MIDI control mapped to the Master's mute
+changes nothing (the status line says "The Master has no mute."). The Master has no Mute
+automation lane, and the MIDI Mappings window offers no mute for it. A session saved by an earlier
+build may hold a Master mute or a Master Mute lane, neither of which ever silenced anything:
+transit keeps them in the file as they are, shows neither, and plays, bounces and exports the
+session as it always did.
+
+The main bus strip (the rightmost strip in the mixer) has a monitoring set beside that M: **Mono**,
 **Dim** and **Ref**. They change only what you hear from your speakers or headphones, after the
 master fader. An export, a bounce, a freeze, a stem, a send and the meters never have them: a bounce made
 with Mono or Dim on is identical to one made with them off. They are settings of this computer,
