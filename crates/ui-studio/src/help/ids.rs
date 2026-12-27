@@ -342,6 +342,7 @@ ids! {
     MixerStripRack => "mixer_strip.rack",
     MixerStripPan => "mixer_strip.pan",
     MixerStripMute => "mixer_strip.mute",
+    MixerStripMasterMute => "mixer_strip.master_mute",
     MixerStripInactive => "mixer_strip.inactive",
     MixerStripSolo => "mixer_strip.solo",
     MixerStripArm => "mixer_strip.arm",
