@@ -112,6 +112,8 @@ impl PassParts {
 
 /// The clips a take of `frames` samples becomes, one per part it holds something of, and what of it is
 /// not placed. `lead`: the take's origin after its first sample.
+///
+/// A part the file ends before is said too, except of a pass cut off: there it is in the rest.
 pub(crate) fn pieces(parts: &PassParts, lead: Samples, frames: Samples, punch: Option<Range>) -> (Vec<Piece>, Vec<Loss>) {
     let (mut out, mut losses) = (Vec::new(), Vec::new());
     // What a crash left unaccounted for is not placed either.
@@ -128,6 +130,8 @@ pub(crate) fn pieces(parts: &PassParts, lead: Samples, frames: Samples, punch: O
                 let len = kept.len().min(placed.saturating_sub(offset));
                 if len > 0 {
                     out.push(Piece { offset, at: kept.start, len, lap: i64::from(p.number) });
+                } else if parts.rest_from.is_none() {
+                    losses.push(Loss::NotHeld { restart: k });
                 }
                 if unplaced > 0 {
                     losses.push(Loss::End { samples: unplaced, restart: (k + 1 < last).then_some(k + 1) });
@@ -149,11 +153,21 @@ pub(crate) enum Loss {
     Whole { restart: usize, at: Samples },
     /// The last `samples` before the `restart`th restart; none: before the recording's end.
     End { samples: Samples, restart: Option<usize> },
+    /// The part after the `restart`th restart: the file ends before it.
+    NotHeld { restart: usize },
     /// The last `samples` of a take recovered after a crash.
     Rest { samples: Samples },
 }
 
 impl Loss {
+    /// The same of a pass a musician ended: nothing was recovered, and its rest is its last part's.
+    pub(crate) fn at_stop(self) -> Loss {
+        match self {
+            Loss::Rest { samples } => Loss::End { samples, restart: None },
+            loss => loss,
+        }
+    }
+
     /// What the musician reads of the take on `track`.
     pub(crate) fn text(self, track: &str, file: &Path, rate: u32) -> String {
         let file = file.file_name().map_or_else(|| file.display().to_string(), |n| n.to_string_lossy().into_owned());
@@ -161,7 +175,7 @@ impl Loss {
         match self {
             Loss::Whole { restart, at } => {
                 let seconds = at / rate;
-                let which = if restart == 0 { "first take".to_string() } else { format!("take after the {} restart", ordinal(restart)) };
+                let which = which_take(restart);
                 format!("The {which} could not be placed. It is in {file} from {}:{:02}.", seconds / 60, seconds % 60)
             }
             Loss::End { samples, restart } => {
@@ -169,12 +183,18 @@ impl Loss {
                 let of = restart.map_or_else(|| "of the recording".to_string(), |n| format!("before the {} restart", ordinal(n)));
                 format!("The last {ms} ms {of} could not be placed. They are in {file}.")
             }
+            Loss::NotHeld { restart } => format!("The {} is not in {file}: the recording of the audio ended before it.", which_take(restart)),
             Loss::Rest { samples } => {
                 let tenths = (samples.saturating_mul(10) + rate - 1) / rate;
                 format!("Recovered {track}. Its last {}.{} s are in {file}, not on the timeline.", tenths / 10, tenths % 10)
             }
         }
     }
+}
+
+/// The part after the `restart`th restart, as the musician knows it.
+fn which_take(restart: usize) -> String {
+    if restart == 0 { "first take".to_string() } else { format!("take after the {} restart", ordinal(restart)) }
 }
 
 /// `n` as a place in a row: 1st, 2nd, 3rd, 4th, 11th, 21st.

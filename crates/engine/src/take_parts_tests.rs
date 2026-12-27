@@ -134,6 +134,7 @@ fn a_restart_from_the_top_gives_two_takes_and_the_newer_plays() {
     let placed = r.place(&pass(vec![a, b], events));
     assert_eq!(placed.refused, None);
     assert_eq!((placed.audio_takes, placed.midi_takes), (2, 2));
+    assert_eq!(placed.midi_notes, 2, "the older take's too, which is not in the clip it was placed as");
     assert_eq!(r.plays(r.vox), vec![(0, 30_000, vec![59_000], Some(2)), (30_000, 48_000, vec![30_000], Some(1))]);
     assert_eq!(r.others(r.vox), vec![(0, 30_000, vec![0], Some(1))]);
     assert_eq!(r.plays(r.keys), vec![(0, 30_000, vec![72], Some(2)), (30_000, 48_000, vec![], Some(1))]);
@@ -397,4 +398,25 @@ fn a_locked_clip_under_a_later_part_refuses_the_whole_pass() {
 fn an_ordinal_is_written_as_it_is_said() {
     let said: Vec<String> = [1, 2, 3, 4, 11, 12, 13, 21, 22, 101, 111, 256].into_iter().map(ordinal).collect();
     assert_eq!(said.join(" "), "1st 2nd 3rd 4th 11th 12th 13th 21st 22nd 101st 111th 256th");
+}
+
+/// The input failed during the first part and the master restarted after it: the second take has no audio, and
+/// that is said. Of a pass cut off it would be part of the rest, which is said as one.
+#[test]
+fn a_part_the_file_ends_before_is_said() {
+    let mut r = rig("parts-not-held", 30_000);
+    let mut parts = pass(vec![part(0, 0, 0, 0, 48_000), part(1, 60_000, 0, 60_000, 24_000)], Vec::new());
+    r.place(&parts);
+    assert_eq!(r.plays(r.vox), [(0, 30_000, vec![0], None)]);
+    assert_eq!(r.notices(), ["The take after the 1st restart is not in Vox_01.wav: the recording of the audio ended before it."]);
+
+    parts.rest_from = Some(24_000);
+    let mut r = rig("parts-not-held-cut-off", 30_000);
+    r.place(&parts);
+    let rest = "The last 125 ms of the recording could not be placed. They are in Vox_01.wav.";
+    assert_eq!(r.notices(), [rest], "the musician stopped it, so nothing was recovered");
+    let mut r = rig("parts-not-held-recovered", 30_000);
+    let plan = r.plan(0);
+    place_parts(&mut r.e, &plan, vec![(r.vox, r.file.clone())], None, &parts, true);
+    assert_eq!(r.notices(), ["Recovered Vox. Its last 0.2 s are in Vox_01.wav, not on the timeline."]);
 }

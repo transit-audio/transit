@@ -24,7 +24,8 @@ use transit_time::{Range, Samples};
 
 #[path = "midi_journal_parts.rs"]
 pub mod parts;
-use parts::{JournalParts, PartsLine};
+use parts::JournalParts;
+pub use parts::PartsLine;
 
 /// The parts file beside the first of `takes` that has one, read. A file that cannot be read tells nothing,
 /// as one that was cut off in its first line: the pass had parts, and where its audio lies is not known.

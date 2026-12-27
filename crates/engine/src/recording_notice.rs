@@ -50,6 +50,10 @@ pub enum Reason {
     /// A part of a take recorded while a clock was followed stays in its file, not placed: which, and
     /// where in the file, in its words. The same class as [`Reason::Unplaced`].
     PartUnplaced(String),
+    /// Of MIDI recorded while a clock was followed something is not in the take: what, and why, in its words.
+    MidiNotRecorded(String),
+    /// Notes played just before a take began are kept before its clip's start: how many, in its words.
+    KeptBeforeClip(String),
     /// Crash recovery found only the press lead, or its beginning (part 5's recovery message,
     /// its words with the seconds recovered).
     RecoveredLead(String),
@@ -97,9 +101,13 @@ pub const LATENCY_NOT_APPLIED: Class = class("recording.latency-not-applied", "R
 pub const START_ESTIMATED: Class = class("recording.start-estimated", "Recording start estimated", 3);
 pub const SHIFT_NOT_APPLIED: Class = class("recording.shift-not-applied", "Recording placed without the plug-in delay", 3);
 pub const RELATED_TIMING: Class = class("recording.related-timing", "Related tracks record with different timing", 3);
+pub const MIDI_NOT_RECORDED: Class = class("recording.midi-not-recorded", "Some MIDI was not recorded", 1);
+pub const KEPT_BEFORE_CLIP: Class = class("recording.kept-before-clip", "Notes are kept before the clip's start", 3);
 /// Every recording class.
-pub const CLASSES: [Class; 16] = [
+pub const CLASSES: [Class; 18] = [
     LOST,
+    MIDI_NOT_RECORDED,
+    KEPT_BEFORE_CLIP,
     MIDI_PRESS_LOST,
     MIDI_PRESS_INTERRUPTED,
     MIDI_UNRECOVERED,
@@ -130,6 +138,8 @@ impl Reason {
             Reason::Apart(_) => APART,
             Reason::MidiPressLost => MIDI_PRESS_LOST,
             Reason::MidiPressInterrupted => MIDI_PRESS_INTERRUPTED,
+            Reason::MidiNotRecorded(_) => MIDI_NOT_RECORDED,
+            Reason::KeptBeforeClip(_) => KEPT_BEFORE_CLIP,
             Reason::RecoveredLead(_) => ENDED_EARLY,
             Reason::LeadOnly(_) => LEAD_ONLY,
             Reason::MidiUnrecovered => MIDI_UNRECOVERED,
@@ -158,6 +168,8 @@ impl Reason {
             Reason::MidiPressLost => o::PRESS_LOST.to_string(),
             Reason::MidiPressInterrupted => crate::take_placement::PRESS_INTERRUPTED_NOTE.to_string(),
             Reason::PartUnplaced(text)
+            | Reason::MidiNotRecorded(text)
+            | Reason::KeptBeforeClip(text)
             | Reason::RecoveredLead(text)
             | Reason::LeadOnly(text)
             | Reason::LatencyNotApplied(text)

@@ -574,6 +574,11 @@ impl PreparedMidi {
         self.built.is_empty()
     }
 
+    /// The notes of all its takes.
+    pub(crate) fn notes(&self) -> usize {
+        self.built.iter().map(|b| b.sequence.notes.len()).sum()
+    }
+
     /// What to say of its laps once the pass is placed.
     pub fn said(&self) -> &[String] {
         &self.said

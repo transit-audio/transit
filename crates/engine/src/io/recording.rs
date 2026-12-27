@@ -403,6 +403,8 @@ pub struct PassPlaced {
     pub midi: MidiOutcome,
     /// The MIDI takes placed: distinct lap indices of the new (not merged) MIDI clips.
     pub midi_takes: usize,
+    /// The notes the MIDI side recorded: a take over an older one of the same pass moves some out of its clip.
+    pub midi_notes: usize,
     /// Why the pass was kept but not placed, when it was refused.
     pub refused: Option<String>,
     /// The members a refusal tagged with the pass identity its caller named ([`place_pass_as`]).
@@ -498,7 +500,7 @@ pub(crate) fn unreadable_kept(e: &mut Engine, why: &str, midi: MidiOutcome) -> P
     log::warn!("recording: the kept recording's listing is not consistent: {why}");
     e.warn(UNREADABLE_KEPT.to_string());
     let refused = Some(UNREADABLE_KEPT.trim_end_matches('.').to_string());
-    PassPlaced { audio: Vec::new(), audio_takes: 0, midi, midi_takes: 0, refused, kept: None, notices: Vec::new() }
+    PassPlaced { audio: Vec::new(), audio_takes: 0, midi, midi_takes: 0, midi_notes: 0, refused, kept: None, notices: Vec::new() }
 }
 
 /// Why the entries the document `s` lists for the pass `pass` are not consistent with its `plan`
@@ -745,6 +747,7 @@ fn place_core(
     if let (Placement::Folded { .. }, None) = (how, from.parts) {
         fold_punch(e, plan, &ids);
     }
+    let midi_notes = midi.as_ref().map_or(0, crate::midi_take::PreparedMidi::notes);
     let (midi, midi_takes) = match midi.map(|m| crate::midi_take::commit(e, m, &numbers)) {
         None => (MidiOutcome::Empty, 0),
         Some(Ok((placed, new))) => {
@@ -794,7 +797,8 @@ fn place_core(
     // Refused files have no source to undo; their references survive every history step (#192).
     let unreadable: Vec<transit_model::UnplacedTake> = staged.unplaced.into_iter().map(|u| u.entry).collect();
     e.remember_unplaced_takes(&unreadable);
-    Ok(PassPlaced { audio: ids, audio_takes: crate::takes::pass::takes_placed(laps), midi, midi_takes, refused: None, kept: None, notices })
+    let audio_takes = crate::takes::pass::takes_placed(laps);
+    Ok(PassPlaced { audio: ids, audio_takes, midi, midi_takes, midi_notes, refused: None, kept: None, notices })
 }
 
 /// Why a pass is kept but not placed when an audio track it recorded on is gone.
@@ -873,7 +877,7 @@ fn refuse(e: &mut Engine, staged: StagedAudio, r: Refusal<'_>) -> PassPlaced {
         unresolved: unreadable.iter().map(unplaced_path).collect(),
         journal: listed.map(Path::to_path_buf),
     });
-    PassPlaced { audio: Vec::new(), audio_takes: 0, midi, midi_takes: 0, refused: Some(why), kept, notices: Vec::new() }
+    PassPlaced { audio: Vec::new(), audio_takes: 0, midi, midi_takes: 0, midi_notes: 0, refused: Some(why), kept, notices: Vec::new() }
 }
 
 /// The path an entry lists.
@@ -1151,7 +1155,10 @@ fn prepare_audio(
         };
         let ((pieces, merged, short), losses) = match from.parts {
             Some(parts) => {
-                let (pieces, losses) = crate::take_parts::pieces(parts, lead, frames, punch);
+                let (pieces, mut losses) = crate::take_parts::pieces(parts, lead, frames, punch);
+                if !from.recovered {
+                    losses = losses.into_iter().map(crate::take_parts::Loss::at_stop).collect();
+                }
                 ((pieces.into_iter().map(Piece::of).collect(), 0, 0), losses)
             }
             None => {
