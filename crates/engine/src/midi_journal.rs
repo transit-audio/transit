@@ -6,7 +6,8 @@
 //! (`{"overrun":{"frame":..,"strips":..}}`, [`Overrun`]): a block in which render-worker strips
 //! were silence while the pass recorded (ADR 0029). Marks never change the rebuilt clip. The live
 //! controller snapshot taken when the pass's capture started (ADR 0069 section 4.3, S1) is one
-//! line of its own (`{"snapshot":[..]}`, [`Held`] entries), never a timed record. A line
+//! line of its own (`{"snapshot":[..]}`, [`Held`] entries), never a timed record. A pass over a
+//! followed clock has lines of its own kind in place of records ([`parts`]). A line
 //! cut off by a crash fails to parse and ends the journal; everything before it is kept.
 //!
 //! The writer runs on the control thread (it is fed from the drained capture queue); the audio
@@ -20,6 +21,21 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use transit_model::{ClipId, TrackId};
 use transit_time::{Range, Samples};
+
+#[path = "midi_journal_parts.rs"]
+pub mod parts;
+use parts::{JournalParts, PartsLine};
+
+/// The parts file beside the first of `takes` that has one, read. A file that cannot be read tells nothing,
+/// as one that was cut off in its first line: the pass had parts, and where its audio lies is not known.
+pub(crate) fn parts_file_beside<'a>(takes: impl Iterator<Item = &'a Path>) -> Option<transit_model::parts_file::PassHeard> {
+    let file = takes.map(transit_model::parts_file::parts_file).find(|file| file.is_file())?;
+    let read = std::fs::File::open(&file).and_then(|f| transit_model::parts_file::read(std::io::BufReader::new(f)));
+    Some(read.unwrap_or_else(|e| {
+        log::warn!("{}: {e}", file.display());
+        Default::default()
+    }))
+}
 
 /// The file extension of a journal.
 pub const EXTENSION: &str = "midijournal";
@@ -361,6 +377,18 @@ impl Writer {
         written
     }
 
+    /// Append `lines` of a pass over a followed clock ([`parts`]), each part's boundary before its
+    /// events, creating the file with `header` first; flushed and failing as [`Writer::append`].
+    pub fn append_parts(&mut self, header: &Header, lines: &[PartsLine]) -> std::io::Result<()> {
+        if self.failed {
+            return Ok(());
+        }
+        let due = self.flushed.elapsed() >= FLUSH_EVERY;
+        let written = self.write_lines(header, lines).and_then(|()| if due { self.flush() } else { Ok(()) });
+        self.failed = written.is_err();
+        written
+    }
+
     /// How many of the pass's overrun marks the journal has taken.
     pub fn marks(&self) -> usize {
         self.marks
@@ -428,6 +456,8 @@ pub struct Journal {
     pub overruns: Vec<Overrun>,
     /// The live controller snapshot, empty when the journal has none.
     pub snapshot: Vec<Held>,
+    /// The boundaries and events of a pass over a followed clock.
+    pub parts: JournalParts,
     /// The journal did not read whole to its end ([`read`] only; [`read_journal`] says which way).
     pub truncated: bool,
 }
@@ -464,6 +494,7 @@ struct Scan {
     records: Vec<Record>,
     overruns: Vec<Overrun>,
     snapshot: Vec<Held>,
+    parts: JournalParts,
     end: End,
 }
 
@@ -472,7 +503,8 @@ struct Scan {
 /// off only when it parses (it then has no records).
 fn scan(mut reader: impl BufRead, path: &Path) -> Scan {
     let shown = path.display();
-    let mut out = Scan { header: None, records: Vec::new(), overruns: Vec::new(), snapshot: Vec::new(), end: End::Complete };
+    let mut out =
+        Scan { header: None, records: Vec::new(), overruns: Vec::new(), snapshot: Vec::new(), parts: JournalParts::default(), end: End::Complete };
     let mut line = Vec::new();
     if let Err(e) = reader.read_until(b'\n', &mut line) {
         out.end = End::ReadError(format!("{shown}: {e}"));
@@ -517,6 +549,7 @@ fn scan(mut reader: impl BufRead, path: &Path) -> Scan {
             out.snapshot.extend(s.snapshot);
         } else if let (Some(h), Ok(l)) = (out.header.as_mut(), serde_json::from_slice::<Latched>(body)) {
             h.join(l);
+        } else if serde_json::from_slice::<PartsLine>(body).is_ok_and(|l| out.parts.add(l)) {
         } else {
             out.end = End::Malformed(format!("{shown}: line {n} is not a MIDI journal record"));
             return out;
@@ -537,8 +570,8 @@ pub fn read_journal(path: &Path) -> Reading {
 
 /// What a finished [`scan`] reads as.
 fn reading(scan: Scan) -> Reading {
-    let Scan { header, records, overruns, snapshot, end } = scan;
-    let journal = |truncated| header.map(|header| Journal { header, records, overruns, snapshot, truncated });
+    let Scan { header, records, overruns, snapshot, parts, end } = scan;
+    let journal = |truncated| header.map(|header| Journal { header, records, overruns, snapshot, parts, truncated });
     match end {
         End::Complete => journal(false).map_or_else(|| Reading::Malformed("no MIDI journal header".into()), Reading::Complete),
         End::CutOff => journal(true).map_or_else(|| Reading::Malformed("no MIDI journal header".into()), Reading::CutOff),
@@ -556,7 +589,9 @@ pub fn read(path: &Path) -> Result<Journal> {
     let scan = scan(BufReader::new(std::fs::File::open(path).map_err(io)?), path);
     let truncated = !matches!(scan.end, End::Complete);
     match (scan.header, scan.end) {
-        (Some(header), _) => Ok(Journal { header, records: scan.records, overruns: scan.overruns, snapshot: scan.snapshot, truncated }),
+        (Some(header), _) => {
+            Ok(Journal { header, records: scan.records, overruns: scan.overruns, snapshot: scan.snapshot, parts: scan.parts, truncated })
+        }
         (None, End::Malformed(why) | End::ReadError(why)) => Err(EngineError::Io(why)),
         (None, End::Complete | End::CutOff) => Err(EngineError::Io(format!("{}: not a MIDI journal", path.display()))),
     }
@@ -643,6 +678,8 @@ pub struct JournalPass {
     /// HEARD tracks whose shift never followed the header (its `pending` left after reading): placed
     /// at their arrival with shift 0, recovered without their delay (rule 3.12).
     pub unlatched: Vec<TrackId>,
+    /// Of a pass over a followed clock: its parts and their events, in place of `events`.
+    pub parts: Option<crate::take_parts::PassParts>,
 }
 
 impl JournalPass {
@@ -686,7 +723,7 @@ pub fn read_pass(path: &Path, takes: Vec<crate::io::Take>) -> Result<JournalPass
     let (journal, cut_off) = match read_journal(path) {
         Reading::Complete(j) => (j, None),
         Reading::CutOff(j) => {
-            let n = j.records.len();
+            let n = j.records.len() + j.parts.events.len();
             (j, Some(n))
         }
         Reading::Malformed(why) | Reading::ReadError(why) => return Err(EngineError::Io(why)),
@@ -718,7 +755,8 @@ pub fn read_pass(path: &Path, takes: Vec<crate::io::Take>) -> Result<JournalPass
         unplaced: None,
     };
     let held = journal.snapshot.clone();
-    Ok(JournalPass { plan, events, stop, loop_range: h.loop_range, cut_off, held, shifts: h.shifts.clone(), unlatched: h.pending.clone() })
+    let parts = journal.parts.of_pass(h.session_rate);
+    Ok(JournalPass { plan, events, stop, loop_range: h.loop_range, cut_off, held, shifts: h.shifts.clone(), unlatched: h.pending.clone(), parts })
 }
 
 /// After a recovered pass placed `ids` (`before`: the session before it was placed): the new clips
@@ -837,7 +875,14 @@ mod tests {
     #[test]
     fn an_activated_heard_journal_places_by_arrival_and_no_other_does() {
         let note = Record { lead: 128, ..rec(10_000 + 1_128, Msg::NoteOn { pitch: 60, velocity: 100 }) };
-        let journal = |header: Header| Journal { header, records: vec![note], overruns: Vec::new(), snapshot: Vec::new(), truncated: false };
+        let journal = |header: Header| Journal {
+            header,
+            records: vec![note],
+            overruns: Vec::new(),
+            snapshot: Vec::new(),
+            parts: JournalParts::default(),
+            truncated: false,
+        };
         let heard = journal(header(vec![TrackId(1)]).with_arrival(vec![TrackId(1)]));
         assert_eq!(heard.events().iter().map(|e| e.offset).collect::<Vec<_>>(), vec![1_000], "arrival");
         let plain = journal(header(vec![TrackId(1)]));

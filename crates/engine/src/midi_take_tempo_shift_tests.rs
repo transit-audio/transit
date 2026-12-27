@@ -99,6 +99,6 @@ fn a_journal_record_carries_the_tempo_shift() {
     assert_eq!(serde_json::from_str::<Record>(&line).unwrap(), plain);
     let record = Record { tempo_shift: 600, ..plain };
     let read: Record = serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();
-    let journal = Journal { header, records: vec![read], overruns: Vec::new(), snapshot: Vec::new(), truncated: false };
+    let journal = Journal { header, records: vec![read], overruns: Vec::new(), snapshot: Vec::new(), parts: Default::default(), truncated: false };
     assert_eq!(journal.events(), vec![on(10_000, 62)]);
 }

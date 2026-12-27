@@ -189,6 +189,9 @@ pub fn ordinal(n: usize) -> String {
     format!("{n}{suffix}")
 }
 
+#[path = "take_parts_read.rs"]
+pub mod read;
+
 #[cfg(test)]
 #[path = "take_parts_tests.rs"]
 mod tests;
