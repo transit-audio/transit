@@ -57,6 +57,16 @@ pub(super) fn keep_up_with_the_input_clock(t: &mut T, pumped: u64) {
     assert_eq!(dropped, 0, "the input clock worker's lane dropped observations by block {pumped}: the rig outran it");
 }
 
+/// Host frames, no device block, until `done`: a wait for a thread the rig does not step (the take
+/// writer, the device clock worker).
+#[track_caller]
+pub(super) fn wait_for_a_thread(t: &mut T, what: &str, mut done: impl FnMut(&mut T) -> bool) {
+    transit_rt::testing::stall::until(what, || {
+        t.frames(1);
+        done(t)
+    });
+}
+
 /// The openings of every sentence the product builds for a pass not placed, each ending where
 /// the reason begins: built by the product's own builders around a marker reason.
 fn not_placed_leads() -> Vec<String> {

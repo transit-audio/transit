@@ -85,7 +85,7 @@ mod readout_tests;
 pub(crate) mod reconnect;
 mod recording;
 #[cfg(test)]
-pub(crate) use recording::{PLACEMENT_PENDING, PLACEMENT_PENDING_AFTER, refused_start_note};
+pub(crate) use recording::{PLACEMENT_PENDING, PLACEMENT_PENDING_AFTER, refused_start_note, still_recording_note};
 #[cfg(test)]
 mod render_phase_tests;
 #[cfg(test)]
