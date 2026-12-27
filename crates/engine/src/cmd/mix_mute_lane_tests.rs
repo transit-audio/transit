@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! The commands that write automation or map a controller refuse the Master's mute (#944).
 use super::*;
-use transit_model::{AutomationLane, ChannelFormat, Session, TrackKind};
+use transit_model::{AutomationLane, ChannelFormat, Control, ControlTarget, Mapping, MidiSource, Session, SourceKind, Strip, TrackKind};
 
 /// Kick and Snare (audio) and a Master, in an engine.
 fn rig() -> (Engine, [TrackId; 3]) {
@@ -144,4 +144,70 @@ fn a_paste_with_automation_does_not_bring_a_mute_lane_to_the_master() {
     // Control: the same paste onto a track brings the lane.
     e.execute("edit.paste", &json!({"tracks": [snare.0], "at": 1000})).unwrap();
     assert_eq!(points(&e, snare, &AutoParam::Mute), 2);
+}
+
+fn pad(number: u8) -> Value {
+    json!({"port": "Pads", "channel": 1, "kind": "note", "number": number})
+}
+
+fn refusal(e: &mut Engine, command: &str, p: &Value) -> String {
+    e.execute(command, p).expect_err(&format!("{command} {p}")).to_string()
+}
+
+#[test]
+fn the_masters_mute_is_no_target_for_a_mapping_or_a_learn() {
+    let (mut e, [kick, _, master]) = rig();
+    let (undo, before, profile) = (e.undo_pushes(), e.session().clone(), e.midi_profile().clone());
+    // By id in the session, and by id or by the position the Master holds in the profile.
+    let targets = [
+        json!({"target": format!("track:{}:mute", master.0)}),
+        json!({"target": format!("track:{}:mute", master.0), "scope": "profile"}),
+        json!({
+            "target": "strip:3:mute", "scope": "profile"
+        }),
+    ];
+    for t in &targets {
+        let mut map = t.clone();
+        map["source"] = pad(36);
+        for (command, p) in [("midi.map", &map), ("midi.learn", t)] {
+            let why = refusal(&mut e, command, p);
+            assert!(why.ends_with(NO_MASTER_MUTE), "{command} {p}: {why}");
+        }
+    }
+    assert_eq!((*e.session() == before, e.midi_profile() == &profile, e.learn().is_none(), e.undo_pushes()), (true, true, true, undo));
+    // Control: a track's mute and the Master's volume are targets as before.
+    e.execute("midi.map", &json!({"source": pad(37), "target": format!("track:{}:mute", kick.0)})).unwrap();
+    e.execute("midi.map", &json!({"source": pad(38), "target": format!("track:{}:volume", master.0)})).unwrap();
+    e.execute("midi.learn", &json!({"target": "strip:1:mute", "scope": "profile"})).unwrap();
+    assert_eq!(e.session().midi_mappings.len(), 2);
+}
+
+#[test]
+fn a_move_onto_the_masters_mute_is_refused_and_the_mapping_stays_where_it_was() {
+    let (mut e, [kick, _, master]) = rig();
+    let from = format!("track:{}:mute", kick.0);
+    e.execute("midi.map", &json!({"source": pad(37), "target": from})).unwrap();
+    let before = e.session().midi_mappings.clone();
+    let why = refusal(&mut e, "midi.map", &json!({"source": pad(37), "target": format!("track:{}:mute", master.0), "from": {"target": from}}));
+    assert!(why.ends_with(NO_MASTER_MUTE), "{why}");
+    assert_eq!(e.session().midi_mappings, before);
+}
+
+#[test]
+fn a_mapping_to_the_masters_mute_stored_by_an_earlier_build_is_kept_until_it_is_forgotten() {
+    let (mut e, [kick, _, master]) = rig();
+    let target = ControlTarget { strip: Strip::Track(master), control: Control::Mute };
+    let stored = Mapping::new(MidiSource { port: "Pads".into(), channel: Some(0), kind: SourceKind::Note, number: 36 }, target.clone());
+    let mut s = e.session().clone();
+    s.midi_mappings.set(stored.clone()).unwrap();
+    e.replace_session(s);
+    // Other mappings come and go beside it, and the list shows it.
+    e.execute("midi.map", &json!({"source": pad(37), "target": format!("track:{}:mute", kick.0)})).unwrap();
+    e.execute("midi.unmap", &json!({"target": format!("track:{}:mute", kick.0)})).unwrap();
+    assert_eq!(e.session().midi_mappings.for_target(&target), Some(&stored));
+    let listed = e.execute("midi.mappings", &json!({})).unwrap().to_string();
+    assert!(listed.contains(&target.to_string()), "{listed}");
+    // It can be forgotten, as any mapping.
+    e.execute("midi.unmap", &json!({"target": target.to_string()})).unwrap();
+    assert!(e.session().midi_mappings.for_target(&target).is_none());
 }

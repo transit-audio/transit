@@ -116,11 +116,26 @@ fn check_device(e: &Engine, id: &str, target: &ControlTarget) -> Result<()> {
     Ok(())
 }
 
+/// The Master has no mute, so its mute is no target: not by its id, and not by the position it
+/// holds now. A mapping an earlier build stored is left alone; it stays and does nothing.
+fn check_mute(e: &Engine, id: &str, target: &ControlTarget) -> Result<()> {
+    if target.control != Control::Mute {
+        return Ok(());
+    }
+    let s = e.session();
+    let track = match target.strip {
+        Strip::Track(t) => s.track(t),
+        Strip::Position(n) => s.tracks.get(usize::from(n).wrapping_sub(1)),
+    };
+    if track.is_some_and(|t| !t.can_mute()) { Err(bad(id, super::NO_MASTER_MUTE)) } else { Ok(()) }
+}
+
 fn learn(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "midi.learn";
     let scope = scope_of(p, id)?.unwrap_or(Scope::Session);
     let target = normalize(e, id, target_param(p, id)?, scope)?;
     check_device(e, id, &target)?;
+    check_mute(e, id, &target)?;
     e.learn = Some(LearnArm { target: target.clone(), scope });
     e.midi_profile_revision = e.midi_profile_revision.wrapping_add(1);
     Ok(json!({"armed": target.to_string(), "scope": scope}))
@@ -148,6 +163,7 @@ fn map(e: &mut Engine, p: &Value) -> Result<Value> {
     let scope = scope_of(p, id)?.unwrap_or(Scope::Session);
     let target = normalize(e, id, target_param(p, id)?, scope)?;
     check_device(e, id, &target)?;
+    check_mute(e, id, &target)?;
     let mut m = Mapping::new(source_param(p, id)?, target.clone());
     m.mode = match str_param(p, "mode") {
         None | Some("pickup") => MapMode::Pickup,
