@@ -426,6 +426,91 @@ fn recording_with_cycle_on_at_transits_own_tempo_is_unchanged() {
     }
 }
 
+/// Holds the MIDI ingress worker before its scan, as a starved thread would be: what the host
+/// hands it from here on (the end of following) is not taken until [`let_go`].
+fn hold_ingress(r: &mut Rig) {
+    r.app.player.as_ref().unwrap().hold_midi_ingress_scan_for_test(true);
+    r.until("the ingress worker held before its scan", |r| r.app.player.as_ref().unwrap().midi_ingress_scan_held_for_test());
+}
+
+/// Lets the ingress worker go and waits until it has taken everything handed to it meanwhile.
+fn let_go(r: &mut Rig) {
+    r.app.player.as_ref().unwrap().hold_midi_ingress_scan_for_test(false);
+    r.settle_ingress();
+}
+
+/// After EXT is switched off transit's transport is its own from the next command on, whatever
+/// the MIDI ingress worker has taken of the change by then (the callback reads what that worker
+/// last published about the followed device, and the worker may not have run since). Record
+/// records: it never waits for a master transit no longer follows, and it is never withdrawn with
+/// nothing said. With the worker held before EXT goes off, with host steps between or none, and
+/// with nothing held and Record in the same host step as EXT off; with Cycle on (the pass is
+/// planned over the cycle, as at transit's own tempo) and off.
+#[test]
+fn record_after_ext_off_records_whatever_the_ingress_worker_has_taken() {
+    for (held, steps_between) in [(true, 2), (true, 0), (false, 0)] {
+        for cycle in [true, false] {
+            let what = format!("worker held {held}, {steps_between} steps between, Cycle {cycle}");
+            let (mut r, _drum) = rig(&format!("follow-off-record-{held}-{steps_between}-{cycle}"), Follow::Clock, cycle);
+            r.steps(4);
+            if held {
+                hold_ingress(&mut r);
+            }
+            r.run("midi.sync_follow", json!({"value": false})).unwrap();
+            r.steps(steps_between);
+            assert!(!r.app.following_clock(), "{what}: transit keeps its own tempo");
+            r.run("transport.record", json!({})).unwrap();
+            r.until("recording", |r| {
+                let phase = r.app.lifecycle.phase;
+                assert!(!matches!(phase, TransportPhase::WaitingForClock { .. }), "{what}: Record waits for a master transit does not follow");
+                assert!(r.app.record_engaged(), "{what}: the Record was withdrawn with nothing said: {phase:?} (status: {})", r.app.status);
+                recording(r)
+            });
+            let plan = r.app.take_plan.as_ref().expect("a take plan");
+            assert_eq!(plan.cycle.map(|c| (c.start, c.end)), cycle.then_some(REGION), "{what}: the pass is planned as at transit's own tempo");
+            if held {
+                let_go(&mut r);
+            }
+            let from = r.app.position();
+            r.steps(8);
+            assert!(recording(&r) && r.app.is_playing(), "{what}: the take records on: {:?}", r.app.lifecycle.phase);
+            assert!(r.app.position() > from, "{what}: playback moves at transit's own tempo");
+            r.run("transport.stop", json!({})).unwrap();
+            r.until("stopped", |r| r.app.lifecycle.phase == TransportPhase::Stopped && crate::host::testing::nothing_records(&r.app));
+        }
+    }
+}
+
+/// The same for Play: after EXT is switched off, Play plays, whatever the ingress worker has
+/// taken of the change. The host never shows Playing while the callback stands still.
+#[test]
+fn play_after_ext_off_plays_whatever_the_ingress_worker_has_taken() {
+    for (held, steps_between) in [(true, 2), (true, 0), (false, 0)] {
+        let what = format!("worker held {held}, {steps_between} steps between");
+        let (mut r, _drum) = rig(&format!("follow-off-play-{held}-{steps_between}"), Follow::Clock, false);
+        r.steps(4);
+        if held {
+            hold_ingress(&mut r);
+        }
+        r.run("midi.sync_follow", json!({"value": false})).unwrap();
+        r.steps(steps_between);
+        r.run("transport.play", json!({})).unwrap();
+        r.until("playing", |r| {
+            let shown = r.app.lifecycle.phase == TransportPhase::Playing;
+            assert!(!shown || r.app.is_playing(), "{what}: the host shows Playing and nothing plays");
+            r.app.is_playing()
+        });
+        if held {
+            let_go(&mut r);
+        }
+        let from = r.app.position();
+        r.steps(8);
+        assert!(r.app.is_playing() && r.app.position() > from, "{what}: playback goes on at transit's own tempo");
+        r.run("transport.stop", json!({})).unwrap();
+        r.until("stopped", |r| r.app.lifecycle.phase == TransportPhase::Stopped && !r.app.is_playing());
+    }
+}
+
 /// The other order cannot be reached: following cannot begin while a recording runs. During a
 /// take with Cycle on at transit's own tempo, choosing Transport and Clock for the device and
 /// switching EXT on are both refused (sync settings change only while the transport is stopped
