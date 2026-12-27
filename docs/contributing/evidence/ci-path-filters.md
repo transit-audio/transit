@@ -302,9 +302,11 @@ those directories: `crates/mix/tests/common/sched.rs:211-214` and `render_graph.
 `crates/playback/src/backend/cpal_convert_golden.rs` includes a source file of `crates/audio-wasapi`.
 
 `transit-playback` joined the jobs because the playback crate runs the mix on the audio device and
-`ci.yml` tests it on three runners only, in the feature set of a whole-workspace run. Here it is linted
-with all targets and tested on the four runners, the Intel Mac included, in the feature set of these
-three crates alone. Its path dependencies that the other two crates do not bring are in the lists:
+`ci.yml` tests it on three runners only: in the feature set of a whole-workspace run on each, and on
+Linux also with `transit-audio-jack` and `audio-bench` in the native JACK feature set, without the
+System Audio simulations. It never tests it on the Intel Mac, and never in the feature set of
+`transit-rt`, `transit-mix` and `transit-playback` alone. Here it is linted with all targets and
+tested on the four runners, the Intel Mac included, in that feature set. Its path dependencies that the other two crates do not bring are in the lists:
 `crates/audio-asio`, `crates/audio-backend`, `crates/audio-jack`, `crates/audio-wasapi`,
 `crates/midi-io` and `crates/plugin-host`. A platform backend is listed on every runner, whichever
 target builds it: the gate reads the manifests, not one target's build. A new path dependency, or a
