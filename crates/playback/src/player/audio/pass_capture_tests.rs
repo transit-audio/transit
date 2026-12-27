@@ -146,6 +146,19 @@ fn an_event_waits_for_the_heard_delay() {
     assert_eq!(rig.spots(), [(on(60), [part(0, 15_000), part(0, 14_000), part(0, 13_520)])], "96 samples are 48 frames of a 24 kHz device");
 }
 
+/// A pass so short that what was heard as it latched is never known: at its close its events are given out all the same,
+/// with no place for a track placed as heard.
+#[test]
+fn an_event_that_still_waits_at_the_close_is_given_out() {
+    let mut rig = Rig::new();
+    rig.b.heard(None, RATES);
+    rig.event(1_050, 20, on(60));
+    rig.play(1_100, 11.0, 1_200);
+    assert_eq!(rig.spots(), []);
+    rig.b.close(at(1_200), &place, ClosedBy::Stop);
+    assert_eq!(rig.spots(), [(on(60), [part(0, 10_500), part(0, 10_300), Spot::Nowhere])]);
+}
+
 /// The master stops at 1,700 and starts from the top at 2,000. What was heard before the stop is captured though it
 /// arrives after it, but did not sound; what is played into the pause is counted; what is played right after the
 /// start was heard before it.
