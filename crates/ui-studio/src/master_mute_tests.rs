@@ -11,7 +11,7 @@ use crate::automation::{Lane, LaneView, choices};
 use crate::mixer::StripLayout;
 use crate::tests::*;
 use crate::widgets::toggle::Lit;
-use transit_model::{AutoParam, AutomationLane, TrackHeight, TrackKind};
+use transit_model::{AutoParam, AutomationLane, Control, ControlTarget, Mapping, MidiSource, SourceKind, Strip, TrackHeight, TrackKind};
 use transit_playback::MapMsg;
 
 const NOTICE: &str = "The Master has no mute.";
@@ -234,21 +234,30 @@ fn mute_over_a_selection_of_the_master_and_two_tracks_mutes_the_two_and_says_why
 }
 
 #[test]
-fn a_midi_control_mapped_to_the_masters_mute_changes_nothing_and_the_mapping_is_kept() {
+fn a_stored_mapping_to_the_masters_mute_is_kept_does_nothing_and_says_so_once() {
     let (mut app, ctx, mut time, a, m) = arrangement();
-    for (t, note) in [(m, 36), (a, 37)] {
-        let source = json!({"port": "Pads", "channel": 1, "kind": "note", "number": note});
-        app.run("midi.map", json!({"source": source, "target": format!("track:{}:mute", t.0)})).unwrap();
+    // The mappings are put in the session as an earlier build left them.
+    let source = |number| MidiSource { port: "Pads".into(), channel: Some(0), kind: SourceKind::Note, number };
+    let mut s = app.engine.session().clone();
+    for (t, number) in [(m, 36), (a, 37)] {
+        s.midi_mappings.set(Mapping::new(source(number), ControlTarget { strip: Strip::Track(t), control: Control::Mute })).unwrap();
     }
+    app.engine.replace_session(s);
     frames(&mut app, &ctx, 2, &mut time);
     assert_eq!(app.midi_learn.resolved_len(), 2);
     let mappings = app.engine.session().midi_mappings.clone();
     let undo = undo_len(&mut app);
-    // A toggle press, then presses that set it on and off, as a button and a key send them.
-    for set in [None, Some(true), Some(false)] {
+    // The first press says why nothing happens.
+    app.midi_learn_apply((0, vec![MapMsg::Press { epoch: 0, index: 0, set: None }]), 1.0);
+    assert_eq!(status(&app).as_deref(), Some(NOTICE));
+    app.status.clear();
+    // Later presses say nothing: a toggle press, presses that set it on and off, as a button and
+    // a key send them, and presses frames later.
+    for set in [None, Some(true), Some(false), None] {
         app.midi_learn_apply((0, vec![MapMsg::Press { epoch: 0, index: 0, set }]), 1.0);
+        frames(&mut app, &ctx, 2, &mut time);
         assert!(!app.engine.session().track(m).unwrap().mixer.mute, "{set:?}");
-        assert_eq!(status(&app).as_deref(), Some(NOTICE), "{set:?}");
+        assert_eq!(status(&app), None, "{set:?}");
     }
     assert_eq!(undo_len(&mut app), undo, "no undo step");
     assert_eq!(app.engine.session().midi_mappings, mappings, "the mapping stays in the session");
