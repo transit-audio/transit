@@ -15,11 +15,17 @@ use transit_rt::testing::stall;
 
 const CLOCK: u8 = 0xf8;
 const START: u8 = 0xfa;
+const CONTINUE: u8 = 0xfb;
+const STOP: u8 = 0xfc;
 /// The session's plan delay (`latent_inserts`: five compressors of 480 samples).
 const DELAY: f64 = 2_400.0;
 /// How far a clip's note may lie from the position heard: half a tick (12.5 samples at the session's
 /// 120 BPM; notes are stored in ticks), and one sample for the playhead's and the stamp's rounding.
 const HALF_A_TICK: f64 = 13.5;
+
+fn port(p: &PortKey) -> serde_json::Value {
+    json!({"backend": p.backend.as_str(), "name": p.name, "ordinal": p.ordinal, "id": p.id})
+}
 
 struct Followed {
     r: Rig,
@@ -27,10 +33,13 @@ struct Followed {
     fake: Fake,
     drum: PortKey,
     keyboard: PortKey,
+    synth: PortKey,
     /// The next Clock's number, when it is due, and the master's tempo.
     clock: u64,
     next: f64,
     bpm: f64,
+    /// What the master sends 1 ms before a Clock: (the Clock's number, the message).
+    master: Vec<(u64, u8)>,
     /// Keys still to play: (host time, message), in order.
     keys: std::collections::VecDeque<(u64, [u8; 3])>,
     /// The playhead after each block that played: (the next output frame, its session sample).
@@ -47,13 +56,23 @@ impl Followed {
         let (drum, keyboard, synth) = (fake.add_input("Drum"), fake.add_input("Keyboard"), fake.add_output("Synth"));
         let now = T0 + u64::try_from(block_ns(r.block)).unwrap();
         let midi = r.t.app.player.as_mut().unwrap().enable_midi_stepped_for_test(fake.io(), now);
-        let port = |p: &PortKey| json!({"backend": p.backend.as_str(), "name": p.name, "ordinal": p.ordinal, "id": p.id});
-        let (keys, drum_port, synth_port) = (r.keys.unwrap(), port(&drum), port(&synth));
-        let mut f =
-            Self { r, midi, fake, drum, keyboard, clock: 0, next: f64::INFINITY, bpm, keys: std::collections::VecDeque::new(), played: Vec::new() };
+        let drum_port = port(&drum);
+        let mut f = Self {
+            r,
+            midi,
+            fake,
+            drum,
+            keyboard,
+            synth,
+            clock: 0,
+            next: f64::INFINITY,
+            bpm,
+            master: vec![(24, START)],
+            keys: std::collections::VecDeque::new(),
+            played: Vec::new(),
+        };
         f.until("both inputs are listed", |app| app.sync_world().inputs.len() == 2);
-        f.r.cmd("midi.output", json!({"track": keys.0, "port": synth_port, "channel": 1}));
-        f.r.cmd("mix.placement", json!({"track": keys.0, "value": placement}));
+        f.route(placement);
         f.r.cmd("midi.sync_input", json!({"port": drum_port, "mode": "transport_and_clock"}));
         f.until("following", |app| app.follow_view(&app.sync_world()).state == "following");
         f.until("both inputs are open", |app| {
@@ -63,6 +82,13 @@ impl Followed {
         f.until("the callback plays the session", |app| app.player.as_ref().unwrap().plays(&app.engine.session_arc()));
         f.next = f.now() as f64;
         f
+    }
+
+    /// `Keys` plays the external instrument and is placed as `placement` says.
+    fn route(&mut self, placement: &str) {
+        let keys = self.r.keys.unwrap().0;
+        self.r.cmd("midi.output", json!({"track": keys, "port": port(&self.synth), "channel": 1}));
+        self.r.cmd("mix.placement", json!({"track": keys, "value": placement}));
     }
 
     fn now(&self) -> u64 {
@@ -75,8 +101,8 @@ impl Followed {
         let mut sent = false;
         while self.next <= now as f64 {
             let (due, drum) = (self.next as u64, self.fake.input_port(&self.drum).unwrap());
-            if self.clock == 24 {
-                assert!(drum.deliver_at(0, due - 1_000_000, &[START]));
+            for &(_, message) in self.master.iter().filter(|m| m.0 == self.clock) {
+                assert!(drum.deliver_at(0, due - 1_000_000, &[message]));
             }
             assert!(drum.deliver_at(0, due, &[CLOCK]));
             self.clock += 1;
@@ -153,11 +179,12 @@ impl Followed {
     /// note lies from the position heard as it was played (`delay`: how long before it that was rendered).
     fn record(&mut self, keys: &[(u8, u64)], delay: f64) -> Vec<(u8, f64)> {
         self.until_clock(60);
+        let from = self.clock;
         assert!(self.r.t.app.is_playing(), "the master plays");
         self.r.cmd("transport.record", json!({}));
-        self.until_clock(80);
+        self.until_clock(from + 20);
         let played: Vec<_> = keys.iter().map(|&(key, after)| (key, self.play(key, after))).collect();
-        self.until_clock(150);
+        self.until_clock(from + 90);
         assert!(self.keys.is_empty(), "every key was played");
         self.r.cmd("transport.stop", json!({}));
         for _ in 0..60 {
@@ -201,6 +228,36 @@ fn a_note_placed_as_monitored_lies_where_it_was_played_at_another_tempo_than_the
         let off = f.record(&KEYS, 0.0);
         eprintln!("master at {bpm}: notes lie off by {off:?}");
         assert!(off.iter().all(|o| o.1.abs() <= HALF_A_TICK), "master at {bpm}: samples from the position rendered, by key: {off:?}");
+    }
+}
+
+/// The master at 150 BPM stops, New or Open replaces the session, and the master's Continue plays the new
+/// one from its start (#928): a take recorded then lies where it was heard. What the audio thread kept of
+/// where the session before played is not the new playback's.
+#[test]
+fn a_note_placed_as_heard_in_a_session_that_replaced_a_followed_one_lies_where_it_was_heard() {
+    for command in followed_take_tests::REPLACED_BY {
+        let mut f = Followed::new(&format!("followed-replaced-{command}"), 150.0, "heard");
+        f.master.extend([(60, STOP), (96, CONTINUE)]);
+        f.until_clock(64);
+        assert!(!f.r.t.app.is_playing(), "{command}: the master stopped");
+        let before = f.played.len();
+        followed_take_tests::replace(&mut f.r, command);
+        if command == "session.new" {
+            // The new session as the rig's first one: as much delay, and the track's port and placement.
+            let bed = new_track(&mut f.r.t, "audio", "Bed", None);
+            latent_inserts(&mut f.r.t, bed);
+            let keys = f.r.keys.unwrap().0;
+            f.r.cmd("mix.mute", json!({"tracks": [keys], "value": true}));
+            f.route("heard");
+        }
+        f.until("the callback plays the new session", |app| app.player.as_ref().unwrap().plays(&app.engine.session_arc()));
+        f.until_clock(108);
+        let start = f.played.get(before).expect("the Continue plays").1;
+        assert!((0..12_000).contains(&start), "{command}: played from the new session's start, not from the old one's place: {start}");
+        let off = f.record(&KEYS, DELAY);
+        eprintln!("{command}, master at 150: notes lie off by {off:?}");
+        assert!(off.iter().all(|o| o.1.abs() <= HALF_A_TICK), "{command}: samples from the position heard, by key: {off:?}");
     }
 }
 

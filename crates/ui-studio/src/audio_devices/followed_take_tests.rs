@@ -293,10 +293,10 @@ fn together(off: &[i64]) -> bool {
     off.iter().max().zip(off.iter().min()).is_none_or(|(max, min)| max - min <= EXACT)
 }
 
-const REPLACED_BY: [&str; 2] = ["session.new", "session.open"];
+pub(super) const REPLACED_BY: [&str; 2] = ["session.new", "session.open"];
 
 /// The session replaced by `command`, with both tracks armed in the new one.
-fn replace(r: &mut Rig, command: &str) {
+pub(super) fn replace(r: &mut Rig, command: &str) {
     let path = r.dir.join("Other.transit").to_string_lossy().into_owned();
     r.cmd("session.save_as", json!({"path": path, "replace": true}));
     if command == "session.open" {
