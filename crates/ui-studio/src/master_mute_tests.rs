@@ -254,3 +254,41 @@ fn a_midi_control_mapped_to_the_masters_mute_changes_nothing_and_the_mapping_is_
     app.midi_learn_apply((0, vec![MapMsg::Press { epoch: 0, index: 1, set: None }]), 1.1);
     assert!(app.engine.session().track(a).unwrap().mixer.mute);
 }
+
+/// The key of the entry the Info panel shows with the pointer at `at`.
+fn help_at(app: &mut StudioApp, ctx: &egui::Context, time: &mut f64, at: (f32, f32)) -> Option<String> {
+    send_control(app, "ui.move", json!({"x": at.0, "y": at.1}));
+    frames(app, ctx, 10, time);
+    app.help.layout.id.clone()
+}
+
+/// The ghost never shows the entry that says M silences the track: on the Master the Info panel
+/// says that there is no mute.
+#[test]
+fn the_ghosts_hover_help_says_that_the_master_has_no_mute() {
+    let (mut app, ctx, mut time, a) = mixer_app();
+    master(&mut app);
+    full_mixer(&mut app, &ctx, &mut time);
+    app.help.toggle();
+    frames(&mut app, &ctx, 3, &mut time);
+    let main = app.mixer.layout.master.clone().expect("the main bus");
+    assert_eq!(help_at(&mut app, &ctx, &mut time, mid(main.mute)).as_deref(), Some("mixer_strip.master_mute"));
+    assert!(app.help.layout.text.starts_with("The Master has no mute"), "{}", app.help.layout.text);
+    let channel = strip(&app, a).mute;
+    assert_eq!(help_at(&mut app, &ctx, &mut time, mid(channel)).as_deref(), Some("mixer_strip.mute"), "a channel's M keeps its entry");
+    for compact in [false, true] {
+        let (mut app, ctx, mut time, a, m) = arrangement();
+        if compact {
+            let mut s = app.engine.session().clone();
+            s.track_mut(m).unwrap().height = TrackHeight::Mini;
+            app.engine.replace_session(s);
+        }
+        app.help.toggle();
+        frames(&mut app, &ctx, 3, &mut time);
+        let ghost = row(&app, m).mute;
+        assert_eq!(help_at(&mut app, &ctx, &mut time, mid(ghost)).as_deref(), Some("arrange_header.master_mute"), "compact {compact}");
+        assert!(app.help.layout.text.starts_with("The Master has no mute"), "compact {compact}: {}", app.help.layout.text);
+        let track = row(&app, a).mute;
+        assert_eq!(help_at(&mut app, &ctx, &mut time, mid(track)).as_deref(), Some("arrange_header.mute"), "a track's M keeps its entry");
+    }
+}
