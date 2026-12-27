@@ -767,6 +767,9 @@ impl Audio {
             self.faulted = true;
             self.plans.fault();
         }
+        // The host's word on following comes first: a command submitted after following ended is
+        // not held for, or swallowed on behalf of, a master the host no longer follows.
+        self.follow.release(self.shared.follow_cycle.released());
         self.follow_latch_position();
         let transport = &mut self.transport;
         let sources = &self.sources;

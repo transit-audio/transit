@@ -197,6 +197,8 @@ pub(in crate::player) struct Follow {
     consumed: Option<(u64, u64)>,
     /// The source generation the slot was last read for (none: no source followed).
     primed: Option<u64>,
+    /// The host follows no clock ([`Follow::release`]): the slot is not adopted.
+    released: bool,
     pub(in crate::player) arrangement: Arrangement,
     /// Clock ticks per render frame for the current segment.
     pub(in crate::player) v_seg: f64,
@@ -361,8 +363,25 @@ impl Follow {
         self.adopted.is_some()
     }
 
+    /// The host's word on following, read by the callback before it services its commands:
+    /// while the host follows no clock (`released`), nothing is followed, whatever the slot still
+    /// holds (the ingress worker clears it on its own schedule). What was adopted is dropped at
+    /// once, as an empty slot drops it, so a command serviced in this callback is transit's own
+    /// and the next step stops followed playback. A few plain stores.
+    pub(in crate::player) fn release(&mut self, released: bool) {
+        self.released = released;
+        if released {
+            self.adopted = None;
+            self.primed = None;
+            self.lost = None;
+        }
+    }
+
     /// Reads the slot at a block boundary. Bounded: one slot read.
     fn adopt(&mut self) {
+        if self.released {
+            return;
+        }
         let Some(slot) = &self.slot else {
             self.adopted = None;
             return;

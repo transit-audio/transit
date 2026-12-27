@@ -472,3 +472,41 @@ fn no_arrival_of_a_followed_take_is_before_the_latch_or_out_of_arrival_order() {
         }
     }
 }
+
+/// The host stopped following (EXT off) while the slot still holds the followed source, as it does
+/// until the ingress worker takes the end of following: on the host's word the callback follows
+/// nothing from its next commands on. A Record from stopped is not held for the master's Start: it
+/// starts transit's own transport and records. The master's Start, still published in the slot
+/// half a second in, moves nothing.
+#[test]
+fn a_record_after_the_host_stopped_following_is_transits_own_whatever_the_slot_holds() {
+    for clock in [Presentation::Map, Presentation::Entry] {
+        let (script, _, first) = steady(120.0, 2.0);
+        let mut k = Keys::new(clock);
+        let (mut start, publisher) = start::pair(EngineEpoch(1));
+        k.run.audio.transport.record_start = publisher;
+        k.capture.begin_pass(&[1]);
+        let reader = start.prepare().unwrap();
+        let mut pressed = false;
+        while k.run.presented_at(k.run.next_frame()) < first + 200_000_000 {
+            let now = k.run.presented_at(k.run.next_frame()).saturating_sub(LATENCY);
+            if !pressed && now >= BASE + 200_000_000 {
+                assert!(k.run.audio.follow.active() && !k.run.audio.transport.playing, "{clock:?}: following a stopped master");
+                k.run.audio.shared.follow_cycle.set_released(true);
+                let record = Command::Record { ticket: reader.ticket(), from: Some(0), end: None, looped: None, count_in: None };
+                k.run.control.send_action(record, true).unwrap();
+                pressed = true;
+            }
+            k.run.block(&script, false);
+            while k.lane.reclaim().is_some() {}
+            if pressed {
+                assert!(!k.run.audio.follow.active(), "{clock:?}: nothing is followed on the host's word");
+                assert!(k.run.audio.transport.follow_record.is_none(), "{clock:?}: the Record is not held for the master's Start");
+                assert!(k.run.audio.transport.follow_pass.is_none(), "{clock:?}: no pass latched at a followed start");
+            }
+        }
+        assert!(pressed, "{clock:?}: Record was pressed");
+        assert!(k.run.slot.read().ok().flatten().is_some(), "{clock:?}: the slot still holds the source");
+        assert!(k.run.audio.transport.playing && k.run.audio.transport.recording, "{clock:?}: transit's own transport records");
+    }
+}

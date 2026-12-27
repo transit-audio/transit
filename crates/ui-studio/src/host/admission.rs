@@ -502,6 +502,11 @@ impl StudioApp {
     /// Apply the queued transport requests in order, each seeing the effects of those before it.
     pub(crate) fn apply_queued_requests(&mut self) {
         let mut reqs: std::collections::VecDeque<TransportRequest> = std::mem::take(&mut self.engine.transport_requests).into();
+        if !reqs.is_empty() {
+            // The callback services these under the follow settings as they are now, not as the
+            // last frame handed them over.
+            self.push_follow_intent();
+        }
         while let Some(r) = reqs.pop_front() {
             if self.player.is_none() {
                 self.apply_sim_request(r, &mut reqs);

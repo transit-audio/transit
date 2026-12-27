@@ -454,6 +454,14 @@ impl Player {
     pub fn set_master_owns_transport(&self, owned: bool) {
         self.shared.follow_cycle.set_owned(owned);
     }
+    /// Clock follow: whether the host follows a clock (Transport and Clock in force). While it
+    /// does not, the callback follows nothing, whatever the ingress worker still publishes about
+    /// the source followed before: the worker takes the end of following on its own schedule, and
+    /// a transport command submitted meanwhile must be transit's own. Called every frame and
+    /// before a transport command is submitted. One atomic store.
+    pub fn set_follows_clock(&self, follows: bool) {
+        self.shared.follow_cycle.set_released(!follows);
+    }
     /// Clock follow (#928): the host is about to replace its session, and the new one begins at `at`.
     /// Called before the Stop that ends the old one: when that Stop is applied the callback knows
     /// that the place following stopped at is not the new session's; and again before each retry of a
