@@ -45,8 +45,10 @@ pub enum Line {
     Safe { file: u64 },
 }
 
-/// What the lines count in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// What the lines count in. A start that leaves out its version or a rate is read with 0 there, and
+/// [`PassHeard::add`] refuses it: no place can be worked out from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Start {
     pub version: u32,
     pub pass: Option<PassId>,
@@ -110,7 +112,8 @@ impl PassHeard {
     pub fn add(&mut self, line: Line) -> bool {
         match line {
             Line::Start(start) => {
-                if self.start.is_some() || start.version != VERSION {
+                let counts = [start.rate, start.output_rate, start.session_rate].iter().all(|&rate| rate > 0);
+                if self.start.is_some() || start.version != VERSION || !counts {
                     return false;
                 }
                 self.start = Some(start);

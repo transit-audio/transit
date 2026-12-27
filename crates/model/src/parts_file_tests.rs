@@ -77,6 +77,20 @@ fn what_follows_a_broken_line_is_not_read() {
     assert!(!PassHeard::default().add(Line::Close), "nothing before the start");
 }
 
+/// A start that leaves out its version or a rate tells nothing, and neither does what follows it.
+#[test]
+fn a_start_without_its_version_or_a_rate_is_refused() {
+    let whole = serde_json::to_value(start()).unwrap();
+    for field in ["version", "rate", "output_rate", "session_rate"] {
+        let mut left_out = whole.clone();
+        left_out["start"].as_object_mut().unwrap().remove(field).unwrap();
+        let mut bytes = serde_json::to_vec(&left_out).unwrap();
+        bytes.push(b'\n');
+        write(&mut bytes, &[begin(0, 1_000)]).unwrap();
+        assert_eq!(read(&bytes[..]).unwrap(), PassHeard::default(), "without {field}");
+    }
+}
+
 /// Input frames and file frames are told apart: the file begins at its own origin, and an input frame it does
 /// not hold counts as the beginning of the gap.
 #[test]
