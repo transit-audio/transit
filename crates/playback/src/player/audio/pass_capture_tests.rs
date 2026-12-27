@@ -237,6 +237,24 @@ fn what_is_played_with_the_start_lies_at_the_start() {
     assert_eq!(losses.paused_notes, 0);
 }
 
+/// A key still down from before the master's stop, struck again with its next start: which of the two a release
+/// belongs to cannot be told, so the second note is reported and does not come into the part.
+#[test]
+fn a_key_down_across_the_stop_and_struck_with_the_start_is_not_placed() {
+    let mut rig = Rig::new();
+    rig.play(1_100, 11.0, 1_700);
+    rig.event(1_500, 0, on(60));
+    rig.b.stop(at(1_700), &place, EndedBy::MasterStop);
+    rig.event(1_980, 0, on(60));
+    rig.restart(1, 2_000, 0.0);
+    rig.b.replayed(0, arrived(1_980, 0, on(60)).event, &place);
+    rig.play(2_100, 1.0, 2_200);
+    let (events, losses) = rig.got();
+    let notes: Vec<_> = events.iter().map(|e| (e.event.message, e.spots[0])).collect();
+    assert_eq!(notes, [(on(60), part(0, 15_000))]);
+    assert_eq!(losses.unplaced_notes, 1);
+}
+
 /// An event played since the press of a pass that has not latched waits for its latch, and lies before its first
 /// frame where playback was then. An event of the pass before does not come into it.
 #[test]
