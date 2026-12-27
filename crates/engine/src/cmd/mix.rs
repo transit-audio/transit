@@ -1,5 +1,6 @@
 //! Mixer, insert, send and automation commands.
 
+use super::mix_mute::noted;
 use super::*;
 use crate::cmd;
 use serde_json::json;
@@ -181,7 +182,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Add Automation Breakpoint",
             [],
             None,
-            "{track?, param: volume|pan|mute|send_a_level|plugin:a:<id>, at, value, from?}",
+            "{track?, param: volume|pan|mute|send_a_level|plugin:a:<id>, at, value, from?}; the Master has no Mute lane: it is skipped and `notice` says so",
             has_selection,
             set_point
         ),
@@ -708,9 +709,14 @@ fn lane_param(p: &Value, cmd: &str) -> Result<AutoParam> {
 }
 
 /// With `from` (a write pass's previous point), the points between `from` and `at` are removed first.
+/// The Master has no Mute lane: it is left out, and `notice` says so.
 fn set_point(e: &mut Engine, p: &Value) -> Result<Value> {
-    let tracks = tracks_required(e, "automation.set_point", p)?;
+    let given = tracks_required(e, "automation.set_point", p)?;
     let param = lane_param(p, "automation.set_point")?;
+    let tracks = super::mix_mute::with_lane(e, &given, &param);
+    if tracks.is_empty() {
+        return Ok(noted(json!({}), true));
+    }
     let at = position_param(e, "automation.set_point", p, "at")?.unwrap_or(e.session().edit.selection.start).max(0);
     let from = position_param(e, "automation.set_point", p, "from")?;
     let v = p.get("value").and_then(Value::as_f64).filter(|v| v.is_finite()).ok_or_else(|| bad("automation.set_point", "`value` required"))? as f32;
@@ -724,12 +730,16 @@ fn set_point(e: &mut Engine, p: &Value) -> Result<Value> {
             lane.set_point(at, v);
         }
     }
-    Ok(json!({"at": at, "value": v}))
+    Ok(noted(json!({"at": at, "value": v}), tracks.len() < given.len()))
 }
 
 fn write_range(e: &mut Engine, p: &Value) -> Result<Value> {
-    let tracks = tracks_required(e, "automation.write_range", p)?;
+    let given = tracks_required(e, "automation.write_range", p)?;
     let param = lane_param(p, "automation.write_range")?;
+    let tracks = super::mix_mute::with_lane(e, &given, &param);
+    if tracks.is_empty() {
+        return Ok(noted(json!({}), true));
+    }
     let r = range_param(e, "automation.write_range", p)?;
     let v = p.get("value").and_then(Value::as_f64).filter(|v| v.is_finite()).ok_or_else(|| bad("automation.write_range", "`value` required"))? as f32;
     let s = e.session_mut();
@@ -739,7 +749,7 @@ fn write_range(e: &mut Engine, p: &Value) -> Result<Value> {
             tr.lane_mut(&param).write_range(r.start, r.end, v, def);
         }
     }
-    Ok(json!({}))
+    Ok(noted(json!({}), tracks.len() < given.len()))
 }
 
 /// The static (non-automated) value of a parameter on a track.

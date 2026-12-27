@@ -12,10 +12,30 @@
 
 use super::*;
 use serde_json::json;
-use transit_model::{Track, TrackId};
+use transit_model::{AutoParam, Track, TrackId};
 
-/// What the reply's `notice` says when a Master was among the tracks.
-const NO_MASTER_MUTE: &str = "The Master has no mute.";
+/// What the reply's `notice` says when a Master was among the tracks, and what a command that
+/// names only the Master's mute is refused with.
+pub const NO_MASTER_MUTE: &str = "The Master has no mute.";
+
+/// `param` is the Mute lane of a track that has no mute. The commands that write automation
+/// leave such a lane out: they do not create it, and one an earlier build stored stays as it is.
+pub(super) fn no_mute_lane(tr: &Track, param: &AutoParam) -> bool {
+    *param == AutoParam::Mute && !tr.can_mute()
+}
+
+/// The tracks of `given` that have the lane `param`. For Mute that leaves the Master out.
+pub(super) fn with_lane(e: &Engine, given: &[TrackId], param: &AutoParam) -> Vec<TrackId> {
+    given.iter().copied().filter(|t| e.session().track(*t).is_none_or(|tr| !no_mute_lane(tr, param))).collect()
+}
+
+/// `reply` with the notice when the command left a Master's mute out.
+pub(super) fn noted(mut reply: Value, skipped: bool) -> Value {
+    if skipped {
+        reply["notice"] = json!(NO_MASTER_MUTE);
+    }
+    reply
+}
 
 pub(super) fn mute(e: &mut Engine, p: &Value) -> Result<Value> {
     let given = tracks_required(e, "mix.mute", p)?;
@@ -42,3 +62,7 @@ pub(super) fn mute(e: &mut Engine, p: &Value) -> Result<Value> {
 #[cfg(test)]
 #[path = "mix_mute_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "mix_mute_lane_tests.rs"]
+mod lane_tests;
