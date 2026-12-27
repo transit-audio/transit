@@ -6,14 +6,29 @@
 //! the same steps on an ordinary track, where the mute works.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::arrange::TrackRow;
 use crate::mixer::StripLayout;
 use crate::tests::*;
-use transit_model::{AutoParam, AutomationLane, TrackKind};
+use crate::widgets::toggle::Lit;
+use transit_model::{AutoParam, AutomationLane, TrackHeight, TrackKind};
 
 fn master(app: &mut StudioApp) -> TrackId {
     let t = new_track(app, json!({"kind": "master"}));
     assert_eq!(app.engine.session().track(t).unwrap().kind, TrackKind::Master);
     t
+}
+
+/// An app showing the arrangement alone, with the audio track Gtr and a Master.
+fn arrangement() -> (StudioApp, egui::Context, f64, TrackId, TrackId) {
+    let mut app = app();
+    app.ui.show_mixer = false;
+    app.ui.show_devices = false;
+    let a = new_track(&mut app, json!({"kind": "audio", "format": "stereo", "name": "Gtr"}));
+    let m = master(&mut app);
+    let ctx = egui::Context::default();
+    let mut time = 0.0;
+    frames(&mut app, &ctx, 3, &mut time);
+    (app, ctx, time, a, m)
 }
 
 /// Stores on `t` what an earlier build could: the mute on, and a Mute lane holding it on.
@@ -31,6 +46,10 @@ fn store_mute(app: &mut StudioApp, t: TrackId) {
 fn stored(app: &StudioApp, t: TrackId) -> (bool, usize) {
     let tr = app.engine.session().track(t).unwrap();
     (tr.mixer.mute, tr.lane(&AutoParam::Mute).map_or(0, |l| l.points.len()))
+}
+
+fn row(app: &StudioApp, t: TrackId) -> TrackRow {
+    app.arrange.layout.tracks.iter().find(|r| r.id == t.0).cloned().unwrap_or_else(|| panic!("row {t:?} is shown"))
 }
 
 /// A rect relative to its strip's top left corner.
@@ -102,4 +121,45 @@ fn a_stored_master_mute_is_not_painted_on_the_main_bus() {
     assert!(muted.toggles[0].on);
     assert_ne!(muted.name_color, channel.name_color);
     assert_eq!(muted.fader_layout.as_ref().map(|f| f.muted), Some(true));
+}
+
+/// Where a row's M sits against its S, and its size: the layout the header keeps.
+fn m_place(r: &TrackRow) -> [f32; 4] {
+    [r.solo[0] - r.mute[0], r.mute[1] - r.solo[1], r.mute[2] - r.mute[0], r.mute[3] - r.mute[1]]
+}
+
+#[test]
+fn the_masters_m_in_the_arrangement_is_a_ghost_in_its_place_at_both_header_heights() {
+    for compact in [false, true] {
+        let (mut app, ctx, mut time, a, m) = arrangement();
+        store_mute(&mut app, m);
+        if compact {
+            let mut s = app.engine.session().clone();
+            for t in [a, m] {
+                s.track_mut(t).unwrap().height = TrackHeight::Mini;
+            }
+            app.engine.replace_session(s);
+        }
+        frames(&mut app, &ctx, 3, &mut time);
+        let (ra, rm) = (row(&app, a), row(&app, m));
+        assert_eq!(rm.height < 46.0, compact, "the header under test: {}", rm.height);
+        assert!(rm.mute[2] > rm.mute[0] && rm.mute[3] > rm.mute[1], "compact {compact}: M keeps its place: {:?}", rm.mute);
+        assert_eq!(m_place(&rm), m_place(&ra), "compact {compact}: left of S, the size of a track's M");
+        assert_eq!((rm.mute_lit, rm.mute_available), (Lit::Off, false), "compact {compact}: a ghost, not lit by the stored mute");
+        assert_eq!((ra.mute_lit, ra.mute_available), (Lit::Off, true), "compact {compact}");
+        // A click on the ghost changes nothing in the Master and is no undo step.
+        let before = app.engine.session().track(m).unwrap().clone();
+        let undo = undo_len(&mut app);
+        click(&mut app, mid(rm.mute));
+        frames(&mut app, &ctx, 5, &mut time);
+        assert_eq!(*app.engine.session().track(m).unwrap(), before, "compact {compact}");
+        assert_eq!(undo_len(&mut app), undo, "compact {compact}");
+        assert_eq!(row(&app, m).mute_lit, Lit::Off, "compact {compact}");
+        // Control: the track's M takes the click and lights.
+        // The click lands a frame or two after it is sent; the row is repainted after that.
+        click(&mut app, mid(ra.mute));
+        frames(&mut app, &ctx, 5, &mut time);
+        assert!(app.engine.session().track(a).unwrap().mixer.mute, "compact {compact}");
+        assert_eq!(row(&app, a).mute_lit, Lit::On, "compact {compact}");
+    }
 }

@@ -66,6 +66,7 @@ ids! {
     ArrangeGroupArm => "arrange_header.group_arm",
     ArrangeHeaderSolo => "arrange_header.solo",
     ArrangeHeaderMute => "arrange_header.mute",
+    ArrangeHeaderMasterMute => "arrange_header.master_mute",
     ArrangeHeaderAutomation => "arrange_header.automation",
     ArrangeHeaderMode => "arrange_header.mode",
     ArrangeHeaderWidth => "arrange_header.width",

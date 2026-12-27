@@ -192,6 +192,12 @@ pub struct TrackRow {
     /// What R and I show: a track's own state, or a group's over its members (#779).
     pub arm_lit: crate::widgets::toggle::Lit,
     pub monitor_lit: crate::widgets::toggle::Lit,
+    /// What M shows, and whether it takes a press: the Master has no mute, so its M is a ghost
+    /// that is never lit.
+    #[serde(skip)]
+    pub mute_lit: crate::widgets::toggle::Lit,
+    #[serde(skip)]
+    pub mute_available: bool,
     pub volume: R4,
     /// The group this track sits in (slice 2c), its depth, and for a group: collapsed or not,
     /// its disclosure triangle, and how many member clips its collapsed lane summarizes.
