@@ -440,3 +440,54 @@ fn following_cannot_begin_during_a_recording_with_cycle_on() {
         r.until("stopped", |r| r.app.lifecycle.phase == TransportPhase::Stopped && crate::host::testing::nothing_records(&r.app));
     }
 }
+
+/// Cycle switched off and Record pressed in the same host step, the playhead in the cycle's last
+/// block: the callback is given the cycle as it now is before the Record is submitted, so the
+/// block that would have wrapped plays on and the punch records straight on. (The cycle reaches
+/// the callback once per host step otherwise: the block between the two steps still had it.)
+#[test]
+fn a_record_right_after_cycle_off_does_not_wrap_at_the_old_cycles_end() {
+    let (mut r, drum) = rig("follow-cycle-off-then-record", Follow::Clock, true);
+    let port = r.fake.input_port(&drum).unwrap();
+    let period = 60e9 / (24.0 * 120.0);
+    let mut next = super::app_sync_tests::host(r.frames()) as f64;
+    let mut clocks = 0u64;
+    let mut pressed_at = None;
+    // (playing, a record operation is engaged, position) after each step from the press on.
+    let mut after: Vec<(bool, bool, i64)> = Vec::new();
+    for _ in 0..3_000 {
+        let now = super::app_sync_tests::host(r.frames()) as f64;
+        while next <= now {
+            if clocks == 24 {
+                assert!(port.deliver_at(0, next as u64 - 1_000_000, &[START]));
+            }
+            assert!(port.deliver_at(0, next as u64, &[0xf8]));
+            clocks += 1;
+            next += period;
+        }
+        let at = r.app.position();
+        if pressed_at.is_none() && clocks > 60 && r.app.is_playing() && (REGION.1 - 512..REGION.1).contains(&at) {
+            r.run("options.loop_playback", json!({"value": false})).unwrap();
+            r.run("transport.record", json!({})).unwrap();
+            pressed_at = Some(at);
+        }
+        r.settle_ingress();
+        r.step();
+        if pressed_at.is_some() {
+            after.push((r.app.is_playing(), r.app.record_engaged(), r.app.position()));
+            if after.len() == 100 {
+                break;
+            }
+        }
+    }
+    let pressed_at = pressed_at.expect("the playhead never stood in the cycle's last block at a host step");
+    assert_eq!(after.len(), 100, "the loop ran on after the press");
+    assert!(after.iter().all(|s| s.0 && s.1), "playback goes on and the punch is engaged: {:?}", &after[..6]);
+    let mut before = pressed_at;
+    for (step, s) in after.iter().enumerate() {
+        assert!(s.2 >= before, "step {step} after the press at {pressed_at}: playback went back from {before} to {}", s.2);
+        before = s.2;
+    }
+    assert!(before > REGION.1 + 24_000, "playback ran on past the old cycle's end: it reached {before}");
+    assert!(recording(&r), "the punch records: {:?}", r.app.lifecycle.phase);
+}
