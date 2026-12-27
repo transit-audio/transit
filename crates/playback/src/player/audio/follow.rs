@@ -363,7 +363,8 @@ impl Follow {
         self.adopted.is_some()
     }
 
-    /// The host's word on following, read by the callback before it services its commands:
+    /// The host's word on following, read by the callback when an actions service is entered
+    /// and again for each command it services:
     /// while the host follows no clock (`released`), nothing is followed, whatever the slot still
     /// holds (the ingress worker clears it on its own schedule). What was adopted is dropped at
     /// once, as an empty slot drops it, so a command serviced in this callback is transit's own

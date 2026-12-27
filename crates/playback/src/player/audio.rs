@@ -770,22 +770,16 @@ impl Audio {
             self.faulted = true;
             self.plans.fault();
         }
-        // The host's word on following comes first: a command submitted after following ended is
-        // not held for, or swallowed on behalf of, a master the host no longer follows.
+        // The host's word on following, for what this service does before its commands (the
+        // latched position) and for the follow step when no command comes.
         self.follow.release(self.shared.follow_cycle.released());
         self.follow_latch_position();
         let transport = &mut self.transport;
         let sources = &self.sources;
         let requested = &self.shared.speed;
         let (read, pending, sample_rate) = (self.read, self.pending, u64::from(self.sample_rate));
-        // Clock follow: while a source is followed its master owns the transport
-        // (Pattern mode), so a local Play or Locate does not move it; Stop still stops. Its cycle is
-        // the follow step's (read from the host's wanted cycle at every block, slice 3), so a
-        // SetLoop does not engage the timeline's own loop either.
-        let following = self.follow.active();
+        let follow = &mut self.follow;
         let follow_shared = &self.shared.follow_cycle;
-        // The master owns transport even while its source is missing (no follower runs).
-        let owned = following || follow_shared.owned();
         #[cfg(test)]
         let press_hook = &mut self.press_hook;
         let (press_midi, capture) = (&mut self.press_midi, &mut self.capture);
@@ -794,6 +788,18 @@ impl Audio {
             hook(PressHookAt::BeforeActions);
         }
         let report = self.actions.service(budget, &mut self.plans, &mut |event, live| {
+            // The host's word is read for each command, after it was popped: the host writes its
+            // word and then submits, so a command meets the word written before it even when both
+            // land while this service is under way. A command submitted after following ended is
+            // not held for, or swallowed on behalf of, a master the host no longer follows.
+            follow.release(follow_shared.released());
+            // Clock follow: while a source is followed its master owns the transport (Pattern
+            // mode), so a local Play or Locate does not move it; Stop still stops. Its cycle is the
+            // follow step's (read from the host's wanted cycle at every block, slice 3), so a
+            // SetLoop does not engage the timeline's own loop either.
+            let following = follow.active();
+            // The master owns transport even while its source is missing (no follower runs).
+            let owned = following || follow_shared.owned();
             if following
                 && matches!(event, action_lane::Event::Action { payload: Command::Play { .. } | Command::Locate(_) | Command::SetLoop(..), .. })
             {
