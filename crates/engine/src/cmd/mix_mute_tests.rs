@@ -179,3 +179,21 @@ fn a_stored_master_mute_and_mute_lane_survive_open_and_save_unchanged() {
     e.execute("session.save_as", &json!({"path": third.to_string_lossy()})).unwrap();
     assert_eq!(master_in(&third), stored, "the commands leave the stored fields alone");
 }
+
+/// What a track's line of the session text says of its state.
+fn state_line(text: &str, name: &str) -> String {
+    let block = text.split("TRACK NAME:\t").find(|b| b.lines().next() == Some(name)).unwrap_or_else(|| panic!("{name} is listed: {text}"));
+    block.lines().find(|l| l.starts_with("STATE:")).expect("a state line").to_string()
+}
+
+#[test]
+fn inspect_and_the_session_text_report_no_mute_for_the_master() {
+    let (mut e, [kick, _, master]) = rig();
+    store_mute(e.session_mut(), master);
+    e.session_mut().track_mut(kick).unwrap().mixer.mute = true;
+    assert_eq!(crate::inspect::track(&e, master).unwrap()["mute"], json!(false));
+    assert_eq!(crate::inspect::track(&e, kick).unwrap()["mute"], json!(true), "a track's mute is reported");
+    let text = crate::inspect::session_text(&e);
+    assert!(!state_line(&text, "Mix Bus").contains("Muted"), "{text}");
+    assert!(state_line(&text, "Kick").contains("Muted"), "{text}");
+}
