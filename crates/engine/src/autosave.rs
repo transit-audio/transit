@@ -663,7 +663,11 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     // MIDI loss is said next to the journal's own line.
     let midi_unread = pass.is_none() && midi_unread(left, &plan) && orphans.journals.iter().any(|j| !j.readable);
     // Placed as Stop places it: material under the take stays as the previous take (#25).
-    let placed = crate::io::place_recovered_pass(e, &plan, takes, pass.as_ref().map(crate::midi_journal::JournalPass::midi));
+    let midi = pass.as_ref().map(crate::midi_journal::JournalPass::midi);
+    let placed = match crate::take_parts::read::of_pass(takes.iter().map(|(_, path)| path.as_path()), pass.as_ref().and_then(|p| p.parts.clone())) {
+        Some(parts) => crate::io::place_parts(e, &plan, takes, midi, &parts, true),
+        None => crate::io::place_recovered_pass(e, &plan, takes, midi),
+    };
     crate::orphan_takes::keep(e, orphans, pass_id);
     if midi_unread {
         // Once for the pass, placed or refused (a refusal never swallows a loss already known,

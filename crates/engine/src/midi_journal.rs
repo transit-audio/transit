@@ -794,7 +794,10 @@ pub fn recovered(e: &mut Engine, before: &transit_model::Session, pass: &Journal
 pub fn recover_with_takes(e: &mut Engine, path: &Path, takes: Vec<crate::io::Take>) -> Result<Recovered> {
     let pass = read_pass(path, takes)?;
     let before = e.session_arc();
-    let placed = crate::io::place_pass(e, &pass.plan, Vec::new(), false, Some(pass.midi()));
+    let placed = match &pass.parts {
+        Some(parts) => crate::io::place_parts(e, &pass.plan, Vec::new(), Some(pass.midi()), parts, true),
+        None => crate::io::place_pass(e, &pass.plan, Vec::new(), false, Some(pass.midi())),
+    };
     Ok(match placed.midi {
         crate::io::MidiOutcome::Placed(ids) => recovered(e, &before, &pass, ids),
         crate::io::MidiOutcome::Empty => recovered(e, &before, &pass, Vec::new()),

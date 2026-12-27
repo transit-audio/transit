@@ -656,6 +656,7 @@ pub(crate) fn place_kept_core(
     plan: &Recording,
     audio: Vec<(TrackId, KeptSource)>,
     midi: Option<MidiPass<'_>>,
+    parts: Option<&crate::take_parts::PassParts>,
 ) -> std::result::Result<PassPlaced, String> {
     let (reconciled, audio, unplaced, said) = crate::take_origin::reconciled(e.session().sample_rate.hz(), plan, audio, |k| k.path.as_path());
     let plan = &reconciled;
@@ -669,7 +670,8 @@ pub(crate) fn place_kept_core(
             (t, TakeInput::Kept(k))
         })
         .collect();
-    let mut placed = place_core(e, plan, audio, Placement::Folded { new_take: true }, midi, None, Basis::default()).map_err(|f| f.why)?;
+    let mut placed =
+        place_core(e, plan, audio, Placement::Folded { new_take: true }, midi, None, Basis { recovered: false, parts }).map_err(|f| f.why)?;
     crate::take_origin::list_unplaced(e, unplaced, plan.pass_id);
     say_outcomes(e, plan.pass_id, &mut placed, said);
     Ok(placed)

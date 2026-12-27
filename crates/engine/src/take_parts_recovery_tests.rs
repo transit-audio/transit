@@ -143,7 +143,7 @@ fn a_whole_pass_is_recovered_as_it_was_played() {
 /// How much of the pass's audio is on the timeline, each frame of it where the whole pass has it.
 fn placed_right(vox: &Lies) -> Samples {
     for (take, start, end, from) in vox {
-        let (begin, heard, length) = if *take == Some(1) { (0, 0, 40_000) } else { (10_000, 60_000, 20_000) };
+        let (begin, heard, length) = if *take == Some(2) { (10_000, 60_000, 20_000) } else { (0, 0, 40_000) };
         assert_eq!(start - begin, from[0] - heard, "{vox:?}");
         assert!(*start >= begin && *end <= begin + length, "{vox:?}");
     }
