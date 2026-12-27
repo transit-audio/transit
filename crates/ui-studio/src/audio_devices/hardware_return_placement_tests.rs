@@ -293,8 +293,7 @@ fn pass(tag: &str, setup: Setup) -> Pass {
     // round trip, and that placement is made by the device clock's service thread, not by a host
     // step: host frames only until it is made, so the outcome never depends on that thread's timing.
     if setup.instrument == Some(Instrument::Active) {
-        transit_rt::testing::stall::until("the latch's input placement is made", || {
-            t.frames(1);
+        super::placement_rig::wait_for_a_thread(&mut t, "the latch's input placement is made", |t| {
             t.app.take_plan.is_none() || t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
         });
         super::placement_rig::assert_starts_placed(&t, tag);

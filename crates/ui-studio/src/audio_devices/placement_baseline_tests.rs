@@ -568,14 +568,10 @@ fn record(reference: Reference, pass: Pass, clock: Clock) -> String {
         // frames only (no more input) until it is, so what the host wrote from it (an External
         // Instrument return's shift) never depends on that thread's timing. A pass killed before
         // its latch has nothing to wait for.
-        let placed = |r: &Rig| r.t.app.recorder.as_ref().is_none_or(|rec| rec.applied_start().is_none() || rec.latch_round_trip().is_some());
-        transit_rt::testing::stall::until("the latch's input placement is made", || {
-            let done = placed(&r);
-            if !done {
-                r.t.frames(1);
-            }
-            done
-        });
+        let placed = |t: &T| t.app.recorder.as_ref().is_none_or(|rec| rec.applied_start().is_none() || rec.latch_round_trip().is_some());
+        if !placed(&r.t) {
+            super::placement_rig::wait_for_a_thread(&mut r.t, "the latch's input placement is made", |t| placed(t));
+        }
         if r.t.app.recorder.as_ref().is_some_and(|rec| rec.applied_start().is_some()) {
             // One more frame: the host writes what it read from the placement.
             r.t.frames(1);
