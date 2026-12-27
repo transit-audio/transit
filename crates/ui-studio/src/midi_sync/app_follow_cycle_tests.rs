@@ -16,7 +16,7 @@ use transit_midi_io::fake::Fake;
 /// Record's refusal, word for word.
 const RECORD_REFUSED: &str = "Cannot record: Cycle is on while following an external clock. Switch Cycle off, then press Record.";
 /// Cycle's refusal, word for word.
-const CYCLE_REFUSED: &str = "Cannot switch Cycle on: transit is recording while following an external clock. Press Stop, then switch Cycle on.";
+const CYCLE_REFUSED: &str = "Cannot switch Cycle on: Record is on while following an external clock. Press Stop, then switch Cycle on.";
 
 /// The cycle region: the second half of bar 1.
 const REGION: (i64, i64) = (48_000, 96_000);

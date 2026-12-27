@@ -22,8 +22,7 @@ use serde_json::Value;
 pub(crate) const RECORD_REFUSED: &str = "Cannot record: Cycle is on while following an external clock. Switch Cycle off, then press Record.";
 
 /// Cycle's refusal while a record operation is engaged and transit follows (status line and log).
-pub(crate) const CYCLE_REFUSED: &str =
-    "Cannot switch Cycle on: transit is recording while following an external clock. Press Stop, then switch Cycle on.";
+pub(crate) const CYCLE_REFUSED: &str = "Cannot switch Cycle on: Record is on while following an external clock. Press Stop, then switch Cycle on.";
 
 impl StudioApp {
     /// Transit follows an external clock on a Player: the callback plays on the master's clock.
