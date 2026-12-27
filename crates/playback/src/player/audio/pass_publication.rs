@@ -159,19 +159,19 @@ impl Publication {
 
 /// What a reader knows of the pass after a [`Reader::read`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Known {
+pub(crate) struct Known {
     /// Input frames received: every boundary not given out by now lies at or after it. None: no count yet.
-    pub(super) input: Option<u64>,
-    pub(super) events: u32,
-    pub(super) latched: bool,
+    pub(crate) input: Option<u64>,
+    pub(crate) events: u32,
+    pub(crate) latched: bool,
     /// The pass takes no further part, and all of its records were given out.
-    pub(super) closed: bool,
+    pub(crate) closed: bool,
     /// Some change of what the pass was recorded over has no record: it cannot be placed by them.
-    pub(super) incomplete: bool,
+    pub(crate) incomplete: bool,
 }
 
 /// One reader's side of one pass: the thread that writes the take, and Main, have one each.
-pub(super) struct Reader {
+pub(crate) struct Reader {
     ring: rtrb::Consumer<Boundary>,
     publication: Arc<Publication>,
     ticket: u64,
@@ -181,7 +181,7 @@ pub(super) struct Reader {
 
 impl Known {
     /// The pass goes on, whether its master plays or stands: Record stays engaged while it waits.
-    pub(super) fn engaged(&self) -> bool {
+    pub(crate) fn engaged(&self) -> bool {
         self.latched && !self.closed
     }
 }
@@ -193,7 +193,7 @@ impl Reader {
 
     /// Gives `take` the records published since the last call, in order, and says what is known by them. After a
     /// fault the last two are the end of the part that played and the close, where the failed fill began.
-    pub(super) fn read(&mut self, mut take: impl FnMut(Boundary)) -> Known {
+    pub(crate) fn read(&mut self, mut take: impl FnMut(Boundary)) -> Known {
         let input = self.publication.input.load(Ordering::Acquire);
         let word = self.publication.word();
         let incomplete = self.publication.incomplete.load(Ordering::Acquire);
@@ -213,13 +213,13 @@ impl Reader {
     }
 
     /// Main: the pass will not latch, or need not.
-    pub(super) fn withdraw(&self) {
+    pub(crate) fn withdraw(&self) {
         self.publication.withdraw();
     }
 }
 
 /// The captured events of one pass, for Main.
-pub(super) struct Events {
+pub(crate) struct Events {
     ring: rtrb::Consumer<Captured>,
     publication: Arc<Publication>,
     taken: u32,
@@ -232,7 +232,7 @@ impl Events {
 
     /// Gives `take` the events published since the last call. Then what the pass lost so far; of a pass a fault
     /// ended also the notes of the fill that failed.
-    pub(super) fn read(&mut self, mut take: impl FnMut(Captured)) -> Losses {
+    pub(crate) fn read(&mut self, mut take: impl FnMut(Captured)) -> Losses {
         let word = self.publication.word();
         while self.taken < word.events
             && let Ok(captured) = self.ring.pop()
@@ -247,5 +247,39 @@ impl Events {
             losses.unplaced_notes = losses.unplaced_notes.saturating_add(end.attacks);
         }
         losses
+    }
+}
+
+/// The callback's side for the tests of who reads it elsewhere: records written and published by hand.
+#[cfg(test)]
+pub(crate) struct Publisher {
+    ring: rtrb::Producer<Boundary>,
+    publication: Arc<Publication>,
+    records: u16,
+}
+
+#[cfg(test)]
+impl Publisher {
+    pub(crate) fn new(ticket: u64) -> (Self, Reader) {
+        let publication = Arc::new(Publication::new());
+        let (ring, read) = rtrb::RingBuffer::new(super::pass_boundary::RECORDS);
+        let reader = Reader::new(ticket, read, Arc::clone(&publication));
+        (Self { ring, publication, records: 0 }, reader)
+    }
+
+    /// A pass latched where no clock is followed: closed, with no record.
+    pub(crate) fn publish_closed(&mut self, seen: u64) {
+        self.publication.publish(Some(seen), Word { closed: true, latched: true, ..Word::default() });
+    }
+
+    /// A fill that wrote `records` is over, with `seen` input frames received as it began.
+    #[allow(clippy::unwrap_used)]
+    pub(crate) fn fill(&mut self, records: &[Boundary], seen: u64) {
+        for record in records {
+            self.ring.push(*record).unwrap();
+            self.records += 1;
+        }
+        let closed = records.last().is_some_and(|r| matches!(r.what, super::pass_boundary::What::Close { .. }));
+        self.publication.publish(Some(seen), Word { records: self.records, closed, latched: true, ..Word::default() });
     }
 }

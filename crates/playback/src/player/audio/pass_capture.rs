@@ -24,7 +24,7 @@ pub(in crate::player::audio) const WAITING: usize = 1024;
 
 /// Where an event lies for one way of placing it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::player::audio) enum Spot {
+pub(crate) enum Spot {
     /// In a part, at this session sample.
     Part { part: u16, position: Samples },
     /// Heard before `part` began, but played into it: kept before the take's start.
@@ -35,21 +35,21 @@ pub(in crate::player::audio) enum Spot {
 
 /// One captured event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::player::audio) struct PassEvent {
+pub(crate) struct PassEvent {
     /// Its place in the order of capture, which counts from 0 in each pass. Events are given out as they are
     /// placed, so not in this order.
-    pub(in crate::player::audio) order: u32,
+    pub(crate) order: u32,
     /// `frame` is the output frame it was delivered at and `frame - lead` the one it arrived at.
-    pub(in crate::player::audio) event: CapturedEvent,
+    pub(crate) event: CapturedEvent,
     /// The output frames from the sound of an event's arrival to what was heard then.
-    pub(in crate::player::audio) delay: u32,
+    pub(crate) delay: u32,
     /// For a track placed as it sounded, one placed by arrival, and one placed as heard.
-    pub(in crate::player::audio) spots: [Spot; 3],
+    pub(crate) spots: [Spot; 3],
 }
 
 /// What a pass's capture holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::player::audio) enum Captured {
+pub(crate) enum Captured {
     Event(PassEvent),
     /// A controller that changed while the master was stopped, as `part` began.
     State {
@@ -61,13 +61,13 @@ pub(in crate::player::audio) enum Captured {
 
 /// What was not captured, or cannot be placed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(in crate::player::audio) struct Losses {
+pub(crate) struct Losses {
     /// Notes played while the master was stopped.
-    pub(in crate::player::audio) paused_notes: u32,
+    pub(crate) paused_notes: u32,
     /// Notes whose release cannot be told from another's.
-    pub(in crate::player::audio) unplaced_notes: u32,
+    pub(crate) unplaced_notes: u32,
     /// The output frame from which captured MIDI may be missing.
-    pub(in crate::player::audio) lost_from: Option<u64>,
+    pub(crate) lost_from: Option<u64>,
 }
 
 /// A live event as it is admitted.

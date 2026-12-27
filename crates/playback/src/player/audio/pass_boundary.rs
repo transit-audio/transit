@@ -28,7 +28,7 @@ use timeline_map::{Position, Rate};
 use transit_model::Session;
 
 /// The parts of one pass: at most 255 restarts.
-pub(super) const PARTS: u16 = 256;
+pub(crate) const PARTS: u16 = 256;
 /// What each ring holds. A pass writes a [`What::Begin`] and a [`What::End`] for each part and one
 /// [`What::Close`], so all of a pass fits whether anybody reads or not.
 pub(super) const RECORDS: usize = 1024;
@@ -49,26 +49,26 @@ pub(super) const RESTART_SECONDS: u64 = 2;
 
 /// One change of what a pass is recorded over, as the callback applied it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Boundary {
+pub(crate) struct Boundary {
     /// The sequence of the pass's record-start ticket.
-    pub(super) ticket: u64,
+    pub(crate) ticket: u64,
     /// The part it begins or ends; for a [`What::Close`] the last one.
-    pub(super) part: u16,
+    pub(crate) part: u16,
     /// The first output frame that presents the part, or the first one after it. A start the converter leads in
     /// to is presented some frames after the one it was applied at; the part begins there, the first one too.
-    pub(super) output_frame: u64,
+    pub(crate) output_frame: u64,
     /// When that frame is presented, while the device clock says so.
-    pub(super) host_ns: Option<u64>,
+    pub(crate) host_ns: Option<u64>,
     /// The input frames received when the callback began. All of them were heard before anything this
     /// callback or a later one presents. Of one input the count only grows, so while the input has no answer (its
     /// history was cut) the last one stands: still true, only lower. None without an input, or before its first
     /// block.
-    pub(super) input_seen: Option<u64>,
-    pub(super) what: What,
+    pub(crate) input_seen: Option<u64>,
+    pub(crate) what: What,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum What {
+pub(crate) enum What {
     /// Playback runs from here, at the session sample the history has for the frame.
     Begin { position: Samples },
     /// Playback stopped here: the session sample it had reached, read before it left playing.
@@ -79,7 +79,7 @@ pub(super) enum What {
 
 /// Why a part ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum EndedBy {
+pub(crate) enum EndedBy {
     MasterStop,
     /// The master began again, with or without a Stop before it that a block saw.
     Restart,
@@ -92,7 +92,7 @@ pub(super) enum EndedBy {
 
 /// Why a pass closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ClosedBy {
+pub(crate) enum ClosedBy {
     Stop,
     RecordOff,
     /// Another pass latched.
@@ -222,7 +222,7 @@ struct Entry {
 }
 
 /// The audio thread's side.
-pub(super) struct PassBoundaries {
+pub(crate) struct PassBoundaries {
     /// The set Main staged, for the next pass that latches.
     staged: rtrb::Consumer<Box<PassSet>>,
     /// Of the last pass that latched.
@@ -248,7 +248,7 @@ pub(super) struct PassBoundaries {
 }
 
 /// Main's side of the sets: at most one waits for its latch.
-pub(super) struct Staging {
+pub(crate) struct Staging {
     staged: rtrb::Producer<Box<PassSet>>,
     back: rtrb::Consumer<Box<PassSet>>,
     /// The publication of the set staged last, until its fate is published.
@@ -257,10 +257,10 @@ pub(super) struct Staging {
 
 /// An earlier Record still waits to start.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Busy;
+pub(crate) struct Busy;
 
 /// Made on Main, once for each callback.
-pub(super) fn boundaries() -> (Box<PassBoundaries>, Staging) {
+pub(crate) fn boundaries() -> (Box<PassBoundaries>, Staging) {
     let (staged, staged_rx) = rtrb::RingBuffer::new(1);
     let (back, back_rx) = rtrb::RingBuffer::new(SETS);
     let callback = PassBoundaries {
@@ -282,7 +282,7 @@ pub(super) fn boundaries() -> (Box<PassBoundaries>, Staging) {
 
 impl Staging {
     /// Whether a set can be staged. The sets that came back are freed here.
-    pub(super) fn ready(&mut self) -> bool {
+    pub(crate) fn ready(&mut self) -> bool {
         while let Ok(set) = self.back.pop() {
             if self.waits.as_ref().is_some_and(|waits| Arc::ptr_eq(waits, &set.publication)) {
                 self.waits = None;
@@ -296,7 +296,7 @@ impl Staging {
 
     /// Before the Record of `ticket` is submitted: what its pass is written into, and its two readers. `input`: the
     /// open input's history, whose count of received frames the records carry.
-    pub(super) fn stage(&mut self, ticket: u64, input: Option<Arc<InputHistory>>) -> Result<([Reader; 2], Events), Busy> {
+    pub(crate) fn stage(&mut self, ticket: u64, input: Option<Arc<InputHistory>>) -> Result<([Reader; 2], Events), Busy> {
         if !self.ready() {
             return Err(Busy);
         }

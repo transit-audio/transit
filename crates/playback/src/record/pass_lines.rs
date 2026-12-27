@@ -8,9 +8,6 @@
 //!   part.
 //! - Once for each second of input a line says how far the file is accounted for ([`Line::Safe`]). It is never
 //!   past a boundary that may still be to come, nor past one whose place is not decided.
-//!
-//! Nothing in transit makes one of these yet.
-#![cfg_attr(not(test), expect(dead_code, reason = "used by tests only until a pass is kept over its master's restart"))]
 
 use transit_model::parts_file::{Line, PassHeard, Start, Timing};
 
@@ -85,9 +82,12 @@ impl PassLines {
         self.add(Line::Holds { input, file });
     }
 
-    /// The input frame heard at a boundary of `part` was decided; none: it cannot be.
+    /// The input frame heard at a boundary of `part` was decided; none: it cannot be. One that has its answer
+    /// already keeps it: where the latch was heard cannot be told, or the writer gave up.
     pub(crate) fn timed(&mut self, part: u16, end: bool, input: Option<u64>) {
-        self.add(Line::Timed { part, end, input });
+        if self.untimed().any(|(of, at_end, _)| (of, at_end) == (part, end)) {
+            self.add(Line::Timed { part, end, input });
+        }
     }
 
     /// The boundaries that wait for the input's own timing: part, whether it is the end, and its output frame.
@@ -152,6 +152,18 @@ impl PassLines {
             Timing::Refused => true,
         });
         holds || delivered.saturating_sub(closed_at) >= second
+    }
+
+    /// The writer is done with `file` frames in the file: what is still open gets no answer any more.
+    pub(crate) fn ends(&mut self, seen: Option<u64>, file: u64) {
+        if self.heard.latched == Timing::Pending {
+            self.latched(None);
+        }
+        let open: Vec<_> = self.untimed().collect();
+        for (part, end, _) in open {
+            self.timed(part, end, None);
+        }
+        self.safe(seen, file);
     }
 
     /// How far the file is accounted for by the lines so far.

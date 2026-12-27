@@ -545,6 +545,25 @@ impl WriterStart {
         self.latch.map(|_| if self.lead_frames > 0 { -frames(self.lead_frames) } else { frames(self.moved_by) })
     }
 
+    /// The input frame the start was placed at, once that is decided; `Some(None)`: the takes' audio is not placed
+    /// on it.
+    pub(super) fn latch_decided(&self) -> Option<Option<u64>> {
+        let ended = self.refused.is_some() || matches!(self.reader.status(), Status::Cancelled | Status::Failed(_));
+        // Placed with no audio yet: whether it can be placed on that frame is not known before there is some.
+        let placed = self.placed && self.next.is_some();
+        (ended || placed).then_some(self.latch)
+    }
+
+    /// Moves what is left of a late take's beginning into the takes.
+    pub(super) fn finish_moving(&mut self, takes: &mut [TakeWriter]) {
+        if self.moving
+            && let Some(mut spill) = self.spill.take()
+        {
+            spill.move_into(takes, true);
+            self.keep_rest(takes, spill);
+        }
+    }
+
     /// How many frames of the recording are known to precede the first one of the takes' own files,
     /// and whether that is all.
     pub(super) fn beginning(&self) -> (u64, bool) {
@@ -567,10 +586,7 @@ impl WriterStart {
             Status::Pending | Status::CountingIn | Status::Waiting | Status::Started(_) => Some(start::TAKE_FAILED),
         };
         if self.moving {
-            if let Some(mut spill) = self.spill.take() {
-                spill.move_into(takes, true);
-                self.keep_rest(takes, spill);
-            }
+            self.finish_moving(takes);
         } else if !self.placed && self.refused.is_none() {
             if let Some(reason) = ended {
                 let channels = self.history.channels();
