@@ -1137,7 +1137,7 @@ impl Follow {
     /// S7 B3: the master's start in host time: the arrival of the running count's first Clock as
     /// the follower received it, adopted in the same snapshot as the count. None without a
     /// running count.
-    fn origin_ns(&self) -> Option<u64> {
+    pub(super) fn origin_ns(&self) -> Option<u64> {
         let s = self.adopted?;
         s.clock.ticks.filter(|n| *n > 0)?;
         s.master.first_clock_ns
@@ -1307,12 +1307,14 @@ impl Audio {
                 let held = self.transport.follow_record.take();
                 self.follow_start(from)?;
                 self.boundary_started(from);
+                self.boundary_part_began();
                 if let Some(held) = held {
                     self.follow_latch(held);
                 }
                 first
             }
         };
+        self.boundary_waited();
         self.follow.report();
         Ok(span.map(|span| (span, self.follow.frames)))
     }
@@ -1452,6 +1454,7 @@ impl Audio {
             state.cause = None;
         }
         self.follow_press();
+        self.boundary_part_began();
         // What the musician played from the master's start on, kept while the Record waited (B3).
         if let Some((pass, latch, _)) = self.transport.follow_pass
             && self.transport.pass.is_some_and(|t| t.sequence() == pass)

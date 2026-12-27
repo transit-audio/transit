@@ -81,27 +81,29 @@ impl Keys {
     }
 
     fn send(&mut self, target: SlotBinding, at: u64, key: u8, on: bool, seq: u64) {
+        let id = NoteId::NONE;
+        let message = if on { Message::NoteOn { key, velocity: 100, id } } else { Message::NoteOff { key, velocity: 0, id } };
+        self.give(target, at, message, seq);
+    }
+
+    /// Any message, as [`Keys::play`] a key.
+    fn give(&mut self, target: SlotBinding, at: u64, message: Message, seq: u64) {
         let packet = Packet {
             engine: EngineEpoch(1),
             target,
             source: Source { port: self.token.port(), generation: self.token.generation(), channel: 0 },
-            message: if on {
-                Message::NoteOn { key, velocity: 100, id: NoteId::NONE }
-            } else {
-                Message::NoteOff { key, velocity: 0, id: NoteId::NONE }
-            },
-            raw: transit_midi_io::InputEvent {
-                host_arrival_ns: at,
-                backend_time_us: 0,
-                seq,
-                bytes: [if on { 0x90 } else { 0x80 }, key, 100],
-                len: 3,
-            },
+            message,
+            raw: transit_midi_io::InputEvent { host_arrival_ns: at, backend_time_us: 0, seq, bytes: [0; 3], len: 3 },
             stream: crate::live_controllers::Stream { slot: 0, id: 1 },
             lookahead: 128,
             deliver: true,
         };
-        self.lane.send_note(packet, if on { action_lane::NoteKind::On } else { action_lane::NoteKind::Off }).unwrap();
+        match message {
+            Message::NoteOn { .. } => self.lane.send_note(packet, action_lane::NoteKind::On),
+            Message::NoteOff { .. } => self.lane.send_note(packet, action_lane::NoteKind::Off),
+            _ => self.lane.send_action(packet, None),
+        }
+        .unwrap();
     }
 }
 
@@ -470,5 +472,79 @@ fn no_arrival_of_a_followed_take_is_before_the_latch_or_out_of_arrival_order() {
             eprintln!("{clock:?} {bpm}: latch {latch}; (arrival, arrival stamp) {arrived:?}");
             assert!(arrived.windows(2).all(|w| w[0].1 <= w[1].1), "{clock:?} {bpm}: an arrival stamp decreases in arrival order: {arrived:?}");
         }
+    }
+}
+
+/// The master stops and starts again under a recorded keyboard, through the callback and the MIDI lane, with the
+/// records of the pass's parts installed. Each note is in the part it was heard in, where playback was as it arrived.
+/// One released in the pause has no release, one played into the pause is counted, and a controller moved in the pause
+/// is the first state of the next part. Nothing is allocated or freed.
+#[test]
+fn the_keys_of_a_pass_lie_in_the_parts_they_were_heard_in() {
+    use super::pass_boundary::{Boundary, Captured, Losses, Spot, What, boundaries};
+    const MS: u64 = 1_000_000;
+    for callback in [128, 512, 2_048] {
+        let mut k = Keys::with(Presentation::Map, 1, callback);
+        let (callback_side, mut staging) = boundaries();
+        k.run.audio.set_pass_boundaries(callback_side);
+        let (mut start, publisher) = start::pair(EngineEpoch(1));
+        k.run.audio.transport.record_start = publisher;
+        k.capture.begin_pass(&[1]);
+        let reader = start.prepare().unwrap();
+        let ([mut records, _], mut events) = staging.stage(reader.ticket().sequence(), None).unwrap();
+        let script = {
+            let mut out = master(60e9 / (24.0 * 120.0), BASE + 500 * MS, MS, &[0], BASE + 2_200 * MS);
+            out.extend([(BASE + 1_000 * MS, Ev::Stop), (BASE + 1_300 * MS, Ev::Start)]);
+            out.sort_by_key(|(at, _)| *at);
+            out
+        };
+        let on = |key| Message::NoteOn { key, velocity: 100, id: NoteId::NONE };
+        let off = |key| Message::NoteOff { key, velocity: 0, id: NoteId::NONE };
+        let bend = Message::PitchBend { value: 100 };
+        let played = [
+            (700, on(60)),
+            (1_150, off(60)),
+            (1_160, on(61)),
+            (1_170, bend),
+            (1_400, off(61)),
+            (1_500, on(62)),
+            (1_600, off(62)),
+            (1_700, on(61)),
+            (1_750, off(61)),
+        ];
+        let (mut next, mut pressed) = (0, false);
+        while k.run.presented_at(k.run.next_frame()) < BASE + 2_000 * MS {
+            let now = k.run.presented_at(k.run.next_frame()).saturating_sub(LATENCY);
+            if !std::mem::replace(&mut pressed, now >= BASE + 200 * MS) && pressed {
+                let record = Command::Record { ticket: reader.ticket(), from: Some(0), end: None, looped: None, count_in: None };
+                k.run.control.send_action(record, true).unwrap();
+            }
+            while let Some(&(ms, message)) = played.get(next).filter(|e| BASE + e.0 * MS <= now) {
+                k.give(k.targets[0], BASE + ms * MS, message, next as u64);
+                next += 1;
+            }
+            k.run.block(&script, true);
+            while k.lane.reclaim().is_some() {}
+        }
+        let mut told: Vec<Boundary> = Vec::new();
+        assert!(records.read(|b| told.push(b)).engaged());
+        let begins: Vec<_> =
+            told.iter().filter_map(|b| if let What::Begin { position } = b.what { Some((b.output_frame, position)) } else { None }).collect();
+        assert_eq!((told.len(), begins.len()), (3, 2), "{told:?}");
+        let (mut notes, mut states) = (Vec::new(), Vec::new());
+        let losses = events.read(|captured| match captured {
+            Captured::Event(e) => {
+                let Spot::Part { part, position } = e.spots[1] else { panic!("{e:?}") };
+                let (frame, from) = begins[usize::from(part)];
+                let expected = from + (e.event.frame - u64::from(e.event.lead)) as i64 - frame as i64;
+                assert!((position - expected).abs() <= 2, "{callback} frames: {e:?} at {position}, not {expected}");
+                notes.push((part, e.event.message));
+            }
+            Captured::State { part, entry, .. } => states.push((part, entry.message)),
+        });
+        assert_eq!(notes, [(0, on(60)), (1, on(62)), (1, off(62)), (1, on(61)), (1, off(61))], "{callback} frames");
+        assert_eq!(states, [(1, bend)], "{callback} frames");
+        assert_eq!(losses, Losses { paused_notes: 1, ..Losses::default() }, "{callback} frames");
+        assert!(k.run.measured().iter().all(|h| h.allocs == 0 && h.frees == 0), "{callback} frames");
     }
 }

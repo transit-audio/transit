@@ -70,7 +70,7 @@ impl Recorded {
 
     fn stage(&mut self, ticket: start::Ticket) {
         if let Some(staging) = &mut self.staging {
-            self.readers.insert(ticket.sequence(), staging.stage(ticket.sequence(), Some(Arc::clone(&self.input))).unwrap());
+            self.readers.insert(ticket.sequence(), staging.stage(ticket.sequence(), Some(Arc::clone(&self.input))).unwrap().0);
         }
     }
 
@@ -146,7 +146,7 @@ impl Recorded {
 /// The callback's side with a pass of ticket 1 latched, and its readers.
 fn pair(input: Option<Arc<InputHistory>>) -> (Box<PassBoundaries>, [Reader; 2]) {
     let (mut callback, mut staging) = boundaries();
-    let readers = staging.stage(1, input).unwrap();
+    let (readers, _events) = staging.stage(1, input).unwrap();
     assert!(callback.install(1));
     (callback, readers)
 }
@@ -391,7 +391,7 @@ fn a_record_that_finds_no_room_marks_its_pass() {
     let (mut callback, mut staging) = boundaries();
     let at = Moment { output_frame: 0, host_ns: None };
     let place = |_: f64| 0;
-    let [mut read, mut late] = staging.stage(1, None).unwrap();
+    let ([mut read, mut late], _) = staging.stage(1, None).unwrap();
     assert!(callback.install(1));
     for _ in 0..RECORDS / 2 {
         callback.begin(Pass { ticket: 1, part: 0, from: 0, open: true }, at, &place);
@@ -402,7 +402,7 @@ fn a_record_that_finds_no_room_marks_its_pass() {
     callback.close(at, &place, ClosedBy::Stop);
     let known = [&mut read, &mut late].map(|reader| given(&mut callback, reader).1);
     assert!(known.iter().all(|k| k.incomplete && k.closed), "{known:?}");
-    let [mut next, _] = staging.stage(2, None).unwrap();
+    let ([mut next, _], _) = staging.stage(2, None).unwrap();
     assert!(callback.install(2));
     callback.begin(Pass { ticket: 2, part: 0, from: 0, open: true }, at, &place);
     let (records, known) = given(&mut callback, &mut next);
@@ -796,3 +796,91 @@ fn a_stop_and_a_start_within_one_callback_part_the_pass() {
 
 #[path = "pass_boundary_fill_tests.rs"]
 mod fills;
+
+/// The master stops at 1,000 ms. A pass goes on if the master has started again when two seconds of output have been
+/// rendered since, whatever the callback's size, and closes at the first callback past them if not. Record counts
+/// as engaged through the wait.
+#[test]
+fn a_pass_waits_two_seconds_for_its_master_and_then_closes() {
+    for (rate, callback) in [(48_000, 256), (44_100, 97), (96_000, 1024)] {
+        for (again, goes_on) in [(None, false), (Some(2_900), true), (Some(3_100), false)] {
+            let what = format!("{rate} Hz, {callback} frames, a start at {again:?}");
+            let mut events = vec![(500, Ev::Start), (1_000, Ev::Stop)];
+            events.extend(again.map(|ms| (ms, Ev::Start)));
+            let mut pass = Recorded::new(master(120.0, 4_000, &events), rate, callback, true);
+            pass.until(2_000);
+            let ticket = pass.ticket;
+            let mut records = pass.records(ticket);
+            assert_eq!(ends(&records), [(0, "begin"), (0, "stop")], "{what}");
+            assert!(pass.known.engaged(), "{what}: Record is engaged while the pass waits");
+            let end = records[1].output_frame;
+            pass.until(3_600);
+            records.extend(pass.records(ticket));
+            assert_eq!(pass.known.engaged(), goes_on, "{what}");
+            if goes_on {
+                assert_eq!(ends(&records)[2..], [(1, "begin")], "{what}");
+            } else {
+                assert_eq!(ends(&records)[2..], [(0, "close")], "{what}");
+                assert_eq!(records[2].what, What::Close { why: ClosedBy::NotContinued }, "{what}");
+                let waited = records[2].output_frame - end;
+                let limit = RESTART_SECONDS * u64::from(rate);
+                assert!((limit..limit + callback as u64 + 1).contains(&waited), "{what}: closed after {waited} frames");
+            }
+        }
+    }
+}
+
+/// The block that reaches the deadline applies the master's start first: a start in it goes on, one a block later
+/// comes too late. Found by running the start later and later, a block at a time.
+#[test]
+fn a_start_in_the_block_that_reaches_the_deadline_still_records() {
+    let mut last = None;
+    for ms in 2_980..3_030 {
+        let mut pass = Recorded::new(master(120.0, 4_000, &[(500, Ev::Start), (1_000, Ev::Stop), (ms, Ev::Start)]), 48_000, 256, true);
+        pass.until(3_300);
+        let ticket = pass.ticket;
+        let records = pass.records(ticket);
+        let end = records[1].output_frame;
+        let (part, what) = ends(&records)[2];
+        let after = records[2].output_frame - end;
+        match what {
+            "begin" => {
+                assert_eq!(part, 1);
+                assert!(last != Some("close"), "a later start than one that came too late goes on");
+            }
+            _ => assert!((96_000..96_257).contains(&after), "{after}"),
+        }
+        last = Some(what);
+    }
+    assert_eq!(last, Some("close"));
+}
+
+/// Stop during the wait closes the pass there, with Stop's own reason and nothing after it.
+#[test]
+fn a_stop_during_the_wait_closes_the_pass_once() {
+    let mut pass = Recorded::new(master(120.0, 5_000, &[(500, Ev::Start), (1_000, Ev::Stop)]), 48_000, 256, true);
+    pass.until(1_500);
+    pass.run.control.stop().unwrap();
+    pass.until(4_000);
+    let ticket = pass.ticket;
+    let records = pass.records(ticket);
+    assert_eq!(ends(&records), [(0, "begin"), (0, "stop"), (0, "close")]);
+    assert_eq!(records[2].what, What::Close { why: ClosedBy::Stop });
+}
+
+/// The arrangement wraps to the start of the cycle under the pass. Playback did not start there: a note from
+/// before the pass is still counted back from where the master started.
+#[test]
+fn a_cycles_wrap_leaves_the_start_of_the_playback_alone() {
+    let mut pass = Recorded::new(master(120.0, 5_000, &[(500, Ev::Start)]), 48_000, 256, true);
+    pass.run.audio.shared.follow_cycle.set(Some(transit_time::Range { start: 0, end: 48_000 }));
+    pass.until(700);
+    let start = pass.run.audio.transport.boundaries.as_ref().unwrap().start;
+    assert!(start.is_some());
+    let before = pass.run.audio.transport.epoch;
+    pass.until(3_000);
+    assert!(pass.run.audio.transport.epoch >= before + 2, "it wrapped");
+    let wrapped = pass.seen.windows(2).filter(|w| w[0].2 && w[1].2 && w[1].1 < w[0].1).count();
+    assert_eq!(wrapped, 2);
+    assert_eq!(pass.run.audio.transport.boundaries.as_ref().unwrap().start, start);
+}

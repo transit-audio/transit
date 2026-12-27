@@ -553,6 +553,9 @@ impl Transport {
             }
             action_lane::Event::AllNotesOff { .. } => {
                 live.all_notes_off();
+                if let Some(boundaries) = &mut self.boundaries {
+                    boundaries.all_notes_off();
+                }
                 Ok(())
             }
         };

@@ -313,6 +313,21 @@ impl Sink {
         self.capturing = owner;
     }
 
+    /// The controllers written after the table's write `order`, of the streams the last snapshot copied: what changed
+    /// while a followed master stood still. Bounded by the table, allocation free.
+    pub(crate) fn changed_after(&self, order: u64, mut out: impl FnMut(StreamEntry)) {
+        let mut wanted = [0u64; crate::live_controllers::STREAMS];
+        let n = self.counters.wanted_len.load(Ordering::Acquire).min(wanted.len());
+        for (w, slot) in wanted.iter_mut().zip(&self.counters.wanted).take(n) {
+            *w = slot.load(Ordering::Relaxed);
+        }
+        self.table.snapshot(&wanted[..n], |entry| {
+            if entry.order > order {
+                out(entry);
+            }
+        });
+    }
+
     /// The ticket whose capture the last look ran for (`None`: it did not run).
     pub(crate) fn capturing(&self) -> Option<u64> {
         self.capturing

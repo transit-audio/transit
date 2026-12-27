@@ -134,15 +134,18 @@ impl Pairing {
     }
 
     /// A note played before the present part began was taken into it: it arrived with the master's start.
-    /// If it is the only one open on its key, its release is this part's.
-    pub(super) fn taken_into_part(&mut self, input: u16, channel: u8, key: u8) {
+    /// If it is the only one open on its key, its release is this part's. Unplaced: its release cannot be told from
+    /// another's.
+    pub(super) fn taken_into_part(&mut self, input: u16, channel: u8, key: u8) -> Attack {
         let stretch = self.stretch;
-        if let Some(entry) = self.key(input, channel, key)
-            && entry.open() == 1
-            && !entry.ambiguous()
-        {
+        let Some(entry) = self.key(input, channel, key) else { return Attack::Note };
+        if entry.ambiguous() {
+            return Attack::Unplaced;
+        }
+        if entry.open() == 1 {
             entry.0 = 1 | stretch << STRETCH;
         }
+        Attack::Note
     }
 
     /// All Notes Off on a channel: nothing is open there. 128 entries.

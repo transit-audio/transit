@@ -21,7 +21,7 @@
 
 use super::follow::{Follow, MasterTransport, Why, sample_of};
 use super::pass_history::{Block, Heard, History};
-use super::pass_publication::{FaultEnd, Publication, Reader, Word};
+use super::pass_publication::{Events, FaultEnd, Publication, Reader, Word};
 use super::*;
 use crate::record::history::InputHistory;
 use timeline_map::{Position, Rate};
@@ -37,6 +37,15 @@ const _: () = assert!(RECORDS >= 2 * PARTS as usize + 2);
 /// The sets that can be with the callback or on the way back: the pass's, the one it replaced, one that did not
 /// latch and one staged.
 const SETS: usize = 4;
+
+#[path = "pass_capture.rs"]
+mod capture;
+#[cfg(test)]
+pub(super) use capture::Spot;
+pub(super) use capture::{Arrived, Captured, Losses};
+
+/// How long a pass waits for its master to start again.
+pub(super) const RESTART_SECONDS: u64 = 2;
 
 /// One change of what a pass is recorded over, as the callback applied it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -90,6 +99,8 @@ pub(super) enum ClosedBy {
     AnotherRecord,
     /// The host no longer follows a clock.
     SourceWithdrawn,
+    /// The master did not start again within [`RESTART_SECONDS`].
+    NotContinued,
     /// The master started again and there were [`PARTS`] parts. All of them have their records.
     TooManyParts,
     /// A fill failed: the pass ended at its first frame, and nothing is rendered any more. A reader makes this
@@ -131,6 +142,9 @@ struct Began {
     ticket: u64,
     part: u16,
     start: Option<(u64, Samples)>,
+    /// Its first frame, and the session sample there.
+    first: u64,
+    from: Samples,
 }
 
 /// The output frames of a pass: from its first part's first one up to where it closed, once it did. Output frames
@@ -159,11 +173,16 @@ pub(super) enum Presented {
 pub(super) struct PassSet {
     ticket: u64,
     rings: [rtrb::Producer<Boundary>; 2],
+    events: rtrb::Producer<Captured>,
     publication: Arc<Publication>,
     input: Option<Arc<InputHistory>>,
     input_seen: Option<u64>,
     /// The records written, and whether the pass is closed: published when the fill is over.
     records: u16,
+    captured: u32,
+    losses: Losses,
+    /// The notes captured in the present fill.
+    attacks: u32,
     closed: bool,
     /// The close was published: nothing more is.
     done: bool,
@@ -179,7 +198,10 @@ impl PassSet {
 
     fn publish(&mut self) {
         if !self.done {
-            self.publication.publish(self.input_seen, Word { records: self.records, events: 0, closed: self.closed, fault: false, latched: true });
+            self.publication.count(self.losses);
+            self.attacks = 0;
+            let word = Word { records: self.records, events: self.captured, closed: self.closed, fault: false, latched: true };
+            self.publication.publish(self.input_seen, word);
             self.done = self.closed;
         }
     }
@@ -219,7 +241,10 @@ pub(super) struct PassBoundaries {
     start: Option<(u64, Samples)>,
     /// The part begun last and the one before it.
     began: [Option<Began>; 2],
+    /// Where the last part ended: while the pass waits, the restart is counted from there.
+    ended: u64,
     history: History,
+    capture: capture::Capture,
 }
 
 /// Main's side of the sets: at most one waits for its latch.
@@ -248,7 +273,9 @@ pub(super) fn boundaries() -> (Box<PassBoundaries>, Staging) {
         bounds: None,
         start: None,
         began: [None; 2],
+        ended: 0,
         history: History::new(),
+        capture: capture::Capture::new(),
     };
     (Box::new(callback), Staging { staged, back: back_rx, waits: None })
 }
@@ -269,17 +296,31 @@ impl Staging {
 
     /// Before the Record of `ticket` is submitted: what its pass is written into, and its two readers. `input`: the
     /// open input's history, whose count of received frames the records carry.
-    pub(super) fn stage(&mut self, ticket: u64, input: Option<Arc<InputHistory>>) -> Result<[Reader; 2], Busy> {
+    pub(super) fn stage(&mut self, ticket: u64, input: Option<Arc<InputHistory>>) -> Result<([Reader; 2], Events), Busy> {
         if !self.ready() {
             return Err(Busy);
         }
         let publication = Arc::new(Publication::new());
         let ((a, a_rx), (b, b_rx)) = (rtrb::RingBuffer::new(RECORDS), rtrb::RingBuffer::new(RECORDS));
-        let set =
-            PassSet { ticket, rings: [a, b], publication: Arc::clone(&publication), input, input_seen: None, records: 0, closed: false, done: false };
+        let (events, events_rx) = rtrb::RingBuffer::new(crate::midi_capture::CAPACITY);
+        let set = PassSet {
+            ticket,
+            rings: [a, b],
+            events,
+            publication: Arc::clone(&publication),
+            input,
+            input_seen: None,
+            records: 0,
+            captured: 0,
+            losses: Losses::default(),
+            attacks: 0,
+            closed: false,
+            done: false,
+        };
         self.staged.push(Box::new(set)).map_err(|_| Busy)?;
         self.waits = Some(Arc::clone(&publication));
-        Ok([a_rx, b_rx].map(|ring| Reader::new(ticket, ring, Arc::clone(&publication))))
+        let events = Events::new(events_rx, Arc::clone(&publication));
+        Ok(([a_rx, b_rx].map(|ring| Reader::new(ticket, ring, Arc::clone(&publication))), events))
     }
 }
 
@@ -331,7 +372,7 @@ impl PassBoundaries {
             // A part still being led in to is empty: it ends where it would have begun.
             let ended = pass.filter(|p| p.open).map(|p| position.map_or(p.from, place));
             let part = pass.map_or(0, |p| p.part);
-            Entry { ticket: set.ticket, end: FaultEnd { output_frame: at.output_frame, host_ns: at.host_ns, input_seen, part, ended } }
+            Entry { ticket: set.ticket, end: FaultEnd { output_frame: at.output_frame, host_ns: at.host_ns, input_seen, part, ended, attacks: 0 } }
         });
     }
 
@@ -344,10 +385,11 @@ impl PassBoundaries {
                 self.unlatched();
             }
         } else {
+            let waiting = self.attacks_waiting();
             let entry = self.entry.take();
             let of = |set: &PassSet| entry.filter(|e| e.ticket == set.ticket).map(|e| e.end);
             for set in self.leaving[0].iter_mut().chain(&mut self.set) {
-                let end = of(set);
+                let end = of(set).map(|end| FaultEnd { attacks: set.attacks.saturating_add(waiting), ..end });
                 set.fail(end);
             }
             self.pass = None;
@@ -382,8 +424,10 @@ impl PassBoundaries {
         if pass.part == 0 {
             self.bounds = Some(Bounds { first: at.output_frame, closed: None });
         }
-        self.began = [Some(Began { ticket: pass.ticket, part: pass.part, start: self.start }), self.began[0]];
         pass.from = self.history.edge(at.output_frame).map_or(pass.from, place);
+        let began = Began { ticket: pass.ticket, part: pass.part, start: self.start, first: at.output_frame, from: pass.from };
+        self.began = [Some(began), self.began[0]];
+        self.stretch(true);
         self.write(pass, at, What::Begin { position: pass.from });
         self.pass = Some(pass);
     }
@@ -396,6 +440,9 @@ impl PassBoundaries {
         self.write(pass, at, What::End { position, why });
         self.history.part_from(at.output_frame, None);
         self.pass = Some(Pass { open: false, ..pass });
+        self.ended = at.output_frame;
+        self.stretch(false);
+        self.look_again(at.output_frame, false, place);
     }
 
     fn stop(&mut self, at: Moment, place: &impl Fn(f64) -> Samples, why: EndedBy) {
@@ -406,7 +453,7 @@ impl PassBoundaries {
 
     fn close(&mut self, at: Moment, place: &impl Fn(f64) -> Samples, why: ClosedBy) {
         self.end(at, place, EndedBy::Closed);
-        if let Some(pass) = self.pass.take() {
+        if let Some(pass) = self.pass {
             self.write(pass, at, What::Close { why });
             if let Some(set) = &mut self.set {
                 set.closed = true;
@@ -414,6 +461,8 @@ impl PassBoundaries {
             if let Some(bounds) = &mut self.bounds {
                 bounds.closed = Some(at.output_frame);
             }
+            self.look_again(at.output_frame, true, place);
+            self.pass = None;
         }
     }
 
@@ -464,7 +513,7 @@ impl PassBoundaries {
 }
 
 /// The session sample of a musical position, as the published playhead has it.
-fn placing(session: &Session) -> impl Fn(f64) -> Samples + '_ {
+pub(super) fn placing(session: &Session) -> impl Fn(f64) -> Samples + '_ {
     move |q| sample_of(&session.tempo, session.sample_rate, q.max(0.0)).round() as Samples
 }
 
@@ -495,8 +544,12 @@ impl Transport {
             // Closed with no record: a pass that has no parts.
             set.closed = true;
         }
+        if installed {
+            boundaries.capture_begins(ticket.sequence());
+        }
         if followed && installed {
             boundaries.begin(Pass { ticket: ticket.sequence(), part: 0, from: point.position.sample, open: true }, begins, &placing(session));
+            boundaries.take_pressed();
         }
     }
 
@@ -528,7 +581,9 @@ impl Transport {
             return;
         }
         let at = self.moment(self.timeline.next_output());
+        let (delay, rates) = (self.heard_delay, (session.sample_rate.hz(), self.device_rate));
         if let Some(boundaries) = &mut self.boundaries {
+            boundaries.heard(delay, rates);
             boundaries.fill_begins(at, &placing(session));
         }
     }
@@ -571,7 +626,12 @@ impl Audio {
         let (Ok(first), Ok(frames)) = (u64::try_from(first), u32::try_from(over.frames)) else { return };
         let per_output = state.rate.numerator() as f64 / state.rate.denominator().max(1) as f64;
         boundaries.history.block(Block { first, frames, q: playhead.q + playhead.v * over.into, v: playhead.v * per_output });
+        boundaries.look_again(state.timeline.next_output(), false, &placing(self.plans.engine().session()));
     }
+
+    /// After the follow step of a block, whose start still counts: a pass whose master has not started again for
+    /// [`RESTART_SECONDS`] of output closes. Counted in output frames, so the host has no part in it.
+    pub(super) fn boundary_waited(&mut self) {}
 
     /// A followed start at session sample `from` was applied and its first block is known: a pass whose
     /// last part ended begins the next one, at the frame that presents the start.

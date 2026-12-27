@@ -766,8 +766,12 @@ impl Audio {
     /// The source and action lanes: revocations, then transport and note commands.
     fn service_lanes(&mut self, budget: &mut action_lane::Budget) {
         self.applied_basis();
+        let boundaries = &mut self.transport.boundaries;
         let source_report = self.sources.service(budget, &mut self.plans, &mut |port, generation, live| {
             live.revoke_source(port, generation);
+            if let Some(boundaries) = boundaries.as_mut() {
+                boundaries.input_closed(port);
+            }
             Ok(())
         });
         if source_report.faulted {
@@ -888,7 +892,7 @@ impl Audio {
     /// look) is handled whole at the next look, which always precedes the next MIDI service.
     fn follow_press(&mut self) -> (Option<u64>, Option<start::Ticket>) {
         look(
-            &self.transport,
+            &mut self.transport,
             &mut self.press_midi,
             &mut self.capture,
             #[cfg(test)]
@@ -905,7 +909,6 @@ impl Audio {
         let stamp = self.follow_stamp();
         let Some(midi) = &mut self.midi else { return };
         let sources = &self.sources;
-        let state = &self.transport;
         let inbox = &mut self.midi_inbox;
         let capture = &mut self.capture;
         let press_midi = &mut self.press_midi;
@@ -914,9 +917,16 @@ impl Audio {
         let follow = &self.follow;
         // Whether this service pushed an event for `owner` (K1 after the service, review 1A).
         let mut pushed = false;
+        // Out of the transport while the service runs; put back below.
+        let mut boundaries = self.transport.boundaries.take();
+        let clock_from = boundaries.as_ref().and_then(|_| self.follow.origin_ns());
+        let state = &self.transport;
         let report = midi.service(budget, &mut self.plans, &mut |event, live| {
             let action_lane::Event::Action { payload: packet, .. } = event else {
                 live.all_notes_off();
+                if let Some(boundaries) = &mut boundaries {
+                    boundaries.all_notes_off();
+                }
                 return ActionResult::Applied;
             };
             // Worker admission is provisional: Stop can capture raw input after
@@ -974,6 +984,17 @@ impl Audio {
                 // The ticket whose pass captures it (T2 (c)); a replay names its own press's.
                 ticket: crate::midi_capture::ticket_of(owner),
             };
+            if let Some(boundaries) = &mut boundaries {
+                let arrived = pass_boundary::Arrived {
+                    event,
+                    input: packet.source.port,
+                    owner,
+                    admitted,
+                    wrote: write.map(|w| w.order()),
+                    with_clock: clock_from.is_some_and(|from| packet.raw.host_arrival_ns >= from),
+                };
+                boundaries.arrived(arrived, &pass_boundary::placing(live.engine().session()));
+            }
             if admitted
                 && (state.count_in.is_some() || (state.recording && state.playing) || pressed)
                 && let Some(capture) = capture
@@ -995,7 +1016,7 @@ impl Audio {
             } else if press.is_none() && (admitted || write.is_some()) {
                 // Kept for a mapped controller's press the audio thread has not seen yet: an
                 // admitted event to replay, a controller write observed only for its prior entry.
-                press_midi.keep(packet.raw.host_arrival_ns, event, admitted, write);
+                press_midi.keep_from(packet.source.port, packet.raw.host_arrival_ns, event, admitted, write);
             }
             #[cfg(feature = "test-hooks")]
             if let Some(capture) = capture {
@@ -1003,6 +1024,7 @@ impl Audio {
             }
             result
         });
+        self.transport.boundaries = boundaries;
         self.faulted |= report.faulted;
         // K1 and K2 (option B): was `owner`'s pass drained before this service's pushes landed (review
         // 1A), and did a later pass's capture begin while this service acted for `owner`?
@@ -1018,7 +1040,7 @@ impl Audio {
 /// recording pass's own), and the replay, the window, the capture start with its snapshot and the
 /// retirement of the press's overrides all follow from that one read.
 fn look(
-    transport: &Transport,
+    transport: &mut Transport,
     press_midi: &mut press::PressMidi,
     capture: &mut Option<crate::midi_capture::Sink>,
     #[cfg(test)] press_hook: &mut Option<Box<dyn FnMut(PressHookAt) + Send>>,
@@ -1044,6 +1066,11 @@ fn look(
     // The replay runs before the capture start, so a snapshot copied here holds each slot as it
     // stood at the press (G8 as amended 2026-12-16); the overrides are spent after it.
     let replayed = press_midi.replayed();
+    if let Some((ticket, press)) = view.filter(|(ticket, _)| replayed != Some(*ticket))
+        && let Some(boundaries) = &mut transport.boundaries
+    {
+        press_midi.kept_since(press, true, |input, event| boundaries.pressed(ticket.sequence(), input, event));
+    }
     let window = press_midi.begin(view, &transport.record_start, transport.recording, capture.as_mut());
     // This look replayed a new ticket's ring, or begins a capture (its snapshot) for its owner.
     let mut fresh = press_midi.replayed() != replayed;

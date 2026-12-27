@@ -14,7 +14,7 @@
 //! Stores only on the audio thread: no allocation, no lock, no wait.
 #![cfg_attr(not(test), expect(dead_code, reason = "read by tests only until a pass is kept over its master's restart"))]
 
-use super::pass_boundary::Boundary;
+use super::pass_boundary::{Boundary, Captured, Losses};
 use super::*;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64};
 
@@ -59,6 +59,8 @@ pub(super) struct FaultEnd {
     /// The last part, and where it ends if it was still open.
     pub(super) part: u16,
     pub(super) ended: Option<Samples>,
+    /// The notes captured since the last publication, which are given up.
+    pub(super) attacks: u32,
 }
 
 /// Shared by the callback and the readers of one pass.
@@ -69,8 +71,10 @@ pub(super) struct Publication {
     incomplete: AtomicBool,
     /// Main no longer wants a pass that has not latched.
     withdrawn: AtomicBool,
-    fault: [AtomicU64; 4],
+    fault: [AtomicU64; 5],
     ended: AtomicI64,
+    /// [`Losses`], each number only growing, the frame only going back.
+    losses: [AtomicU64; 3],
 }
 
 impl Publication {
@@ -82,6 +86,7 @@ impl Publication {
             withdrawn: AtomicBool::new(false),
             fault: std::array::from_fn(|_| AtomicU64::new(NONE)),
             ended: AtomicI64::new(0),
+            losses: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(NONE)],
         }
     }
 
@@ -97,7 +102,9 @@ impl Publication {
     pub(super) fn fail(&self, end: Option<FaultEnd>) {
         if let Some(end) = end {
             let part = u64::from(end.part) | u64::from(end.ended.is_some()) << 16;
-            for (slot, value) in self.fault.iter().zip([end.output_frame, end.host_ns.unwrap_or(NONE), end.input_seen.unwrap_or(NONE), part]) {
+            for (slot, value) in
+                self.fault.iter().zip([end.output_frame, end.host_ns.unwrap_or(NONE), end.input_seen.unwrap_or(NONE), part, u64::from(end.attacks)])
+            {
                 slot.store(value, Ordering::Relaxed);
             }
             self.ended.store(end.ended.unwrap_or(0), Ordering::Relaxed);
@@ -111,7 +118,7 @@ impl Publication {
     }
 
     fn fault_end(&self) -> Option<FaultEnd> {
-        let [frame, host, input, part] = self.fault.each_ref().map(|slot| slot.load(Ordering::Relaxed));
+        let [frame, host, input, part, attacks] = self.fault.each_ref().map(|slot| slot.load(Ordering::Relaxed));
         let some = |value: u64| (value != NONE).then_some(value);
         Some(FaultEnd {
             output_frame: some(frame)?,
@@ -119,7 +126,22 @@ impl Publication {
             input_seen: some(input),
             part: part as u16,
             ended: (part >> 16 & 1 == 1).then(|| self.ended.load(Ordering::Relaxed)),
+            attacks: u32::try_from(attacks).unwrap_or(u32::MAX),
         })
+    }
+
+    /// The callback, before the word that counts what came before.
+    pub(super) fn count(&self, losses: Losses) {
+        let of = [u64::from(losses.paused_notes), u64::from(losses.unplaced_notes), losses.lost_from.unwrap_or(NONE)];
+        for (slot, value) in self.losses.iter().zip(of) {
+            slot.store(value, Ordering::Relaxed);
+        }
+    }
+
+    fn losses(&self) -> Losses {
+        let [paused, unplaced, lost] = self.losses.each_ref().map(|slot| slot.load(Ordering::Relaxed));
+        let notes = |n| u32::try_from(n).unwrap_or(u32::MAX);
+        Losses { paused_notes: notes(paused), unplaced_notes: notes(unplaced), lost_from: (lost != NONE).then_some(lost) }
     }
 
     pub(super) fn lose(&self) {
@@ -157,6 +179,13 @@ pub(super) struct Reader {
     fault_told: bool,
 }
 
+impl Known {
+    /// The pass goes on, whether its master plays or stands: Record stays engaged while it waits.
+    pub(super) fn engaged(&self) -> bool {
+        self.latched && !self.closed
+    }
+}
+
 impl Reader {
     pub(super) fn new(ticket: u64, ring: rtrb::Consumer<Boundary>, publication: Arc<Publication>) -> Self {
         Self { ring, publication, ticket, taken: 0, fault_told: false }
@@ -186,5 +215,37 @@ impl Reader {
     /// Main: the pass will not latch, or need not.
     pub(super) fn withdraw(&self) {
         self.publication.withdraw();
+    }
+}
+
+/// The captured events of one pass, for Main.
+pub(super) struct Events {
+    ring: rtrb::Consumer<Captured>,
+    publication: Arc<Publication>,
+    taken: u32,
+}
+
+impl Events {
+    pub(super) fn new(ring: rtrb::Consumer<Captured>, publication: Arc<Publication>) -> Self {
+        Self { ring, publication, taken: 0 }
+    }
+
+    /// Gives `take` the events published since the last call. Then what the pass lost so far; of a pass a fault
+    /// ended also the notes of the fill that failed.
+    pub(super) fn read(&mut self, mut take: impl FnMut(Captured)) -> Losses {
+        let word = self.publication.word();
+        while self.taken < word.events
+            && let Ok(captured) = self.ring.pop()
+        {
+            self.taken += 1;
+            take(captured);
+        }
+        let mut losses = self.publication.losses();
+        if word.fault
+            && let Some(end) = self.publication.fault_end()
+        {
+            losses.unplaced_notes = losses.unplaced_notes.saturating_add(end.attacks);
+        }
+        losses
     }
 }

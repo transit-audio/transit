@@ -214,7 +214,7 @@ fn what_was_heard_before_the_piece_that_failed_stays() {
 #[test]
 fn one_set_waits_and_every_set_comes_back() {
     let (mut callback, mut staging) = boundaries();
-    let shared = |[a, _b]: [Reader; 2]| a;
+    let shared = |([a, _b], _events): ([Reader; 2], Events)| a;
     let begin = |callback: &mut PassBoundaries, ticket| {
         callback.close(at(0), &NO_TIME, ClosedBy::AnotherRecord);
         callback.settled();

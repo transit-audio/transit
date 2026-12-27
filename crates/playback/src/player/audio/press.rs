@@ -97,6 +97,8 @@ struct Recent {
     replay: bool,
     /// A controller write: its slot's entry before and after it (G8 as amended 2026-12-16).
     write: Option<crate::live_controllers::Write>,
+    /// The input it came from.
+    input: u16,
 }
 
 /// One override per ring entry at most.
@@ -307,16 +309,42 @@ impl PressMidi {
         self.evicted = None;
     }
 
+    /// Gives `take` the events kept that arrived at or after `from`, with their inputs, in order. Controllers only if
+    /// `controllers`. They stay kept.
+    pub(super) fn kept_since(&self, from: u64, controllers: bool, mut take: impl FnMut(u16, crate::midi_capture::CapturedEvent)) {
+        for k in 0..self.filled {
+            let at = (self.next + RECENT - self.filled + k) % RECENT;
+            let Some(Some(r)) = self.recent.get(at) else { continue };
+            let controller = r.write.is_some() || crate::live_controllers::held(&r.event.message);
+            if r.replay && r.arrival >= from && (controllers || !controller) {
+                take(r.input, r.event);
+            }
+        }
+    }
+
     /// Tests: an admitted live event no capture took, kept for a press that may yet be seen.
     #[cfg(test)]
     pub(super) fn remember(&mut self, arrival: u64, event: crate::midi_capture::CapturedEvent) {
         self.keep(arrival, event, true, None);
     }
 
-    /// A live event serviced while no press is open: kept when it was admitted (`replay`) or wrote
-    /// a controller slot (`write`, its prior entry: G8 as amended 2026-12-16).
+    /// [`PressMidi::keep_from`] of no known input.
+    #[cfg(test)]
     pub(super) fn keep(
         &mut self,
+        arrival: u64,
+        event: crate::midi_capture::CapturedEvent,
+        replay: bool,
+        write: Option<crate::live_controllers::Write>,
+    ) {
+        self.keep_from(u16::MAX, arrival, event, replay, write);
+    }
+
+    /// A live event serviced while no press is open: kept when it was admitted (`replay`) or wrote
+    /// a controller slot (`write`, its prior entry: G8 as amended 2026-12-16).
+    pub(super) fn keep_from(
+        &mut self,
+        input: u16,
         arrival: u64,
         event: crate::midi_capture::CapturedEvent,
         replay: bool,
@@ -329,7 +357,7 @@ impl PressMidi {
             {
                 self.evicted = Some(self.evicted.map_or(old.arrival, |a| a.max(old.arrival)));
             }
-            *slot = Some(Recent { arrival, event, replay, write });
+            *slot = Some(Recent { arrival, event, replay, write, input });
         }
         self.next = (self.next + 1) % RECENT;
         self.filled = (self.filled + 1).min(RECENT);
