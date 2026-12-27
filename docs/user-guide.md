@@ -585,10 +585,15 @@ and off as for Transport. In this mode the device owns transit's transport:
   tempo ratio. The device's Stop, or Clock lost, ends the take where transit stopped.
 - Record with Cycle on is refused while transit follows a clock: nothing is armed or started, and
   the status line says "Cannot record: Cycle is on while following an external clock. Switch Cycle
-  off, then press Record." From the moment Record is pressed until the take has ended, Cycle
-  cannot be switched on either: its button stays off and the status line says "Cannot switch Cycle
-  on: transit is recording while following an external clock. Press Stop, then switch Cycle on."
-  Playing a cycle while following, without recording, works as before.
+  off, then press Record." Cycle on means the Cycle button, with or without a cycle region.
+  Following means Follow set to Transport and Clock with EXT on, whether or not the device is
+  connected or sending its clock. From the moment Record is pressed until the take has ended
+  (the wait for the device's Start included), Cycle cannot be switched on either: its button stays
+  off and the status line says "Cannot switch Cycle on: Record is on while following an external
+  clock. Press Stop, then switch Cycle on." The cycle region can still be set or moved meanwhile:
+  dragging a new region on the loop bar sets the region, leaves Cycle off and says the same.
+  Sync settings cannot be changed during a take, so following never begins under one. Playing a
+  cycle while following, without recording, works as before.
 - The tempo field shows the device's tempo, measured from its clock and refreshed a few times a
   second, and cannot be edited (its hover says "Tempo follows the external clock. Switch off EXT
   to change tempo."). EXT's hover shows it on a **Tempo** row under **Mode**.
