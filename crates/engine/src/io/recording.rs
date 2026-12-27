@@ -335,6 +335,21 @@ impl Take {
     }
 }
 
+/// [`place_pass`] (as Stop places it) for a pass recorded over a followed clock, whose takes lie where
+/// its `parts` say ([`crate::take_parts`]). `recovered`: crash recovery's.
+pub fn place_parts(
+    e: &mut Engine,
+    plan: &Recording,
+    audio: Vec<(TrackId, PathBuf)>,
+    midi: Option<MidiPass<'_>>,
+    parts: &crate::take_parts::PassParts,
+    recovered: bool,
+) -> PassPlaced {
+    // Placed as one straight take until the parts are read.
+    let _ = (parts, recovered);
+    place(e, plan, audio, Placement::Folded { new_take: true }, midi, plan.pass_id, false)
+}
+
 /// Place recorded take files as `plan` says, as one undo step ("Record").
 pub fn place_recording(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, PathBuf)>) -> Vec<transit_model::ClipId> {
     place(e, plan, takes, Placement::Merged, None, None, false).audio
