@@ -582,6 +582,8 @@ mod app_follow_record_tests;
 #[cfg(test)]
 mod app_follow_recovery_tests;
 #[cfg(test)]
+mod app_follow_restart_tests;
+#[cfg(test)]
 mod app_follow_rig_tests;
 #[cfg(test)]
 mod app_follow_send_tests;

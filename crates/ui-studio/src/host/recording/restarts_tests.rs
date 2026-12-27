@@ -1,0 +1,88 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+//! What is said of a recording kept over its followed master's restarts (#940), in each of its forms. The
+//! recordings themselves: `midi_sync/app_follow_restart_tests.rs`.
+use super::*;
+use transit_engine::midi_take::Msg;
+use transit_model::parts_file::Line;
+
+const KEYS: TrackId = TrackId(7);
+
+/// A pass of `parts` parts, each a second long and a second apart, over a clock at the session's rate.
+fn pass(parts: u16) -> KeptPass {
+    let mut pass = KeptPass::default();
+    let start = transit_model::parts_file::Start {
+        version: transit_model::parts_file::VERSION,
+        rate: 48_000,
+        session_rate: 48_000,
+        output_rate: 48_000,
+        ..Default::default()
+    };
+    assert!(pass.heard.add(Line::Start(start)));
+    for part in 0..parts {
+        let frame = 1_000 + u64::from(part) * 96_000;
+        assert!(pass.heard.add(Line::Begin { part, frame, position: 0, seen: None }));
+        assert!(pass.heard.add(Line::End { part, frame: frame + 48_000, position: 48_000, seen: None }));
+    }
+    pass
+}
+
+fn note(part: u16, at: Samples) -> PartEvent {
+    PartEvent { track: KEYS, channel: 0, msg: Msg::NoteOn { pitch: 60, velocity: 90 }, instant: 0, place: Some(Place { part, at }) }
+}
+
+fn said(pass: &KeptPass) -> Vec<String> {
+    pass.outcomes(&[KEYS], |at| format!("[{at}]")).iter().map(|s| s.reason.text()).collect()
+}
+
+/// One line for each way a recording can end, the report of its takes in it.
+#[test]
+fn each_way_it_ends_is_one_line() {
+    let line = |parts, over| {
+        let mut pass = pass(parts);
+        pass.over = over;
+        (pass.ended("Recorded 2 takes on Vox"), pass.ended_alone())
+    };
+    use RecordingOver as O;
+    assert_eq!(line(1, Some(O::Asked)), ("Recorded 2 takes on Vox".into(), None), "no restart: as any recording");
+    let asked = |parts| line(parts, Some(O::Asked)).0;
+    assert_eq!(asked(2), "Recorded 2 takes on Vox. The master restarted once during the recording.");
+    assert_eq!(asked(3), "Recorded 2 takes on Vox. The master restarted twice during the recording.");
+    assert_eq!(asked(4), "Recorded 2 takes on Vox. The master restarted 3 times during the recording.");
+    assert_eq!(line(2, Some(O::Fault)).1, None, "the output says that it failed");
+    let (all, first) = line(1, Some(O::SourceWithdrawn));
+    assert_eq!(first.as_deref(), Some("Recording ended: the clock is no longer followed."));
+    assert_eq!(all, "Recording ended: the clock is no longer followed. Recorded 2 takes on Vox. Press Record to record again.");
+    let (all, first) = line(256, Some(O::TooManyParts));
+    let first = first.unwrap();
+    assert_eq!(first, "Recording ended at the 256th restart of the master. Everything before it is kept.");
+    assert_eq!(all, format!("{first} Recorded 2 takes on Vox. Playback goes on. Press Record to record again."));
+    assert_eq!(KeptPass { over: Some(O::NotContinued), ..KeptPass::default() }.ended("Recorded"), "Recorded", "it has no parts");
+}
+
+/// What is not in the takes, or lies before its clip, is said of its track: notes only, one text for each kind.
+#[test]
+fn what_is_not_in_the_takes_is_said_of_the_track() {
+    let mut pass = pass(2);
+    assert!(said(&pass).is_empty());
+    pass.losses = KeptLosses { paused_notes: 3, unplaced_notes: 1, lost_from: Some(1_000 + 96_000 + 24_000) };
+    assert_eq!(
+        said(&pass),
+        ["3 notes played while the master was stopped were not recorded. 1 note on a key held across a stop of the master was not \
+          recorded. Too many events. Notes and controllers after [24000] may be missing."]
+    );
+    // After the end of a part nothing is recorded: the end is what is left.
+    pass.losses = KeptLosses { lost_from: Some(1_000 + 90_000), ..KeptLosses::default() };
+    assert_eq!(said(&pass), ["Too many events. Notes and controllers after [48000] may be missing."]);
+    pass.losses = KeptLosses::default();
+    // Before the first take is before Record: that is no pickup of a restart. Neither is a controller or a note's end.
+    let mut other = note(1, -10);
+    other.msg = Msg::Cc { cc: 1, value: 2 };
+    let mut off = note(1, -10);
+    off.msg = Msg::NoteOff { pitch: 60, velocity: 0 };
+    pass.events = vec![note(0, -10), note(1, 0), other, off, PartEvent { place: None, ..note(1, -10) }];
+    assert!(said(&pass).is_empty());
+    pass.events.push(note(1, -10));
+    assert_eq!(said(&pass), ["1 note played just before the restarted take is kept before the clip's start."]);
+    pass.events.push(note(1, -5));
+    assert_eq!(said(&pass), ["2 notes played just before a restarted take are kept before the clip's start."]);
+}

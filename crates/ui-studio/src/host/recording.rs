@@ -6,10 +6,13 @@ mod journal;
 mod kept;
 /// The notice of a take whose place in its input is not decided yet.
 mod pending_place;
+/// A recording kept over its followed master's restarts.
+mod restarts;
 /// The status line's sentences of a recording pass.
 mod sentences;
 use journal::held_of;
 pub(crate) use kept::PassDocument;
+pub(crate) use restarts::Restarts;
 pub(crate) use sentences::NOTHING_RECORDED;
 pub(crate) use sentences::still_recording_note;
 pub(crate) use sentences::{
@@ -247,6 +250,7 @@ impl StudioApp {
         self.sim_laps = 0;
         // The loop this pass records under; Cycle edits made while it runs wait for its end (#81).
         self.take_cycle = self.wanted_loop();
+        self.restarts.pass = Default::default();
         self.take_plan = Some(transit_engine::io::Recording {
             start: self.record_start,
             pass,
@@ -438,6 +442,7 @@ impl StudioApp {
     /// Rebuild the provisional MIDI clip and notes of a pass under way from what the audio thread
     /// has captured so far. Control side only; with a long event list it runs every other frame.
     pub(crate) fn update_midi_live(&mut self) {
+        self.read_kept_recording();
         self.observe_recording();
         let take = self.player.as_ref().and_then(Player::midi_recording_snapshot);
         #[cfg(test)]
@@ -455,6 +460,10 @@ impl StudioApp {
             self.midi_live = None;
             return;
         };
+        if let Some(live) = self.live_part(&take.tracks, plan.punch) {
+            self.midi_live = Some(live);
+            return;
+        }
         let pressed = self.take_plan.as_ref().is_some_and(|p| p.press.is_some());
         let events: Vec<_> = take
             .timed(self.engine.session().sample_rate.hz())
@@ -493,7 +502,8 @@ impl StudioApp {
             return;
         }
         if let Some(now) = self.pass_clock() {
-            let reach = self.record_clock.map_or(now.reach, |c| c.reach.max(now.reach));
+            // A part after the master's restart has its own start: the pass's clock begins again there.
+            let reach = self.record_clock.filter(|c| c.start == now.start).map_or(now.reach, |c| c.reach.max(now.reach));
             self.record_clock = Some(RecordClock { start: now.start, reach });
         }
     }
@@ -513,7 +523,8 @@ impl StudioApp {
         let latch = self.pass_latch()?;
         // Clock follow (S7 B3): the reach is the followed playhead, not elapsed time (no laps, B6).
         if self.following_clock() {
-            return Some(RecordClock { start: latch.position.sample, reach: latch.position.sample.max(p.position()) });
+            let start = self.restarts.pass.part_begin().unwrap_or(latch.position.sample);
+            return Some(RecordClock { start, reach: start.max(p.position()) });
         }
         let since = p.samples_since(latch, self.engine.session().sample_rate.hz())?;
         Some(RecordClock { start: latch.position.sample, reach: latch.position.sample.saturating_add(since.max(0)) })
@@ -544,7 +555,7 @@ impl StudioApp {
     pub(crate) fn live_clock(&self) -> Option<RecordClock> {
         let now = if self.pass_clock_running() { self.pass_clock() } else { None };
         match (self.record_clock, now) {
-            (Some(seen), Some(now)) => Some(RecordClock { start: now.start, reach: seen.reach.max(now.reach) }),
+            (Some(seen), Some(now)) if seen.start == now.start => Some(RecordClock { start: now.start, reach: seen.reach.max(now.reach) }),
             (seen, now) => now.or(seen),
         }
     }
@@ -602,6 +613,7 @@ impl StudioApp {
         // the last live journal update, and the drain survives a failing audio finalization. The
         // final journal update reads only what the plan holds before `finish` (its start is the
         // MIDI latch; the audio's press decision and lead never enter the header).
+        self.read_kept_recording();
         let midi = self.player.as_ref().and_then(Player::finish_midi_recording);
         #[cfg(test)]
         let midi = midi.or_else(|| self.finished_test_midi.take());
@@ -642,6 +654,8 @@ impl StudioApp {
             hook(self);
         }
         let finished = self.recorder.as_mut().filter(|r| r.has_pending_take()).map(transit_playback::record::Recorder::finish);
+        // The parts of a pass whose master restarted under it, from what was written down as it was played.
+        let parts = self.parts_of_pass(midi.as_ref(), finished.is_some(), &plan, &mut journal);
         // What each file holds, as its writer closed it and the input's losses say.
         let mut files = finished.as_ref().and(self.recorder.as_ref()).map(|r| r.files().to_vec()).unwrap_or_default();
         // Tests substitute only the device's finished files; placement and stop ordering stay real.
@@ -679,6 +693,7 @@ impl StudioApp {
             log::warn!("recording: {why}: {}", r.start_figures(output.and_then(|o| o.0), output.and_then(|o| o.1)));
         }
         if finished.is_none() && midi.is_none() {
+            self.restarts.pass = Default::default();
             if let Some(journal) = journal {
                 journal.discard();
             }
@@ -738,6 +753,11 @@ impl StudioApp {
             })
             .unwrap_or_default();
         crate::midi_sync::follow_record::cut_midi(&mut events, midi_applied, midi_plan.is_some());
+        let midi = midi.map(|m| if parts.is_some() { transit_playback::MidiTake { dropped: 0, ..m } } else { m });
+        if parts.is_some() {
+            // Its events are in its parts.
+            events.clear();
+        }
         // The live controller snapshot of the pass's tracks, read at a punch edge (S2).
         let held = midi.as_ref().map(held_of).unwrap_or_default();
         let midi_end = match midi_applied {
@@ -764,7 +784,11 @@ impl StudioApp {
             wrap: self.take_cycle,
             held: &held,
         });
-        let pass = transit_engine::io::place_pass(&mut self.engine, &plan, takes, true, midi_pass);
+        let pass = match &parts {
+            Some(parts) => transit_engine::io::place_parts(&mut self.engine, &plan, takes, midi_pass, parts, false),
+            None => transit_engine::io::place_pass(&mut self.engine, &plan, takes, true, midi_pass),
+        };
+        self.restarts.pass.notes = parts.as_ref().map(|_| pass.midi_notes);
         // An interruption the audio thread already marked is said with this pass's outcomes; one
         // marked later, at the pass's receipts (B3).
         if let (Some(reader), Some(m)) = (watched, midi.as_ref().filter(|m| m.start.is_some())) {
@@ -941,6 +965,9 @@ impl StudioApp {
         if let Some(document) = &replaced {
             document.say_by_name(&mut outcomes);
         }
+        if parts.is_some() {
+            self.finish_kept_recording(midi.as_ref(), pass.refused.is_none() && !pass.audio.is_empty(), &mut outcomes);
+        }
         self.engine.say_recording_outcomes(plan.pass_id, &outcomes);
         let ended = kept::Ended {
             plan: &plan,
@@ -967,6 +994,7 @@ impl StudioApp {
             let refusal = refused_start_note(unplaced, midi_placed);
             report = if report.is_empty() { refusal } else { format!("{refusal} {report}") };
         }
+        report = self.report_kept_recording(&report);
         if !report.is_empty() {
             self.status.set(report.as_str());
         }
@@ -1273,8 +1301,9 @@ impl StudioApp {
                 }
             }
         }
-        let notes: usize =
+        let in_clips: usize =
             placed.iter().map(|(_, c)| if let transit_model::ClipContent::Midi { sequence } = &c.content { sequence.notes.len() } else { 0 }).sum();
+        let notes = self.restarts.pass.notes.unwrap_or(in_clips);
         // The pass's takes: the distinct laps its new clips came from, across every track (B.7).
         let passes = takes;
         if passes > 1 {
@@ -1377,7 +1406,7 @@ impl StudioApp {
         // The pass's takes: the distinct laps its new clips came from, across every track (B.7).
         let passes = takes;
         // Cut into laps: loop recording, or a take that ran past the end of the loop it cycled over (#567).
-        if plan.pass.is_some() || (plan.cycle.is_some() && passes > 1) {
+        if plan.pass.is_some() || passes > 1 {
             self.show_new_takes(ids);
             *report = if passes > 0 { format!("Recorded {}", counted(passes, "take")) } else { "Loop-recorded 0 takes".into() };
             return false;
@@ -1442,9 +1471,15 @@ thread_local! {
 /// A captured live message as the engine's recorder takes it; controllers it cannot keep (14-bit
 /// pairs, which ingress does not produce) are left out.
 fn rec_event(offset: Samples, e: &transit_playback::midi_capture::CapturedEvent) -> Option<transit_engine::midi_take::RecEvent> {
+    let msg = msg_of(e.message)?;
+    Some(transit_engine::midi_take::RecEvent { track: e.track, channel: e.channel, offset, tempo_shift: e.tempo_shift.into(), msg })
+}
+
+/// A captured message as a take keeps it.
+fn msg_of(message: transit_mix::Message) -> Option<transit_engine::midi_take::Msg> {
     use transit_engine::midi_take::Msg;
     use transit_mix::Message;
-    let msg = match e.message {
+    Some(match message {
         Message::NoteOn { key, velocity, .. } => Msg::NoteOn { pitch: key, velocity },
         Message::NoteOff { key, velocity, .. } => Msg::NoteOff { pitch: key, velocity },
         Message::Control { cc, value } => Msg::Cc { cc, value },
@@ -1453,6 +1488,5 @@ fn rec_event(offset: Samples, e: &transit_playback::midi_capture::CapturedEvent)
         Message::PolyPressure { key, value, .. } => Msg::PolyPressure { pitch: key, value },
         Message::Program { program } => Msg::Program { program },
         Message::Control14 { .. } => return None,
-    };
-    Some(transit_engine::midi_take::RecEvent { track: e.track, channel: e.channel, offset, tempo_shift: e.tempo_shift.into(), msg })
+    })
 }

@@ -306,7 +306,7 @@ impl StudioApp {
             let main = snap.main.peak;
             feed_meter(&mut self.main_meter, main, 0.0, dt);
             self.main_meter.rms = snap.main.rms;
-            if ended {
+            if ended && !self.recording_waits_for_its_master() {
                 self.lifecycle_admit(Event::StoppedByItself, None);
             }
             if playing && self.lifecycle.phase == TransportPhase::Stopped {

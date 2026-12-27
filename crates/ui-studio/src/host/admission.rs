@@ -516,6 +516,10 @@ impl StudioApp {
             // the Stop is submitted the count-in can no longer be told to discard its audio. A Record that
             // is refused has captured audio too, which `end_refused_record` keeps.
             self.cancel_count_in_by_user(&r);
+            if r == TransportRequest::Record && self.record_waits_its_turn() {
+                continue;
+            }
+            self.restarts.record_waits = false;
             match r {
                 TransportRequest::ResetSession => self.reset_session(),
                 TransportRequest::Record => {

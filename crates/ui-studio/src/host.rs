@@ -84,6 +84,7 @@ mod readout_consumer_tests;
 mod readout_tests;
 pub(crate) mod reconnect;
 mod recording;
+pub(crate) use recording::Restarts;
 #[cfg(test)]
 pub(crate) use recording::{PLACEMENT_PENDING, PLACEMENT_PENDING_AFTER, refused_start_note};
 #[cfg(test)]
