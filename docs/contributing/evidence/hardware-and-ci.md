@@ -103,7 +103,7 @@ can link to unseen by CI) regenerates the three tables, commits them back when t
 ([`ci-path-filters.md`](ci-path-filters.md#the-gate-that-guards-the-filters)).
 
 `rt.yml` (the realtime-crate platform matrix) runs on pushes and pull requests that touch anything its
-jobs build or read (`transit-rt`, `transit-mix`, their path dependencies, `xtask` and the build
+jobs build or read (`transit-rt`, `transit-mix`, `transit-playback`, their path dependencies, `xtask` and the build
 settings; see [`ci-path-filters.md`](ci-path-filters.md)), and on tags. `release.yml` runs only on release tags and
 manual dispatch. The gate does not call `cargo xtask ci` as a whole: `rt-targets` is covered by
 `rt.yml`, and its device-free bench step (`audio-bench-fake`) runs in the `linux` job. In every workflow each Cargo call that resolves
