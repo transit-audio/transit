@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
 use transit_mix::EngineEpoch;
 
+pub(crate) mod edges;
 pub(crate) mod mapping;
 pub(crate) mod observed;
 #[cfg(test)]
