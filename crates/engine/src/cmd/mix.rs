@@ -842,25 +842,40 @@ fn thin(e: &mut Engine, p: &Value, all: bool) -> Result<Value> {
 fn write_current(e: &mut Engine, p: &Value, all: bool) -> Result<Value> {
     let tracks = tracks_required(e, "automation.write_to_current", p)?;
     let r = range_param(e, "automation.write_to_current", p)?;
-    let s = e.session_mut();
+    // The lanes each track gets. The Master has no Mute lane: it is left out, and `notice` says so.
+    let mut skipped = false;
+    let mut plan: Vec<(TrackId, Vec<AutoParam>)> = Vec::new();
     for t in &tracks {
-        if let Some(tr) = s.track_mut(*t) {
-            let params: Vec<AutoParam> = if all {
-                let mut v = vec![AutoParam::Volume, AutoParam::Pan(0), AutoParam::Mute];
-                v.extend(tr.automation.iter().map(|l| l.param.clone()));
-                v.sort();
-                v.dedup();
-                v
-            } else {
-                vec![AutoParam::parse(&tr.view).unwrap_or(AutoParam::Volume)]
-            };
+        let Some(tr) = e.session().track(*t) else { continue };
+        let mut params: Vec<AutoParam> = if all {
+            let mut v = vec![AutoParam::Volume, AutoParam::Pan(0), AutoParam::Mute];
+            v.extend(tr.automation.iter().map(|l| l.param.clone()));
+            v.sort();
+            v.dedup();
+            v
+        } else {
+            vec![AutoParam::parse(&tr.view).unwrap_or(AutoParam::Volume)]
+        };
+        let before = params.len();
+        params.retain(|param| !super::mix_mute::no_mute_lane(tr, param));
+        skipped |= params.len() < before;
+        if !params.is_empty() {
+            plan.push((*t, params));
+        }
+    }
+    if plan.is_empty() {
+        return Ok(noted(json!({}), skipped));
+    }
+    let s = e.session_mut();
+    for (t, params) in plan {
+        if let Some(tr) = s.track_mut(t) {
             for param in params {
                 let v = current_value(tr, &param);
                 tr.lane_mut(&param).write_range(r.start, r.end, v, v);
             }
         }
     }
-    Ok(json!({}))
+    Ok(noted(json!({}), skipped))
 }
 
 /// Clip-gain envelope value in dB. An empty envelope contributes nothing, and the last point holds.

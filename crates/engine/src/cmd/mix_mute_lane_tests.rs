@@ -75,3 +75,39 @@ fn a_written_range_of_the_masters_mute_is_refused_and_the_other_tracks_get_their
     assert_eq!(r, json!({}));
     assert!(points(&e, master, &AutoParam::Volume) > 0);
 }
+
+#[test]
+fn write_to_all_enabled_gives_the_master_no_mute_lane_and_leaves_a_stored_one() {
+    for with_stored in [false, true] {
+        let (mut e, [kick, _, master]) = rig();
+        let stored = with_stored.then(|| store_lane(&mut e, master));
+        let r = e.execute("automation.write_to_all", &json!({"tracks": [kick.0, master.0], "start": 0, "end": 500})).unwrap();
+        assert_eq!(r, json!({"notice": NO_MASTER_MUTE}), "stored {with_stored}");
+        assert_eq!(lane(&e, master, &AutoParam::Mute), stored, "stored {with_stored}");
+        // The Master's volume and pan are written, and the track gets all three.
+        assert!(points(&e, master, &AutoParam::Volume) > 0 && points(&e, master, &AutoParam::Pan(0)) > 0, "stored {with_stored}");
+        assert!(points(&e, kick, &AutoParam::Mute) > 0 && points(&e, kick, &AutoParam::Volume) > 0, "stored {with_stored}");
+    }
+    // Without a Master among the tracks the reply is as it always was.
+    let (mut e, [kick, ..]) = rig();
+    assert_eq!(e.execute("automation.write_to_all", &json!({"tracks": [kick.0], "start": 0, "end": 500})).unwrap(), json!({}));
+}
+
+/// The Master's view names its Mute lane, as an earlier build could leave it.
+fn view_mute(e: &mut Engine, master: TrackId) {
+    let mut s = e.session().clone();
+    s.track_mut(master).unwrap().view = "mute".into();
+    e.replace_session(s);
+}
+
+#[test]
+fn write_to_current_with_the_master_on_its_mute_view_is_refused() {
+    let (mut e, [kick, _, master]) = rig();
+    view_mute(&mut e, master);
+    refused_alone(&mut e, "automation.write_to_current", &json!({"tracks": [master.0], "start": 0, "end": 500}));
+    e.execute("track.view", &json!({"tracks": [kick.0], "view": "mute"})).unwrap();
+    let r = e.execute("automation.write_to_current", &json!({"tracks": [kick.0, master.0], "start": 0, "end": 500})).unwrap();
+    assert_eq!(r, json!({"notice": NO_MASTER_MUTE}));
+    assert!(points(&e, kick, &AutoParam::Mute) > 0, "the track's Mute lane is written");
+    assert!(lane(&e, master, &AutoParam::Mute).is_none());
+}
