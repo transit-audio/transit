@@ -12,6 +12,9 @@ use crate::mixer::StripLayout;
 use crate::tests::*;
 use crate::widgets::toggle::Lit;
 use transit_model::{AutoParam, AutomationLane, TrackHeight, TrackKind};
+use transit_playback::MapMsg;
+
+const NOTICE: &str = "The Master has no mute.";
 
 fn master(app: &mut StudioApp) -> TrackId {
     let t = new_track(app, json!({"kind": "master"}));
@@ -51,6 +54,10 @@ fn stored(app: &StudioApp, t: TrackId) -> (bool, usize) {
 
 fn row(app: &StudioApp, t: TrackId) -> TrackRow {
     app.arrange.layout.tracks.iter().find(|r| r.id == t.0).cloned().unwrap_or_else(|| panic!("row {t:?} is shown"))
+}
+
+fn status(app: &StudioApp) -> Option<String> {
+    app.status.message().map(|m| m.text.clone())
 }
 
 /// A rect relative to its strip's top left corner.
@@ -201,4 +208,49 @@ fn no_mute_lane_is_offered_for_the_master_and_a_stored_one_is_kept_and_not_shown
     // Nothing was deleted: the session holds the mute and the lane, and the view state its entry.
     assert_eq!(stored(&app, m), (true, 1));
     assert!(app.ui.auto_lanes.iter().any(|v| v.track == m && v.lane == mute), "{:?}", app.ui.auto_lanes);
+}
+
+/// The Mute command with no tracks named acts on the selection, as a key bound to it would.
+#[test]
+fn mute_over_a_selection_of_the_master_and_two_tracks_mutes_the_two_and_says_why_the_master_is_skipped() {
+    let (mut app, ctx, mut time, a, m) = arrangement();
+    let b = new_track(&mut app, json!({"kind": "audio", "format": "stereo", "name": "Bass"}));
+    let mut s = app.engine.session().clone();
+    s.edit.selected_tracks = vec![a, b, m];
+    app.engine.replace_session(s);
+    frames(&mut app, &ctx, 3, &mut time);
+    let muted = |app: &StudioApp| [a, b, m].map(|t| app.engine.session().track(t).unwrap().mixer.mute);
+    app.run("mix.mute", json!({})).unwrap();
+    frames(&mut app, &ctx, 3, &mut time);
+    assert_eq!(muted(&app), [true, true, false], "the two tracks are muted, the Master is skipped");
+    assert_eq!(status(&app).as_deref(), Some(NOTICE));
+    assert_eq!(row(&app, m).mute_lit, Lit::Off);
+    // The second press unmutes the two: the Master does not hold the press at "mute".
+    app.run("mix.mute", json!({})).unwrap();
+    frames(&mut app, &ctx, 3, &mut time);
+    assert_eq!(muted(&app), [false, false, false]);
+}
+
+#[test]
+fn a_midi_control_mapped_to_the_masters_mute_changes_nothing_and_the_mapping_is_kept() {
+    let (mut app, ctx, mut time, a, m) = arrangement();
+    for (t, note) in [(m, 36), (a, 37)] {
+        let source = json!({"port": "Pads", "channel": 1, "kind": "note", "number": note});
+        app.run("midi.map", json!({"source": source, "target": format!("track:{}:mute", t.0)})).unwrap();
+    }
+    frames(&mut app, &ctx, 2, &mut time);
+    assert_eq!(app.midi_learn.resolved_len(), 2);
+    let mappings = app.engine.session().midi_mappings.clone();
+    let undo = undo_len(&mut app);
+    // A toggle press, then presses that set it on and off, as a button and a key send them.
+    for set in [None, Some(true), Some(false)] {
+        app.midi_learn_apply((0, vec![MapMsg::Press { epoch: 0, index: 0, set }]), 1.0);
+        assert!(!app.engine.session().track(m).unwrap().mixer.mute, "{set:?}");
+        assert_eq!(status(&app).as_deref(), Some(NOTICE), "{set:?}");
+    }
+    assert_eq!(undo_len(&mut app), undo, "no undo step");
+    assert_eq!(app.engine.session().midi_mappings, mappings, "the mapping stays in the session");
+    // Control: the mapping to the track's mute works.
+    app.midi_learn_apply((0, vec![MapMsg::Press { epoch: 0, index: 1, set: None }]), 1.1);
+    assert!(app.engine.session().track(a).unwrap().mixer.mute);
 }
