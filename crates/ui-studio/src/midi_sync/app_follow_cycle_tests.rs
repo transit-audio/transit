@@ -3,7 +3,8 @@
 //! beside the real callback: one armed MIDI track, a drum machine followed under Transport and
 //! Clock at 120 BPM against the 120 BPM session (a Clock is 1,000 saved samples), and a cycle
 //! region of half a bar ([`REGION`]). A cycle's laps are not told apart in a recording made while
-//! following, so Record with Cycle on is refused. Everything else stays as it was.
+//! following, so transit refuses both orders: Record with Cycle on, and Cycle switched on while a
+//! record operation is engaged. Everything else stays as it was.
 use super::app_follow_rig_tests::frame_loop;
 use super::app_follow_tests::START;
 use super::app_sync_tests::{Rig, port_json_of};
@@ -14,6 +15,8 @@ use transit_midi_io::fake::Fake;
 
 /// Record's refusal, word for word.
 const RECORD_REFUSED: &str = "Cannot record: Cycle is on while following an external clock. Switch Cycle off, then press Record.";
+/// Cycle's refusal, word for word.
+const CYCLE_REFUSED: &str = "Cannot switch Cycle on: transit is recording while following an external clock. Press Stop, then switch Cycle on.";
 
 /// The cycle region: the second half of bar 1.
 const REGION: (i64, i64) = (48_000, 96_000);
@@ -201,6 +204,110 @@ fn a_held_record_is_refused_when_it_is_admitted_with_cycle_on() {
     span(&seen, 101, 190, "the held Record never engages", &|s| !s.2 && !s.3);
     assert!(said.iter().any(|s| s == RECORD_REFUSED), "the held Record's refusal was said: {:?}", said.last());
     assert!(nothing_prepared(&r) && cycle_on(&r), "nothing is prepared; Cycle stays as the musician set it");
+}
+
+/// The defect of the other order, as main had it: Cycle switched on in the middle of a followed
+/// take reached the callback at the next host step and wrapped playback under the recording.
+/// Playback now runs on past the region's end while the take records.
+#[test]
+fn switching_cycle_on_during_a_followed_take_does_not_wrap_playback_under_it() {
+    let (mut r, drum) = rig("follow-cycle-switch-defect", Follow::Clock, false);
+    let mut seen: Vec<Seen> = Vec::new();
+    let master = drum.clone();
+    frame_loop(&mut r, &drum, 500, 120.0, &mut |n, r| {
+        seen.push(seen_now(n, r));
+        match n {
+            10 => {
+                r.run("transport.record", json!({})).unwrap();
+            }
+            24 => return vec![(master.clone(), -1_000_000, START)],
+            // The take runs, the playhead before the region's end.
+            60 => {
+                assert!(recording(r) && r.app.position() < REGION.1, "recording at {}", r.app.position());
+                let _ = r.run("options.loop_playback", json!({"value": true}));
+            }
+            _ => {}
+        }
+        Vec::new()
+    });
+    span(&seen, 40, 240, "the take records on", &|s| s.1 && s.2);
+    assert_eq!(wraps(&seen, 40, 240), 0, "playback wrapped under the recording");
+    let reached = seen.iter().filter(|s| s.0 < 240).map(|s| s.4).max().unwrap();
+    assert!(reached > REGION.1 + 48_000, "playback ran on past the region's end: it reached {reached}");
+}
+
+/// While a followed record operation is engaged, waiting for the master's Start and recording,
+/// every way to switch Cycle on is refused with the reason: the toggle, the explicit switch, the
+/// loop command, the loop strip's new region (which switches Cycle on with it) and a mapped
+/// controller's Cycle button. The switch stays off and the region is not changed. After the take
+/// Cycle switches on again.
+#[test]
+fn cycle_cannot_be_switched_on_while_a_followed_record_is_engaged() {
+    let (mut r, drum) = rig("follow-cycle-switch-refused", Follow::Clock, false);
+    teach(&mut r, 61, "cycle");
+    fn refused(r: &mut Rig, when: &str) {
+        let region = r.app.engine.session().edit.loop_range;
+        let undo = r.app.engine.undo_pushes();
+        for (id, params) in [
+            ("options.loop_playback", json!({})),
+            ("options.loop_playback", json!({"value": true})),
+            ("transport.loop", json!({"enabled": true})),
+            ("transport.loop", json!({"start": 96_000, "end": 192_000, "enabled": true})),
+        ] {
+            r.app.status.set("before");
+            assert_eq!(r.run(id, params.clone()).unwrap_err(), CYCLE_REFUSED, "{when}: {id} {params}");
+            assert_eq!(r.app.status, CYCLE_REFUSED, "{when}: {id} {params}: the status line");
+            assert!(!cycle_on(r), "{when}: {id} {params}: the switch stays off");
+        }
+        r.app.status.set("before");
+        r.app.dispatch_midi_buttons(vec![pad(61, 1), {
+            let mut off = pad(61, 2);
+            off.raw.bytes[0] = 0x80;
+            off
+        }]);
+        assert_eq!(r.app.status, CYCLE_REFUSED, "{when}: a controller's Cycle button says the same");
+        assert!(!cycle_on(r), "{when}: a controller's Cycle button leaves the switch off");
+        assert_eq!(r.app.engine.session().edit.loop_range, region, "{when}: the region is not changed");
+        assert_eq!(r.app.engine.undo_pushes(), undo, "{when}: no undo step");
+        // Switching off, and moving the region with Cycle off, are not refused.
+        r.run("options.loop_playback", json!({"value": false})).unwrap();
+        r.run("transport.loop", json!({"enabled": false})).unwrap();
+    }
+    let mut seen: Vec<Seen> = Vec::new();
+    let master = drum.clone();
+    frame_loop(&mut r, &drum, 500, 120.0, &mut |n, r| {
+        seen.push(seen_now(n, r));
+        match n {
+            10 => {
+                r.run("transport.record", json!({})).unwrap();
+                assert!(matches!(r.app.lifecycle.phase, TransportPhase::WaitingForClock { .. } | TransportPhase::RecordPending { .. }));
+                refused(r, "Record just pressed");
+            }
+            18 => {
+                assert!(
+                    matches!(r.app.lifecycle.phase, TransportPhase::WaitingForClock { .. }),
+                    "waiting for the master: {:?}",
+                    r.app.lifecycle.phase
+                );
+                refused(r, "waiting for the master's Start");
+            }
+            24 => return vec![(master.clone(), -1_000_000, START)],
+            60 => {
+                assert!(recording(r), "recording: {:?}", r.app.lifecycle.phase);
+                refused(r, "recording");
+            }
+            200 => {
+                r.run("transport.stop", json!({})).unwrap();
+            }
+            _ => {}
+        }
+        Vec::new()
+    });
+    span(&seen, 40, 200, "the take records on, playback not wrapped", &|s| s.1 && s.2);
+    assert_eq!(wraps(&seen, 40, 200), 0, "playback wrapped under the recording");
+    span(&seen, 215, 240, "the local Stop ended the take", &|s| !s.1 && !s.2 && !s.3);
+    r.run("options.loop_playback", json!({})).unwrap();
+    assert!(cycle_on(&r), "after the take Cycle switches on again");
 }
 
 /// Unchanged: following with Cycle off records as before. Record from a stop waits for the

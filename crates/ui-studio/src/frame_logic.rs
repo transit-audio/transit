@@ -46,6 +46,12 @@ impl StudioApp {
         if matches!(id, "edit.undo" | "edit.redo") {
             self.midi_transport.record_pass_pushes = None;
         }
+        // Cycle is not switched on under a recording made while following an external clock (#946).
+        if let Some(reason) = self.follow_cycle_switch_refusal(id, &params) {
+            log::warn!("{id}: {reason}");
+            self.status.set(reason);
+            return Err(reason.into());
+        }
         // A real-time render (ADR 0027) owns the transport while it plays, and runs on the Player.
         if let Some(r) = self.realtime_intercept(id, &params) {
             return r;
