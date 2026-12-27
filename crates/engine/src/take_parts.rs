@@ -193,5 +193,8 @@ pub fn ordinal(n: usize) -> String {
 pub mod read;
 
 #[cfg(test)]
+#[path = "take_parts_recovery_tests.rs"]
+mod recovery_tests;
+#[cfg(test)]
 #[path = "take_parts_tests.rs"]
 mod tests;
