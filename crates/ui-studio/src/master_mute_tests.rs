@@ -264,6 +264,17 @@ fn a_stored_mapping_to_the_masters_mute_is_kept_does_nothing_and_says_so_once() 
     // Control: the mapping to the track's mute works.
     app.midi_learn_apply((0, vec![MapMsg::Press { epoch: 0, index: 1, set: None }]), 1.1);
     assert!(app.engine.session().track(a).unwrap().mixer.mute);
+    // A mapping that was forgotten and comes back (another session opened, an undo) is told again.
+    app.status.clear();
+    let with = app.engine.session().clone();
+    let mut without = with.clone();
+    without.midi_mappings.remove(&ControlTarget { strip: Strip::Track(m), control: Control::Mute });
+    for s in [without, with] {
+        app.engine.replace_session(s);
+        frames(&mut app, &ctx, 2, &mut time);
+    }
+    app.midi_learn_apply((0, vec![MapMsg::Press { epoch: 0, index: 0, set: None }]), 1.2);
+    assert_eq!(status(&app).as_deref(), Some(NOTICE));
 }
 
 /// The key of the entry the Info panel shows with the pointer at `at`.
