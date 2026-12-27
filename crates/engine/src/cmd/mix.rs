@@ -9,13 +9,15 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!("mix.volume", "Set Volume", [], None, "{tracks?, db: -144..12 | delta_db}", has_selection, volume),
         cmd!("mix.pan", "Set Pan", [], None, "{tracks?, pan: -1..1, index?: 0|1}", has_selection, pan),
-        cmd!("mix.mute", "Mute", [], Some("Shift+M"), "{tracks?, value?: bool}", has_selection, |e, p| toggle(
-            e,
-            p,
+        cmd!(
             "mix.mute",
-            |s, t, v| set_grouped(s, t, "mute", |tr| tr.mixer.mute = v),
-            |tr| tr.mixer.mute
-        )),
+            "Mute",
+            [],
+            Some("Shift+M"),
+            "{tracks?, value?: bool}; the Master has no mute: it is skipped and `notice` says so",
+            has_selection,
+            super::mix_mute::mute
+        ),
         cmd!("mix.solo", "Solo", [], Some("Shift+S"), "{tracks?, value?: bool, exclusive?: bool}", has_selection, solo),
         cmd!("mix.solo_safe", "Solo Safe", [], None, "{tracks?, value?: bool}", has_selection, |e, p| toggle(
             e,
@@ -35,7 +37,8 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({}))
         }),
         cmd!("mix.clear_mutes", "Clear All Mutes", [], None, "{}", always, |e, _| {
-            for t in &mut e.session_mut().tracks {
+            // The Master has no mute to clear (`mix.mute`): its stored field stays as the file has it.
+            for t in e.session_mut().tracks.iter_mut().filter(|t| t.can_mute()) {
                 t.mixer.mute = false
             }
             Ok(json!({}))
