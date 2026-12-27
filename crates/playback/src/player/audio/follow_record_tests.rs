@@ -510,3 +510,48 @@ fn a_record_after_the_host_stopped_following_is_transits_own_whatever_the_slot_h
         assert!(k.run.audio.transport.playing && k.run.audio.transport.recording, "{clock:?}: transit's own transport records");
     }
 }
+
+/// The host's word and its command, written and submitted after a callback's actions service was
+/// entered and before that service drains the action lane: the host stops following (it writes
+/// its word first) and submits a Record from stopped, and the service that pops the Record is the
+/// one already under way. The command meets the word written before it: it is not held for the
+/// master's Start and then withdrawn, it records on transit's own transport.
+///
+/// The order is forced at the callback's own point between the two (`PressHookAt::BeforeActions`),
+/// where the word is written; the Record is in the lane before the callback runs, which the
+/// callback cannot tell from one pushed right after the word (it sees the lane only at the pop).
+#[test]
+fn a_record_meets_the_hosts_word_written_before_it_within_one_actions_service() {
+    for clock in [Presentation::Map, Presentation::Entry] {
+        let (script, _, first) = steady(120.0, 2.0);
+        let mut k = Keys::new(clock);
+        let (mut start, publisher) = start::pair(EngineEpoch(1));
+        k.run.audio.transport.record_start = publisher;
+        k.capture.begin_pass(&[1]);
+        let reader = start.prepare().unwrap();
+        let mut pressed = false;
+        while k.run.presented_at(k.run.next_frame()) < first + 200_000_000 {
+            let now = k.run.presented_at(k.run.next_frame()).saturating_sub(LATENCY);
+            if !pressed && now >= BASE + 200_000_000 {
+                assert!(k.run.audio.follow.active() && !k.run.audio.transport.playing, "{clock:?}: following a stopped master");
+                let record = Command::Record { ticket: reader.ticket(), from: Some(0), end: None, looped: None, count_in: None };
+                k.run.control.send_action(record, true).unwrap();
+                let shared = Arc::clone(&k.run.audio.shared);
+                k.run.audio.press_hook = Some(Box::new(move |at| {
+                    if at == PressHookAt::BeforeActions {
+                        shared.follow_cycle.set_released(true);
+                    }
+                }));
+                pressed = true;
+            }
+            k.run.block(&script, false);
+            while k.lane.reclaim().is_some() {}
+            if pressed {
+                assert!(k.run.audio.transport.follow_record.is_none(), "{clock:?}: the Record is held for a master the host gave up");
+                assert!(k.run.audio.transport.follow_pass.is_none(), "{clock:?}: no pass latched at a followed start");
+            }
+        }
+        assert!(pressed, "{clock:?}: Record was pressed");
+        assert!(k.run.audio.transport.playing && k.run.audio.transport.recording, "{clock:?}: transit's own transport records");
+    }
+}

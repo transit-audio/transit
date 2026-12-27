@@ -341,6 +341,9 @@ pub(super) enum PressHookAt {
     AfterView,
     /// In an actions service, after its `follow_press` and before its lanes.
     BeforeLanes,
+    /// In an actions service's lanes, after the revocations and the entry's reads and just before
+    /// the action lane is drained: where the host can write and submit between the entry and a pop.
+    BeforeActions,
     /// In the action lane's loop, just after a command changed the pass, recording or count-in
     /// state (a latch publishes `Started` here) and before the look that follows it (T1'): review
     /// delta4 section 2's stall.
@@ -786,6 +789,10 @@ impl Audio {
         #[cfg(test)]
         let press_hook = &mut self.press_hook;
         let (press_midi, capture) = (&mut self.press_midi, &mut self.capture);
+        #[cfg(test)]
+        if let Some(hook) = press_hook.as_mut() {
+            hook(PressHookAt::BeforeActions);
+        }
         let report = self.actions.service(budget, &mut self.plans, &mut |event, live| {
             if following
                 && matches!(event, action_lane::Event::Action { payload: Command::Play { .. } | Command::Locate(_) | Command::SetLoop(..), .. })
