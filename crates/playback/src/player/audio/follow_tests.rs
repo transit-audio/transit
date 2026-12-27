@@ -178,7 +178,9 @@ impl Run {
         // A driver's reused buffer: the block starts dirty and the callback must overwrite all of it.
         let mut out = vec![0.0f32; self.callback * 2];
         super::tests::dirty(&mut out);
-        let mut fill = || self.audio.fill(&mut out, 2, &mut plan_bridge::callback_scope(), &mut action_lane::callback_scope()).unwrap();
+        let fails = self.audio.fail_next_fill;
+        let mut fill =
+            || assert_eq!(self.audio.fill(&mut out, 2, &mut plan_bridge::callback_scope(), &mut action_lane::callback_scope()).is_err(), fails);
         if measure {
             let ((), heap) = transit_rt::testing::measure(fill);
             self.heap.push(heap);

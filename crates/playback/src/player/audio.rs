@@ -23,6 +23,7 @@ mod heard;
 mod pass_boundary;
 mod pass_history;
 mod pass_pairing;
+mod pass_publication;
 /// A punch's press on the audio thread (ADR 0073 rule 3.13).
 mod press;
 #[cfg(test)]

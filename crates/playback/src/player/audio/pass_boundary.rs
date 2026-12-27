@@ -11,13 +11,19 @@
 //!
 //! Everything is allocated on Main. The audio thread copies records into two rings and entries into the
 //! history of what was played ([`pass_history`]): no allocation, no lock, no wait.
+//!
+//! **Each pass has its own rings and its own publication** ([`PassSet`]), which Main stages before the Record is
+//! submitted ([`Staging`]) and the callback installs at its latch. So a pass always begins with empty rings, and
+//! nothing of one counts against another. What a set holds counts for a reader only once a fill is over
+//! ([`pass_publication`]). A set another one replaced goes back to Main after that: the audio thread frees
+//! nothing.
 #![cfg_attr(not(test), expect(dead_code, reason = "installed and read by tests only until a pass is kept over its master's restart"))]
 
 use super::follow::{Follow, MasterTransport, Why, sample_of};
 use super::pass_history::{Block, Heard, History};
+use super::pass_publication::{FaultEnd, Publication, Reader, Word};
 use super::*;
 use crate::record::history::InputHistory;
-use std::sync::atomic::AtomicU64;
 use timeline_map::{Position, Rate};
 use transit_model::Session;
 
@@ -26,7 +32,11 @@ pub(super) const PARTS: u16 = 256;
 /// What each ring holds. A pass writes a [`What::Begin`] and a [`What::End`] for each part and one
 /// [`What::Close`], so all of a pass fits whether anybody reads or not.
 pub(super) const RECORDS: usize = 1024;
-const _: () = assert!(RECORDS > 2 * PARTS as usize);
+/// One more than a pass writes.
+const _: () = assert!(RECORDS >= 2 * PARTS as usize + 2);
+/// The sets that can be with the callback or on the way back: the pass's, the one it replaced, one that did not
+/// latch and one staged.
+const SETS: usize = 4;
 
 /// One change of what a pass is recorded over, as the callback applied it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -82,9 +92,19 @@ pub(super) enum ClosedBy {
     SourceWithdrawn,
     /// The master started again and there were [`PARTS`] parts. All of them have their records.
     TooManyParts,
-    /// The runtime faulted: nothing is rendered any more. The callback that failed is silent, and up to all of it
-    /// may still count as played.
+    /// A fill failed: the pass ended at its first frame, and nothing is rendered any more. A reader makes this
+    /// record from what was published; the callback writes none.
     Fault,
+}
+
+impl FaultEnd {
+    /// The records of the fault for the pass of `ticket`: the end of the part that was open, and the close.
+    pub(super) fn records(self, ticket: u64) -> [Option<Boundary>; 2] {
+        let record =
+            |what| Boundary { ticket, part: self.part, output_frame: self.output_frame, host_ns: self.host_ns, input_seen: self.input_seen, what };
+        let end = self.ended.map(|position| record(What::End { position, why: EndedBy::Closed }));
+        [end, Some(record(What::Close { why: ClosedBy::Fault }))]
+    }
 }
 
 /// Where in the output a boundary lies.
@@ -135,12 +155,61 @@ pub(super) enum Presented {
     Gone,
 }
 
-/// The audio thread's side.
-pub(super) struct PassBoundaries {
+/// What one pass is written into, made on Main for that pass alone.
+pub(super) struct PassSet {
+    ticket: u64,
     rings: [rtrb::Producer<Boundary>; 2],
-    incomplete: Arc<AtomicU64>,
+    publication: Arc<Publication>,
     input: Option<Arc<InputHistory>>,
     input_seen: Option<u64>,
+    /// The records written, and whether the pass is closed: published when the fill is over.
+    records: u16,
+    closed: bool,
+    /// The close was published: nothing more is.
+    done: bool,
+}
+
+impl PassSet {
+    /// What the input has received by now.
+    fn receive(&mut self) {
+        if let Some(committed) = self.input.as_ref().and_then(|input| input.committed()) {
+            self.input_seen = Some(committed.end);
+        }
+    }
+
+    fn publish(&mut self) {
+        if !self.done {
+            self.publication.publish(self.input_seen, Word { records: self.records, events: 0, closed: self.closed, fault: false, latched: true });
+            self.done = self.closed;
+        }
+    }
+
+    fn fail(&mut self, end: Option<FaultEnd>) {
+        if !self.done {
+            self.publication.fail(end);
+            self.done = true;
+        }
+    }
+}
+
+/// What is published if the fill about to begin fails: its first frame, and what was open there.
+#[derive(Clone, Copy)]
+struct Entry {
+    ticket: u64,
+    end: FaultEnd,
+}
+
+/// The audio thread's side.
+pub(super) struct PassBoundaries {
+    /// The set Main staged, for the next pass that latches.
+    staged: rtrb::Consumer<Box<PassSet>>,
+    /// Of the last pass that latched.
+    set: Option<Box<PassSet>>,
+    /// Done with, on the way back when the fill is over: the set the present one replaced, and one whose pass did
+    /// not latch.
+    leaving: [Option<Box<PassSet>>; 2],
+    back: rtrb::Producer<Box<PassSet>>,
+    entry: Option<Entry>,
     pass: Option<Pass>,
     /// Of the pass, or of the last one until another latches.
     bounds: Option<Bounds>,
@@ -153,64 +222,156 @@ pub(super) struct PassBoundaries {
     history: History,
 }
 
-/// One reader's side: the thread that writes the take, and Main, have one each.
-pub(super) struct Reader {
-    ring: rtrb::Consumer<Boundary>,
-    incomplete: Arc<AtomicU64>,
+/// Main's side of the sets: at most one waits for its latch.
+pub(super) struct Staging {
+    staged: rtrb::Producer<Box<PassSet>>,
+    back: rtrb::Consumer<Box<PassSet>>,
+    /// The publication of the set staged last, until its fate is published.
+    waits: Option<Arc<Publication>>,
 }
 
-/// Made on Main. `input`: the open input's history, whose count of received frames the records carry.
-pub(super) fn pair(input: Option<Arc<InputHistory>>) -> (Box<PassBoundaries>, [Reader; 2]) {
-    let incomplete = Arc::new(AtomicU64::new(0));
-    let ((a, a_rx), (b, b_rx)) = (rtrb::RingBuffer::new(RECORDS), rtrb::RingBuffer::new(RECORDS));
-    let reader = |ring| Reader { ring, incomplete: Arc::clone(&incomplete) };
-    let readers = [reader(a_rx), reader(b_rx)];
-    (
-        Box::new(PassBoundaries {
-            rings: [a, b],
-            incomplete,
-            input,
-            input_seen: None,
-            pass: None,
-            bounds: None,
-            start: None,
-            began: [None; 2],
-            history: History::new(),
-        }),
-        readers,
-    )
+/// An earlier Record still waits to start.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Busy;
+
+/// Made on Main, once for each callback.
+pub(super) fn boundaries() -> (Box<PassBoundaries>, Staging) {
+    let (staged, staged_rx) = rtrb::RingBuffer::new(1);
+    let (back, back_rx) = rtrb::RingBuffer::new(SETS);
+    let callback = PassBoundaries {
+        staged: staged_rx,
+        set: None,
+        leaving: [None, None],
+        back,
+        entry: None,
+        pass: None,
+        bounds: None,
+        start: None,
+        began: [None; 2],
+        history: History::new(),
+    };
+    (Box::new(callback), Staging { staged, back: back_rx, waits: None })
 }
 
-impl Reader {
-    /// The records of `ticket`'s pass written since the last call, each given to `take`. Those of an
-    /// earlier pass are dropped; a later pass's stay for its own reader.
-    pub(super) fn drain(&mut self, ticket: u64, mut take: impl FnMut(Boundary)) {
-        while self.ring.peek().is_ok_and(|b| b.ticket <= ticket) {
-            if let Ok(boundary) = self.ring.pop()
-                && boundary.ticket == ticket
-            {
-                take(boundary);
+impl Staging {
+    /// Whether a set can be staged. The sets that came back are freed here.
+    pub(super) fn ready(&mut self) -> bool {
+        while let Ok(set) = self.back.pop() {
+            if self.waits.as_ref().is_some_and(|waits| Arc::ptr_eq(waits, &set.publication)) {
+                self.waits = None;
             }
         }
+        if self.waits.as_ref().is_some_and(|waits| waits.word().latched || waits.word().closed) {
+            self.waits = None;
+        }
+        self.waits.is_none()
     }
 
-    /// Some change of what `ticket`'s pass was recorded over has no record, so the pass cannot be placed by
-    /// them. Asked after a [`Reader::drain`]. A later pass's gap counts against an earlier one.
-    pub(super) fn incomplete(&self, ticket: u64) -> bool {
-        self.incomplete.load(Ordering::Acquire) >= ticket
+    /// Before the Record of `ticket` is submitted: what its pass is written into, and its two readers. `input`: the
+    /// open input's history, whose count of received frames the records carry.
+    pub(super) fn stage(&mut self, ticket: u64, input: Option<Arc<InputHistory>>) -> Result<[Reader; 2], Busy> {
+        if !self.ready() {
+            return Err(Busy);
+        }
+        let publication = Arc::new(Publication::new());
+        let ((a, a_rx), (b, b_rx)) = (rtrb::RingBuffer::new(RECORDS), rtrb::RingBuffer::new(RECORDS));
+        let set =
+            PassSet { ticket, rings: [a, b], publication: Arc::clone(&publication), input, input_seen: None, records: 0, closed: false, done: false };
+        self.staged.push(Box::new(set)).map_err(|_| Busy)?;
+        self.waits = Some(Arc::clone(&publication));
+        Ok([a_rx, b_rx].map(|ring| Reader::new(ticket, ring, Arc::clone(&publication))))
     }
 }
 
 impl PassBoundaries {
     fn write(&mut self, pass: Pass, at: Moment, what: What) {
+        let Some(set) = self.set.as_mut().filter(|set| set.ticket == pass.ticket) else { return };
         let boundary =
-            Boundary { ticket: pass.ticket, part: pass.part, output_frame: at.output_frame, host_ns: at.host_ns, input_seen: self.input_seen, what };
+            Boundary { ticket: pass.ticket, part: pass.part, output_frame: at.output_frame, host_ns: at.host_ns, input_seen: set.input_seen, what };
         let mut lost = false;
-        for ring in &mut self.rings {
+        for ring in &mut set.rings {
             lost |= ring.push(boundary).is_err();
         }
         if lost {
-            self.incomplete.fetch_max(pass.ticket, Ordering::AcqRel);
+            set.publication.lose();
+        } else {
+            set.records += 1;
+        }
+    }
+
+    /// A pass latches: the set staged for it is installed, and the one before it leaves. False: there is none, and
+    /// the pass has no records. One staged for an earlier pass, which did not latch, leaves too.
+    fn install(&mut self, ticket: u64) -> bool {
+        if self.staged.peek().is_ok_and(|set| set.ticket < ticket) {
+            self.unlatched();
+        }
+        // One set is staged at a time, and the next one not before this fill is over, so the place is free.
+        if self.leaving[0].is_some() || !self.staged.peek().is_ok_and(|set| set.ticket == ticket) {
+            return false;
+        }
+        let Ok(mut set) = self.staged.pop() else { return false };
+        set.receive();
+        self.leaving[0] = self.set.replace(set);
+        true
+    }
+
+    /// The staged set, for a pass that did not latch, leaves.
+    fn unlatched(&mut self) {
+        if self.leaving[1].is_none() {
+            self.leaving[1] = self.staged.pop().ok();
+        }
+    }
+
+    /// A fill begins at output frame `at`: what the input has received by now, and what is published if the fill fails.
+    fn fill_begins(&mut self, at: Moment, place: &impl Fn(f64) -> Samples) {
+        let (pass, position) = (self.pass, self.history.edge(at.output_frame));
+        self.entry = self.set.as_mut().map(|set| {
+            let input_seen = set.input_seen;
+            set.receive();
+            // A part still being led in to is empty: it ends where it would have begun.
+            let ended = pass.filter(|p| p.open).map(|p| position.map_or(p.from, place));
+            let part = pass.map_or(0, |p| p.part);
+            Entry { ticket: set.ticket, end: FaultEnd { output_frame: at.output_frame, host_ns: at.host_ns, input_seen, part, ended } }
+        });
+    }
+
+    /// The fill is over: what was written counts now, or, if it failed, none of it. Then what is done with goes back
+    /// to Main.
+    fn fill_ends(&mut self, presented: bool) {
+        if presented {
+            self.leaving[0].iter_mut().chain(&mut self.set).for_each(|set| set.publish());
+            if self.staged.peek().is_ok_and(|set| set.publication.withdrawn()) {
+                self.unlatched();
+            }
+        } else {
+            let entry = self.entry.take();
+            let of = |set: &PassSet| entry.filter(|e| e.ticket == set.ticket).map(|e| e.end);
+            for set in self.leaving[0].iter_mut().chain(&mut self.set) {
+                let end = of(set);
+                set.fail(end);
+            }
+            self.pass = None;
+            if let Some(entry) = entry {
+                // Nothing from this fill's first frame on was heard.
+                self.history.stop(entry.end.output_frame);
+                self.start = None;
+                if let Some(bounds) = &mut self.bounds {
+                    bounds.closed = Some(bounds.closed.map_or(entry.end.output_frame, |closed| closed.min(entry.end.output_frame)));
+                }
+            }
+            self.unlatched();
+        }
+        // A pass that did not latch: its reader is told that nothing comes.
+        if let Some(set) = &mut self.leaving[1] {
+            set.fail(None);
+        }
+        for leaving in &mut self.leaving {
+            // The way back holds every set there can be. If it had no room the set would wait here.
+            if let Some(set) = leaving.take()
+                && let Err(rtrb::PushError::Full(set)) = self.back.push(set)
+            {
+                *leaving = Some(set);
+            }
         }
     }
 
@@ -247,6 +408,9 @@ impl PassBoundaries {
         self.end(at, place, EndedBy::Closed);
         if let Some(pass) = self.pass.take() {
             self.write(pass, at, What::Close { why });
+            if let Some(set) = &mut self.set {
+                set.closed = true;
+            }
             if let Some(bounds) = &mut self.bounds {
                 bounds.closed = Some(at.output_frame);
             }
@@ -326,7 +490,12 @@ impl Transport {
         let Some(boundaries) = &mut self.boundaries else { return };
         boundaries.close(at, &placing(session), ClosedBy::AnotherRecord);
         boundaries.settled();
-        if followed {
+        let installed = boundaries.install(ticket.sequence());
+        if !followed && let Some(set) = boundaries.set.as_mut().filter(|_| installed) {
+            // Closed with no record: a pass that has no parts.
+            set.closed = true;
+        }
+        if followed && installed {
             boundaries.begin(Pass { ticket: ticket.sequence(), part: 0, from: point.position.sample, open: true }, begins, &placing(session));
         }
     }
@@ -353,12 +522,21 @@ impl Transport {
         }
     }
 
-    /// The callback begins: what the input has received by now.
-    pub(super) fn boundary_input(&mut self) {
-        if let Some(boundaries) = &mut self.boundaries
-            && let Some(committed) = boundaries.input.as_ref().and_then(|input| input.committed())
-        {
-            boundaries.input_seen = Some(committed.end);
+    /// A fill begins, before anything is applied in it.
+    pub(super) fn boundary_fill_begins(&mut self, session: &Session) {
+        if self.boundaries.is_none() {
+            return;
+        }
+        let at = self.moment(self.timeline.next_output());
+        if let Some(boundaries) = &mut self.boundaries {
+            boundaries.fill_begins(at, &placing(session));
+        }
+    }
+
+    /// The fill is over, and was heard, or is silence (`presented`: false).
+    pub(super) fn boundary_fill_ends(&mut self, presented: bool) {
+        if let Some(boundaries) = &mut self.boundaries {
+            boundaries.fill_ends(presented);
         }
     }
 }

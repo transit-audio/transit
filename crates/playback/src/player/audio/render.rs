@@ -1,5 +1,4 @@
 //! The device callback's render path: the block loop, the external MIDI block and the fill entry point.
-use super::pass_boundary::{ClosedBy, EndedBy};
 use super::*;
 
 impl Audio {
@@ -259,6 +258,7 @@ impl Audio {
         plans: &mut plan_bridge::CallbackBudget,
         actions: &mut action_lane::Budget,
     ) -> Result<(), RenderError> {
+        self.transport.boundary_fill_begins(self.plans.engine().session());
         let was_faulted = self.faulted || self.plans.faulted();
         let mut error = if was_faulted {
             None
@@ -285,14 +285,14 @@ impl Audio {
             self.plans.write_fill_failed();
         } else {
             self.plans.release_write_stamps();
+            self.transport.boundary_fill_ends(true);
         }
         if was_faulted || error.is_some() {
             if let Some(publisher) = &mut self.transport.applied {
                 // A faulted runtime publishes nothing more: its consumers treat it as loss.
                 publisher.runtime_fault();
             }
-            self.transport.boundary_closed(self.plans.engine().session(), ClosedBy::Fault);
-            self.transport.boundary_stopped(self.plans.engine().session(), EndedBy::Closed);
+            self.transport.boundary_fill_ends(false);
             self.faulted = true;
             self.transport.playing = false;
             self.shared.playing.store(false, Ordering::Relaxed);
@@ -341,7 +341,6 @@ impl Audio {
             self.transport.clock_map = Some(map);
         }
         self.follow_entry();
-        self.transport.boundary_input();
         if let Some(external) = &mut self.external {
             let now = self.transport.clock_now.or_else(|| self.clock_origin.now_ns());
             #[cfg(test)]

@@ -6,6 +6,8 @@
 use super::follow::Presentation;
 use super::follow_tests::{BASE, Ev, Run};
 use super::*;
+use crate::player::audio::pass_publication::Known;
+use std::collections::HashMap;
 use transit_mix::EngineEpoch;
 use transit_time::TempoMap;
 
@@ -27,7 +29,9 @@ struct Recorded {
     script: Vec<(u64, Ev)>,
     start: start::Control,
     ticket: start::Ticket,
-    readers: Option<[Reader; 2]>,
+    staging: Option<Staging>,
+    readers: HashMap<u64, [Reader; 2]>,
+    known: Known,
     input: Arc<InputHistory>,
     /// After each callback: its next output frame, the session sample published for it, whether that frame
     /// presents playback (not so while the converter leads in), and the input frames received before that callback.
@@ -49,18 +53,32 @@ impl Recorded {
         let (mut start, publisher) = start::pair(EngineEpoch(1));
         run.audio.transport.record_start = publisher;
         let input = Arc::new(InputHistory::new(48_000, 1));
-        let readers = installed.then(|| {
-            let (boundaries, readers) = pair(Some(Arc::clone(&input)));
+        let staging = installed.then(|| {
+            let (boundaries, staging) = boundaries();
             run.audio.set_pass_boundaries(boundaries);
-            readers
+            staging
         });
         run.block(&[], false);
         run.callback = callback;
         let ticket = start.prepare().unwrap().ticket();
-        let mut pass = Self { run, script, start, ticket, readers, input, seen: Vec::new() };
+        let mut pass = Self { run, script, start, ticket, staging, readers: HashMap::new(), known: Known::default(), input, seen: Vec::new() };
+        pass.stage(ticket);
         pass.until(100);
         pass.send(Command::Record { ticket, from: Some(0), end: None, looped: None, count_in: None });
         pass
+    }
+
+    fn stage(&mut self, ticket: start::Ticket) {
+        if let Some(staging) = &mut self.staging {
+            self.readers.insert(ticket.sequence(), staging.stage(ticket.sequence(), Some(Arc::clone(&self.input))).unwrap());
+        }
+    }
+
+    /// The ticket of another Record, staged.
+    fn next(&mut self) -> start::Ticket {
+        let ticket = self.start.prepare().unwrap().ticket();
+        self.stage(ticket);
+        ticket
     }
 
     fn send(&mut self, command: Command) {
@@ -70,25 +88,38 @@ impl Recorded {
     /// Runs callbacks until the next one's first frame is presented `ms` after [`BASE`].
     fn until(&mut self, ms: u64) {
         while self.run.presented_at(self.run.next_frame()) < BASE + ms * MS {
-            let received = (self.seen.len() * RECEIVED) as u64;
-            self.input.write(received, &[0.0; RECEIVED]);
-            self.run.block(&self.script, true);
-            let audio = &self.run.audio;
-            let playing = audio.transport.playing && audio.transport.hold.is_none();
-            self.seen.push((self.run.next_frame(), audio.shared.read_position().0, playing, received + RECEIVED as u64));
+            self.fill();
         }
+    }
+
+    /// One callback.
+    fn fill(&mut self) {
+        let received = (self.seen.len() * RECEIVED) as u64;
+        self.input.write(received, &[0.0; RECEIVED]);
+        self.run.block(&self.script, true);
+        let audio = &self.run.audio;
+        let playing = audio.transport.playing && audio.transport.hold.is_none();
+        self.seen.push((self.run.next_frame(), audio.shared.read_position().0, playing, received + RECEIVED as u64));
+    }
+
+    /// One callback after a fault: silence, and no error again.
+    fn faulted_fill(&mut self) {
+        let mut out = [1.0f32; 512];
+        self.run.audio.fill(&mut out, 2, &mut plan_bridge::callback_scope(), &mut action_lane::callback_scope()).unwrap();
+        assert!(out.iter().all(|x| *x == 0.0));
     }
 
     /// The pass's records so far, from both rings.
     fn records(&mut self, ticket: start::Ticket) -> Vec<Boundary> {
-        let [a, b] = self.readers.as_mut().unwrap().each_mut().map(|reader| {
+        let [a, b] = self.readers.get_mut(&ticket.sequence()).unwrap().each_mut().map(|reader| {
             let mut out = Vec::new();
-            reader.drain(ticket.sequence(), |boundary| out.push(boundary));
-            assert!(!reader.incomplete(ticket.sequence()));
-            out
+            let known = reader.read(|boundary| out.push(boundary));
+            assert!(!known.incomplete);
+            (out, known)
         });
         assert_eq!(a, b, "both readers are told the same");
-        a
+        self.known = a.1;
+        a.0
     }
 
     fn heard(&self, frame: u64) -> Heard {
@@ -110,6 +141,22 @@ impl Recorded {
         }
         checked
     }
+}
+
+/// The callback's side with a pass of ticket 1 latched, and its readers.
+fn pair(input: Option<Arc<InputHistory>>) -> (Box<PassBoundaries>, [Reader; 2]) {
+    let (mut callback, mut staging) = boundaries();
+    let readers = staging.stage(1, input).unwrap();
+    assert!(callback.install(1));
+    (callback, readers)
+}
+
+/// What a reader is given when the fill is over.
+fn given(callback: &mut PassBoundaries, reader: &mut Reader) -> (Vec<Boundary>, Known) {
+    callback.fill_ends(true);
+    let mut out = Vec::new();
+    let known = reader.read(|boundary| out.push(boundary));
+    (out, known)
 }
 
 fn ends(records: &[Boundary]) -> Vec<(u16, &'static str)> {
@@ -241,16 +288,15 @@ fn as_many_parts_as_a_pass_may_have_fit_without_a_reader() {
     let mut pass = Recorded::new(master(300.0, last + 800, &events), 48_000, 256, true);
     pass.until(last + 50);
     let sequence = pass.ticket.sequence();
-    assert!(pass.readers.as_ref().unwrap().iter().all(|r| !r.incomplete(sequence)), "all of 256 parts have records");
     pass.until(last + 300);
     assert!(pass.run.audio.transport.playing);
-    let next = pass.start.prepare().unwrap().ticket();
+    let next = pass.next();
     pass.send(Command::Record { ticket: next, from: None, end: None, looped: None, count_in: None });
     pass.until(last + 400);
-    for reader in pass.readers.as_mut().unwrap() {
-        assert!(!reader.incomplete(sequence) && !reader.incomplete(next.sequence()));
+    for reader in pass.readers.get_mut(&sequence).unwrap() {
         let mut records = Vec::new();
-        reader.drain(sequence, |r| records.push(r));
+        let known = reader.read(|r| records.push(r));
+        assert!(known.closed && !known.incomplete, "all of 256 parts have records: {known:?}");
         assert_eq!(records.len(), 2 * usize::from(PARTS) + 1);
         for (k, r) in records.iter().enumerate().take(2 * usize::from(PARTS)) {
             assert_eq!((usize::from(r.part), matches!(r.what, What::Begin { .. })), (k / 2, k % 2 == 0), "record {k}");
@@ -270,7 +316,7 @@ fn as_many_parts_as_a_pass_may_have_fit_without_a_reader() {
 fn a_pass_closes_where_the_next_one_begins_and_an_unfollowed_one_has_no_parts() {
     let mut pass = Recorded::new(master(150.0, 3_000, &[(500, Ev::Start)]), 44_100, 256, true);
     pass.until(1_000);
-    let next = pass.start.prepare().unwrap().ticket();
+    let next = pass.next();
     pass.send(Command::Record { ticket: next, from: None, end: None, looped: None, count_in: None });
     pass.until(1_500);
     let ticket = pass.ticket;
@@ -287,11 +333,12 @@ fn a_pass_closes_where_the_next_one_begins_and_an_unfollowed_one_has_no_parts() 
     assert_eq!(pass.heard(second[1].output_frame), Heard::Stopped);
     // The source goes; a Record then is transit's own.
     pass.run.audio.set_follow(None);
-    let own = pass.start.prepare().unwrap().ticket();
+    let own = pass.next();
     pass.send(Command::Record { ticket: own, from: Some(0), end: None, looped: None, count_in: None });
     pass.until(1_700);
     assert!(pass.run.audio.transport.recording);
     assert_eq!(pass.records(own), []);
+    assert!(pass.known.closed, "a pass with no parts");
 }
 
 /// A source that goes away ends the part; the host following none closes the pass. Following on with the source
@@ -312,8 +359,7 @@ fn a_pass_closes_when_its_source_is_withdrawn_not_while_it_is_missing() {
     }
 }
 
-/// A part whose start was still being led in to when it was cut short is empty, at the place it began. A reader
-/// of a later pass drops what an earlier one left.
+/// A part whose start was still being led in to when it was cut short is empty, at the place it began.
 #[test]
 fn a_part_cut_short_before_its_first_frame_is_empty_where_it_began() {
     let (mut boundaries, [mut reader, _other]) = pair(None);
@@ -325,8 +371,7 @@ fn a_part_cut_short_before_its_first_frame_is_empty_where_it_began() {
     boundaries.history.block(Block { first: 64, frames: 100, q: 7.0, v: 0.5 });
     boundaries.begin(Pass { ticket: 1, part: 1, from: 7_000, open: true }, at(64), &place);
     boundaries.stop(at(60), &place, EndedBy::MasterStop);
-    let mut got = Vec::new();
-    reader.drain(1, |r| got.push((r.output_frame, r.what)));
+    let got: Vec<_> = given(&mut boundaries, &mut reader).0.iter().map(|r| (r.output_frame, r.what)).collect();
     assert_eq!(
         got,
         [
@@ -337,27 +382,31 @@ fn a_part_cut_short_before_its_first_frame_is_empty_where_it_began() {
         ]
     );
     assert_eq!((boundaries.history.at(49), boundaries.history.at(64)), (Heard::Played { part: Some(0), q: 25.5 }, Heard::Stopped));
-    boundaries.close(at(70), &place, ClosedBy::Stop);
-    boundaries.begin(Pass { ticket: 2, part: 0, from: 0, open: true }, at(80), &place);
-    let mut got = Vec::new();
-    reader.drain(2, |r| got.push(r.ticket));
-    assert_eq!(got, [2]);
 }
 
-/// A ring with no room marks the pass and loses that record only.
+/// A ring with no room marks its pass, for both readers, as the fill is over. The rest goes on, and what the mark is
+/// raised for counts against no other pass.
 #[test]
 fn a_record_that_finds_no_room_marks_its_pass() {
-    let (mut boundaries, [mut read, unread]) = pair(None);
+    let (mut callback, mut staging) = boundaries();
     let at = Moment { output_frame: 0, host_ns: None };
     let place = |_: f64| 0;
+    let [mut read, mut late] = staging.stage(1, None).unwrap();
+    assert!(callback.install(1));
     for _ in 0..RECORDS / 2 {
-        boundaries.begin(Pass { ticket: 1, part: 0, from: 0, open: true }, at, &place);
-        boundaries.end(at, &place, EndedBy::MasterStop);
-        read.drain(1, |_| {});
+        callback.begin(Pass { ticket: 1, part: 0, from: 0, open: true }, at, &place);
+        callback.end(at, &place, EndedBy::MasterStop);
+        assert!(!given(&mut callback, &mut read).1.incomplete);
     }
-    assert!(!read.incomplete(1) && !unread.incomplete(1));
-    boundaries.begin(Pass { ticket: 2, part: 0, from: 0, open: true }, at, &place);
-    assert!(read.incomplete(2) && unread.incomplete(2) && !read.incomplete(3));
+    callback.begin(Pass { ticket: 1, part: 0, from: 0, open: true }, at, &place);
+    callback.close(at, &place, ClosedBy::Stop);
+    let known = [&mut read, &mut late].map(|reader| given(&mut callback, reader).1);
+    assert!(known.iter().all(|k| k.incomplete && k.closed), "{known:?}");
+    let [mut next, _] = staging.stage(2, None).unwrap();
+    assert!(callback.install(2));
+    callback.begin(Pass { ticket: 2, part: 0, from: 0, open: true }, at, &place);
+    let (records, known) = given(&mut callback, &mut next);
+    assert_eq!((records.len(), known.incomplete, known.closed), (1, false, false));
 }
 
 /// At any pair of rates and any cut into blocks, every output frame belongs to one block and reads it where the
@@ -523,7 +572,7 @@ fn a_punch_is_reached_back_from_the_start_of_the_playback_it_is_in() {
         let first = pass.ticket;
         let records = pass.records(first);
         let (What::Begin { position }, frame) = (records[2].what, records[2].output_frame) else { panic!("{records:?}") };
-        let next = pass.start.prepare().unwrap().ticket();
+        let next = pass.next();
         pass.send(Command::Record { ticket: next, from: None, end: None, looped: None, count_in: None });
         pass.until(2_100);
         let begun = pass.records(next)[0].output_frame;
@@ -582,13 +631,13 @@ fn a_playback_that_ran_before_the_records_has_no_known_start() {
         let mut pass = Recorded::new(master(150.0, 3_000, &[(500, Ev::Start), (1_500, Ev::Stop), (1_700, Ev::Start)]), rate, 256, false);
         pass.until(900);
         let installed = pass.run.next_frame();
-        let (boundaries, readers) = pair(None);
-        pass.run.audio.set_pass_boundaries(boundaries);
-        pass.readers = Some(readers);
+        let (callback, staging) = boundaries();
+        pass.run.audio.set_pass_boundaries(callback);
+        pass.staging = Some(staging);
         pass.until(1_000);
         let place = |q: f64| (q * 1000.0).round() as Samples;
         let punched = |pass: &mut Recorded, until| {
-            let ticket = pass.start.prepare().unwrap().ticket();
+            let ticket = pass.next();
             pass.send(Command::Record { ticket, from: None, end: None, looped: None, count_in: None });
             pass.until(until);
             assert_eq!(ends(&pass.records(ticket)), [(0, "begin")]);
@@ -643,7 +692,7 @@ fn a_count_in_and_a_fault_close_the_pass_that_plays() {
                 assert_eq!(filled.is_err(), fails);
             }
         } else {
-            let own = pass.start.prepare().unwrap().ticket();
+            let own = pass.next();
             pass.run.audio.set_follow(None);
             let count_in = Some(CountIn { frames: 48_000, beat: 24_000, per_bar: 4 });
             pass.send(Command::Record { ticket: own, from: Some(0), end: None, looped: None, count_in });
@@ -655,7 +704,9 @@ fn a_count_in_and_a_fault_close_the_pass_that_plays() {
         assert_eq!(ends(&records), [(0, "begin"), (0, "closed"), (0, "close")]);
         let why = if fault { ClosedBy::Fault } else { ClosedBy::AnotherRecord };
         assert_eq!(records[2].what, What::Close { why });
-        assert!((at..=at + 256).contains(&records[2].output_frame), "at {}, not about {at}", records[2].output_frame);
+        // A fault ends it at the first frame of the fill that failed, all of which is silence.
+        let within = if fault { at..=at } else { at..=at + 256 };
+        assert!(within.contains(&records[2].output_frame), "at {}, not about {at}", records[2].output_frame);
         assert_eq!(pass.heard(records[2].output_frame), Heard::Stopped);
     }
 }
@@ -742,3 +793,6 @@ fn a_stop_and_a_start_within_one_callback_part_the_pass() {
     }
     assert!(unseen > 5, "no block saw the Stop in {unseen} of 50");
 }
+
+#[path = "pass_boundary_fill_tests.rs"]
+mod fills;
