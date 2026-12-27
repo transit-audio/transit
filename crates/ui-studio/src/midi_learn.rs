@@ -323,7 +323,7 @@ fn norm_value(s: &Session, track: TrackId, control: &Control) -> f32 {
         Control::Transport(_) => 0.0,
         Control::Volume => db_to_k(t.mixer.volume_db),
         Control::Pan => (mixer::balance_of(&t.mixer.pan) + 1.0) / 2.0,
-        Control::Mute => f32::from(u8::from(t.muted())),
+        Control::Mute => f32::from(u8::from(t.mixer.mute)),
         Control::Solo => f32::from(u8::from(t.mixer.solo)),
         Control::Arm => f32::from(u8::from(t.mixer.record_arm)),
         Control::Send(n) => t.mixer.sends.get(usize::from(*n)).and_then(Option::as_ref).map_or(0.0, |x| db_to_k(x.level_db)),
