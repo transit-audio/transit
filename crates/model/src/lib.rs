@@ -40,6 +40,7 @@ pub mod midi_sync;
 pub use midi_sync::SyncPrefs;
 mod mixer;
 pub mod pad_notes;
+pub mod parts_file;
 #[cfg(test)]
 mod pre_count_tests;
 mod rack;
