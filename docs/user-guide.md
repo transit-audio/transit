@@ -23,6 +23,14 @@ Plug-in editor windows follow the display scale, not this zoom (each one has its
 
 See the [shortcuts reference](shortcuts.md) and **Help > Keyboard Shortcuts** for key bindings.
 
+## The window between runs
+
+The main window opens the way you left it: its size, where it was, and maximized or full screen.
+It is saved per machine in `ui.json` every two seconds while it changes and again when transit
+quits, so a crash keeps it too. The first launch opens maximized. On macOS the window opens where
+it was only on a screen that is still there: when its monitor is gone it opens centered on the
+main screen, no larger than that screen. On Windows and Linux the window manager places it.
+
 ## Typing a value
 
 Every value you can type (a knob's value, the Sampler's Start note, a mixer readout, the tempo)
