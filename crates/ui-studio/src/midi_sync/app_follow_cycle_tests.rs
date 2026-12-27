@@ -511,6 +511,32 @@ fn play_after_ext_off_plays_whatever_the_ingress_worker_has_taken() {
     }
 }
 
+/// EXT switched off by the preferences route (`ui.set`, stopped with nothing outstanding) and
+/// Record in the same host step: no frame has handed the change to the callback yet, so the host
+/// says it before the Record is submitted, and the Record records.
+#[test]
+fn record_right_after_ext_off_by_ui_set_records() {
+    let (mut r, _drum) = rig("follow-off-ui-set-record", Follow::Clock, false);
+    r.steps(4);
+    r.until("nothing outstanding", |r| r.app.sync_not_exclusive().is_none());
+    let mut prefs = serde_json::to_value(&r.app.ui.midi_sync).unwrap();
+    assert!(prefs.as_object_mut().unwrap().remove("following").is_some(), "following was stored on");
+    r.run("ui.set", json!({"midi_sync": prefs})).unwrap();
+    assert!(!r.app.following_clock(), "EXT is off");
+    r.run("transport.record", json!({})).unwrap();
+    r.until("recording", |r| {
+        let phase = r.app.lifecycle.phase;
+        assert!(!matches!(phase, TransportPhase::WaitingForClock { .. }), "Record waits for a master transit does not follow");
+        assert!(r.app.record_engaged(), "the Record was withdrawn with nothing said: {phase:?} (status: {})", r.app.status);
+        recording(r)
+    });
+    let from = r.app.position();
+    r.steps(8);
+    assert!(recording(&r) && r.app.is_playing() && r.app.position() > from, "the take records on at transit's own tempo");
+    r.run("transport.stop", json!({})).unwrap();
+    r.until("stopped", |r| r.app.lifecycle.phase == TransportPhase::Stopped && crate::host::testing::nothing_records(&r.app));
+}
+
 /// Following again after it ended: EXT off, a Play and a Stop of transit's own, EXT on. The
 /// callback follows the device again: the master's Start plays, as before EXT was switched off.
 #[test]
