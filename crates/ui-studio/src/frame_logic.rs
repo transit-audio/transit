@@ -374,6 +374,13 @@ impl StudioApp {
             self.status.set(crate::low_latency::REFUSED_RECORDING);
             return Err(crate::low_latency::REFUSED_RECORDING.into());
         }
+        // Sync preferences change on this route only when the sync settings commands would change
+        // them, and with their sentence (#946): following never begins under a running recording.
+        if ns.midi_sync != self.ui.midi_sync
+            && let Some(reason) = self.sync_not_exclusive()
+        {
+            return Err(reason);
+        }
         if let Some(pace) = pace {
             self.imports.pace = pace;
         }
