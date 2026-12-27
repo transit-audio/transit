@@ -1309,6 +1309,7 @@ fn close_pass(takes: Vec<TakeWriter>, gate: Option<WriterStart>) -> Written {
 #[cfg(test)]
 mod history_capture_tests;
 mod loss;
+mod pass_lines;
 mod take_writer;
 use take_writer::TakeWriter;
 #[cfg(test)]
