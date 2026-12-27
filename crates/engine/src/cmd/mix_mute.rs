@@ -66,3 +66,7 @@ mod tests;
 #[cfg(test)]
 #[path = "mix_mute_lane_tests.rs"]
 mod lane_tests;
+
+#[cfg(test)]
+#[path = "mix_mute_preset_tests.rs"]
+mod preset_tests;
