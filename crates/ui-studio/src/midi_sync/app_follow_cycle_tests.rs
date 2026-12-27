@@ -441,6 +441,45 @@ fn following_cannot_begin_during_a_recording_with_cycle_on() {
     }
 }
 
+/// The other order by the preferences route: `ui.set` with new sync preferences during a take with
+/// Cycle on at transit's own tempo is refused as the sync settings commands are, with their
+/// sentence, so following cannot begin under the take. The preferences, the pass and the cycle
+/// under it stay as they were.
+#[test]
+fn ui_set_cannot_begin_following_during_a_recording_with_cycle_on() {
+    let (mut r, drum) = rig("follow-cycle-other-order-ui-set", Follow::Off, true);
+    r.run("transport.record", json!({})).unwrap();
+    r.until("recording", |r| recording(r));
+    r.steps(20);
+    let plan = r.app.take_plan.as_ref().map(|p| (p.start, p.pass, p.cycle));
+    let prefs = r.app.ui.midi_sync.clone();
+    let sync = json!({"inputs": [{"port": port_json_of(&drum), "mode": "transport_and_clock"}], "following": "transport_and_clock"});
+    let by_ui_set = r.run("ui.set", json!({"midi_sync": sync}));
+    assert_eq!(
+        by_ui_set.as_ref().map(|_| "accepted").map_err(String::as_str),
+        Err(transit_model::midi_sync::REFUSED_NOT_EXCLUSIVE),
+        "ui.set changed the sync preferences during the take"
+    );
+    assert!(r.app.ui.midi_sync == prefs, "the sync preferences are as they were");
+    let mut seen: Vec<Seen> = Vec::new();
+    for n in 0..260 {
+        r.step();
+        assert!(!r.app.following_clock(), "step {n}: the take is followed");
+        seen.push(seen_now(n, &r));
+    }
+    span(&seen, 0, 260, "the take records on in its cycle", &|s| s.1 && s.2 && (REGION.0..REGION.1).contains(&s.4));
+    assert!(wraps(&seen, 0, 260) >= 2, "the cycle wraps under the recording as planned: {} wraps", wraps(&seen, 0, 260));
+    assert_eq!(r.app.take_plan.as_ref().map(|p| (p.start, p.pass, p.cycle)), plan, "the pass is as planned");
+    // The same patch with nothing changed in it is not refused: a client may send the state back.
+    r.run("ui.set", json!({"midi_sync": serde_json::to_value(&prefs).unwrap()})).unwrap();
+    r.run("transport.stop", json!({})).unwrap();
+    r.until("stopped", |r| r.app.lifecycle.phase == TransportPhase::Stopped && crate::host::testing::nothing_records(&r.app));
+    // Stopped with nothing outstanding, the preferences change by this route as before.
+    r.until("exclusive again", |r| r.app.sync_not_exclusive().is_none());
+    r.run("ui.set", json!({"midi_sync": sync})).unwrap();
+    assert!(r.app.following_clock(), "stopped: ui.set sets the sync preferences");
+}
+
 /// Cycle switched off and Record pressed in the same host step, the playhead in the cycle's last
 /// block: the callback is given the cycle as it now is before the Record is submitted, so the
 /// block that would have wrapped plays on and the punch records straight on. (The cycle reaches
