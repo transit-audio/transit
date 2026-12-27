@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// Fails unless the child process passed. The message says how it ended: a shutdown that ends the
+/// process prints nothing to a test's output, so its exit code (`transit_engine::emergency`) or
+/// signal is the evidence.
+fn assert_child_passed(child: &std::process::Output) {
+    assert!(
+        child.status.success(),
+        "the child process ended with {}\n--- child stdout\n{}\n--- child stderr\n{}",
+        child.status,
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
+
 #[test]
 fn review_quit_before_verification_keeps_previous_good_audio() {
     const CHILD: &str = "TRANSIT_AUDIO_REVIEW_QUIT_CHILD";
@@ -16,7 +29,7 @@ fn review_quit_before_verification_keeps_previous_good_audio() {
             .output()
             .unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(result.status.success(), "{}\n{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+        assert_child_passed(&result);
         return;
     }
 
@@ -59,7 +72,7 @@ fn desktop_logic_saves_preferences_before_exit_and_keeps_future_audio() {
             .env_remove("TRANSIT_NO_PREFS")
             .output()
             .unwrap();
-        assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert_child_passed(&output);
         return;
     }
     let path = prefs_path().unwrap();
