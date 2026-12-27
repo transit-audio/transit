@@ -368,7 +368,7 @@ impl Follow {
     /// while the host follows no clock (`released`), nothing is followed, whatever the slot still
     /// holds (the ingress worker clears it on its own schedule). What was adopted is dropped at
     /// once, as an empty slot drops it, so a command serviced in this callback is transit's own
-    /// and the next step stops followed playback. A few plain stores.
+    /// and the next step stops followed playback. One plain store, and three more while released.
     pub(in crate::player) fn release(&mut self, released: bool) {
         self.released = released;
         if released {

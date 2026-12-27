@@ -791,7 +791,9 @@ impl Audio {
             // The host's word is read for each command, after it was popped: the host writes its
             // word and then submits, so a command meets the word written before it even when both
             // land while this service is under way. A command submitted after following ended is
-            // not held for, or swallowed on behalf of, a master the host no longer follows.
+            // not held for, or swallowed on behalf of, a master the host no longer follows. Per
+            // command or note: two relaxed loads (this word, and the ownership below), one plain
+            // store, and three more plain stores while the host follows no clock.
             follow.release(follow_shared.released());
             // Clock follow: while a source is followed its master owns the transport (Pattern
             // mode), so a local Play or Locate does not move it; Stop still stops. Its cycle is the
