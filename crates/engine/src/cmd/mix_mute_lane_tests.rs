@@ -112,6 +112,34 @@ fn write_to_current_with_the_master_on_its_mute_view_is_refused() {
     assert!(lane(&e, master, &AutoParam::Mute).is_none());
 }
 
+#[test]
+fn the_mute_view_is_refused_on_the_master_and_a_stored_one_stays() {
+    let (mut e, [kick, snare, master]) = rig();
+    let view = |e: &Engine, t: TrackId| e.session().track(t).unwrap().view.clone();
+    let before = view(&e, master);
+    refused_alone(&mut e, "track.view", &json!({"tracks": [master.0], "view": "mute"}));
+    let r = e.execute("track.view", &json!({"tracks": [kick.0, master.0, snare.0], "view": "mute"})).unwrap();
+    assert_eq!(r, json!({"view": "mute", "notice": NO_MASTER_MUTE}));
+    assert_eq!([kick, snare, master].map(|t| view(&e, t)), ["mute".to_string(), "mute".to_string(), before]);
+    // Control: the Master takes its other views, with no notice.
+    assert_eq!(e.execute("track.view", &json!({"tracks": [master.0], "view": "volume"})).unwrap(), json!({"view": "volume"}));
+    assert_eq!(view(&e, master), "volume");
+    // A Mute view an earlier build stored stays through the refusal and through open and save.
+    view_mute(&mut e, master);
+    refused_alone(&mut e, "track.view", &json!({"tracks": [master.0], "view": "mute"}));
+    assert_eq!(view(&e, master), "mute");
+    let dir = transit_test_support::TestDir::created("master-mute-view");
+    let (first, second) = (dir.join("A.transit"), dir.join("B.transit"));
+    std::fs::write(&first, e.session().to_json().unwrap()).unwrap();
+    let mut e = Engine::new(Session::default());
+    e.execute("session.open", &json!({"path": first.to_string_lossy()})).unwrap();
+    assert_eq!(view(&e, master), "mute");
+    e.execute("session.save_as", &json!({"path": second.to_string_lossy()})).unwrap();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&second).unwrap()).unwrap();
+    let stored = saved["tracks"].as_array().unwrap().iter().find(|t| t["id"] == json!(master.0)).unwrap()["view"].clone();
+    assert_eq!(stored, json!("mute"));
+}
+
 /// Copies a Mute lane's points off Kick (Automation Follows Edit on), for a paste.
 fn copy_kicks_mute(e: &mut Engine, kick: TrackId) {
     e.session_mut().edit.automation_follows_edit = true;
