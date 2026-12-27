@@ -8,7 +8,6 @@
 //! arrives, it neither grows nor forgets. A note message costs one entry. It is told of every note
 //! message, captured or not; nothing in transit tells it yet, since what it answers has no place in a
 //! captured event before a pass is kept over its master's restart.
-#![cfg_attr(not(test), expect(dead_code, reason = "used by tests only until a pass is kept over its master's restart"))]
 
 use super::sources::PORTS;
 

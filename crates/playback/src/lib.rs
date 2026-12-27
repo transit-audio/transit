@@ -52,6 +52,8 @@ mod no_machine_scan_tests;
 pub(crate) use backend::cpal::OutputCallback;
 pub use devices::{AudioConfig, Backend, LoopbackCalibration};
 pub use player::ButtonEvent;
+#[cfg(any(test, feature = "test-hooks"))]
+pub use player::KeptForTest;
 pub use player::{
     ActionResult, CountIn, MapMsg, MidiInputs, MidiTake, PlayedMidi, PlayedNote, Player, PlayerCommand, PlayerError, PlayerNotice, SlotLoad,
     StartFailure,
@@ -59,6 +61,7 @@ pub use player::{
 #[cfg(any(test, feature = "test-hooks"))]
 pub use player::{Clock, Deferred, Factory, PluginTestHooks};
 pub use player::{EditorOpened, LoadedIn};
+pub use player::{KeptEvent, KeptLosses, KeptNews, RecordingOver};
 pub use player::{MapHeard, MapSpec};
 /// What a reopen holds of the device's links between the old Player and its replacement
 /// ([`Player::snapshot_links`]).

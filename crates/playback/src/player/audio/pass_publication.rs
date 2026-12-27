@@ -12,7 +12,6 @@
 //! published: a boundary the count has passed is never unknown to who reads the count.
 //!
 //! Stores only on the audio thread: no allocation, no lock, no wait.
-#![cfg_attr(not(test), expect(dead_code, reason = "read by tests only until a pass is kept over its master's restart"))]
 
 use super::pass_boundary::{Boundary, Captured, Losses};
 use super::*;
@@ -210,6 +209,18 @@ impl Reader {
             end.records(self.ticket).into_iter().flatten().for_each(&mut take);
         }
         Known { input: (input != NONE).then_some(input), events: word.events, latched: word.latched, closed: word.closed, incomplete }
+    }
+
+    /// The pass latched. Nothing is taken out.
+    pub(crate) fn latched(&self) -> bool {
+        self.publication.word().latched
+    }
+
+    /// The pass latched over a followed clock and takes further parts, whether its master plays or stands: Record
+    /// stays engaged while it waits. Nothing is taken out.
+    pub(crate) fn engaged(&self) -> bool {
+        let Word { latched, closed, .. } = self.publication.word();
+        Known { latched, closed, ..Known::default() }.engaged()
     }
 
     /// Main: the pass will not latch, or need not.

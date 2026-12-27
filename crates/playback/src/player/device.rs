@@ -116,6 +116,8 @@ pub struct Player {
     /// are taken for a replacement ([`Self::take_midi_inputs`]): the table travels with them.
     carried_table: RefCell<Option<CarriedTable>>,
     midi_pass: RefCell<Option<MidiPass>>,
+    /// What keeps a recording over its master's restarts; none yet in what a musician runs.
+    restarts: RefCell<Option<restarts_api::Restarts>>,
     /// The last record-start ticket issued when the next MIDI pass's capture was begun
     /// ([`Self::begin_midi_capture`]), until the pass is prepared on it.
     midi_capture_begun: Cell<Option<u64>>,
@@ -919,6 +921,10 @@ mod plugin_api;
 mod plugin_state_api;
 mod realtime_render;
 mod recording_api;
+mod restarts_api;
+#[cfg(any(test, feature = "test-hooks"))]
+pub use restarts_api::KeptForTest;
+pub use restarts_api::{KeptEvent, KeptLosses, KeptNews, RecordingOver};
 mod telemetry_api;
 mod transport_api;
 

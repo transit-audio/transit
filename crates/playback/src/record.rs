@@ -151,7 +151,7 @@ struct Shared {
     fail_writes: std::sync::atomic::AtomicBool,
     /// The input's own history, written whenever the input runs, armed or not (ADR 0073 rule
     /// 3.13); no take creates, clears or ends it.
-    history: history::InputHistory,
+    history: Arc<history::InputHistory>,
     /// The press lead of the pass under way, between the writer and Main (ADR 0073 rule 3.13).
     lead: press::LeadShared,
     /// Tests: blocks the capture FIFO received before the input's history had committed them
@@ -204,7 +204,7 @@ impl Shared {
             killed: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "test-hooks")]
             fail_writes: std::sync::atomic::AtomicBool::new(false),
-            history,
+            history: Arc::new(history),
             lead: press::LeadShared::new(),
             #[cfg(test)]
             fifo_before_history: AtomicU64::new(0),
@@ -701,6 +701,11 @@ impl Recorder {
     /// whenever the input runs, across takes; bound to this open.
     pub fn input_history(&self) -> &history::InputHistory {
         &self.shared.history
+    }
+
+    /// The same, for the audio thread, which writes down how much of the input it had received.
+    pub(crate) fn input_history_shared(&self) -> Arc<history::InputHistory> {
+        Arc::clone(&self.shared.history)
     }
 
     /// The first live input channel of the System Audio pair, when this input carries one (it is
@@ -1372,7 +1377,7 @@ fn close_pass(takes: Vec<TakeWriter>, gate: Option<WriterStart>) -> Written {
 mod history_capture_tests;
 mod loss;
 mod pass_lines;
-mod pass_writer;
+pub(crate) mod pass_writer;
 use pass_writer::PassWriter;
 pub use pass_writer::{Followed, FollowedPass};
 mod take_writer;

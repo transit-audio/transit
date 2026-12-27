@@ -26,12 +26,12 @@ mod pass_pairing;
 mod pass_publication;
 /// What the recorder and the Player use of a recording kept over its master's restarts (#940).
 pub(crate) mod restarts {
-    pub(crate) use super::pass_boundary::{Boundary, PARTS, What};
+    pub(crate) use super::pass_boundary::{Boundary, Captured, ClosedBy, PARTS, Spot, Staging, What, boundaries};
     #[cfg(test)]
-    pub(crate) use super::pass_boundary::{ClosedBy, EndedBy};
+    pub(crate) use super::pass_boundary::{EndedBy, RECORDS};
     #[cfg(test)]
     pub(crate) use super::pass_publication::Publisher;
-    pub(crate) use super::pass_publication::Reader;
+    pub(crate) use super::pass_publication::{Events, Reader};
 }
 /// A punch's press on the audio thread (ADR 0073 rule 3.13).
 mod press;

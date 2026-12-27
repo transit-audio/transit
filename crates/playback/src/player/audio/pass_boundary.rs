@@ -17,7 +17,6 @@
 //! nothing of one counts against another. What a set holds counts for a reader only once a fill is over
 //! ([`pass_publication`]). A set another one replaced goes back to Main after that: the audio thread frees
 //! nothing.
-#![cfg_attr(not(test), expect(dead_code, reason = "installed and read by tests only until a pass is kept over its master's restart"))]
 
 use super::follow::{Follow, MasterTransport, Why, sample_of};
 use super::pass_history::{Block, Heard, History};
@@ -31,7 +30,7 @@ use transit_model::Session;
 pub(crate) const PARTS: u16 = 256;
 /// What each ring holds. A pass writes a [`What::Begin`] and a [`What::End`] for each part and one
 /// [`What::Close`], so all of a pass fits whether anybody reads or not.
-pub(super) const RECORDS: usize = 1024;
+pub(crate) const RECORDS: usize = 1024;
 /// One more than a pass writes.
 const _: () = assert!(RECORDS >= 2 * PARTS as usize + 2);
 /// The sets that can be with the callback or on the way back: the pass's, the one it replaced, one that did not
@@ -40,9 +39,8 @@ const SETS: usize = 4;
 
 #[path = "pass_capture.rs"]
 mod capture;
-#[cfg(test)]
-pub(super) use capture::Spot;
-pub(super) use capture::{Arrived, Captured, Losses};
+pub(super) use capture::{Arrived, Losses};
+pub(crate) use capture::{Captured, Spot};
 
 /// How long a pass waits for its master to start again.
 pub(super) const RESTART_SECONDS: u64 = 2;
@@ -610,7 +608,7 @@ impl Follow {
 
 impl Audio {
     /// Main, before the callback starts.
-    pub(super) fn set_pass_boundaries(&mut self, boundaries: Box<PassBoundaries>) {
+    pub(in crate::player) fn set_pass_boundaries(&mut self, boundaries: Box<PassBoundaries>) {
         self.transport.boundaries = Some(boundaries);
     }
 

@@ -275,7 +275,7 @@ fn asks(record: &Boundary) -> Option<(Edge, Option<u64>)> {
     Some((Edge { part: record.part, end }, record.host_ns))
 }
 
-fn line_of(record: Boundary) -> Line {
+pub(crate) fn line_of(record: Boundary) -> Line {
     let Boundary { part, output_frame: frame, input_seen: seen, .. } = record;
     match record.what {
         What::Begin { position } => Line::Begin { part, frame, position, seen },

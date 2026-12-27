@@ -113,8 +113,11 @@ pub use audio::applied;
 pub(crate) use audio::restarts;
 pub use audio::{ActionResult, Command as PlayerCommand, CountIn, StartFailure};
 mod device;
+#[cfg(any(test, feature = "test-hooks"))]
+pub use device::KeptForTest;
 #[cfg(feature = "test-hooks")]
 pub use device::TestRefusal;
+pub use device::{KeptEvent, KeptLosses, KeptNews, RecordingOver};
 pub use device::{MidiInputs, MidiTake, Player, PlayerNotice};
 
 pub const SESSION_REQUESTS: usize = 64;
