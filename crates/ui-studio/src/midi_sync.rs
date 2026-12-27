@@ -18,6 +18,7 @@ pub(crate) mod clock_tempo;
 pub(crate) mod commands;
 pub(crate) mod ext;
 pub(crate) mod follow;
+pub(crate) mod follow_cycle;
 pub(crate) mod follow_record;
 pub(crate) mod follow_rows;
 pub(crate) mod follow_wait;
@@ -575,6 +576,8 @@ impl StudioApp {
 mod app_clock_tempo_tests;
 #[cfg(test)]
 mod app_follow_admission_tests;
+#[cfg(test)]
+mod app_follow_cycle_tests;
 #[cfg(test)]
 mod app_follow_ingress_tests;
 #[cfg(test)]

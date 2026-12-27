@@ -661,6 +661,11 @@ impl StudioApp {
         if !starts || self.lifecycle.faulted || self.reopen_pending() {
             return (Event::Record(lc::RecordPrep::Cannot), None);
         }
+        // Cycle recording while following an external clock is refused before anything is
+        // prepared: its laps would not be told apart (#946).
+        if let Some(text) = self.follow_cycle_record_refusal() {
+            return (Event::Record(lc::RecordPrep::Cannot), Some(text));
+        }
         // Punch or stopped start from the playing this admission refreshed and published (section
         // 7, step 4; tables C, B9).
         let playing = self.is_playing();
