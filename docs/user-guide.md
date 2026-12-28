@@ -251,9 +251,10 @@ the editor comes in the next steps.
   playhead there, snapped to the arrangement's grid (Shift: not snapped); drag the bar ruler up or
   down to zoom.
 - **Zoom and scroll:** the wheel scrolls time, Ctrl+wheel or a pinch zooms about the pointer, +
-  and − zoom about the playhead, **Z** (or the Zoom to Clip button) fits the clip and **X** goes
-  back, Page Up and Page Down move a screen. Alt+Shift+Up and Alt+Shift+Down make the pane taller
-  or shorter, and Escape gives the keyboard back to the arrangement.
+  and − zoom about the playhead, **Z** (or the Zoom to Clip button) fits the clip (a looped clip's
+  first cycle, as opening it does) and **X** goes back, Page Up and Page Down move a screen.
+  Alt+Shift+Up and Alt+Shift+Down make the pane taller or shorter, and Escape gives the keyboard
+  back to the arrangement.
 - **While playing,** the editor scrolls along only while the playhead is inside the clip, as the
   piano roll does; a muted clip or an inactive track shows no moving playhead. In a looped clip it
   stays on the first cycle: through the repeats the playhead runs inside that cycle, and a second,

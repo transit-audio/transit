@@ -86,11 +86,11 @@ impl StudioApp {
         self.clip_editor.view = v.zoomed(factor, anchor, ax, limits);
     }
 
-    /// Zoom to Clip (Z with no range, Decided 7): the clip fitted with the opening margin. The
-    /// view before it is kept for X.
+    /// Zoom to Clip (Z with no range, Decided 7): the clip fitted with the opening margin, a
+    /// looped clip by its first pass (#966). The view before it is kept for X.
     pub fn clip_editor_zoom_to_clip(&mut self) {
         let Some((_, c)) = self.clip_editor.clip.and_then(|c| self.engine.session().find_clip(c)) else { return };
-        let (start, length) = (c.start, c.length);
+        let (start, length) = (c.start, super::draw::editable_length(c));
         let (width, _) = self.clip_editor_width();
         let before = self.clip_editor.view;
         let mut fitted = View::fit(start, length, width);

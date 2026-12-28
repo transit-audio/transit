@@ -171,14 +171,14 @@ fn stack_view(app: &mut StudioApp, ui: &mut Ui, s: &Session, area: Rect, o: &Ope
     {
         let e = &mut app.clip_editor;
         if std::mem::take(&mut e.fit) {
-            e.view = View::fit(c.start, c.length, width);
+            e.view = View::fit(c.start, editable_length(c), width);
             e.reveal = false;
         }
         if std::mem::take(&mut e.reveal) {
-            // Back to the clip at its start with the opening margin, the zoom kept. A looped clip's
-            // length holds its repeats: the margin is at most a tenth of the view, or a long loop
-            // seen close would come back to a view that ends before the clip (#966).
-            let margin = c.length as f64 * view::MARGIN;
+            // Back to the clip at its start with the opening margin, the zoom kept. For a looped
+            // clip the margin is at most a tenth of the view, or a long cycle seen close would come
+            // back to a view that ends before the clip (#966).
+            let margin = editable_length(c) as f64 * view::MARGIN;
             let looped = c.looping.is_some_and(|lp| lp.is_valid());
             e.view.scroll = c.start as f64 - if looped { margin.min(e.view.span(width) * view::MARGIN) } else { margin };
         }
@@ -409,6 +409,12 @@ pub(super) fn folded(c: &Clip, rel: Samples) -> Samples {
     }
     let (_, a, _, phase) = segment_of(c, rel);
     phase.saturating_add(rel - a)
+}
+
+/// How much of the clip from its start is not a repeat: a looped clip's first pass, any other
+/// clip's whole length. Opening and Zoom to Clip fit this part (#966).
+pub(super) fn editable_length(c: &Clip) -> Samples {
+    c.looping.filter(|lp| lp.is_valid()).map_or(c.length, |lp| lp.end.min(c.length))
 }
 
 /// What following keeps to while session position `at` is inside a clip with repeats (#966).

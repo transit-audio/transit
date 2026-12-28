@@ -166,11 +166,12 @@ fn opening_zoom_to_clip_and_coming_back_show_the_first_cycle() {
         let v = r.l().view;
         v.scroll <= START as f64 && v.scroll + v.span(r.width_pt()) >= (START + BAR) as f64
     };
-    assert!(shows_cycle(&r), "opened: {:?}", r.l().view);
+    let fitted = super::view::View::fit(START, BAR, r.width_pt());
+    assert_eq!(r.l().view, fitted, "opened fitted to the cycle, not to its 32 bars");
     r.show(START + 5 * BAR, BAR);
     r.app.clip_editor_zoom_to_clip();
     r.frames(1);
-    assert!(shows_cycle(&r), "Zoom to Clip: {:?}", r.l().view);
+    assert_eq!(r.l().view, fitted, "Zoom to Clip");
     r.show(START + 5 * BAR, 2 * BAR);
     let spp = r.l().view.spp;
     let c = r.clip_rect(r.clip);

@@ -24,7 +24,7 @@ key = "Ctrl+4"
 [[entry]]
 id = "clip_editor.zoom_to_clip"
 name = "Zoom to Clip"
-text = "Fits the whole clip in the editor with a margin each side. X goes back to the view before it."
+text = "Fits the whole clip in the editor with a margin each side, or a looped clip's first cycle. X goes back to the view before it."
 key = "Z"
 
 [[entry]]
