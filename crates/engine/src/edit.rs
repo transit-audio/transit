@@ -422,11 +422,7 @@ fn follow_automation(s: &mut Session, track: TrackId, from: Samples, (by, lock):
         if by < 0 {
             l.clear_range(from.saturating_add(by), from);
         }
-        for p in l.points.iter_mut().filter(|p| p.at >= from && p.at < lock) {
-            p.at = p.at.saturating_add(by);
-        }
-        l.points.sort_by_key(|p| p.at);
-        l.points.dedup_by_key(|p| p.at);
+        l.shift_range(from, lock, by);
     }
 }
 
@@ -447,8 +443,10 @@ fn take_automation(s: &mut Session, track: TrackId, start: Samples, end: Samples
 
 fn put_automation(s: &mut Session, track: TrackId, origin: Samples, points: &[(AutoParam, AutomationPoint)]) {
     let Some(t) = s.track_mut(track) else { return };
-    for (param, p) in points {
-        t.lane_mut(param).set_point(origin.saturating_add(p.at), p.value);
+    // `take_automation` lists each lane's points together, in order.
+    for lane in points.chunk_by(|a, b| a.0 == b.0) {
+        let Some((param, _)) = lane.first() else { continue };
+        t.lane_mut(param).insert_points(lane.iter().map(|(_, p)| AutomationPoint { at: origin.saturating_add(p.at), value: p.value }));
     }
 }
 

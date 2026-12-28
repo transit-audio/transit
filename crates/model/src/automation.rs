@@ -262,6 +262,27 @@ impl AutomationLane {
         }
     }
 
+    /// Puts `points` (sorted by time) into the lane, each time as a whole: what the lane held at that
+    /// time goes, and points of `points` that share a time all stay, in their order. A jump on one
+    /// sample is two such points (the value before it, then the one after), which one
+    /// [`Self::set_point`] each would reduce to the last.
+    pub fn insert_points(&mut self, points: impl IntoIterator<Item = AutomationPoint>) {
+        let (lo, hi, _) = self.param.range();
+        let value = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(lo, hi) };
+        let new: Vec<AutomationPoint> = points.into_iter().map(|p| AutomationPoint { at: p.at, value: value(p.value) }).collect();
+        self.points.retain(|q| new.binary_search_by_key(&q.at, |p| p.at).is_err());
+        self.points.extend(new);
+        self.points.sort_by_key(|p| p.at);
+    }
+
+    /// The lane's value just after `at`: the last value of points sharing that time, else
+    /// [`Self::value_at`].
+    #[must_use]
+    pub fn value_after(&self, at: Samples, default: f32) -> f32 {
+        let next = self.points.partition_point(|p| p.at <= at);
+        next.checked_sub(1).and_then(|i| self.points.get(i)).filter(|p| p.at == at).map_or_else(|| self.value_at(at, default), |p| p.value)
+    }
+
     /// Remove points in `[start, end)`.
     pub fn clear_range(&mut self, start: Samples, end: Samples) -> usize {
         let before = self.points.len();
@@ -269,20 +290,25 @@ impl AutomationLane {
         before - self.points.len()
     }
 
-    /// Write a constant value over a range, keeping the surrounding curve intact with anchor points.
+    /// Write a constant value over a range, both ends included, keeping the surrounding curve intact
+    /// with anchor points on the samples beside it.
     pub fn write_range(&mut self, start: Samples, end: Samples, value: f32, default: f32) {
         if end <= start {
             return;
         }
         let before = self.value_at(start.saturating_sub(1), default);
-        let after = self.value_at(end, default);
-        self.clear_range(start, end.saturating_add(1));
+        // Read where it is put: at `end` it would be the value an earlier write left there.
+        let next = end.saturating_add(1);
+        let after = (!self.points.iter().any(|p| p.at == next)).then(|| self.value_at(next, default));
+        self.clear_range(start, next);
         if start > 0 {
             self.set_point(start - 1, before);
         }
         self.set_point(start, value);
         self.set_point(end, value);
-        self.set_point(end.saturating_add(1), after);
+        if let Some(after) = after {
+            self.set_point(next, after);
+        }
     }
 
     /// Thin: remove points whose removal changes the curve by less than `tolerance`.
@@ -319,19 +345,63 @@ impl AutomationLane {
 
     /// Shift points at or after `from` by `delta` (Shuffle edits, Insert Time).
     pub fn shift_from(&mut self, from: Samples, delta: Samples) {
-        for p in &mut self.points {
-            if p.at >= from {
-                p.at = p.at.saturating_add(delta).max(0);
-            }
-        }
-        self.points.sort_by_key(|p| p.at);
-        self.points.dedup_by_key(|p| p.at);
+        self.shift_range(from, Samples::MAX, delta);
+    }
+
+    /// Shift the points in `[from, to)` by `delta`, not before 0. Where points that had different
+    /// times meet on one, the first stays; points that shared a time before still do.
+    pub fn shift_range(&mut self, from: Samples, to: Samples, delta: Samples) {
+        let moves = |at: Samples| at >= from && at < to;
+        let mut moved: Vec<(Samples, AutomationPoint)> = self
+            .points
+            .iter()
+            .map(|p| (p.at, AutomationPoint { at: if moves(p.at) { p.at.saturating_add(delta).max(0) } else { p.at }, value: p.value }))
+            .collect();
+        moved.sort_by_key(|(_, p)| p.at);
+        moved.dedup_by(|b, a| a.1.at == b.1.at && a.0 != b.0);
+        self.points = moved.into_iter().map(|(_, p)| p).collect();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lane(points: &[(Samples, f32)]) -> AutomationLane {
+        let mut l = AutomationLane::new(AutoParam::Volume);
+        l.points = points.iter().map(|&(at, value)| AutomationPoint { at, value }).collect();
+        l
+    }
+
+    fn pairs(l: &AutomationLane) -> Vec<(Samples, f32)> {
+        l.points.iter().map(|p| (p.at, p.value)).collect()
+    }
+
+    #[test]
+    fn a_shift_keeps_points_that_shared_a_time_and_merges_those_that_meet() {
+        let mut l = lane(&[(0, 0.0), (10, -1.0), (10, -2.0), (50, -3.0), (50, -4.0), (60, -5.0)]);
+        l.shift_from(50, -40);
+        // The points of 50 land on those of 10: the first ones stay, both of them.
+        assert_eq!(pairs(&l), [(0, 0.0), (10, -1.0), (10, -2.0), (20, -5.0)]);
+        // Different times that all stop at 0 leave one point.
+        l.shift_from(0, -15);
+        assert_eq!(pairs(&l), [(0, 0.0), (5, -5.0)]);
+    }
+
+    #[test]
+    fn inserted_points_replace_a_time_whole_and_stay_in_range() {
+        let mut l = lane(&[(0, 0.0), (10, -1.0), (10, -2.0), (20, -3.0)]);
+        l.insert_points([(10, 99.0), (10, f32::NAN), (15, -7.0)].map(|(at, value)| AutomationPoint { at, value }));
+        assert_eq!(pairs(&l), [(0, 0.0), (10, 12.0), (10, 0.0), (15, -7.0), (20, -3.0)]);
+        assert_eq!((l.value_at(10, 0.0), l.value_after(10, 0.0), l.value_after(15, 0.0)), (12.0, 0.0, -7.0));
+    }
+
+    #[test]
+    fn a_written_range_leaves_a_jump_right_after_it_alone() {
+        let mut l = lane(&[(0, -20.0), (401, -1.0), (401, -9.0), (900, -9.0)]);
+        l.write_range(200, 400, -3.0, 0.0);
+        assert_eq!(pairs(&l)[3..], [(400, -3.0), (401, -1.0), (401, -9.0), (900, -9.0)]);
+    }
 
     #[test]
     fn plugin_ids_keep_their_case_and_lowercase_ids_still_parse() {
