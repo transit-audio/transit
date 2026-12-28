@@ -49,4 +49,5 @@ The list is generated from each record's `#` heading by `cargo xtask indexes`: a
 - [Bounce in Place silently muted unselected pickups (#713)](issue-713.md)
 - [Live input ran late at a converted device rate and drifted later after a loop wrap (#724)](issue-724.md)
 - [A strip pool cell's first lock allocated on the audio thread on macOS, hidden by the allocation gate's warm-up (#874)](issue-874.md)
+- [A notice took the place of a refused recording start on the status line, and a test's wait ended the recording it watched (#954)](issue-954.md)
 <!-- indexes:end -->
