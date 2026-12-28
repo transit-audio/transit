@@ -155,3 +155,31 @@ fn zooming_while_a_repeat_plays_closes_in_on_the_cycle() {
     r.frames(1);
     assert_eq!(r.l().view, zoomed, "and nothing pages after it");
 }
+
+/// Every way the editor puts the view on a looped clip shows its first cycle: opening it (a
+/// double-click on a repeat in the arrangement), Zoom to Clip, and a double-click on the open clip
+/// after the view left it, at a zoom far closer than the long clip's opening margin.
+#[test]
+fn opening_zoom_to_clip_and_coming_back_show_the_first_cycle() {
+    let mut r = looped(0, BAR, 32 * BAR, 0);
+    let shows_cycle = |r: &R| {
+        let v = r.l().view;
+        v.scroll <= START as f64 && v.scroll + v.span(r.width_pt()) >= (START + BAR) as f64
+    };
+    assert!(shows_cycle(&r), "opened: {:?}", r.l().view);
+    r.show(START + 5 * BAR, BAR);
+    r.app.clip_editor_zoom_to_clip();
+    r.frames(1);
+    assert!(shows_cycle(&r), "Zoom to Clip: {:?}", r.l().view);
+    r.show(START + 5 * BAR, 2 * BAR);
+    let spp = r.l().view.spp;
+    let c = r.clip_rect(r.clip);
+    let t = r.app.arrange.layout.timeline;
+    // Late in the clip as drawn, on its repeats.
+    let x = c[2].min(t[2]) - 8.0;
+    assert!(x > r.app.arrange.layout.timeline[0], "a repeat is on screen in the arrangement");
+    r.frames(40);
+    r.click_mods((x, (c[1] + c[3]) / 2.0 + 6.0), 2, json!({}));
+    assert!(shows_cycle(&r), "back on the first cycle: {:?}", r.l().view);
+    assert_eq!(r.l().view.spp, spp, "the zoom is kept");
+}

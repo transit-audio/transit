@@ -175,8 +175,12 @@ fn stack_view(app: &mut StudioApp, ui: &mut Ui, s: &Session, area: Rect, o: &Ope
             e.reveal = false;
         }
         if std::mem::take(&mut e.reveal) {
-            // Back to the clip at its start with the opening margin, the zoom kept.
-            e.view.scroll = c.start as f64 - c.length as f64 * view::MARGIN;
+            // Back to the clip at its start with the opening margin, the zoom kept. A looped clip's
+            // length holds its repeats: the margin is at most a tenth of the view, or a long loop
+            // seen close would come back to a view that ends before the clip (#966).
+            let margin = c.length as f64 * view::MARGIN;
+            let looped = c.looping.is_some_and(|lp| lp.is_valid());
+            e.view.scroll = c.start as f64 - if looped { margin.min(e.view.span(width) * view::MARGIN) } else { margin };
         }
         e.view.spp = e.view.spp.clamp(limits.0, limits.1);
     }
