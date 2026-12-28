@@ -21,15 +21,20 @@
 4. **Regression tests.** In the same file, with the order forced and no thread left to chance:
    `a_refused_start_stays_said_beside_the_automation_notice_of_its_own_frame`,
    `a_refused_start_stays_said_when_the_fader_is_moved_until_its_recording_ends`,
-   `a_refused_start_stays_said_when_the_input_loses_audio` and
-   `a_wait_for_the_take_writer_never_ends_the_recording`. All four failed by assertion before the fix.
+   `a_refused_start_stays_said_when_the_input_loses_audio`,
+   `a_refused_start_stays_said_beside_the_notes_the_midi_output_withheld`,
+   `a_refused_start_stays_said_beside_a_commands_answer`,
+   `a_refused_start_is_in_view_for_its_whole_recording_whatever_the_line_says` (the rule: any write,
+   clear or aging out) and `a_wait_for_the_take_writer_never_ends_the_recording`. All seven failed by
+   assertion before their fix.
 5. **Gate class.** E49, a test whose outcome thread timing decides, in a new form: a wait whose own
    steps move a clock that ends what it waits for. A rig that steps a watchdog's clock leaves it
    standing in frames that only wait for a thread
    (`crates/ui-studio/src/audio_devices/placement_rig.rs`, `wait_for_a_thread`). On the product side:
-   a fact of a recording that is said once and stays true is kept with the recording, not only in a
-   status line message.
+   a fact of a recording that is said once and stays true is kept by the status line until the
+   recording ends and put before every other text in one place (`StatusLine::line`,
+   `crates/ui-studio/src/host/lifecycle/status_line.rs`), so no writer has to know of it.
 6. **Protocol change, owner, blind spot.** No new rule in the gates; the maintainer owns both tests and
    helper. Blind spots: nothing rejects a new wait that steps plain rig frames, so it is found by
-   review; and a status message that is not a notice of the recording (a command's own answer, a note
-   the MIDI output withheld) still replaces the refusal until the next notice of the recording.
+   review; and code that shows or tests the line through `StatusLine::shown` or `last_text`, which are
+   the writer's own text, does not see the kept sentence.
