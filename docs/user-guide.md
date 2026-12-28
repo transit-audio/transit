@@ -213,7 +213,7 @@ Take never remove one: unlock it first.
 Click the ruler above the notes to set the playhead; drag it up or down to zoom.
 Clicking empty grid clears the selection and marks where step entry begins; it never moves the playhead or where Play starts.
 
-**While playing,** the piano roll scrolls along only while the playhead is inside the open clip. In a looped clip it stays on the cycle you are editing: through the repeats the playhead runs inside the cycle, from the loop's start to its end again and again. Zoom out to see the repeats and a second, dimmer playhead shows the one that is playing.
+**While playing,** the piano roll scrolls along only while the playhead is inside the open clip. In a looped clip it stays on the cycle you are editing: through the repeats the playhead runs inside the cycle, from the loop's start to its end again and again. Zoom out to see the repeats and a second, dimmer playhead shows the one that is playing. If you scroll to the repeats by hand while one plays, the view comes back to the cycle at once; with the transport stopped it stays where you put it.
 
 **Scale mode.** The Pitch menu's Scale mode highlights a key and keeps new and dragged notes in it: a dragged note sits on the scale row nearest the pointer, moving to the next one as the pointer passes halfway, and a chord keeps its shape, an accidental keeping its offset above its scale tone. Fold to scale, or the F key, shows only the scale's rows and the rows that hold notes; in the folded view every row is a place a note can go. F replaces the old hold-Shift unfold: Shift only adds to the selection and never changes the rows or the scale. To enter or drag notes outside the scale, turn Scale mode off. The rows never move while a mouse button is held; a change waits for the release.
 
@@ -258,7 +258,9 @@ the editor comes in the next steps.
 - **While playing,** the editor scrolls along only while the playhead is inside the clip, as the
   piano roll does; a muted clip or an inactive track shows no moving playhead. In a looped clip it
   stays on the first cycle: through the repeats the playhead runs inside that cycle, and a second,
-  dimmer one shows the repeat that is playing when it is on screen.
+  dimmer one shows the repeat that is playing when it is on screen. If you scroll to the repeats by
+  hand while one plays, the view comes back to the cycle at once; with the transport stopped it
+  stays where you put it.
 - **Tags** at the top right of the waveform say what applies: `frozen`, `edit-locked`, `track
   inactive`, `muted`. A missing file is hatched with a card naming it.
 
