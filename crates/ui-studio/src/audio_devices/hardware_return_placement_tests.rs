@@ -306,10 +306,7 @@ fn pass(tag: &str, setup: Setup) -> Pass {
         run(&mut t, COUNT_IN_BLOCKS, &mut outlooks);
     }
     run(&mut t, 40, &mut outlooks);
-    transit_rt::testing::stall::until("the pass latched on the host", || {
-        t.frames(1);
-        t.app.pass_heard_delay().is_some()
-    });
+    super::placement_rig::wait_for_a_thread(&mut t, "the pass latched on the host", |t| t.app.pass_heard_delay().is_some());
     // An External Instrument's return is latched once the input placement at the latch gives its
     // round trip, and that placement is made by the device clock's service thread, not by a host
     // step: host frames only until it is made, so the outcome never depends on that thread's timing.
