@@ -61,6 +61,8 @@ mod linux {
         let tests: &[(&str, fn())] = &[
             ("create_resize_follow_and_destroy_with_a_fake_plugin", create_resize_follow_and_destroy_with_a_fake_plugin),
             ("the_close_button_hides_and_close_destroys", the_close_button_hides_and_close_destroys),
+            ("a_closed_window_waits_for_the_plugins_window", a_closed_window_waits_for_the_plugins_window),
+            ("a_closed_window_goes_at_the_limit_with_a_window_left_in_it", a_closed_window_goes_at_the_limit_with_a_window_left_in_it),
             ("another_thread_never_touches_the_window", another_thread_never_touches_the_window),
             ("park_and_unpark_follow_the_main_window", park_and_unpark_follow_the_main_window),
             ("a_stuck_threads_windows_hide_without_it", a_stuck_threads_windows_hide_without_it),
@@ -179,13 +181,14 @@ mod linux {
             FakePlugin { conn, window, tokens: vec![timer, fd], timer_calls, events_seen }
         }
 
-        /// As a plug-in's `removed` / `destroy`: its window goes, its registrations too.
+        /// As a plug-in's `removed` / `destroy`: its window goes, its registrations too. Ends with
+        /// a round trip: the frame's `close` asks the server whether this window is still there.
         fn detach(self) {
             for t in &self.tokens {
                 assert!(run_loop::remove(*t));
             }
             self.conn.destroy_window(self.window).unwrap();
-            self.conn.flush().unwrap();
+            self.conn.sync().unwrap();
         }
     }
 
@@ -264,6 +267,72 @@ mod linux {
         win.close();
         obs.sync().unwrap();
         assert_eq!(geometry(&obs, frame), None);
+    }
+
+    /// A plug-in that draws on its own thread may still use its window after its view was detached
+    /// (baseview): closing hides the frame at once and leaves the plug-in's window alive until the
+    /// plug-in destroys it. No clock decides: `before` is earlier than the limit.
+    fn a_closed_window_waits_for_the_plugins_window() {
+        let q = MessageQueue::attach();
+        let obs = observer();
+        let win = EditorWindow::new("Closing", 200.0, 100.0, None).unwrap();
+        let (frame, content) = (id(win.raw()), id(win.parent()));
+        win.raise();
+        assert!(pump_until(&q, Some(&win), || mapped(&obs, frame)));
+        let plugin = FakePlugin::attach(content, 200, 100);
+        plugin.conn.sync().unwrap();
+        let before = Instant::now();
+        win.close();
+        assert_eq!(geometry(&obs, plugin.window), Some((200, 100)), "the plug-in's window outlives the close");
+        assert!(!mapped(&obs, frame), "hidden at once");
+        assert_eq!(ew::window_state(frame as usize), None, "no longer an editor window");
+        // A window manager that acts late on the map the raise asked for.
+        obs.map_window(frame).unwrap();
+        obs.sync().unwrap();
+        // A round trip on the host's connection: its MapNotify has arrived before the dispatch.
+        EditorWindow::finish_closing_at(before);
+        assert!(geometry(&obs, plugin.window).is_some(), "still there: the plug-in has not destroyed it");
+        q.dispatch(256);
+        assert!(!mapped(&obs, frame), "a closed window does not come back");
+        plugin.detach();
+        EditorWindow::finish_closing_at(before);
+        assert_eq!(geometry(&obs, frame), None, "destroyed once the plug-in's window is gone");
+        q.dispatch(256);
+    }
+
+    /// A plug-in that never destroys its window: the frame goes one second after the close, and
+    /// another closed window does not wait for it. The instants are the test's own.
+    fn a_closed_window_goes_at_the_limit_with_a_window_left_in_it() {
+        const LIMIT: Duration = Duration::from_secs(1);
+        let q = MessageQueue::attach();
+        let obs = observer();
+        let open = || {
+            let win = EditorWindow::new("Left", 200.0, 100.0, None).unwrap();
+            let plugin = FakePlugin::attach(id(win.parent()), 200, 100);
+            plugin.conn.sync().unwrap();
+            (id(win.raw()), win, plugin)
+        };
+        let ((left, a, left_plugin), (gone, b, gone_plugin)) = (open(), open());
+        let before = Instant::now();
+        a.close();
+        b.close();
+        let after = Instant::now();
+        gone_plugin.detach();
+        EditorWindow::finish_closing_at(before + Duration::from_millis(999));
+        assert_eq!(geometry(&obs, gone), None, "its plug-in's window is gone");
+        assert!(geometry(&obs, left).is_some(), "kept until the limit");
+        EditorWindow::finish_closing_at(after + LIMIT);
+        assert_eq!(geometry(&obs, left), None, "at the limit the frame goes with the plug-in's window in it");
+        assert_eq!(geometry(&obs, left_plugin.window), None);
+        for t in &left_plugin.tokens {
+            assert!(run_loop::remove(*t));
+        }
+
+        // The host thread's dispatch does the same on its own.
+        let (frame, win, plugin) = open();
+        win.close();
+        plugin.detach();
+        assert!(pump_until(&q, None, || geometry(&obs, frame).is_none()), "destroyed by a dispatch");
     }
 
     fn another_thread_never_touches_the_window() {

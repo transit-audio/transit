@@ -16,7 +16,8 @@
 //!   server has not created yet (`BadWindow`), or read the old size after `resizeView`.
 //! - Closing (the window manager's close button, `WM_DELETE_WINDOW`) only hides the window; the
 //!   editor link notices it in `idle` ([`EditorWindow::is_visible`]), detaches the view, then
-//!   calls [`EditorWindow::close`].
+//!   calls [`EditorWindow::close`]. That destroys the window only once the plug-in's own window
+//!   in it is gone, or after a limit ([`Closing`], issue #971).
 //! - The size is the plug-in's, in physical pixels; the window applies no scaling of its own.
 //!   [`EditorWindow::scale`] is the X11 DPI over 96 (`Xft.dpi`, else the screen's size in
 //!   millimeters, in steps of 0.25), passed to plug-ins that scale on request (issues #101, #105).
@@ -32,7 +33,7 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::properties::WmSizeHints;
 use x11rb::protocol::Event;
@@ -123,6 +124,7 @@ struct Frame {
 thread_local! {
     static CONN: RefCell<Option<Rc<Conn>>> = const { RefCell::new(None) };
     static FRAMES: RefCell<Vec<Rc<Frame>>> = const { RefCell::new(Vec::new()) };
+    static CLOSING: RefCell<Vec<Closing>> = const { RefCell::new(Vec::new()) };
     /// Frames made on this thread since the last [`take_created`].
     static CREATED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
     static THREAD_ID: u32 = NEXT_THREAD.fetch_add(1, Ordering::Relaxed);
@@ -503,14 +505,67 @@ impl EditorWindow {
         }
     }
 
-    /// Destroys the window (after the plug-in's view was detached from it).
+    /// Destroys the closed windows of the calling thread that are due at `now` ([`Closing`]), for
+    /// tests that drive the time limit; the message queue does it on every dispatch.
+    pub fn finish_closing_at(now: Instant) {
+        if let Some(c) = current() {
+            finish_closing(&c, now);
+        }
+    }
+
+    /// Closes the window (after the plug-in's view was detached from it): it disappears at once and
+    /// is destroyed, or kept hidden while the plug-in's own window is still in it ([`Closing`]).
     pub fn close(self) {
         let Some((c, f)) = self.live() else { return };
-        let _ = c.c.destroy_window(f.id);
+        // Off the screen first. Not `hide`: its XEmbed messages are for a plug-in still attached.
+        let _ = c.c.unmap_window(f.id);
+        if has_child(&c, f.content) {
+            let until = Instant::now() + CLOSE_GRACE;
+            CLOSING.with(|v| v.borrow_mut().push(Closing { id: f.id, content: f.content, until }));
+        } else {
+            let _ = c.c.destroy_window(f.id);
+        }
         settle(&c);
         FRAMES.with(|v| v.borrow_mut().retain(|x| x.id != f.id));
         BY_THREAD.lock().unwrap_or_else(PoisonError::into_inner).retain(|&(_, id)| id != f.id);
     }
+}
+
+/// How long a closed window waits for the plug-in's own window to go ([`Closing`]).
+const CLOSE_GRACE: Duration = Duration::from_secs(1);
+
+/// A closed window, hidden, whose content still holds the plug-in's own window. A plug-in that
+/// draws on a thread of its own may only ask that thread to stop when its view is detached
+/// (baseview, used by nih-plug, does). Destroying the frame takes the plug-in's window with it, so
+/// that thread would draw in a window that is gone: an X11 error it does not survive, after which
+/// the plug-in's later editors stay black. The frame goes at the first dispatch that finds the
+/// plug-in's window gone, or that runs at `until` or later, for a plug-in that leaves its window to
+/// its parent.
+struct Closing {
+    id: Window,
+    content: Window,
+    until: Instant,
+}
+
+/// Whether `content` holds a window (false when it cannot be asked: it is gone).
+fn has_child(c: &Conn, content: Window) -> bool {
+    c.c.query_tree(content).ok().and_then(|r| r.reply().ok()).is_some_and(|r| !r.children.is_empty())
+}
+
+/// Destroys the closed windows whose plug-in window is gone, or whose time is up at `now`.
+fn finish_closing(c: &Conn, now: Instant) {
+    let waiting = CLOSING.with(|v| std::mem::take(&mut *v.borrow_mut()));
+    if waiting.is_empty() {
+        return;
+    }
+    let (keep, done): (Vec<Closing>, Vec<Closing>) = waiting.into_iter().partition(|w| now < w.until && has_child(c, w.content));
+    for w in &done {
+        let _ = c.c.destroy_window(w.id);
+    }
+    if !done.is_empty() {
+        settle(c);
+    }
+    CLOSING.with(|v| v.borrow_mut().extend(keep));
 }
 
 /// Resizes the plug-in content of the editor window `window` ([`EditorWindow::raw`]) to `w`×`h`.
@@ -544,11 +599,13 @@ pub(crate) fn pump(max: usize) -> usize {
                 let gone: Vec<Window> = frames().iter().map(|f| f.id).collect();
                 BY_THREAD.lock().unwrap_or_else(PoisonError::into_inner).retain(|(_, id)| !gone.contains(id));
                 FRAMES.with(|v| v.borrow_mut().clear());
+                CLOSING.with(|v| v.borrow_mut().clear());
                 CONN.with(|v| *v.borrow_mut() = None);
-                break;
+                return done;
             }
         }
     }
+    finish_closing(&c, Instant::now());
     done
 }
 
@@ -576,6 +633,10 @@ fn handle(c: &Conn, ev: Event) {
             if let Some(f) = frame_of(e.window) {
                 f.mapped.set(true);
                 f.minimized.set(false);
+            } else if CLOSING.with(|v| v.borrow().iter().any(|w| w.id == e.window)) {
+                // Closed before the window manager acted on the map it was asked for.
+                let _ = c.c.unmap_window(e.window);
+                settle(c);
             }
         }
         Event::UnmapNotify(e) => {

@@ -1,0 +1,8 @@
+# A closed editor's window was destroyed while the plug-in still drew in it (#971)
+
+1. **Failure.** On Linux, the editors of some nih-plug plug-ins stayed black after they had been closed a few times, until transit was restarted. On each close the plug-in's drawing thread panicked with `BadDrawable`.
+2. **Mechanism.** `EditorWindow::close` (`crates/rt/src/editor_window/x11.rs`) destroyed the X11 frame as soon as the view was detached, and the plug-in's window in it with it. baseview, nih-plug's window library, only sets a flag when its window is closed; its thread draws on for up to a frame. Why the later editors stay black was not traced further. They draw again when the frame outlives the plug-in's window.
+3. **Why checks missed it.** The fake plug-in of `editor_x11` destroys its window before the frame is closed, and it has no thread of its own. The CLAP and VST3 fixtures do the same or make no window. No test closed a frame with a plug-in's window still in it.
+4. **Regression test.** `a_closed_window_waits_for_the_plugins_window` in `crates/rt/tests/editor_x11.rs`: it fails when `close` destroys the frame at once.
+5. **Gate class.** An editor window is closed with the plug-in's window in each state it can be in: gone, still there and destroyed later, and never destroyed (`a_closed_window_goes_at_the_limit_with_a_window_left_in_it`).
+6. **Protocol change, owner, blind spot.** Teardown of a host window counts as asynchronous for the plug-in, whatever its `destroy` or `removed` returned. The maintainer of `editor_window` owns the test. It uses a fake plug-in: no test runs baseview itself, and Windows and macOS are not covered. A host thread that ends inside the limit (transit quits) still takes the plug-in's window with it.
