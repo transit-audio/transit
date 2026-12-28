@@ -116,6 +116,9 @@ a later release (#829).
 Drag the bottom edge of a track header to resize its main row from 24 to 440 points. No track
 is ever shorter than 24 points, the height where its name and buttons fit on one line; a
 session saved with shorter tracks opens with them at 24.
+A clip draws its waveform or notes on a row taller than 28 points. On a shorter row it shows only
+its name, and you can still move, trim and loop it. Take lanes are smaller than their track: they
+show waveforms and notes once the track is 67 points or taller.
 Hold **Alt** (Option on macOS) when starting the drag to resize every track together,
 including hidden tracks and tracks inside collapsed folders. Selection does not change the target.
 Returning to the starting height before release restores each original height.
