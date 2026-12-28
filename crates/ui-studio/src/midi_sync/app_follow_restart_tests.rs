@@ -370,8 +370,8 @@ fn every_note_around_a_stop_is_in_a_take_or_told_of_on_its_own_track() {
         assert!(keys < bass, "what was heard late: {missing:?}");
         assert!(keys_missing > 0, "{missing:?}");
         // What arrives after Stop is no part of the recording: the tracks then agree on how many did before it.
-        assert_eq!(keys + keys_missing, if asked { bass + bass_missing } else { 70 });
-        assert_eq!(bass + bass_missing, keys + keys_missing);
+        assert_eq!(keys + keys_missing, bass + bass_missing);
+        assert!(asked || keys + keys_missing == 70, "{missing:?}");
     }
 }
 
@@ -568,18 +568,26 @@ fn a_record_waits_its_turn_behind_a_refused_one() {
     }
 }
 
-/// Cycle switched on while a recording waits for its master must not turn the next part into laps: it waits for the end
-/// of the recording ([`crate::StudioApp::recording_waits_for_its_master`] says when that is).
+/// Cycle cannot be switched on under a recording made while following, and that holds through the wait for the master
+/// too, though transit does not play then: each way to switch it on is refused with the reason, the region given with
+/// it is set all the same, and the next part plays straight on past its end. With the recording over it can be.
 #[test]
-#[ignore = "waits for the refusal of Cycle while a clock is followed (#946)"]
 fn cycle_does_not_change_under_a_recording_that_waits_for_its_master() {
+    use super::follow_cycle::CYCLE_REFUSED;
     let mut b = band("restart-cycle", 512);
-    let script = [(10, Run("transport.record")), (24, Drum(START)), (120, Drum(STOP)), (144, Drum(START))];
+    let script =
+        [(10, Run("transport.record")), (24, Drum(START)), (120, Drum(STOP)), (144, Drum(START)), (170, Key(60, true)), (176, Key(60, false))];
     b.play(130, &script);
-    assert!(b.r.app.recording_waits_for_its_master());
-    b.r.run("transport.loop", json!({"start": 0, "end": 24_000})).unwrap();
-    b.r.run("options.loop_playback", json!({"value": true})).unwrap();
+    assert!(b.r.app.recording_waits_for_its_master() && !b.r.app.is_playing());
+    let on = |b: &Band| b.r.app.engine.session().edit.loop_playback;
+    assert_eq!(b.r.run("options.loop_playback", json!({"value": true})).unwrap_err(), CYCLE_REFUSED);
+    let reply = b.r.run("transport.loop", json!({"start": 0, "end": 24_000, "enabled": true})).unwrap();
+    assert_eq!((reply["notice"].as_str(), on(&b)), (Some(CYCLE_REFUSED), false));
     b.play(200, &script);
     let at = b.r.app.player.as_ref().unwrap().position();
     assert!(at > 48_000, "the second part went round the cycle: the playhead is at {at}");
+    b.r.run("transport.stop", json!({})).unwrap();
+    assert_eq!(b.in_clocks(b.track), [[(60, 26, 6)]], "one take, past the end of the region");
+    b.r.run("options.loop_playback", json!({"value": true})).unwrap();
+    assert!(on(&b));
 }
