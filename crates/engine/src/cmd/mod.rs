@@ -68,6 +68,7 @@ mod surround;
 mod tab;
 mod takes;
 pub(crate) mod track;
+mod track_copy;
 mod track_height;
 mod track_more;
 mod track_outputs;
