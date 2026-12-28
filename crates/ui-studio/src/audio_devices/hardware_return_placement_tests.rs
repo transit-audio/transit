@@ -116,6 +116,12 @@ enum Refusal {
     ThenTheFader,
     /// Once it is said, the input loses audio (the writer held until its queue is full).
     ThenLostInput,
+    /// Once it is said, the MIDI output reports notes it withheld.
+    ThenWithheldNotes,
+    /// Once it is said, the musician asks for other audio devices, which a recording refuses.
+    ThenACommand,
+    /// Once it is said, the line is written, written again, cleared and left to age by anyone.
+    ThenAnything,
 }
 
 /// What one pass left.
@@ -143,6 +149,21 @@ struct Pass {
 /// What the status line says of the refused start while "Take" still records.
 fn refused_line() -> String {
     crate::host::still_recording_note(&format!("Recording start not placed: {NO_TIMING}."), &["Take".into()], &[])
+}
+
+/// The status line as the musician reads it.
+fn line(t: &T) -> String {
+    t.app.inspect(&t.ctx)["status"].as_str().unwrap().to_string()
+}
+
+/// The status line reads the refused start and then `beside`, and the bar paints that line.
+#[track_caller]
+fn assert_refused_beside(t: &mut T, tag: &str, beside: &str) {
+    let want = format!("{} {beside}", refused_line());
+    let want = want.trim_end();
+    assert_eq!(line(t), want, "{tag}: the refusal stays in view");
+    let shapes = crate::tests::frame_shapes(&mut t.app, &t.ctx, &mut t.time);
+    assert!(!crate::tests::text_inks(&shapes, want).is_empty(), "{tag}: the bar paints {want:?}, the line is {:?}", line(t));
 }
 
 /// The notice that "Take" takes no automation during this recording.
@@ -245,7 +266,7 @@ fn pass(tag: &str, setup: Setup) -> Pass {
                 });
                 t.frames(1);
                 let both = format!("{} {}", refused_line(), automation_line());
-                assert_eq!(t.app.status.last_text(), both, "{tag}: the refusal stays beside the notice of its own frame");
+                assert_eq!(line(t), both, "{tag}: the refusal stays beside the notice of its own frame");
             } else {
                 t.frames(1);
             }
@@ -315,15 +336,15 @@ fn pass(tag: &str, setup: Setup) -> Pass {
             {
                 r.hold_writer_for_test(false);
             }
-            t.app.status.last_text().contains(reason) || t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
+            line(t).contains(reason) || t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
         });
-        assert!(t.app.status.last_text().contains(reason), "{tag}: the start was placed, not refused");
+        assert!(line(&t).contains(reason), "{tag}: the start was placed, not refused");
         assert!(t.app.take_plan.is_some(), "{tag}: a refused start does not end the recording");
     }
     if setup.refusal == Refusal::ThenTheFader {
         assert!(!crate::mixer::begin_drag(&mut t.app, crate::fine::Target::Fader(take), 100.0), "{tag}: writing is refused");
         let both = format!("{} {}", refused_line(), automation_line());
-        assert_eq!(t.app.status.last_text(), both, "{tag}: the refusal stays beside the notice of the fader");
+        assert_eq!(line(&t), both, "{tag}: the refusal stays beside the notice of the fader");
     }
     if setup.refusal == Refusal::ThenLostInput {
         let lost = |t: &T| t.app.recorder.as_ref().map(transit_playback::record::Recorder::lost_ms).expect("recording");
@@ -337,8 +358,35 @@ fn pass(tag: &str, setup: Setup) -> Pass {
         }
         assert!(lost(&t) > 0, "{tag}: the full queue lost input");
         let loss = format!("This take has lost {} ms of input so far; it keeps its timing with silence there.", lost(&t));
-        assert_eq!(t.app.status.last_text(), format!("{} {loss}", refused_line()), "{tag}: the refusal stays beside the loss");
+        assert_eq!(line(&t), format!("{} {loss}", refused_line()), "{tag}: the refusal stays beside the loss");
         t.app.recorder.as_ref().expect("recording").hold_writer_for_test(false);
+    }
+    if setup.refusal == Refusal::ThenWithheldNotes {
+        let why = transit_mix::WithheldWhy::Restoring;
+        t.app.say_withheld(vec![transit_playback::player::midi_out::WithheldOn { run: 1, track: take, port: 0, label: "Synth".into(), why }]);
+        let withheld = "Some notes were not sent to Synth: restoring the synth's state took longer than 6 ms. Track: Take.";
+        assert_refused_beside(&mut t, tag, withheld);
+    }
+    if setup.refusal == Refusal::ThenACommand {
+        let answer = t.app.apply_audio(t.app.ui.audio.clone());
+        assert_eq!(answer, Err(REFUSED_RECORDING.to_string()), "{tag}: the command answers for itself alone");
+        assert_refused_beside(&mut t, tag, REFUSED_RECORDING);
+    }
+    if setup.refusal == Refusal::ThenAnything {
+        t.app.status.set("Anything else said.");
+        assert_refused_beside(&mut t, tag, "Anything else said.");
+        t.app.status.say_again("Exporting 5%");
+        assert_refused_beside(&mut t, tag, "Exporting 5%");
+        t.app.status.clear();
+        assert_refused_beside(&mut t, tag, "");
+        // Eight seconds of the frame clock and more: the message ages out, the refusal does not.
+        t.app.status.set("Anything else said.");
+        let mut age = crate::status::StatusAge::default();
+        for now in [0.0, crate::status::STATUS_SECS + 1.0] {
+            age.tick(&mut t.app.status, now, 1);
+        }
+        assert_refused_beside(&mut t, tag, "");
+        assert_eq!(t.app.status.last_shown().map(|(_, said)| said.clone()), Some(refused_line()), "{tag}: the diagnostics keep it");
     }
     run(&mut t, 2, &mut outlooks);
     // Every other pass is still recording when its shift is read: one that ended (a refusal is
@@ -368,13 +416,14 @@ fn pass(tag: &str, setup: Setup) -> Pass {
     let pan = (pan.iter().filter(|&&at| at < start).count(), pan.iter().filter(|&&at| at >= start).count());
     let not_placed = super::placement_rig::starts_not_placed(&t);
     let failure = super::placement_rig::start_not_placed_failure(&t, tag);
+    assert!(!line(&t).contains(&refused_line()), "{tag}: after Stop its report has the line: {:?}", line(&t));
     if !setup.ordinal_lost_at_latch {
         super::placement_rig::assert_starts_placed(&t, tag);
     }
     if setup.refusal == Refusal::ThenTheFader {
         t.app.run("transport.record", json!({})).unwrap();
         assert!(!crate::mixer::begin_drag(&mut t.app, crate::fine::Target::Fader(take), 100.0), "{tag}: writing is refused");
-        assert_eq!(t.app.status.last_text(), automation_line(), "{tag}: the next recording's start is not the refused one");
+        assert_eq!(line(&t), automation_line(), "{tag}: the next recording's start is not the refused one");
         t.app.run("transport.stop", json!({})).unwrap();
         run(&mut t, 15, &mut outlooks);
     }
@@ -548,4 +597,23 @@ fn an_active_external_instrument_on_part_of_the_return_places_the_take() {
 fn a_master_hardware_return_is_shifted_by_mains_arrival() {
     let p = pass("master", Setup { send: Send::Master, ..Setup::default() });
     assert_eq!(p.shift, Some(SEND), "Main's arrival before the master's slot");
+}
+
+/// #954: the MIDI output's line of the notes it withheld comes beside the refused start.
+#[test]
+fn a_refused_start_stays_said_beside_the_notes_the_midi_output_withheld() {
+    refused_pass("refusal-withheld", Refusal::ThenWithheldNotes);
+}
+
+/// #954: a command's own answer comes beside the refused start, and is returned without it.
+#[test]
+fn a_refused_start_stays_said_beside_a_commands_answer() {
+    refused_pass("refusal-command", Refusal::ThenACommand);
+}
+
+/// #954, the rule: the status line shows a refused start for as long as its recording runs, whoever
+/// writes the line, clears it or lets it age out. After Stop the report has the line.
+#[test]
+fn a_refused_start_is_in_view_for_its_whole_recording_whatever_the_line_says() {
+    refused_pass("refusal-anything", Refusal::ThenAnything);
 }
