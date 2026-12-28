@@ -346,7 +346,9 @@ impl PassBoundaries {
                     let began = self.began.iter().flatten().find(|b| (b.ticket, b.part) == (pass.ticket, part))?;
                     (instant < began.first && (press || arrival >= began.first)).then_some(())?;
                     let position = self.before_part((pass.ticket, part), instant, place, self.capture.rates)?;
-                    // One that is not before the part's start cannot be told from what was played into it.
+                    // One that is not before the part's start cannot be told from what was played into it. Positions
+                    // go back within one playback only where Cycle wraps, and Cycle is refused with Record over a
+                    // followed clock.
                     (position < began.from).then_some(Spot::Pickup { part, position })
                 });
                 Some(pickup.unwrap_or(Spot::Nowhere))

@@ -184,6 +184,65 @@ fn a_pause_keeps_what_was_heard_before_it_and_counts_the_rest() {
     assert_eq!(rig.spots(), [(on(64), [part(1, 500), part(1, 100), Spot::Pickup { part: 1, position: -38 }])]);
 }
 
+/// The master starts again with no Stop between: what arrived before that and would sound after it was silenced by
+/// it. As it sounded the note is in neither part, though its frame presents the new one, even past the first block of
+/// that (as with a callback shorter than the lookahead); by its arrival it is in the part it was played to.
+#[test]
+fn a_note_that_would_sound_after_a_restart_with_no_stop_is_in_no_part_as_it_sounded() {
+    let mut rig = Rig::new();
+    rig.play(1_100, 11.0, 1_700);
+    rig.event(1_820, 170, on(60));
+    rig.event(1_690, 100, on(61));
+    rig.b.stop(at(1_700), &place, EndedBy::Restart);
+    rig.restart(1, 1_700, 0.0);
+    rig.play(1_800, 1.0, 2_000);
+    let heard = |arrival: Samples| [part(0, arrival * 10), part(0, (arrival - 48) * 10)];
+    let got: Vec<_> = rig.spots().into_iter().map(|(message, [sounded, rest @ ..])| (message, sounded, rest)).collect();
+    assert_eq!(got, [(on(60), Spot::Nowhere, heard(1_650)), (on(61), part(0, 16_900), heard(1_590))]);
+}
+
+/// The frame a stop takes effect at is not heard any more: an event at that very frame waits until it was
+/// presented, and is in no part if the stop comes first.
+#[test]
+fn an_event_at_the_very_frame_of_the_stop_did_not_sound() {
+    let mut rig = Rig::new();
+    rig.play(1_100, 11.0, 1_700);
+    rig.block(1_700, 17.0);
+    rig.event(1_700, 0, on(60));
+    rig.event(1_699, 0, on(61));
+    rig.b.stop(at(1_700), &place, EndedBy::MasterStop);
+    let sounded: Vec<_> = rig.spots().into_iter().map(|(message, spots)| (message, spots[0])).collect();
+    assert_eq!(sounded, [(on(60), Spot::Nowhere), (on(61), part(0, 16_990))]);
+}
+
+/// Playback went back to 10,000 just before the pass latched there, and the note was played before that, at a later
+/// position than the part begins at. It is no pickup: kept there it would lie in the middle of the take.
+#[test]
+fn what_was_heard_later_in_the_music_than_the_part_begins_is_no_pickup() {
+    let mut rig = Rig::new();
+    rig.play(1_100, 50.0, 1_300);
+    rig.block(1_300, 10.0);
+    let _ = rig.got();
+    let (_readers, mut events) = rig.staging.stage(2, None).unwrap();
+    let press = |frame, message| {
+        let event = arrived(frame, 0, message);
+        Arrived { event: CapturedEvent { press: true, ..event.event }, owner: 2, ..event }
+    };
+    rig.b.arrived(press(1_250, on(60)), &place);
+    rig.b.arrived(press(1_340, on(61)), &place);
+    rig.latch(2, 1_350);
+    rig.b.heard(Some((2, Samples::from(DELAY))), RATES);
+    rig.play(1_400, 11.0, 1_600);
+    let _ = rig.got();
+    let mut got = Vec::new();
+    events.read(|captured| {
+        if let Captured::Event(e) = captured {
+            got.push((e.event.message, e.spots[1]))
+        }
+    });
+    assert_eq!(got, [(on(60), Spot::Nowhere), (on(61), Spot::Pickup { part: 0, position: 10_400 })]);
+}
+
 /// A key held across a restart. The release of a note played into the pause ends nothing, and a note played
 /// on that key while it is still down cannot be placed.
 #[test]

@@ -824,7 +824,9 @@ fn a_pass_waits_two_seconds_for_its_master_and_then_closes() {
                 assert_eq!(records[2].what, What::Close { why: ClosedBy::NotContinued }, "{what}");
                 let waited = records[2].output_frame - end;
                 let limit = RESTART_SECONDS * u64::from(rate);
-                assert!((limit..limit + callback as u64 + 1).contains(&waited), "{what}: closed after {waited} frames");
+                assert!((limit..limit + callback as u64).contains(&waited), "{what}: closed after {waited} frames");
+                // 375 callbacks to the frame.
+                assert!(rate != 48_000 || waited == limit, "{what}: closed after {waited} frames, not in the callback the wait ends at");
             }
         }
     }
@@ -848,7 +850,7 @@ fn a_start_in_the_block_that_reaches_the_deadline_still_records() {
                 assert_eq!(part, 1);
                 assert!(last != Some("close"), "a later start than one that came too late goes on");
             }
-            _ => assert!((96_000..96_257).contains(&after), "{after}"),
+            _ => assert_eq!(after, 96_000, "a callback begins at the very end of the wait"),
         }
         last = Some(what);
     }
