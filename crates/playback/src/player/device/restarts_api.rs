@@ -216,6 +216,12 @@ impl Player {
             if !self.recording_kept() || self.fault.failed.load(Ordering::Acquire) {
                 return;
             }
+            // Without a device nothing plays the blocks this waits for but this thread.
+            #[cfg(feature = "test-hooks")]
+            if self.test_output.try_borrow().is_ok_and(|output| output.is_some()) {
+                let _ = self.step_device_free_output(512);
+                continue;
+            }
             std::thread::park_timeout(CLOSE_LOOK);
         }
     }
