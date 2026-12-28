@@ -273,6 +273,30 @@ fn a_note_ends_at_its_release_the_next_attack_on_its_key_or_its_parts_end() {
     assert_eq!(notes(2), second);
 }
 
+/// Where a key is struck again before its first release, a pass with parts and one without do not agree yet. Without
+/// parts a release ends the note that has sounded longest, so the two overlap. With parts a key holds one note, which
+/// ends at the next attack, and the second release has nothing left to end.
+#[test]
+fn a_key_struck_again_before_its_release_overlaps_only_without_parts() {
+    let notes = |with_parts: bool| {
+        let mut r = rig("parts-overlap", 200_000);
+        let a = part(0, 0, 0, 0, 40_000);
+        let events = [note(r.keys, &a, 1_000, 60, 2_000), note(r.keys, &a, 2_000, 60, 2_000)].concat();
+        if with_parts {
+            r.place(&pass(vec![a], events));
+        } else {
+            let plan = Recording { takes: Vec::new(), ..r.plan(0) };
+            let events: Vec<RecEvent> =
+                (events.iter()).map(|e| RecEvent { track: e.track, channel: 0, offset: e.place.unwrap().at, tempo_shift: 0, msg: e.msg }).collect();
+            crate::midi_take::place_midi_recording_wrapping(&mut r.e, &plan, &events, 40_000, None);
+        }
+        let ClipContent::Midi { sequence } = &r.e.session().track(r.keys).unwrap().clips()[0].content else { panic!("a MIDI clip") };
+        sequence.notes.iter().map(|n| (n.start * TICK, n.length * TICK)).collect::<Vec<_>>()
+    };
+    assert_eq!(notes(false), [(1_000, 2_000), (2_000, 2_000)]);
+    assert_eq!(notes(true), [(1_000, 1_000), (2_000, 1_000)]);
+}
+
 /// A part in which only a key from before it comes up holds nothing: it gives no take, and a note played just before
 /// it is still all it holds.
 #[test]
