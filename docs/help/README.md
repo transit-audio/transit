@@ -9,7 +9,7 @@ optional `key` (spelled as the shortcut table spells it) and an optional `link` 
 | File | Covers |
 |---|---|
 | [`bounce.toml`](bounce.toml) | The Export Audio dialog's format and Opus bitrate rows. |
-| [`track-menu.toml`](track-menu.toml) | Make Active and Make Inactive in the track menus. |
+| [`track-menu.toml`](track-menu.toml) | Duplicate Track, Make Active and Make Inactive in the track menus. |
 | [`track.toml`](track.toml) | A track's recording timing (the input-monitor control's context menu). |
 | [`transport.toml`](transport.toml) | The transport bar: buttons, readouts, tempo, meter, meters. |
 | [`options.toml`](options.toml) | The per-machine Low Latency option. |

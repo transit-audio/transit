@@ -157,6 +157,18 @@ fn delete_names_a_plugin_whose_state_was_not_refreshed() {
     assert!(r.app.status.contains("not refreshed"), "{}", r.app.status);
 }
 
+/// #956: the copy of a plug-in that does not answer has its stored state, and the status says so.
+#[test]
+fn duplicate_names_a_plugin_whose_state_was_not_refreshed() {
+    let mut r = rig(false);
+    let (_, live) = r.made.last();
+    live.busy.store(true, Ordering::Relaxed);
+    let t = r.t;
+    r.app.duplicate_tracks(&[t]).unwrap();
+    assert!(r.app.status.starts_with("Duplicated as"), "{}", r.app.status);
+    assert!(r.app.status.contains("not refreshed"), "{}", r.app.status);
+}
+
 /// Decision 2 (b): a plug-in that never reports a change is still read by the timed autosave,
 /// also on a clean session, and the changed state is stored and autosaved.
 #[test]

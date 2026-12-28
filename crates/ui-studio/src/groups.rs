@@ -221,7 +221,7 @@ impl StudioApp {
     }
 
     /// The tracks Group and the arrow keys act on: the selected tracks, else the focused one.
-    fn chosen_tracks(&self) -> Vec<TrackId> {
+    pub(crate) fn chosen_tracks(&self) -> Vec<TrackId> {
         let s = self.engine.session();
         let sel: Vec<TrackId> = s.edit.selected_tracks.iter().copied().filter(|t| s.track(*t).is_some()).collect();
         if sel.is_empty() { self.focus_track().into_iter().collect() } else { sel }

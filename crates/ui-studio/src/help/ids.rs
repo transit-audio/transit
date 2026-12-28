@@ -33,6 +33,7 @@ ids! {
     DeviceLowLatencyBypass => "device.low_latency_bypass",
     DiagnosticsPathLatency => "diagnostics.path_latency",
     // help\track-menu.toml
+    TrackMenuDuplicate => "track_menu.duplicate",
     TrackMenuMakeActive => "track_menu.make_active",
     TrackMenuMakeInactive => "track_menu.make_inactive",
     TrackPlacement => "track.placement",

@@ -103,6 +103,15 @@ and 440 points); 24 points is the smallest track height, where Decrease leaves a
 Preset sizes and the current value are in **View > Appearance > Interface zoom**.
 See the [user guide](user-guide.md) for display scaling and plug-in editor behavior.
 
+## Tracks
+
+| Scope | Action | Keys |
+|---|---|---|
+| Global | Duplicate Track | Alt+Shift+D |
+
+Copies each selected track below itself, as **Track > Duplicate Track** does. Ctrl+D stays Duplicate
+for clips and, in the piano roll, for notes.
+
 ## Audio editor
 
 | Scope | Action | Keys |

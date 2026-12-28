@@ -484,6 +484,19 @@ fn redo_after_an_undo_that_removed_a_plugin_restores_its_state() {
     assert_eq!(r.made.last().0.as_deref(), Some(&b"tweaked"[..]), "made again with the state it had when undone");
 }
 
+/// #956: a duplicated track's plug-in starts with the settings the original has now, which the
+/// session does not know yet, not with those of the last save.
+#[test]
+fn a_duplicated_tracks_plugin_has_the_state_the_original_has_now() {
+    let mut r = rig(false);
+    let (_, live) = r.made.last();
+    live.set(b"tweaked");
+    let reply = r.app.run("track.duplicate", json!({"tracks": [r.t.0]})).unwrap();
+    let copy = TrackId(reply["tracks"][0].as_u64().unwrap());
+    let stored = r.app.engine.session().track(copy).unwrap().mixer.inserts[0].as_ref().unwrap().state_bytes();
+    assert_eq!(stored.as_deref(), Some(&b"tweaked"[..]));
+}
+
 /// The predicate: which commands may drop a hosted device. Built-ins have no state to lose.
 #[test]
 fn only_changes_that_drop_a_hosted_device_capture_first() {
@@ -502,6 +515,9 @@ fn only_changes_that_drop_a_hosted_device_capture_first() {
         ("mix.instrument", json!({"track": c, "plugin": "macro_oscillator"}), true),
         ("track.delete", json!({"tracks": [a]}), true),
         ("track.delete", json!({"tracks": [b]}), false),
+        // A copy of a track is made from its stored state.
+        ("track.duplicate", json!({"tracks": [a]}), true),
+        ("track.duplicate", json!({"tracks": [b]}), false),
         ("mix.insert_remove", json!({"track": a, "slot": 0}), true),
         ("mix.insert_remove", json!({"track": b, "slot": 0}), false),
         ("mix.insert", json!({"track": a, "slot": 0, "plugin": "eq7"}), true),

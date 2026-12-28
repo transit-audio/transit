@@ -3,6 +3,13 @@ title = "Track menu"
 link = "user-guide.md#bounce-in-place"
 
 [[entry]]
+id = "track_menu.duplicate"
+name = "Duplicate Track"
+text = "Copy each selected track below itself, or only this track when its header menu is opened on an unselected track, with everything on it: clips, instrument, effects, sends, routing, mixer settings and automation. A group is copied with its tracks. One undo step."
+key = "Alt+Shift+D"
+link = "user-guide.md#duplicating-tracks"
+
+[[entry]]
 id = "track_menu.make_active"
 name = "Make Active"
 text = "Resume processing on the selected tracks, or this track in a context menu. Mute stays as it was: unmute a bounced source to hear it again."
