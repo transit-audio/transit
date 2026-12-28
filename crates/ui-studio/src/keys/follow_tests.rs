@@ -647,3 +647,35 @@ fn a_loop_split_inside_a_bar_opens_on_its_whole_cycle_and_stays() {
     assert_eq!((t.app.keys.layout.clip, t.app.keys.layout.clips.len()), (Some(first.0), 2));
     assert!(on_cycle(&t), "in front on its cycle: {:?}", t.view());
 }
+
+/// Step entry switched on while a repeat plays starts at the playhead drawn in the cycle, as it
+/// does in the first pass; past the clip, and stopped in a repeat, at the clip's start.
+#[test]
+fn step_entry_started_in_a_repeat_starts_at_the_playhead_in_the_cycle() {
+    let mut t = T::open();
+    let bar = t.loop_to_bars(0, 4);
+    t.app.run("edit.select", json!({"clips": []})).unwrap();
+    t.app.engine.session_mut().edit.selection = Default::default();
+    t.play();
+    let started = |t: &mut T| {
+        t.app.step_toggle();
+        let cursor = t.app.keys.step.cursor;
+        t.app.step_toggle();
+        assert!(!t.app.keys.step.on);
+        cursor
+    };
+    for pass in 0..4 {
+        t.playhead_at(pass * bar + bar / 3);
+        let drawn = t.drawn_playhead();
+        let cursor = started(&mut t);
+        assert!(cursor > bar / 4 && near(&t, drawn, cursor), "pass {pass}: from {cursor}, the playhead at {drawn}");
+    }
+    t.playhead_at(5 * bar + bar / 3);
+    assert_eq!(started(&mut t), 0, "past the clip");
+    t.app.run("transport.stop", json!({})).unwrap();
+    let at = t.samples(2 * bar + bar / 3);
+    t.app.set_cursor(at, None);
+    t.app.engine.session_mut().edit.selection = Default::default();
+    t.frames(1);
+    assert_eq!(started(&mut t), 0, "stopped in a repeat, where no playhead is drawn in the cycle");
+}

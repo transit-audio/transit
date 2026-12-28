@@ -119,8 +119,10 @@ impl StudioApp {
         // In a clip in the pre-count zone too (ADR 0052): the insertion point read from the
         // session start, the playhead where it is.
         let sel = inside(s.tempo.samples_to_ticks(transit_engine::zone_read::selection(s).start, s.sample_rate));
-        // The drawn (heard) playhead (ADR 0072 section 3).
-        let head = inside(s.tempo.samples_to_ticks(self.heard_position(), s.sample_rate));
+        // The drawn (heard) playhead (ADR 0072 section 3): while a repeat plays, the one in the
+        // cycle being edited (#966).
+        let heard = s.tempo.samples_to_ticks(self.heard_position(), s.sample_rate);
+        let head = inside(if self.is_playing() { cv.c0 + cv.folded(heard - cv.c0) } else { heard });
         let cursor = sel.filter(|t| *t > 0).or(self.keys.click_tick.map(|t| t.max(0))).or(head.filter(|t| *t > 0)).unwrap_or(0);
         self.keys.step = StepState { on: true, cursor, follow: true, ..StepState::default() };
     }
