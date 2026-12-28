@@ -7,10 +7,17 @@
 //!
 //! Shown: the message when its revision exceeds the state's, else the state, else the message,
 //! else nothing. [`StatusLine::transition`] arbitrates once per transport transition, reading the
-//! line shown just before it (record section 12, rules 1 to 3). Plain data: no clock is read; the
+//! line shown just before it (record section 12, rules 1 to 3).
+//!
+//! One sentence may be kept for the recording under way ([`StatusLine::say_for_the_recording`]):
+//! that its start was not placed stays true until Stop, so it is read before whatever the line
+//! shows, whoever wrote that (#954). The two are put together in one place, [`StatusLine::line`],
+//! which is what the musician reads; every rule above, and every writer that compares or returns
+//! its own text, works on that text alone. With nothing kept the line is what is shown. Plain data: no clock is read; the
 //! frame time and the epoch time come from the caller ([`crate::status::StatusAge`]).
 
 use super::Outcome;
+use std::borrow::Cow;
 
 impl Outcome {
     /// The outcome's text on the status line.
@@ -75,6 +82,8 @@ pub struct StatusLine {
     /// A progress text was said again since the aging clock's last tick: that tick restamps the
     /// line kept for the report even when the text is unchanged (today's `StatusAge::restart`).
     said_again: bool,
+    /// What is said of the recording under way for as long as it runs ([`Self::line`]).
+    kept: Option<String>,
 }
 
 impl StatusLine {
@@ -83,7 +92,29 @@ impl StatusLine {
         self.next_rev
     }
 
-    /// The line shown now.
+    /// The line as the musician reads it: what is kept for the recording under way, then what the
+    /// line shows (once, when that is the kept sentence itself).
+    pub fn line(&self) -> Cow<'_, str> {
+        let shown = self.shown();
+        match &self.kept {
+            Some(kept) if !shown.contains(kept.as_str()) => Cow::Owned(crate::status::together([kept.clone(), shown.to_string()])),
+            _ => Cow::Borrowed(shown),
+        }
+    }
+
+    /// Say `text` (as [`Self::set`]) and keep it on the line until the recording ends
+    /// ([`Self::recording_ended`]).
+    pub fn say_for_the_recording(&mut self, text: String) {
+        self.set(text.as_str());
+        self.kept = Some(text);
+    }
+
+    /// The recording is over: nothing is kept on the line for it any more.
+    pub fn recording_ended(&mut self) {
+        self.kept = None;
+    }
+
+    /// The message or the state shown now, without what is kept for the recording ([`Self::line`]).
     pub fn shown(&self) -> &str {
         match (&self.message, &self.state) {
             (Some(m), Some(s)) if m.rev > s.rev => &m.text,

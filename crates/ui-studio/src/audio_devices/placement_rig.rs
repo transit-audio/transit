@@ -57,6 +57,25 @@ pub(super) fn keep_up_with_the_input_clock(t: &mut T, pumped: u64) {
     assert_eq!(dropped, 0, "the input clock worker's lane dropped observations by block {pumped}: the rig outran it");
 }
 
+/// Host frames, no device block, until `done`: a wait for a thread the rig does not step (the take
+/// writer, the device clock worker). The stall watchdogs' clock stands meanwhile: the frames
+/// deliver no block, and moving it would end the recording after 375 of them, as for a dead device
+/// (#954). How long the thread takes then decides only when the wait ends, never what it finds.
+#[track_caller]
+pub(super) fn wait_for_a_thread(t: &mut T, what: &str, mut done: impl FnMut(&mut T) -> bool) {
+    let stand = |t: &T, stands| {
+        if let Some(clock) = &t.app.test_watch {
+            clock.stand(stands);
+        }
+    };
+    transit_rt::testing::stall::until(what, || {
+        stand(t, true);
+        t.frames(1);
+        stand(t, false);
+        done(t)
+    });
+}
+
 /// The openings of every sentence the product builds for a pass not placed, each ending where
 /// the reason begins: built by the product's own builders around a marker reason.
 fn not_placed_leads() -> Vec<String> {

@@ -149,6 +149,10 @@ struct Shared {
     /// ([`Recorder::fail_writes_for_test`]).
     #[cfg(feature = "test-hooks")]
     fail_writes: std::sync::atomic::AtomicBool,
+    /// Tests: the take writer takes nothing and decides nothing, as if it were not scheduled
+    /// ([`Recorder::hold_writer_for_test`]).
+    #[cfg(feature = "test-hooks")]
+    writer_held: std::sync::atomic::AtomicBool,
     /// The input's own history, written whenever the input runs, armed or not (ADR 0073 rule
     /// 3.13); no take creates, clears or ends it.
     history: Arc<history::InputHistory>,
@@ -204,6 +208,8 @@ impl Shared {
             killed: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "test-hooks")]
             fail_writes: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "test-hooks")]
+            writer_held: std::sync::atomic::AtomicBool::new(false),
             history: Arc::new(history),
             lead: press::LeadShared::new(),
             #[cfg(test)]
@@ -1104,10 +1110,15 @@ impl Recorder {
             start.cancel();
         }
         // What was heard before the last part ended is still to be received: the writer ends the capture then.
-        if std::mem::take(&mut self.restarts.running) {
+        let running = std::mem::take(&mut self.restarts.running);
+        if running {
             self.shared.ending.store(true, Ordering::Release);
         } else {
             self.shared.stop_capture();
+        }
+        #[cfg(feature = "test-hooks")]
+        self.hold_writer_for_test(false);
+        if !running {
             self.shared.wait_for_capture();
         }
         let ((takes, problem), unplaced) = self.writer.take().map_or_else(Written::default, |(w, _)| {
@@ -1151,6 +1162,23 @@ impl Recorder {
         self.shared.fail_writes.store(true, Ordering::Release);
     }
 
+    /// Tests: a take writer the scheduler does not run. While held it takes no input, writes nothing
+    /// and decides nothing; the input's callback goes on. Whatever ends the take releases it first, so
+    /// the join never waits for the test.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn hold_writer_for_test(&self, hold: bool) {
+        self.shared.writer_held.store(hold, Ordering::Release);
+    }
+
+    /// Tests: the take writer has refused the recording start and the host has not taken the reason
+    /// yet ([`Self::trouble`] takes it, once).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn start_refusal_waits_for_test(&self) -> bool {
+        self.shared.refused.lock().unwrap_or_else(PoisonError::into_inner).is_some()
+    }
+
     /// Tests: a crash of the process, made deterministic. Capture stops, the writer drains
     /// everything the input delivered before this call and writes it to the take files, then ends
     /// without the final header or the empty-file cleanup, as if killed there; the call returns
@@ -1166,6 +1194,7 @@ impl Recorder {
             start.cancel();
         }
         self.shared.stop_capture();
+        self.hold_writer_for_test(false);
         self.shared.wait_for_capture();
         if let Some((w, _)) = self.writer.take() {
             let _ = w.join();
@@ -1251,6 +1280,11 @@ fn write_pass_with(
 ) -> Written {
     let (mut block, mut header_written, mut reported) = (Vec::new(), Instant::now(), false);
     loop {
+        #[cfg(feature = "test-hooks")]
+        if shared.writer_held.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
         shared.hear(Instant::now());
         if let Some(pass) = &mut pass {
             pass.look();

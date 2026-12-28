@@ -60,11 +60,8 @@ fn crashed_as(with_return: bool, placement: &str) -> Crashed {
     // frames only (no more input) until the writer's decision is in the plan and on disk. The
     // writer is a thread: the wait decides only when, never what.
     r.run(8);
-    let decided = |r: &Rig| r.t.app.take_plan.as_ref().is_some_and(|p| p.latch_id.is_some());
-    transit_rt::testing::stall::until("the writer's decision reaches the plan", || {
-        r.t.frames(1);
-        decided(&r)
-    });
+    let decided = |t: &mut T| t.app.take_plan.as_ref().is_some_and(|p| p.latch_id.is_some());
+    super::placement_rig::wait_for_a_thread(&mut r.t, "the writer's decision reaches the plan", decided);
     r.t.frames(2);
     r.observe();
     let plan = r.t.app.take_plan.clone().expect("recording");

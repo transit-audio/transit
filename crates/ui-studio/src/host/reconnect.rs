@@ -260,7 +260,7 @@ impl StudioApp {
         };
         let audio = named(&mut self.take_plan.iter().flat_map(|plan| &plan.takes).map(|take| take.track));
         let midi = named(&mut self.take_plan.iter().filter(|_| failed).flat_map(|plan| &plan.midi_tracks).copied());
-        self.status.set(super::recording::still_recording_note(why, &audio, &midi));
+        self.status.say_for_the_recording(super::recording::still_recording_note(why, &audio, &midi));
     }
 
     /// Reopen audio with editors closed before teardown. Never interrupt a recording.

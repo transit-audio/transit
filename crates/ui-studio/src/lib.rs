@@ -860,7 +860,7 @@ impl StudioApp {
             "audio_device": self.player.as_ref().map(|p| p.device_name.clone()),
             "editors_open": open,
             "main_meter": self.main_meter.level,
-            "status": self.status.shown(),
+            "status": self.status.line(),
             "update_notice": self.update.notice,
             "update_checking": self.update.checking(),
             "layout": self.arrange.layout,
