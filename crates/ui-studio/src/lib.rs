@@ -47,6 +47,7 @@ pub mod fades;
 pub mod filter_curve;
 pub mod fine;
 pub mod finish;
+mod follow;
 pub mod fonts;
 mod frame_logic;
 pub mod grid;

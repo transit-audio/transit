@@ -229,13 +229,8 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
         // shows (the open clips, a looped clip's repeats included); elsewhere the editor stays on
         // its clip (#785).
         let w = f64::from(grid.width()) / ppt;
-        let inside = (span_lo..span_hi).contains(&rel);
-        if app.keys.gesture.is_none()
-            && !app.keys.cc.dragging()
-            && inside
-            && ((rel as f64) > app.keys.scroll + w * 0.97 || (rel as f64) < app.keys.scroll)
-        {
-            app.keys.scroll = rel as f64 - w * 0.05;
+        if app.keys.gesture.is_none() && !app.keys.cc.dragging() {
+            app.keys.scroll = crate::follow::paged(app.keys.scroll, w, rel as f64, (span_lo as f64, span_hi as f64));
         }
         ui.ctx().request_repaint();
     }
