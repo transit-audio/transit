@@ -140,3 +140,18 @@ fn the_audio_playhead_folds_to_the_time_that_reads_the_same_frame() {
         assert_eq!(folded(&c, 5_000), 5_000, "nor in an unlooped clip");
     }
 }
+
+/// + while a repeat plays zooms about the playhead in the cycle, not the one in the repeat.
+#[test]
+fn zooming_while_a_repeat_plays_closes_in_on_the_cycle() {
+    let mut r = looped(0, BAR, 4 * BAR, 0);
+    r.show(START, 5 * BAR);
+    r.app.run("transport.play", json!({"from": 0})).unwrap();
+    let pos = r.play_at(START + 2 * BAR + BAR / 2);
+    let x = r.px(pos - 2 * BAR);
+    r.app.clip_editor_zoom(0.5);
+    let zoomed = r.app.clip_editor.view;
+    assert!((zoomed.x(r.l().well[0], (pos - 2 * BAR) as f64) - x).abs() < 0.01, "the folded playhead stays under the zoom");
+    r.frames(1);
+    assert_eq!(r.l().view, zoomed, "and nothing pages after it");
+}

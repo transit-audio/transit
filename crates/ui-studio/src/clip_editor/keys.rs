@@ -74,8 +74,11 @@ impl StudioApp {
     pub fn clip_editor_zoom(&mut self, factor: f64) {
         let (width, x0) = self.clip_editor_width();
         let v = self.clip_editor.view;
-        // The drawn (heard) playhead, so the anchor does not move under the zoom (ADR 0072 section 3).
-        let at = self.heard_position() as f64;
+        // The drawn (heard) playhead, so the anchor does not move under the zoom (ADR 0072 section 3):
+        // while it plays a repeat, the one in the cycle, so a zoom never closes in on the repeat (#966).
+        let heard = self.heard_position();
+        let clip = self.clip_editor.clip.filter(|_| self.clip_editor.layout.playhead_moving).and_then(|c| self.engine.session().find_clip(c));
+        let at = clip.map_or(heard, |(_, c)| c.start.saturating_add(super::draw::folded(c, heard.saturating_sub(c.start)))) as f64;
         let x = v.x(x0, at) - x0;
         let (anchor, ax) = if (0.0..=width).contains(&x) { (at, x) } else { (v.pos(x0, x0 + width / 2.0), width / 2.0) };
         let limits = self.clip_editor.layout.zoom_limits;
