@@ -31,7 +31,7 @@ pub(crate) use take_lanes::takes_shown;
 pub(crate) use tracks::*;
 
 use crate::StudioApp;
-use crate::theme::{self, CLIP_NAME_H, RULER_H, TOKENS};
+use crate::theme::{self, CLIP_HEADER_MIN_H, CLIP_NAME_H, RULER_H, TOKENS};
 use egui::{Align2, Color32, CursorIcon, FontId, Id, LayerId, Order, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
 use transit_model::{Clip, ClipContent, ClipId, ClipLoop, Session, Track, TrackId, TrackKind};
@@ -114,7 +114,7 @@ pub fn zone(rect: R4, pos: Pos2, audio: bool) -> DragKind {
         DragKind::TrimStart
     } else if rect[2] - pos.x <= edge {
         DragKind::TrimEnd
-    } else if rect[3] - rect[1] < 22.0 {
+    } else if rect[3] - rect[1] < CLIP_HEADER_MIN_H {
         DragKind::Move
     } else if pos.y - rect[1] <= CLIP_NAME_H && rect[2] - pos.x <= LOOP_ZONE_W.min(w / 3.0) {
         DragKind::Loop

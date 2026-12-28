@@ -299,7 +299,11 @@ pub fn top_corners_of(radius: f32) -> egui::CornerRadius {
 pub const RULER_H: f32 = 34.0;
 pub const TRANSPORT_H: f32 = 40.0;
 pub const STATUS_H: f32 = 22.0;
+/// Height of a clip's header strip (its name and loop corner).
 pub const CLIP_NAME_H: f32 = 14.0;
+/// The shortest clip with a loop corner: it leaves 8 points of body under the header to move the
+/// clip by. A shorter clip shows only its name, trims at its edges and moves everywhere else.
+pub const CLIP_HEADER_MIN_H: f32 = CLIP_NAME_H + 8.0;
 
 /// egui's own widgets in `t`'s colors, by the application chrome rules (#326, the maintainer's
 /// second design document; `chrome` in tokens.json): flat graphite, no shadows.

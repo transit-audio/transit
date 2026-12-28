@@ -234,8 +234,7 @@ pub(super) fn draw_clip(
     p.rect_filled(strip, crate::theme::top_corners(), strip_col.gamma_multiply(alpha));
     let name_x = rect.min.x.max(tl.min.x) + 4.0;
     let looped = c.looping.is_some_and(|l| l.is_valid());
-    let corner =
-        corner_alpha(looped && rect.height() >= 22.0, hot && rect.height() >= 22.0).and_then(|a| loop_corner_rect(rect, strip).map(|r| (r, a)));
+    let corner = corner_alpha(looped, hot).filter(|_| rect.height() >= CLIP_HEADER_MIN_H).and_then(|a| loop_corner_rect(rect, strip).map(|r| (r, a)));
     // The name stops short of the loop corner while it is drawn, so the two never overlap.
     let mut name_clip = strip.intersect(tl);
     if let Some((r, _)) = corner {
@@ -281,7 +280,7 @@ pub(super) fn draw_clip(
             }
         }
     }
-    if rect.height() >= 22.0 && body.height() > 4.0 {
+    if rect.height() >= CLIP_HEADER_MIN_H && body.height() > 4.0 {
         crate::fades::draw(&p, c, map, rect, body, ink, body_col.gamma_multiply(alpha), selected);
     }
     let stroke = if selected { Stroke::new(2.0, TOKENS.selection_outline) } else { Stroke::new(1.0, theme::darken(base, 0.45)) };
