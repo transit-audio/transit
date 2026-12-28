@@ -114,3 +114,22 @@ fn last_text_is_the_last_message_written_and_survives_clearing() {
     line.clear();
     assert_eq!(line.last_text(), "Cannot record: no audio input device");
 }
+
+/// #954: the kept sentence is read before the message or the state, once, and is no part of them:
+/// what a writer compares or returns stays its own text, and the arbitration sees no Note in it.
+#[test]
+fn what_is_kept_for_the_recording_is_read_before_the_line_and_is_no_part_of_it() {
+    let mut line = StatusLine::default();
+    line.say_for_the_recording("Not placed.".into());
+    assert_eq!((line.line().as_ref(), line.shown()), ("Not placed.", "Not placed."), "said once");
+    line.set("F");
+    assert_eq!((line.line().as_ref(), line.shown(), line.last_text()), ("Not placed. F", "F", "F".to_string()));
+    line.clear();
+    assert_eq!((line.line().as_ref(), line.shows()), ("Not placed.", Shows::Nothing));
+    line.transition(STOP, None);
+    assert_eq!((line.line().as_ref(), line.shows()), ("Not placed. Stop pending", Shows::State));
+    line.recording_ended();
+    assert_eq!(line.line(), "Stop pending");
+    line.transition(None, Some(Outcome::Stopped));
+    assert_eq!(line.line(), "Stopped", "the next line is the transport's own");
+}

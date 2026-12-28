@@ -393,9 +393,6 @@ pub struct StudioApp {
     /// not placed, and where), or that nothing was recorded. For the lines that say why a recording
     /// stopped ([`Self::ended_take`]).
     pub(crate) pass_not_placed: Option<String>,
-    /// What was said of the recording under way whose start was not placed or failed, until that
-    /// recording ends: every later notice of it is said after this ([`Self::say_while_recording`]).
-    start_not_placed: Option<String>,
     /// Ages the status line's message out (#203); the line keeps the last one presented for the
     /// diagnostics report.
     pub(crate) status_age: status::StatusAge,
@@ -632,7 +629,6 @@ impl StudioApp {
             status: host::lifecycle::StatusLine::default(),
             pass_report: None,
             pass_not_placed: None,
-            start_not_placed: None,
             // The crate's tests hold status messages: their harnesses frame through wall-clock
             // waits, so aging there would be host-speed dependent (#203, E49).
             status_age: if cfg!(test) { status::StatusAge::held() } else { status::StatusAge::default() },
@@ -861,7 +857,7 @@ impl StudioApp {
             "audio_device": self.player.as_ref().map(|p| p.device_name.clone()),
             "editors_open": open,
             "main_meter": self.main_meter.level,
-            "status": self.status.shown(),
+            "status": self.status.line(),
             "update_notice": self.update.notice,
             "update_checking": self.update.checking(),
             "layout": self.arrange.layout,

@@ -593,7 +593,7 @@ impl StudioApp {
         let plan = self.take_plan.take();
         let pass_id = self.pass_id.take();
         // The recording is over: its report says what became of a start that was not placed.
-        self.start_not_placed = None;
+        self.status.recording_ended();
         let replaced = self.take_replaced_document();
         // What the engine says while this pass is placed; the lap notes among it end the status line.
         let said = self.lap_mark();
