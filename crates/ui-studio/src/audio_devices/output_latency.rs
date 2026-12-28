@@ -44,18 +44,23 @@ pub(crate) const SETTLED_FRAMES: u32 = 60;
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct EstimatingHold {
     left: u32,
+    /// The last record was settled.
+    settled: bool,
 }
 
 impl EstimatingHold {
     /// Whether to show the status this frame, `approximate` being what the record says now.
     pub(crate) fn shown(&mut self, approximate: bool) -> bool {
+        self.settled = !approximate;
         self.left = if approximate { SETTLED_FRAMES } else { self.left.saturating_sub(1) };
         self.left > 0
     }
 
-    /// Frames are still being counted: the window must be drawn again for the status to go.
-    pub(crate) fn counting(self) -> bool {
-        self.left > 0
+    /// The window must be drawn again soon: settled frames are being counted, and the status goes
+    /// at the end of the count. Not while the record is approximate, which can last (always, with
+    /// delay compensation off): the window's idle redraw sees it settle.
+    pub(crate) fn wants_frame(self) -> bool {
+        self.settled && self.left > 0
     }
 }
 
@@ -268,10 +273,32 @@ mod tests {
         }
         assert!(hold.shown(true));
         for frame in 1..SETTLED_FRAMES {
-            assert!(hold.shown(false) && hold.counting(), "settled for {frame} frames");
+            assert!(hold.shown(false), "settled for {frame} frames");
         }
-        assert!(!hold.shown(false) && !hold.counting(), "settled for {SETTLED_FRAMES} frames");
+        assert!(!hold.shown(false), "settled for {SETTLED_FRAMES} frames");
         assert!(!hold.shown(false));
+    }
+
+    /// Frames are asked for only to finish a count: none at rest, none for as long as the record
+    /// stays approximate, one after each settled frame until the status goes. Negative control:
+    /// asking whenever the status shows.
+    #[test]
+    fn the_window_is_redrawn_only_while_settled_frames_are_counted() {
+        let mut hold = EstimatingHold::default();
+        assert!(!hold.wants_frame(), "nothing read yet");
+        hold.shown(false);
+        assert!(!hold.wants_frame(), "settled from the start");
+        for frame in 0..600 {
+            hold.shown(true);
+            assert!(!hold.wants_frame(), "approximate, frame {frame}");
+        }
+        let mut asked = 0;
+        while hold.shown(false) {
+            assert!(hold.wants_frame(), "counting, {asked} asked for");
+            asked += 1;
+        }
+        assert_eq!(asked, SETTLED_FRAMES - 1);
+        assert!(!hold.wants_frame(), "the status is gone");
     }
 
     /// The words stay on their lines when a figure grows, and no line is wider than the room.
