@@ -72,7 +72,7 @@ pub struct KeptEvent {
 pub struct KeptLosses {
     /// Notes played while the master stood.
     pub paused_notes: u32,
-    /// Notes whose release could not be told from another's.
+    /// Notes of the audio block in which the output failed.
     pub unplaced_notes: u32,
     /// The output frame from which events may be missing.
     pub lost_from: Option<u64>,

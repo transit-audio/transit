@@ -425,7 +425,6 @@ impl PassBoundaries {
         pass.from = self.history.edge(at.output_frame).map_or(pass.from, place);
         let began = Began { ticket: pass.ticket, part: pass.part, start: self.start, first: at.output_frame, from: pass.from };
         self.began = [Some(began), self.began[0]];
-        self.stretch(true);
         self.write(pass, at, What::Begin { position: pass.from });
         self.pass = Some(pass);
     }
@@ -439,7 +438,7 @@ impl PassBoundaries {
         self.history.part_from(at.output_frame, None);
         self.pass = Some(Pass { open: false, ..pass });
         self.ended = at.output_frame;
-        self.stretch(false);
+        self.paused();
         self.look_again(at.output_frame, false, place);
     }
 
@@ -547,7 +546,6 @@ impl Transport {
         }
         if followed && installed {
             boundaries.begin(Pass { ticket: ticket.sequence(), part: 0, from: point.position.sample, open: true }, begins, &placing(session));
-            boundaries.take_pressed();
         }
     }
 

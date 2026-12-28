@@ -136,6 +136,33 @@ impl Band {
         assert!(takes.len() == want.len() && takes.iter().zip(want).all(|(t, w)| near(&t.2, w)), "placed {takes:?}, not {want:?}");
     }
 
+    /// Another MIDI track that hears the same input, armed too or only monitored.
+    fn beside(&mut self, name: &str, armed: bool) -> TrackId {
+        let track = self.r.run("track.new", json!({"kind": "midi", "name": name})).unwrap()["tracks"][0].as_u64().unwrap();
+        let hears = if armed { "mix.record_arm" } else { "mix.input_monitor" };
+        self.r.run(hears, json!({"tracks": [track], "value": true})).unwrap();
+        self.r.steps(2);
+        self.r.until_session_plays();
+        TrackId(track)
+    }
+
+    /// Every take of `track` with notes in it, in order: each note as (pitch, session position, length), in Clocks to the
+    /// nearest. What the newer take leaves uncovered of an older one is a clip of its own, and still that take's.
+    fn in_clocks(&self, track: TrackId) -> Vec<Vec<(u8, i64, i64)>> {
+        let s = self.r.app.engine.session_arc();
+        let mut takes = std::collections::BTreeMap::<_, Vec<_>>::new();
+        // 960 ticks to a beat, 24 Clocks to a beat.
+        let clocks = |ticks: i64| (ticks + 20).div_euclid(40);
+        for c in s.track(track).unwrap().playlists.iter().flat_map(|p| &p.clips) {
+            let ClipContent::Midi { sequence } = &c.content else { continue };
+            let base = s.tempo.samples_to_ticks(c.start, s.sample_rate);
+            takes.entry(c.take).or_default().extend(sequence.notes.iter().map(|n| (n.pitch, clocks(base + n.start), clocks(n.length))));
+        }
+        let mut takes: Vec<_> = takes.into_values().filter(|notes| !notes.is_empty()).collect();
+        takes.iter_mut().for_each(|notes| notes.sort_unstable_by_key(|n| (n.1, n.0)));
+        takes
+    }
+
     fn notices(&self) -> Vec<String> {
         self.r.app.engine.notices().events().map(|n| n.reason.clone()).collect()
     }
@@ -213,6 +240,43 @@ fn a_restart_the_host_never_saw_gives_two_takes_all_the_same() {
     let takes: Vec<_> = b.takes().into_iter().filter(|t| !t.2.is_empty()).map(|t| (t.1, t.2[0].0, t.2.len())).collect();
     assert_eq!(takes, [(Some(1), 60, 1), (Some(2), 62, 1)]);
     assert_eq!(b.told(), "Recorded 2 takes (2 notes) on Keys. The master restarted once during the recording.");
+}
+
+/// One input plays two tracks, the second one armed or only monitored. A key struck with the master's first start and
+/// held into the take, one struck with its restart, and one held across the stop and struck again before any
+/// release came: every armed track has each of these notes with its own length, and nothing is said to be missing.
+#[test]
+fn keys_held_over_a_start_and_a_stop_are_whole_on_every_track_of_the_input() {
+    for second in [None, Some(true), Some(false)] {
+        let mut b = band("restart-two-tracks", 512);
+        let other = second.map(|armed| b.beside("Bass", armed));
+        let script = [
+            (10, Run("transport.record")),
+            (24, Drum(START)),
+            (24, Key(60, true)),
+            (30, Key(60, false)),
+            (110, Key(64, true)),
+            (120, Drum(STOP)),
+            (144, Drum(START)),
+            (144, Key(62, true)),
+            (150, Key(62, false)),
+            (160, Key(64, true)),
+            (166, Key(64, false)),
+            (180, Key(64, true)),
+            (190, Key(64, true)),
+            (196, Key(64, false)),
+        ];
+        // Longer than the first take, so that one is whole beside it.
+        b.play(250, &script);
+        b.r.run("transport.stop", json!({})).unwrap();
+        let expected = [vec![(60, 0, 6), (64, 86, 10)], vec![(62, 0, 6), (64, 16, 6), (64, 36, 10), (64, 46, 6)]];
+        assert_eq!(b.in_clocks(b.track), expected, "the second track is armed: {second:?}");
+        if let Some(other) = other {
+            let its_own = if second == Some(true) { expected.to_vec() } else { Vec::new() };
+            assert_eq!(b.in_clocks(other), its_own, "the second track is armed: {second:?}");
+        }
+        assert_eq!(b.notices(), Vec::<String>::new());
+    }
 }
 
 /// Stop while the recording waits for its master ends it at once: the take is what was played, up to where the

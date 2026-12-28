@@ -22,7 +22,6 @@ mod external;
 mod heard;
 mod pass_boundary;
 mod pass_history;
-mod pass_pairing;
 mod pass_publication;
 /// What the recorder and the Player use of a recording kept over its master's restarts (#940).
 pub(crate) mod restarts {
@@ -775,12 +774,8 @@ impl Audio {
     /// The source and action lanes: revocations, then transport and note commands.
     fn service_lanes(&mut self, budget: &mut action_lane::Budget) {
         self.applied_basis();
-        let boundaries = &mut self.transport.boundaries;
         let source_report = self.sources.service(budget, &mut self.plans, &mut |port, generation, live| {
             live.revoke_source(port, generation);
-            if let Some(boundaries) = boundaries.as_mut() {
-                boundaries.input_closed(port);
-            }
             Ok(())
         });
         if source_report.faulted {
@@ -933,9 +928,6 @@ impl Audio {
         let report = midi.service(budget, &mut self.plans, &mut |event, live| {
             let action_lane::Event::Action { payload: packet, .. } = event else {
                 live.all_notes_off();
-                if let Some(boundaries) = &mut boundaries {
-                    boundaries.all_notes_off();
-                }
                 return ActionResult::Applied;
             };
             // Worker admission is provisional: Stop can capture raw input after
@@ -996,7 +988,7 @@ impl Audio {
             if let Some(boundaries) = &mut boundaries {
                 let arrived = pass_boundary::Arrived {
                     event,
-                    input: packet.source.port,
+                    host_ns: packet.raw.host_arrival_ns,
                     owner,
                     admitted,
                     wrote: write.map(|w| w.order()),
@@ -1025,7 +1017,7 @@ impl Audio {
             } else if press.is_none() && (admitted || write.is_some()) {
                 // Kept for a mapped controller's press the audio thread has not seen yet: an
                 // admitted event to replay, a controller write observed only for its prior entry.
-                press_midi.keep_from(packet.source.port, packet.raw.host_arrival_ns, event, admitted, write);
+                press_midi.keep(packet.raw.host_arrival_ns, event, admitted, write);
             }
             #[cfg(feature = "test-hooks")]
             if let Some(capture) = capture {
@@ -1078,7 +1070,7 @@ fn look(
     if let Some((ticket, press)) = view.filter(|(ticket, _)| replayed != Some(*ticket))
         && let Some(boundaries) = &mut transport.boundaries
     {
-        press_midi.kept_since(press, true, |input, event| boundaries.pressed(ticket.sequence(), input, event));
+        press_midi.kept_since(press, true, |arrival, event| boundaries.pressed(ticket.sequence(), arrival, event));
     }
     let window = press_midi.begin(view, &transport.record_start, transport.recording, capture.as_mut());
     // This look replayed a new ticket's ring, or begins a capture (its snapshot) for its owner.

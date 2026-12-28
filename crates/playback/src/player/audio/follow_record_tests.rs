@@ -542,7 +542,9 @@ fn the_keys_of_a_pass_lie_in_the_parts_they_were_heard_in() {
             }
             Captured::State { part, entry, .. } => states.push((part, entry.message)),
         });
-        assert_eq!(notes, [(0, on(60)), (1, on(62)), (1, off(62)), (1, on(61)), (1, off(61))], "{callback} frames");
+        // The release at 1,400 is of a note of the pause. It is given out as it came: what it ends is settled as the take is built.
+        let expected = [(0, on(60)), (1, off(61)), (1, on(62)), (1, off(62)), (1, on(61)), (1, off(61))];
+        assert_eq!(notes, expected, "{callback} frames");
         assert_eq!(states, [(1, bend)], "{callback} frames");
         assert_eq!(losses, Losses { paused_notes: 1, ..Losses::default() }, "{callback} frames");
         assert!(k.run.measured().iter().all(|h| h.allocs == 0 && h.frees == 0), "{callback} frames");

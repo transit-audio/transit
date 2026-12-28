@@ -5,19 +5,19 @@
 //!
 //! - An event whose frame is not presented yet waits in a list of fixed size and is looked up again at each
 //!   block, at a stop and at the close: a stop takes back what was rendered ahead. None waits into the next pass.
-//! - While the master is stopped only what was still heard before the stop is captured. Other notes are
-//!   counted; controllers are in the live table, and what changed there is written once when the next part
-//!   begins.
-//! - Every note message is told to [`Pairing`], captured or not, so a release from before a restart never ends a
-//!   note played after it.
+//! - A note played while the master is stopped waits for the next start or the close: only then is it known
+//!   whether it was played with that start, which is applied some callbacks after its Clock. Controllers are in the
+//!   live table, and what changed there is written once when the next part begins.
+//! - A note message is a fact of its own for each track it was routed to. Which attack a release ends is not asked
+//!   here: who builds a take pairs them (`one_note_a_key` in the engine), by the notes that are in
+//!   it, so an attack is never given up for a release that has not come.
 //!
-//! No allocation, no lock, no wait. An event costs one entry of the pairing and at most three lookups.
+//! No allocation, no lock, no wait. An event costs at most three lookups.
 
-use super::super::pass_pairing::{Attack, Pairing, Release};
 use super::*;
 use crate::live_controllers::StreamEntry;
 use crate::midi_capture::CapturedEvent;
-use transit_dsp::event::{CC_ALL_NOTES_OFF, CC_ALL_SOUND_OFF, Message};
+use transit_dsp::event::Message;
 
 /// The events that wait for a block to be rendered.
 pub(in crate::player::audio) const WAITING: usize = 1024;
@@ -64,7 +64,7 @@ pub(crate) enum Captured {
 pub(crate) struct Losses {
     /// Notes played while the master was stopped.
     pub(crate) paused_notes: u32,
-    /// Notes whose release cannot be told from another's.
+    /// Notes of a fill that failed.
     pub(crate) unplaced_notes: u32,
     /// The output frame from which captured MIDI may be missing.
     pub(crate) lost_from: Option<u64>,
@@ -74,8 +74,8 @@ pub(crate) struct Losses {
 #[derive(Clone, Copy)]
 pub(in crate::player::audio) struct Arrived {
     pub(in crate::player::audio) event: CapturedEvent,
-    /// The input it came from.
-    pub(in crate::player::audio) input: u16,
+    /// When it arrived.
+    pub(in crate::player::audio) host_ns: u64,
     /// The ticket whose pass captures it: the one pressed, else the one that records.
     pub(in crate::player::audio) owner: u64,
     /// The instrument takes it, so a pass may.
@@ -90,17 +90,31 @@ pub(in crate::player::audio) struct Arrived {
 struct Waiting {
     ticket: u64,
     order: u32,
-    input: u16,
+    host_ns: u64,
     event: CapturedEvent,
-    /// The part open as it was admitted.
+    /// The part open as it was admitted; none: the master was stopped.
     open: Option<u16>,
     spots: [Option<Spot>; 3],
+}
+
+impl Waiting {
+    fn is_note(&self) -> bool {
+        matches!(self.event.message, Message::NoteOn { .. } | Message::NoteOff { .. })
+    }
+
+    /// Some way of placing it puts it in a part, as far as is known.
+    fn in_a_part(&self) -> bool {
+        self.spots.iter().any(|spot| matches!(spot, Some(Spot::Part { .. })))
+    }
+
+    fn is_attack(&self) -> bool {
+        matches!(self.event.message, Message::NoteOn { .. })
+    }
 }
 
 /// The state of the capture, of the present pass and between passes.
 pub(super) struct Capture {
     waiting: Vec<Waiting>,
-    pairing: Pairing,
     /// The pass and its heard delay in session samples, once known.
     delay: Option<(u64, Samples)>,
     /// The session's rate and the device's.
@@ -121,7 +135,6 @@ impl Capture {
     pub(super) fn new() -> Self {
         Self {
             waiting: Vec::with_capacity(WAITING),
-            pairing: Pairing::new(),
             delay: None,
             rates: (1, 1),
             order: 0,
@@ -147,62 +160,28 @@ impl PassBoundaries {
         self.capture.rates = rates;
     }
 
-    /// The master's start or stop, for the notes.
-    pub(super) fn stretch(&mut self, in_part: bool) {
-        self.capture.pairing.boundary(in_part);
-        if !in_part {
-            self.capture.wrote_before = self.capture.wrote;
-        }
-    }
-
-    /// Every note is off on all inputs.
-    pub(in crate::player::audio) fn all_notes_off(&mut self) {
-        self.capture.pairing.clear();
-    }
-
-    /// An input went away.
-    pub(in crate::player::audio) fn input_closed(&mut self, input: u16) {
-        self.capture.pairing.clear_input(input);
+    /// The master stopped: what the live table takes from here on is written as the next part begins.
+    pub(super) fn paused(&mut self) {
+        self.capture.wrote_before = self.capture.wrote;
     }
 
     /// One live event, captured or not.
     pub(in crate::player::audio) fn arrived(&mut self, arrived: Arrived, place: &impl Fn(f64) -> Samples) {
-        let Arrived { event, input, .. } = arrived;
+        let Arrived { event, host_ns, owner, .. } = arrived;
         self.capture.wrote = arrived.wrote.unwrap_or(self.capture.wrote);
-        let mut attack = None;
-        match event.message {
-            Message::NoteOn { key, .. } => attack = Some(self.capture.pairing.attack(input, event.channel, key)),
-            Message::NoteOff { key, .. } => {
-                if self.capture.pairing.release(input, event.channel, key) == Release::Nothing {
-                    return;
-                }
-            }
-            Message::Control { cc: CC_ALL_NOTES_OFF | CC_ALL_SOUND_OFF, .. } => self.capture.pairing.clear_channel(input, event.channel),
-            _ => {}
-        }
         if !arrived.admitted {
             return;
         }
-        let present = self.pass.map(|p| p.ticket);
-        if event.press && present != Some(arrived.owner) {
-            if attack != Some(Attack::Unplaced) {
-                self.pressed(arrived.owner, input, event);
-            }
+        if event.press && self.pass.map(|p| p.ticket) != Some(owner) {
+            self.pressed(owner, host_ns, event);
             return;
         }
         let Some(pass) = self.pass else { return };
         let open = pass.open.then_some(pass.part);
-        if attack == Some(Attack::Unplaced) && open.is_some() {
-            self.count(|losses| losses.unplaced_notes = losses.unplaced_notes.saturating_add(1));
-            return;
-        }
         let event = self.moved_to_begin(event, open, arrived.with_clock, place);
-        let mut waiting = Waiting { ticket: pass.ticket, order: 0, input, event, open, spots: [None; 3] };
+        let mut waiting = Waiting { ticket: pass.ticket, order: 0, host_ns, event, open, spots: [None; 3] };
         self.look(&mut waiting, place);
-        if open.is_none() && !waiting.spots.iter().any(|s| matches!(s, Some(Spot::Part { .. }))) {
-            if attack.is_some() {
-                self.count(|losses| losses.paused_notes = losses.paused_notes.saturating_add(1));
-            }
+        if open.is_none() && !waiting.is_note() && !waiting.in_a_part() {
             return;
         }
         waiting.order = self.next_order();
@@ -211,16 +190,13 @@ impl PassBoundaries {
 
     /// An event played since the press of `ticket`'s pass, which may not have latched yet. Only a pass that has its set
     /// staged by then has a use for it.
-    pub(in crate::player::audio) fn pressed(&mut self, ticket: u64, input: u16, event: CapturedEvent) {
+    pub(in crate::player::audio) fn pressed(&mut self, ticket: u64, host_ns: u64, event: CapturedEvent) {
         let latched = self.pass.is_some_and(|p| p.ticket == ticket);
         if !latched && !self.staged.peek().is_ok_and(|set| set.ticket == ticket) {
             return;
         }
-        if latched && let Message::NoteOn { key, .. } = event.message {
-            let _ = self.capture.pairing.taken_into_part(input, event.channel, key);
-        }
         let order = self.next_order();
-        self.wait(Waiting { ticket, order, input, event: CapturedEvent { press: true, ..event }, open: Some(0), spots: [None; 3] });
+        self.wait(Waiting { ticket, order, host_ns, event: CapturedEvent { press: true, ..event }, open: Some(0), spots: [None; 3] });
     }
 
     /// What was played with the master's start and arrived before the first frame that presents it belongs to
@@ -236,22 +212,25 @@ impl PassBoundaries {
         CapturedEvent { frame, lead: u32::try_from(frame - began.first).unwrap_or(u32::MAX), ..event }
     }
 
-    /// A note played with the master's start, which was applied after it: taken into the part that began.
-    pub(in crate::player::audio) fn replayed(&mut self, input: u16, event: CapturedEvent, place: &impl Fn(f64) -> Samples) {
+    /// The present part's start came with the Clock that arrived at `from` and is applied only now: the notes that
+    /// arrived since were played with it, and belong to the part from its first frame on. They wait since the pause.
+    fn take_with_start(&mut self, from: u64, place: &impl Fn(f64) -> Samples) {
         let (Some(pass), Some(began)) = (self.pass.filter(|p| p.open), self.began[0]) else { return };
-        if let Message::NoteOn { key, .. } = event.message
-            && self.capture.pairing.taken_into_part(input, event.channel, key) == Attack::Unplaced
-        {
-            self.count(|losses| losses.unplaced_notes = losses.unplaced_notes.saturating_add(1));
-            return;
+        for w in &mut self.capture.waiting {
+            if w.ticket == pass.ticket && w.open.is_none() && w.host_ns >= from && w.is_note() {
+                *w = Waiting { event: CapturedEvent { frame: began.first, lead: 0, ..w.event }, open: Some(pass.part), spots: [None; 3], ..*w };
+            }
         }
-        if pass.part > 0 && matches!(event.message, Message::NoteOn { .. }) {
-            // Counted as played into the pause when it arrived.
-            self.count(|losses| losses.paused_notes = losses.paused_notes.saturating_sub(1));
-        }
+        self.look_again(self.capture.presented, false, place);
+    }
+
+    /// The same of a pass's first part: a note that arrived before the pass latched was kept elsewhere, and is given
+    /// here.
+    fn replayed(&mut self, host_ns: u64, event: CapturedEvent, place: &impl Fn(f64) -> Samples) {
+        let (Some(pass), Some(began)) = (self.pass.filter(|p| p.open), self.began[0]) else { return };
         let event = CapturedEvent { frame: began.first, lead: 0, ..event };
         let order = self.next_order();
-        let mut waiting = Waiting { ticket: pass.ticket, order, input, event, open: Some(pass.part), spots: [None; 3] };
+        let mut waiting = Waiting { ticket: pass.ticket, order, host_ns, event, open: Some(pass.part), spots: [None; 3] };
         self.look(&mut waiting, place);
         self.wait(waiting);
     }
@@ -296,7 +275,7 @@ impl PassBoundaries {
 
     /// Kept if every lookup has an answer, else put with those that wait.
     fn wait(&mut self, waiting: Waiting) {
-        if self.settle(&waiting) {
+        if self.settle(&waiting, false) {
             return;
         }
         if self.capture.waiting.len() < WAITING {
@@ -308,9 +287,20 @@ impl PassBoundaries {
         }
     }
 
-    /// Keeps `waiting` if it has all its answers.
-    fn settle(&mut self, waiting: &Waiting) -> bool {
+    /// Keeps `waiting` if it has all its answers, and, played in a pause, once that is over (`closed`: the pass is).
+    /// A note of the pause that is in no part is counted instead.
+    fn settle(&mut self, waiting: &Waiting, closed: bool) -> bool {
+        let pause = waiting.open.is_none();
+        if pause && waiting.is_note() && !closed && self.pass.is_some_and(|p| p.ticket == waiting.ticket && !p.open) {
+            return false;
+        }
         let [Some(sounded), Some(arrival), Some(heard)] = waiting.spots else { return false };
+        if pause && !waiting.in_a_part() {
+            if waiting.is_attack() {
+                self.count(|losses| losses.paused_notes = losses.paused_notes.saturating_add(1));
+            }
+            return true;
+        }
         let delay = self.capture.delay_frames(waiting.ticket).unwrap_or(0);
         let event = PassEvent { order: waiting.order, event: waiting.event, delay, spots: [sounded, arrival, heard] };
         self.keep(Captured::Event(event), waiting.event.frame);
@@ -368,7 +358,7 @@ impl PassBoundaries {
                 if closed {
                     waiting.spots = waiting.spots.map(|spot| Some(spot.unwrap_or(Spot::Nowhere)));
                 }
-                if self.settle(&waiting) {
+                if self.settle(&waiting, closed) {
                     // The order of capture is in the event.
                     self.capture.waiting.swap_remove(n);
                     continue;
@@ -399,17 +389,8 @@ impl PassBoundaries {
     /// The notes of the present pass that wait.
     pub(super) fn attacks_waiting(&self) -> u32 {
         let of = self.pass.map(|p| p.ticket);
-        let notes = self.capture.waiting.iter().filter(|w| Some(w.ticket) == of && matches!(w.event.message, Message::NoteOn { .. }));
+        let notes = self.capture.waiting.iter().filter(|w| Some(w.ticket) == of && w.is_attack());
         u32::try_from(notes.count()).unwrap_or(u32::MAX)
-    }
-
-    /// The notes played since the press belong to the part that just began.
-    pub(super) fn take_pressed(&mut self) {
-        for w in &self.capture.waiting {
-            if let Message::NoteOn { key, .. } = w.event.message {
-                let _ = self.capture.pairing.taken_into_part(w.input, w.event.channel, key);
-            }
-        }
     }
 }
 
@@ -427,7 +408,11 @@ impl Audio {
             }
             if let Some(from) = self.follow.origin_ns() {
                 let place = placing(self.plans.engine().session());
-                self.press_midi.kept_since(from, false, |input, event| boundaries.replayed(input, event, &place));
+                if boundaries.pass.is_some_and(|p| p.part > 0) {
+                    boundaries.take_with_start(from, &place);
+                } else {
+                    self.press_midi.kept_since(from, false, |arrival, event| boundaries.replayed(arrival, event, &place));
+                }
             }
         }
         self.transport.boundaries = Some(boundaries);
