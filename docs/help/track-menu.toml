@@ -18,7 +18,7 @@ link = "user-guide.md#copying-tracks"
 [[entry]]
 id = "track_menu.paste"
 name = "Paste Track"
-text = "Place the tracks of Copy Track below this one, in its group if it is in one, with everything on them; a copied group goes below the whole group. One undo step. Gray until a track of this session has been copied."
+text = "Place the tracks of Copy Track below this one, in its group if it is in one, with everything on them; a copied group goes below the whole group, and on the Master they go above it. One undo step. Gray until a track of this session has been copied."
 link = "user-guide.md#copying-tracks"
 
 [[entry]]

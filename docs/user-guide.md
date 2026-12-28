@@ -175,8 +175,8 @@ back.
 
 **Copy Track** and **Paste Track** are in a track header's right-click menu. Copy Track takes the
 selected tracks; on the header of a track that is not selected, that track alone. Paste Track places
-them, in their order, below the track you clicked, with the same content as Duplicate Track. One Undo
-takes them all back.
+them, in their order, below the track you clicked, or above the Master when you clicked that, with the
+same content as Duplicate Track. One Undo takes them all back.
 
 - **The copy is a snapshot:** it has the tracks as they were when you copied them, also after you
   changed or deleted them. You can paste it several times.

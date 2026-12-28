@@ -167,6 +167,12 @@ fn copy_track_on_an_unselected_header_takes_it_alone_and_paste_track_is_gray_bef
     t.select(&["A", "C"]);
     t.header_menu("B", "Paste Track");
     assert_eq!(t.names(), ["A", "B", "C"], "nothing to paste yet");
+    let refusal = "no track has been copied";
+    assert!(!t.app.status.last_text().contains(refusal), "the gray entry runs nothing, so no refusal is said");
+    // Control: the command does say it.
+    let b = t.id("B");
+    t.app.paste_tracks(b).unwrap_err();
+    assert!(t.app.status.last_text().contains(refusal), "{}", t.app.status);
     send_control(&mut t.app, "ui.key", json!({"key": "Escape"}));
     t.frames(6);
     t.select(&["A", "C"]);
