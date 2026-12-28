@@ -10,20 +10,23 @@ const KEYS: TrackId = TrackId(7);
 /// A pass of `parts` parts, each a second long and a second apart, over a clock at the session's rate.
 fn pass(parts: u16) -> KeptPass {
     let mut pass = KeptPass::default();
-    let start = transit_model::parts_file::Start {
-        version: transit_model::parts_file::VERSION,
-        rate: 48_000,
-        session_rate: 48_000,
-        output_rate: 48_000,
-        ..Default::default()
-    };
-    assert!(pass.heard.add(Line::Start(start)));
+    assert!(pass.heard.add(Line::Start(pass_start())));
     for part in 0..parts {
         let frame = 1_000 + u64::from(part) * 96_000;
         assert!(pass.heard.add(Line::Begin { part, frame, position: 0, seen: None }));
         assert!(pass.heard.add(Line::End { part, frame: frame + 48_000, position: 48_000, seen: None }));
     }
     pass
+}
+
+fn pass_start() -> transit_model::parts_file::Start {
+    transit_model::parts_file::Start {
+        version: transit_model::parts_file::VERSION,
+        rate: 48_000,
+        session_rate: 48_000,
+        output_rate: 48_000,
+        ..Default::default()
+    }
 }
 
 fn note(part: u16, at: Samples) -> PartEvent {
@@ -85,4 +88,38 @@ fn what_is_not_in_the_takes_is_said_of_the_track() {
     assert_eq!(said(&pass), ["1 note played just before the restarted take is kept before the clip's start."]);
     pass.events.push(note(1, -5));
     assert_eq!(said(&pass), ["2 notes played just before a restarted take are kept before the clip's start."]);
+}
+
+/// What is read goes to the journal once and in its order: a boundary, from where events may be missing, the events.
+#[test]
+fn what_is_read_is_written_once_and_boundaries_come_first() {
+    let mut pass = KeptPass::default();
+    assert!(!pass.undecided(), "no recording is kept over restarts");
+    pass.take_in(KeptNews::default(), Vec::new());
+    assert!(pass.undecided() && pass.take_unwritten().is_empty());
+    let start = Line::Start(pass_start());
+    let begin = Line::Begin { part: 0, frame: 1_000, position: 0, seen: None };
+    let losses = KeptLosses { lost_from: Some(2_000), ..KeptLosses::default() };
+    let news = KeptNews { lines: vec![start, begin, begin], losses, latched: true, ..KeptNews::default() };
+    pass.take_in(news.clone(), vec![note(0, 10)]);
+    assert!(!pass.undecided() && pass.has_parts());
+    let written = [PartsLine::Boundary(start), PartsLine::Boundary(begin), PartsLine::LostFrom(2_000), PartsLine::Event(note(0, 10))];
+    assert_eq!(pass.take_unwritten(), written, "a line that does not follow is left out");
+    pass.take_in(KeptNews { lines: Vec::new(), ..news }, vec![note(0, 20)]);
+    assert_eq!(pass.take_unwritten(), [PartsLine::Event(note(0, 20))]);
+}
+
+/// The takes of a pass with parts are made from its rings, so what the queue beside them lost is not said.
+#[test]
+fn what_the_other_queue_lost_is_said_only_of_a_pass_without_parts() {
+    let take = |dropped| transit_playback::MidiTake {
+        tracks: vec![KEYS],
+        start: None,
+        events: Vec::new(),
+        dropped,
+        device_rate: 48_000,
+        snapshot: Vec::new(),
+    };
+    assert_eq!(pass(1).without_queue_losses(take(3)).dropped, 0);
+    assert_eq!(KeptPass::default().without_queue_losses(take(3)).dropped, 3);
 }

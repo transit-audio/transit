@@ -12,6 +12,8 @@ mod restarts;
 mod sentences;
 use journal::held_of;
 pub(crate) use kept::PassDocument;
+#[cfg(test)]
+pub(crate) use restarts::KeptPass;
 pub(crate) use restarts::Restarts;
 pub(crate) use sentences::NOTHING_RECORDED;
 pub(crate) use sentences::still_recording_note;
@@ -250,7 +252,6 @@ impl StudioApp {
         self.sim_laps = 0;
         // The loop this pass records under; Cycle edits made while it runs wait for its end (#81).
         self.take_cycle = self.wanted_loop();
-        self.restarts.pass = Default::default();
         self.take_plan = Some(transit_engine::io::Recording {
             start: self.record_start,
             pass,
@@ -753,11 +754,7 @@ impl StudioApp {
             })
             .unwrap_or_default();
         crate::midi_sync::follow_record::cut_midi(&mut events, midi_applied, midi_plan.is_some());
-        let midi = midi.map(|m| if parts.is_some() { transit_playback::MidiTake { dropped: 0, ..m } } else { m });
-        if parts.is_some() {
-            // Its events are in its parts.
-            events.clear();
-        }
+        let midi = midi.map(|m| self.restarts.pass.without_queue_losses(m));
         // The live controller snapshot of the pass's tracks, read at a punch edge (S2).
         let held = midi.as_ref().map(held_of).unwrap_or_default();
         let midi_end = match midi_applied {

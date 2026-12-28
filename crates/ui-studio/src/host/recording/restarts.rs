@@ -13,7 +13,7 @@ use transit_engine::midi_journal::PartsLine;
 use transit_engine::recording_notice::{Reason, Said};
 use transit_engine::take_parts::{PartEvent, PassParts, Place, ordinal, read};
 use transit_model::parts_file::PassHeard;
-use transit_playback::{KeptEvent, KeptLosses, RecordingOver};
+use transit_playback::{KeptEvent, KeptLosses, KeptNews, RecordingOver};
 
 /// While the master stands.
 pub(crate) const WAITING_FOR_THE_MASTER: &str =
@@ -70,6 +70,35 @@ impl KeptPass {
         self.kept && !self.latched
     }
 
+    /// Adds what was read; `events`: its events, placed. The journal gets a boundary before what lies after it.
+    fn take_in(&mut self, news: KeptNews, events: Vec<PartEvent>) {
+        self.kept = true;
+        self.latched |= news.latched;
+        self.over = self.over.or(news.over);
+        for line in news.lines {
+            if self.heard.add(line) {
+                self.unwritten.push(PartsLine::Boundary(line));
+            } else {
+                log::warn!("recording: a boundary does not follow those before it: {line:?}");
+            }
+        }
+        if self.losses.lost_from.is_none()
+            && let Some(frame) = news.losses.lost_from
+        {
+            self.unwritten.push(PartsLine::LostFrom(frame));
+        }
+        self.losses = news.losses;
+        self.unwritten.extend(events.iter().copied().map(PartsLine::Event));
+        self.events.extend(events);
+    }
+
+    /// `midi`, without what its own queue lost: what is missing of a pass with parts is said of its rings, which its
+    /// takes are made from.
+    pub(super) fn without_queue_losses(&self, midi: transit_playback::MidiTake) -> transit_playback::MidiTake {
+        let dropped = if self.has_parts() { 0 } else { midi.dropped };
+        transit_playback::MidiTake { dropped, ..midi }
+    }
+
     /// Where the last part began, for the pass's clock.
     pub(super) fn part_begin(&self) -> Option<Samples> {
         self.heard.parts.last().map(|part| part.begin.position)
@@ -83,6 +112,12 @@ impl KeptPass {
     #[cfg(test)]
     pub(crate) fn heard(&self) -> &PassHeard {
         &self.heard
+    }
+
+    /// As it is after its start and before the end of that audio block.
+    #[cfg(test)]
+    pub(crate) fn undecided_for_test() -> KeptPass {
+        KeptPass { kept: true, ..KeptPass::default() }
     }
 
     fn restarts(&self) -> usize {
@@ -198,25 +233,7 @@ impl StudioApp {
         let news = self.player.as_ref().and_then(Player::poll_kept_recording);
         let Some(news) = news else { return };
         let events: Vec<PartEvent> = news.events.iter().filter_map(|e| self.part_event(e)).collect();
-        let pass = &mut self.restarts.pass;
-        pass.kept = true;
-        pass.latched |= news.latched;
-        pass.over = pass.over.or(news.over);
-        for line in news.lines {
-            if pass.heard.add(line) {
-                pass.unwritten.push(PartsLine::Boundary(line));
-            } else {
-                log::warn!("recording: a boundary does not follow those before it: {line:?}");
-            }
-        }
-        if pass.losses.lost_from.is_none()
-            && let Some(frame) = news.losses.lost_from
-        {
-            pass.unwritten.push(PartsLine::LostFrom(frame));
-        }
-        pass.losses = news.losses;
-        pass.unwritten.extend(events.iter().copied().map(PartsLine::Event));
-        pass.events.extend(events);
+        self.restarts.pass.take_in(news, events);
     }
 
     /// `e` as its track is placed: as it sounded, by its arrival, or as heard.

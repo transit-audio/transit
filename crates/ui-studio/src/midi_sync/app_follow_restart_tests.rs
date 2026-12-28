@@ -139,14 +139,6 @@ impl Band {
     fn notices(&self) -> Vec<String> {
         self.r.app.engine.notices().events().map(|n| n.reason.clone()).collect()
     }
-
-    /// The next pass that ends is finished with the callback having applied the Stop, as it has on a real device.
-    fn finish_after_a_block(&mut self) {
-        self.r.app.test_before_finish = Some(Box::new(|app| {
-            let player = app.player.as_ref().unwrap();
-            let _ = player.step_device_free_output(512);
-        }));
-    }
 }
 
 /// The master plays four bars' worth from the top, stops, starts again from the top within two seconds, and stops for
@@ -216,7 +208,6 @@ fn a_restart_the_host_never_saw_gives_two_takes_all_the_same() {
     ];
     b.play(200, &script);
     b.showed((36, 200), true, true);
-    b.finish_after_a_block();
     b.r.run("transport.stop", json!({})).unwrap();
     // Where a note lies with callbacks this long is not the point here: which take it is in is.
     let takes: Vec<_> = b.takes().into_iter().filter(|t| !t.2.is_empty()).map(|t| (t.1, t.2[0].0, t.2.len())).collect();
@@ -239,7 +230,7 @@ fn stop_ends_a_recording_that_waits_and_the_notes_of_the_pause_are_said() {
         (134, Key(65, false)),
     ];
     b.play(150, &script);
-    b.finish_after_a_block();
+    let journal = b.r.app.take_plan.as_ref().and_then(|p| p.midi_journal.clone()).expect("the pass has a journal");
     b.r.run("transport.stop", json!({})).unwrap();
     assert!(!b.recording());
     b.placed(&[&[(60, 24_000 + LEAD)]]);
@@ -249,6 +240,10 @@ fn stop_ends_a_recording_that_waits_and_the_notes_of_the_pause_are_said() {
     let paused = "1 note played while the master was stopped was not recorded.";
     assert_eq!(b.told(), format!("{paused} Track: Keys. Recorded 1 MIDI clip (1 note) on Keys"));
     assert_eq!(b.notices(), [paused]);
+    // The last of it was written down at Stop, and it is done with.
+    let read = transit_engine::midi_journal::read(&journal).unwrap();
+    assert!(read.parts.heard.closed);
+    assert_eq!(b.r.app.player.as_ref().unwrap().poll_kept_recording(), None);
 }
 
 /// The master starts again and again with no Stop between: after 255 restarts the recording has all the parts it can
@@ -299,7 +294,7 @@ fn audio_and_midi_of_a_restarted_recording_are_placed_together() {
         std::fs::write(&file, b"").unwrap();
         let (taken, places) = (take.clone(), file.clone());
         b.r.app.test_before_finish = Some(Box::new(move |app| {
-            let _ = app.player.as_ref().unwrap().step_device_free_output(512);
+            app.player.as_ref().unwrap().await_kept_recording_over();
             app.read_kept_recording();
             // What the thread that writes the take would have kept: input frame 1,000 was heard at the latch.
             let seen = app.restarts.pass.heard().clone();
@@ -369,7 +364,6 @@ fn a_note_just_before_the_restart_is_kept_with_the_restarted_take() {
         (174, Key(64, false)),
     ];
     b.play(200, &script);
-    b.finish_after_a_block();
     b.r.run("transport.stop", json!({})).unwrap();
     assert_eq!(b.notices(), ["1 note played just before the restarted take is kept before the clip's start."]);
     let takes: Vec<_> = b.takes().into_iter().filter(|t| !t.2.is_empty()).collect();
@@ -405,12 +399,31 @@ fn a_recording_over_the_own_clock_is_as_it_was() {
     b.play(80, &script);
     b.showed((14, 80), true, true);
     let journal = b.r.app.take_plan.as_ref().and_then(|p| p.midi_journal.clone()).unwrap();
-    b.finish_after_a_block();
     b.r.run("transport.stop", json!({})).unwrap();
     let read = transit_engine::midi_journal::read(&journal).unwrap();
     assert_eq!((read.records.len(), read.parts.events.len(), read.parts.heard.start), (2, 0, None));
     assert_eq!(b.told(), "Recorded 1 MIDI clip (1 note) on Keys");
     assert_eq!(b.takes().len(), 1);
+}
+
+/// Whether a pass has parts is known at the end of the audio block it began in: until then the journal waits, and it
+/// is written at the end whatever is known.
+#[test]
+fn the_journal_waits_until_it_is_known_whether_the_recording_has_parts() {
+    let mut b = band("restart-undecided", 512);
+    let drum = b.drum.clone();
+    b.r.run("midi.sync_input", json!({"port": port_json_of(&drum), "mode": "off"})).unwrap();
+    b.r.until("not following", |r| r.app.follow_view(&r.app.sync_world()).state != "following");
+    b.play(10, &[]);
+    b.r.run("transport.record", json!({})).unwrap();
+    b.r.app.player.as_ref().unwrap().end_kept_recording();
+    b.r.app.restarts.pass = crate::host::KeptPass::undecided_for_test();
+    let script = [(48, Key(60, true)), (54, Key(60, false))];
+    b.play(80, &script);
+    assert!(b.recording());
+    assert_eq!(b.r.app.take_plan.as_ref().unwrap().midi_journal, None);
+    b.r.run("transport.stop", json!({})).unwrap();
+    assert_eq!(b.told(), "Recorded 1 MIDI clip (1 note) on Keys");
 }
 
 /// A Record that was refused after it was given its rings holds them until the end of an audio block. The next one
