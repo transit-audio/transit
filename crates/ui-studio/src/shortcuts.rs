@@ -50,10 +50,12 @@ pub enum Scope {
     MidiMappings,
     /// The audio clip editor (the Editor tab's audio half), while it has the keyboard (ADR 0067).
     ClipEditor,
+    /// The search box in the transport bar, while it has the keyboard (#972).
+    Search,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 15] = [
+    pub const ALL: [Scope; 16] = [
         Scope::Global,
         Scope::Arrangement,
         Scope::PianoRoll,
@@ -69,6 +71,7 @@ impl Scope {
         Scope::SamplerSlices,
         Scope::SamplerInstrument,
         Scope::MidiMappings,
+        Scope::Search,
     ];
 
     pub fn label(self) -> &'static str {
@@ -88,6 +91,7 @@ impl Scope {
             Scope::SamplerInstrument => "Sampler instrument",
             Scope::MidiMappings => "MIDI Mappings",
             Scope::ClipEditor => "Audio editor",
+            Scope::Search => "Search",
         }
     }
 }
@@ -234,6 +238,11 @@ pub enum Action {
     DeselectPoints,
     OpenContextMenu,
     ToggleInfo,
+    Search,
+    SearchNext,
+    SearchPrevious,
+    SearchTake,
+    SearchClose,
 }
 
 /// One row: an action on a key in a scope.
@@ -684,6 +693,13 @@ pub const TABLE: &[Shortcut] = &[
         S::Editor,
         "Ours: Escape closes the device window last clicked or opened; a value being typed or an open list keeps it.",
     ),
+    // The search box (#972).
+    row(A::Search, "Search", CMD, Key::F, S::Global, "The find key everywhere; Ableton's browser search. Finds commands, tracks and clips."),
+    row(A::Search, "Search", CMD, Key::K, S::Global, "The key command palettes share."),
+    row(A::SearchNext, "Next Result", NONE, Key::ArrowDown, S::Search, "As in a menu."),
+    row(A::SearchPrevious, "Previous Result", NONE, Key::ArrowUp, S::Search, "As in a menu."),
+    row(A::SearchTake, "Take Result", NONE, Key::Enter, S::Search, "Runs the command, or selects the track or clip and scrolls to it."),
+    row(A::SearchClose, "Close Search", NONE, Key::Escape, S::Search, "Clears the box and gives the keyboard back."),
     // Menus.
     row(
         A::OpenContextMenu,
@@ -773,9 +789,9 @@ pub fn pressed(ctx: &egui::Context, action: Action) -> bool {
 
 /// Whether an open popup holds `scope`'s keys: every scope but a modal's, a name being typed, the
 /// device editor window's and the Sampler's (those consume their keys under a popup and do
-/// nothing with them, so the keys never fall through).
+/// nothing with them, so the keys never fall through), and the search box's, whose list is a popup.
 fn popup_holds(scope: Scope) -> bool {
-    !matches!(scope, Scope::Dialog | Scope::Rename | Scope::Editor | Scope::Sampler | Scope::SamplerSlices | Scope::SamplerInstrument)
+    !matches!(scope, Scope::Dialog | Scope::Rename | Scope::Editor | Scope::Sampler | Scope::SamplerSlices | Scope::SamplerInstrument | Scope::Search)
 }
 
 /// The only opt-in override: click the key cell to switch between Enter and Space.

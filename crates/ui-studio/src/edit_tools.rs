@@ -44,7 +44,7 @@ pub enum Tool {
 impl Tool {
     pub const ALL: [Tool; 6] = [Tool::Join, Tool::Crop, Tool::TrimStart, Tool::TrimEnd, Tool::NudgeEarlier, Tool::NudgeLater];
 
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Tool::Join => "Join / Consolidate",
             Tool::Crop => "Crop to Selection",

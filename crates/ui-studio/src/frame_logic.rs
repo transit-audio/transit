@@ -642,7 +642,8 @@ impl StudioApp {
 
     fn background_keys(&mut self, ctx: &egui::Context) {
         type Keys = fn(&mut StudioApp, &egui::Context);
-        let handlers: [Keys; 17] = [
+        let handlers: [Keys; 18] = [
+            crate::search::keys,  // the search box, while it is typed in, owns Escape, Enter, Up and Down
             midi_learn::keys,     // an armed MIDI Learn takes Escape first
             finish::rename_keys,  // slice 6: a name being typed owns Escape and Enter
             tempo_edit::keys,     // the tempo and meter fields own Escape and Enter

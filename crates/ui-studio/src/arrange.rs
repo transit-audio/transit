@@ -362,6 +362,8 @@ pub struct ArrangeState {
     pub menu_target: Option<(ClipId, Option<crate::fades::Side>)>,
     /// The header column's width when a drag on its edge started (#516).
     pub edge_drag: Option<f32>,
+    /// A track whose row the next frame scrolls into view (Search, #972).
+    pub reveal: Option<TrackId>,
 }
 
 pub fn show(app: &mut StudioApp, ui: &mut Ui) {
@@ -402,6 +404,9 @@ fn arrangement(app: &mut StudioApp, ui: &mut Ui) {
     app.finish.layout.takes.clear();
     app.finish.layout.take_clips.clear();
     app.finish.layout.chips.clear();
+    if let Some(i) = app.arrange.reveal.take().and_then(|t| rows.iter().position(|r| r.id == t)) {
+        app.arrange.vscroll = crate::devices_row::reveal_offset(app.arrange.vscroll, geo.tops[i], geo.main[i], tl.height());
+    }
     app.arrange.vscroll = app.arrange.vscroll.clamp(0.0, (content_h - tl.height()).max(0.0));
     let mut layout = Layout {
         track_list: r4(list),

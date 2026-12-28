@@ -13,6 +13,19 @@ holds the keyboard as system menus do: no other shortcut acts until it closes (E
 
 Ableton's Info View and Logic's Quick Help both use Shift+?. The panel sits bottom-left and explains the control or figure under the pointer, with its key and a More button for the docs page. Help > Info Panel does the same.
 
+## Search
+
+| Scope | Action | Keys |
+|---|---|---|
+| Global | Search | Ctrl+F, Ctrl+K |
+| Search | Next Result | Down |
+| Search | Previous Result | Up |
+| Search | Take Result | Enter |
+| Search | Close Search | Escape |
+
+Ctrl+F or Ctrl+K puts the cursor in the search box of the transport bar. See the
+[user guide](user-guide.md#search).
+
 ## Context menus
 
 | Scope | Action | Keys |

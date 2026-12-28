@@ -532,15 +532,34 @@ pub fn menu_bar(app: &mut StudioApp, ui: &mut egui::Ui) {
         });
 }
 
+/// File > Session Settings….
+pub(crate) fn open_session_settings(ctx: &egui::Context) {
+    session_settings::open(ctx);
+}
+
+/// The tracks Make Active and Make Inactive act on from the Track menu: the selected ones, else
+/// the focused one.
+fn activity_tracks(app: &StudioApp) -> Vec<TrackId> {
+    let selected = &app.engine.session().edit.selected_tracks;
+    if selected.is_empty() { app.focus_track().into_iter().collect() } else { selected.clone() }
+}
+
+/// Whether the Track menu's activity entry has a track to act on, and whether they are all active
+/// (the entry then reads Make Inactive).
+pub(crate) fn activity(app: &StudioApp) -> (bool, bool) {
+    let tracks = activity_tracks(app);
+    (!tracks.is_empty(), !tracks.iter().any(|id| app.engine.session().track(*id).is_some_and(|t| t.inactive)))
+}
+
+/// Track > Make Active or Make Inactive.
+pub(crate) fn set_active(app: &mut StudioApp, active: bool) {
+    let tracks = activity_tracks(app);
+    let _ = app.run("track.make_inactive", json!({"tracks": tracks, "inactive": !active}));
+}
+
 /// The Track menu acts on the selection (or focus); a context menu acts on its own track.
 pub(crate) fn activity_item(app: &mut StudioApp, ui: &mut egui::Ui, on: Option<TrackId>) -> crate::mixer::MenuItem {
-    let tracks = on.map_or_else(
-        || {
-            let selected = &app.engine.session().edit.selected_tracks;
-            if selected.is_empty() { app.focus_track().into_iter().collect() } else { selected.clone() }
-        },
-        |id| vec![id],
-    );
+    let tracks = on.map_or_else(|| activity_tracks(app), |id| vec![id]);
     // Recover every inactive member of a mixed selection with one explicit action.
     let inactive = !tracks.iter().any(|id| app.engine.session().track(*id).is_some_and(|t| t.inactive));
     let (label, help) =

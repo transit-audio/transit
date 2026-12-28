@@ -66,6 +66,7 @@ fn every_handler_takes_its_keys_from_the_table() {
         include_str!("arrange.rs"),
         include_str!("devices.rs"),
         include_str!("transport.rs"),
+        include_str!("search.rs"),
         include_str!("telemetry.rs"),
         include_str!("load_readout.rs"),
         include_str!("lib.rs"),
@@ -173,7 +174,8 @@ fn help_keyboard_shortcuts_opens_groups_by_scope_and_filters() {
             "Sampler",
             "Sampler slices",
             "Sampler instrument",
-            "MIDI Mappings"
+            "MIDI Mappings",
+            "Search",
         ]
     );
     let all = w["rows"].as_array().unwrap().len();

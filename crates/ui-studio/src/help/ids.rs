@@ -532,6 +532,7 @@ ids! {
     TransportMeter => "transport.meter",
     TransportMainMeter => "transport.main_meter",
     TransportMidiLed => "transport.midi_led",
+    TransportSearch => "transport.search",
     // help\tuner.toml
     TunerDevice => "tuner.device",
     TunerNote => "tuner.note",
