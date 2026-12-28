@@ -227,24 +227,31 @@ fn a_note_that_would_sound_after_a_restart_with_no_stop_is_in_no_part_as_it_soun
 /// played. One that came before the Clock stays as it is.
 #[test]
 fn a_note_that_came_with_a_restart_without_a_stop_is_at_the_new_parts_start() {
-    let mut rig = Rig::new();
-    rig.play(1_100, 11.0, 1_700);
-    for (n, frame) in [1_650, 1_690, 1_720, 1_820].into_iter().enumerate() {
-        rig.event(frame, (frame - 1_640) as u32, on(60 + n as u8));
-        rig.event(frame, (frame - 1_639) as u32, on(70 + n as u8));
+    // The delay to what was heard may not be known before the restart is over: then every one of them still waits.
+    for known in [true, false] {
+        let mut rig = Rig::new();
+        if !known {
+            rig.b.heard(None, RATES);
+        }
+        rig.play(1_100, 11.0, 1_700);
+        for (n, frame) in [1_650, 1_690, 1_720, 1_820].into_iter().enumerate() {
+            rig.event(frame, (frame - 1_640) as u32, on(60 + n as u8));
+            rig.event(frame, (frame - 1_639) as u32, on(70 + n as u8));
+        }
+        rig.b.stop(at(1_700), &place, EndedBy::Restart);
+        rig.restart(1, 1_700, 0.0);
+        rig.b.take_with_start(1_640, &place);
+        rig.b.heard(Some((1, Samples::from(DELAY))), RATES);
+        rig.play(1_800, 1.0, 2_000);
+        let sounded = [part(0, 16_500), part(0, 16_900), part(1, 0), part(1, 0)];
+        let before = [part(0, 16_500), part(0, 16_900), Spot::Nowhere, Spot::Nowhere];
+        let mut expected = Vec::new();
+        for n in 0..4 {
+            expected.push((on(60 + n), [sounded[usize::from(n)], part(0, 16_400), part(0, 15_920)]));
+            expected.push((on(70 + n), [before[usize::from(n)], part(0, 16_390), part(0, 15_910)]));
+        }
+        assert_eq!(rig.spots(), expected, "the delay is known: {known}");
     }
-    rig.b.stop(at(1_700), &place, EndedBy::Restart);
-    rig.restart(1, 1_700, 0.0);
-    rig.b.take_with_start(1_640, &place);
-    rig.play(1_800, 1.0, 2_000);
-    let sounded = [part(0, 16_500), part(0, 16_900), part(1, 0), part(1, 0)];
-    let before = [part(0, 16_500), part(0, 16_900), Spot::Nowhere, Spot::Nowhere];
-    let mut expected = Vec::new();
-    for n in 0..4 {
-        expected.push((on(60 + n), [sounded[usize::from(n)], part(0, 16_400), part(0, 15_920)]));
-        expected.push((on(70 + n), [before[usize::from(n)], part(0, 16_390), part(0, 15_910)]));
-    }
-    assert_eq!(rig.spots(), expected);
 }
 
 /// The recording ends while the master stands: what was played in the pause is given out as in no part.

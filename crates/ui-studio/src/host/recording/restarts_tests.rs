@@ -69,10 +69,12 @@ fn what_is_not_in_the_takes_is_said_of_the_track() {
     let mut pass = pass(2);
     assert!(said(&pass).is_empty());
     let of = |track: TrackId, instant: i64| PartEvent { track, instant, place: None, ..note(0, 0) };
+    for track in [KEYS, OTHER] {
+        pass.take_in(KeptNews { given_up: vec![track], ..KeptNews::default() }, Vec::new());
+    }
     // A second of playback from 1,000 on, a pause, a second from 97,000 on, and there the recording ended.
     pass.over_at = Some(145_000);
     pass.events = [999, 49_000, 60_000, 96_999, 97_000, 145_000, 145_100].map(|instant| of(KEYS, instant)).to_vec();
-    pass.given_up = vec![KEYS, OTHER];
     pass.lost_from = Some(1_000 + 96_000 + 24_000);
     let lost = "Too many events. Notes and controllers after [24000] may be missing.";
     assert_eq!(
