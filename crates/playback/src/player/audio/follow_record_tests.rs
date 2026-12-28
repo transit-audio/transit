@@ -518,13 +518,16 @@ fn a_record_after_the_host_stopped_following_is_transits_own_whatever_the_slot_h
 /// master's Start and then withdrawn, it records on transit's own transport.
 ///
 /// The order is forced at the callback's own point between the two (`PressHookAt::BeforeActions`),
-/// where the word is written; the Record is in the lane before the callback runs, which the
+/// where both of the host's flags are written (it follows no clock, and no master owns transport:
+/// either one read early would hold the Record); the Record is in the lane before the callback runs, which the
 /// callback cannot tell from one pushed right after the word (it sees the lane only at the pop).
 #[test]
 fn a_record_meets_the_hosts_word_written_before_it_within_one_actions_service() {
     for clock in [Presentation::Map, Presentation::Entry] {
         let (script, _, first) = steady(120.0, 2.0);
         let mut k = Keys::new(clock);
+        // The host follows: its master owns transport, until the host says otherwise below.
+        k.run.audio.shared.follow_cycle.set_owned(true);
         let (mut start, publisher) = start::pair(EngineEpoch(1));
         k.run.audio.transport.record_start = publisher;
         k.capture.begin_pass(&[1]);
@@ -540,6 +543,7 @@ fn a_record_meets_the_hosts_word_written_before_it_within_one_actions_service() 
                 k.run.audio.press_hook = Some(Box::new(move |at| {
                     if at == PressHookAt::BeforeActions {
                         shared.follow_cycle.set_released(true);
+                        shared.follow_cycle.set_owned(false);
                     }
                 }));
                 pressed = true;
