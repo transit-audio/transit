@@ -4,10 +4,10 @@ use crate::tests::*;
 fn the_loop_handle_is_the_header_corner_clear_of_the_trim_edge_and_the_move_area() {
     use crate::arrange::{DragKind, loop_ghosts, zone};
     use egui::pos2;
-    // A 200-point wide clip at x 100..300, y 50..110 (the header strip is its top 14 points).
+    // A 200-point wide clip at x 100..300, y 50..110 (the header strip is its top 18 points).
     let r = [100.0, 50.0, 300.0, 110.0];
     assert_eq!(zone(r, pos2(290.0, 55.0), false), DragKind::Loop, "upper right of the header");
-    assert_eq!(zone(r, pos2(281.0, 63.0), false), DragKind::Loop, "the zone is 20 points wide, the strip tall");
+    assert_eq!(zone(r, pos2(281.0, 67.0), false), DragKind::Loop, "the zone is 20 points wide, the strip tall");
     assert_eq!(zone(r, pos2(299.0, 55.0), false), DragKind::TrimEnd, "the right edge still trims, in the header too");
     assert_eq!(zone(r, pos2(294.0, 55.0), false), DragKind::TrimEnd, "up to the edge width");
     assert_eq!(zone(r, pos2(290.0, 80.0), false), DragKind::Move, "below the strip: move");
@@ -18,6 +18,18 @@ fn the_loop_handle_is_the_header_corner_clear_of_the_trim_edge_and_the_move_area
     let n = [0.0, 0.0, 24.0, 60.0];
     assert_eq!(zone(n, pos2(12.0, 5.0), false), DragKind::Move);
     assert_eq!(zone(n, pos2(23.0, 5.0), false), DragKind::TrimEnd);
+    // The shortest clip with a header has 8 points of body under the strip to move by; a shorter
+    // one trims at its edges and moves everywhere else.
+    let at_floor = [100.0, 50.0, 300.0, 76.0];
+    assert_eq!(zone(at_floor, pos2(290.0, 55.0), true), DragKind::Loop);
+    assert_eq!(zone(at_floor, pos2(290.0, 68.5), true), DragKind::Move, "the body moves");
+    for h in [22.0, 25.5] {
+        let short = [100.0, 50.0, 300.0, 50.0 + h];
+        for y in [51.0, 55.0, 67.0, 71.0] {
+            assert_eq!(zone(short, pos2(290.0, y), true), DragKind::Move, "{h} tall at {y}: no loop corner, no fade");
+        }
+        assert_eq!(zone(short, pos2(299.0, 55.0), true), DragKind::TrimEnd, "{h} tall still trims");
+    }
     // The ghosts: whole repeats, then a tail trimmed at the drop point; nothing at or before the end.
     assert_eq!(loop_ghosts(100, 100, 450), vec![(100, 200), (200, 300), (300, 400), (400, 450)]);
     assert_eq!(loop_ghosts(100, 100, 300), vec![(100, 200), (200, 300)]);

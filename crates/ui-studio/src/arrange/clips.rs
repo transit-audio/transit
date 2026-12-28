@@ -711,6 +711,20 @@ mod loop_corner_tests {
         assert_eq!(name_and_glyph(&rig).1, Some(idle));
     }
 
+    /// A looped clip shows its corner from the shortest height that keeps a header, and none below it.
+    #[test]
+    fn a_looped_clip_too_short_for_a_header_shows_no_loop_glyph() {
+        let mut rig = Rig::new();
+        let track = rig.app.arrange.layout.clips.last().expect("a clip is laid out").track;
+        // The clip is 2 points shorter than its row.
+        for (row, shown) in [(24.0, false), (27.0, false), (28.0, true), (46.0, true)] {
+            rig.app.run("track.height", json!({"tracks": [track], "height": row})).unwrap();
+            rig.frames(3, None);
+            assert_eq!(rig.clip().height(), row - 2.0);
+            assert_eq!(name_and_glyph(&rig).1.is_some(), shown, "a {row} point row");
+        }
+    }
+
     #[test]
     fn the_overwrite_preview_does_not_shade_clips_the_commit_will_not_touch() {
         use transit_model::{ChannelFormat, Clip, TrackKind};
