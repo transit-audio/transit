@@ -60,6 +60,18 @@ impl StudioApp {
         Some(FollowedTempo { shown: self.midi_sync.follow.clock.and_then(|s| s.shown_bpm()), saved })
     }
 
+    /// Tells the callback whether transit follows a clock and whether the master owns transport,
+    /// as the settings now are. Every frame hands this over ([`Self::push_clock_follow`]); it is
+    /// also said before transport requests are submitted, so a request made in the host step that
+    /// ended following (or the steps before the ingress worker has taken that end) is serviced
+    /// as transit's own: Record records and Play plays. Two atomic stores.
+    pub(crate) fn push_follow_intent(&self) {
+        if let Some(player) = &self.player {
+            player.set_follows_clock(self.following_clock());
+            player.set_master_owns_transport(self.master_owns_transport(self.followed_source().is_some()));
+        }
+    }
+
     /// Hands the clock follow choice to the Player and reads back what the worker published for
     /// the current source generation. Runs every frame after [`Self::push_sync_source`].
     pub(crate) fn push_clock_follow(&mut self) {
@@ -81,6 +93,7 @@ impl StudioApp {
             player.set_follow_cycle(cycle);
             player.set_followed_session_position(resume);
             player.set_master_owns_transport(owned);
+            player.set_follows_clock(wanted.is_some());
             player.configure_clock_follow(wanted);
             wanted.and_then(|_| player.followed_clock()).filter(|s| s.generation == generation)
         });

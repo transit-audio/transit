@@ -42,6 +42,7 @@ pub(in crate::player) use external::FRAME_PRESENTATION;
 pub(in crate::player) use external::MEASURE_NOTE_STAMPS;
 pub(in crate::player) mod follow;
 mod follow_played;
+mod follow_slot;
 mod midi;
 mod render;
 mod tempo;
@@ -355,6 +356,9 @@ pub(super) enum PressHookAt {
     AfterView,
     /// In an actions service, after its `follow_press` and before its lanes.
     BeforeLanes,
+    /// In an actions service's lanes, after the revocations and the entry's reads and just before
+    /// the action lane is drained: where the host can write and submit between the entry and a pop.
+    BeforeActions,
     /// In the action lane's loop, just after a command changed the pass, recording or count-in
     /// state (a latch publishes `Started` here) and before the look that follows it (T1'): review
     /// delta4 section 2's stall.
@@ -782,23 +786,38 @@ impl Audio {
             self.faulted = true;
             self.plans.fault();
         }
+        // The host's word on following, for what this service does before its commands (the
+        // latched position) and for the follow step when no command comes.
+        self.follow.release(self.shared.follow_cycle.released());
         self.follow_latch_position();
         let transport = &mut self.transport;
         let sources = &self.sources;
         let requested = &self.shared.speed;
         let (read, pending, sample_rate) = (self.read, self.pending, u64::from(self.sample_rate));
-        // Clock follow: while a source is followed its master owns the transport
-        // (Pattern mode), so a local Play or Locate does not move it; Stop still stops. Its cycle is
-        // the follow step's (read from the host's wanted cycle at every block, slice 3), so a
-        // SetLoop does not engage the timeline's own loop either.
-        let following = self.follow.active();
+        let follow = &mut self.follow;
         let follow_shared = &self.shared.follow_cycle;
-        // The master owns transport even while its source is missing (no follower runs).
-        let owned = following || follow_shared.owned();
         #[cfg(test)]
         let press_hook = &mut self.press_hook;
         let (press_midi, capture) = (&mut self.press_midi, &mut self.capture);
+        #[cfg(test)]
+        if let Some(hook) = press_hook.as_mut() {
+            hook(PressHookAt::BeforeActions);
+        }
         let report = self.actions.service(budget, &mut self.plans, &mut |event, live| {
+            // The host's word is read for each command, after it was popped: the host writes its
+            // word and then submits, so a command meets the word written before it even when both
+            // land while this service is under way. A command submitted after following ended is
+            // not held for, or swallowed on behalf of, a master the host no longer follows. Per
+            // command or note: two relaxed loads (this word, and the ownership below), one plain
+            // store, and three more plain stores while the host follows no clock.
+            follow.release(follow_shared.released());
+            // Clock follow: while a source is followed its master owns the transport (Pattern
+            // mode), so a local Play or Locate does not move it; Stop still stops. Its cycle is the
+            // follow step's (read from the host's wanted cycle at every block, slice 3), so a
+            // SetLoop does not engage the timeline's own loop either.
+            let following = follow.active();
+            // The master owns transport even while its source is missing (no follower runs).
+            let owned = following || follow_shared.owned();
             if following
                 && matches!(event, action_lane::Event::Action { payload: Command::Play { .. } | Command::Locate(_) | Command::SetLoop(..), .. })
             {

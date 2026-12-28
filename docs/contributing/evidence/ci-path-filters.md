@@ -290,14 +290,25 @@ no pull request trigger. A new link from a published page to a file elsewhere ne
 
 ## The Realtime workflow
 
-`rt.yml` builds and tests `transit-rt` and `transit-mix` on four runners and runs
-`cargo xtask rt-targets`. Its `paths` list is the directories of those two crates, of every workspace
+`rt.yml` lints and tests `transit-rt`, `transit-mix` and `transit-playback` on four runners and runs
+`cargo xtask rt-targets`. Its `paths` list is the directories of those three crates, of every workspace
 path dependency they build (from `cargo metadata`, with their own development dependencies) and of
 `xtask`, plus the cargo and clippy settings, every `Cargo.toml` (cargo loads all workspace members),
-`.gitattributes` (it sets the checkout bytes of the mix offline goldens and the vendored libopus) and
-the workflow itself. Reads across crates fall inside
+`.gitattributes` (it sets the checkout bytes of the mix offline goldens, the playback replay fixtures
+and the vendored libopus) and the workflow itself. Reads across crates fall inside
 those directories: `crates/mix/tests/common/sched.rs:211-214` and `render_graph.rs:415` read
-`crates/model/tests/corpus`, and several mix tests build the fixture crates under
-`crates/clap-host/tests/fixture` and `crates/vst3-host/tests/fixture`. A new path dependency, or a
+`crates/model/tests/corpus`, several mix and playback tests build the fixture crates under
+`crates/clap-host/tests/fixture` and `crates/vst3-host/tests/fixture`, and
+`crates/playback/src/backend/cpal_convert_golden.rs` includes a source file of `crates/audio-wasapi`.
+
+`transit-playback` joined the jobs because the playback crate runs the mix on the audio device and
+`ci.yml` tests it on three runners only: in the feature set of a whole-workspace run on each, and on
+Linux also with `transit-audio-jack` and `audio-bench` in the native JACK feature set, without the
+System Audio simulations. It never tests it on the Intel Mac, and never in the feature set of
+`transit-rt`, `transit-mix` and `transit-playback` alone. Here it is linted with all targets and
+tested on the four runners, the Intel Mac included, in that feature set. Its path dependencies that the other two crates do not bring are in the lists:
+`crates/audio-asio`, `crates/audio-backend`, `crates/audio-jack`, `crates/audio-wasapi`,
+`crates/midi-io` and `crates/plugin-host`. A platform backend is listed on every runner, whichever
+target builds it: the gate reads the manifests, not one target's build. A new path dependency, or a
 test that reads a file elsewhere, needs its path added in both lists; the gate fails for a new
 path dependency, and cannot see the test that reads elsewhere.

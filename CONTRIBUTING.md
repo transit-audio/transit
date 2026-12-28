@@ -49,8 +49,8 @@ CI also runs these, which the list leaves out:
   `audio-bench` on the fake backend, and the native JACK and Xvfb steps described below;
 - the license check (`cargo deny check licenses`);
 - in `rt.yml`, for a change its path list covers, on four runners: clippy with all targets and the tests for
-  `transit-rt` and `transit-mix`, and both again for `transit-rt` with `force-fallback`; and on Linux the
-  `transit-rt` tests under SCHED_FIFO.
+  `transit-rt`, `transit-mix` and `transit-playback`, and both again for `transit-rt` with `force-fallback`;
+  and on Linux the `transit-rt` tests under SCHED_FIFO.
 
 The native-backend features need no SDK. The Linux job of `.github/workflows/ci.yml` is the Linux
 compile proof. It needs `libasound2-dev` and `pkg-config`, adds the native JACK clippy and tests, and

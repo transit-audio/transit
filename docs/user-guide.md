@@ -583,6 +583,17 @@ and off as for Transport. In this mode the device owns transit's transport:
   take starts where you pressed Record and keeps its real length: it is not stretched, so with the
   device at another tempo than the session's its later beats drift off the session's grid by the
   tempo ratio. The device's Stop, or Clock lost, ends the take where transit stopped.
+- Record with Cycle on is refused while transit follows a clock: nothing is armed or started, and
+  the status line says "Cannot record: Cycle is on while following an external clock. Switch Cycle
+  off, then press Record." Cycle on means the Cycle button, with or without a cycle region.
+  Following means Follow set to Transport and Clock with EXT on, whether or not the device is
+  connected or sending its clock. From the moment Record is pressed until the take has ended
+  (the wait for the device's Start included), Cycle cannot be switched on either: its button stays
+  off and the status line says "Cannot switch Cycle on: Record is on while following an external
+  clock. Press Stop, then switch Cycle on." The cycle region can still be set or moved meanwhile:
+  dragging a new region on the loop bar sets the region, leaves Cycle off and says the same.
+  Sync settings cannot be changed during a take, so following never begins under one. Playing a
+  cycle while following, without recording, works as before.
 - The tempo field shows the device's tempo, measured from its clock and refreshed a few times a
   second, and cannot be edited (its hover says "Tempo follows the external clock. Switch off EXT
   to change tempo."). EXT's hover shows it on a **Tempo** row under **Mode**.
@@ -605,8 +616,9 @@ Limits of following a clock in this version (each in [Known issues](known-issues
 - There is no mode that follows the clock alone without the device's Start and Stop, and transit
   does not follow the device's Song Position (song mode).
 - No sync is sent while following (above).
-- Cycle recording while following does not cut takes on the followed cycle: switch Cycle off to
-  record while following.
+- Cycle recording while following is refused, because the laps of a followed cycle cannot be
+  told apart yet: switch Cycle off to record while following, or switch EXT off to record in a
+  cycle.
 - Recording from a stop: a note that arrives between the device's Start and its first clock pulse
   is left out of the take.
 - The playhead and position readouts show the position transit is rendering, ahead of what you
