@@ -298,7 +298,8 @@ impl AutomationLane {
         before - self.points.len()
     }
 
-    /// Write a constant value over a range, both ends included, keeping the surrounding curve intact
+    /// Write a constant value from `start` to `end`, both included (nothing when `end` is not after
+    /// `start`), keeping the surrounding curve intact
     /// with anchor points on the samples beside it.
     pub fn write_range(&mut self, start: Samples, end: Samples, value: f32, default: f32) {
         if end <= start {
