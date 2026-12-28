@@ -878,28 +878,24 @@ fn trim_glide(e: &mut Engine, p: &Value, glide: bool, pan_only: bool, id: &str) 
             let after = l.guard(r.end, cur);
             let from = l.guard(r.start, cur);
             if glide {
-                // The old curve goes on from the sample after the glide: read there, and left alone
-                // where the lane already has a point.
-                let next = r.end.saturating_add(1);
-                let resume = (!l.points.iter().any(|p| p.at == next)).then(|| l.guard(next, cur));
-                l.clear_range(r.start, next);
+                // The old curve goes on from the sample after the glide, so it is read there.
+                let resume = l.guard(r.end.saturating_add(1), cur);
+                l.clear_range(r.start, resume.at);
                 if r.start > 0 {
-                    l.set_point(before.at, before.value);
+                    l.anchor(before.at, before.value);
                 }
                 l.set_point(from.at, from.value);
                 l.set_point(r.end, cur);
-                if let Some(resume) = resume {
-                    l.set_point(resume.at, resume.value);
-                }
+                l.anchor(resume.at, resume.value);
             } else {
                 let delta = cur - from.value;
                 let last = l.guard(r.end - 1, cur);
                 if r.start > 0 {
-                    l.set_point(before.at, before.value);
+                    l.anchor(before.at, before.value);
                 }
-                l.set_point(from.at, from.value);
-                l.set_point(last.at, last.value);
-                l.set_point(after.at, after.value);
+                l.anchor(from.at, from.value);
+                l.anchor(last.at, last.value);
+                l.anchor(after.at, after.value);
                 for pt in l.points.iter_mut().filter(|pt| pt.at >= r.start && pt.at < r.end) {
                     pt.value = (pt.value + delta).clamp(lo, hi);
                 }

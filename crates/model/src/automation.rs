@@ -262,6 +262,14 @@ impl AutomationLane {
         }
     }
 
+    /// A point holding the curve's own `value` at `at`, unless the lane already has one there: its
+    /// points are kept as they are, a jump's two included.
+    pub fn anchor(&mut self, at: Samples, value: f32) {
+        if self.points.binary_search_by_key(&at, |p| p.at).is_err() {
+            self.set_point(at, value);
+        }
+    }
+
     /// Puts `points` (sorted by time) into the lane, each time as a whole: what the lane held at that
     /// time goes, and points of `points` that share a time all stay, in their order. A jump on one
     /// sample is two such points (the value before it, then the one after), which one
@@ -299,16 +307,14 @@ impl AutomationLane {
         let before = self.value_at(start.saturating_sub(1), default);
         // Read where it is put: at `end` it would be the value an earlier write left there.
         let next = end.saturating_add(1);
-        let after = (!self.points.iter().any(|p| p.at == next)).then(|| self.value_at(next, default));
+        let after = self.value_at(next, default);
         self.clear_range(start, next);
         if start > 0 {
-            self.set_point(start - 1, before);
+            self.anchor(start - 1, before);
         }
         self.set_point(start, value);
         self.set_point(end, value);
-        if let Some(after) = after {
-            self.set_point(next, after);
-        }
+        self.anchor(next, after);
     }
 
     /// Thin: remove points whose removal changes the curve by less than `tolerance`.
@@ -397,10 +403,11 @@ mod tests {
     }
 
     #[test]
-    fn a_written_range_leaves_a_jump_right_after_it_alone() {
-        let mut l = lane(&[(0, -20.0), (401, -1.0), (401, -9.0), (900, -9.0)]);
+    fn a_written_range_leaves_the_jumps_right_beside_it_alone() {
+        let mut l = lane(&[(0, -20.0), (199, -20.0), (199, -5.0), (401, -1.0), (401, -9.0), (900, -9.0)]);
         l.write_range(200, 400, -3.0, 0.0);
-        assert_eq!(pairs(&l)[3..], [(400, -3.0), (401, -1.0), (401, -9.0), (900, -9.0)]);
+        let want = [(0, -20.0), (199, -20.0), (199, -5.0), (200, -3.0), (400, -3.0), (401, -1.0), (401, -9.0), (900, -9.0)];
+        assert_eq!(pairs(&l), want);
     }
 
     #[test]

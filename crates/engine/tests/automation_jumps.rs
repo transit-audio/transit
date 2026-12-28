@@ -114,3 +114,19 @@ fn folding_the_trim_into_volume_keeps_jumps_in_either_lane() {
     let want = [(0, -6.0), (4_000, -6.0), (4_000, -20.0), (8_000, -20.0), (8_000, -22.0), (90_000, -22.0)];
     assert_eq!(volume(&e, t), want);
 }
+
+#[test]
+fn trimming_and_gliding_beside_and_over_a_jump_keep_it() {
+    // The fader is at -4 dB and the lane at -6 dB where the range starts: the trim adds 2 dB.
+    let fader = |e: &mut Engine, t: TrackId| e.session_mut().track_mut(t).unwrap().mixer.volume_db = -4.0;
+    let (mut e, t) = track(&JUMP);
+    fader(&mut e, t);
+    run(&mut e, "edit.automation_trim_to_all", json!({"tracks": [t.0], "start": 4_000, "end": 8_000}));
+    let want = [(0, -6.0), (3_999, -6.0), (4_000, -4.0), (4_000, -18.0), (7_999, -18.0), (8_000, -20.0), (90_000, -20.0)];
+    assert_eq!(volume(&e, t), want);
+    let (mut e, t) = track(&JUMP);
+    fader(&mut e, t);
+    run(&mut e, "edit.automation_glide_to_all", json!({"tracks": [t.0], "start": 4_001, "end": 8_000}));
+    let want = [(0, -6.0), (4_000, -6.0), (4_000, -20.0), (4_001, -20.0), (8_000, -4.0), (8_001, -20.0), (90_000, -20.0)];
+    assert_eq!(volume(&e, t), want);
+}
