@@ -4,6 +4,37 @@
 use super::*;
 use crate::take_parts::{Part, PartEvent, PassParts};
 
+/// One part's events on one track, in the order played, with every release on the note it ends. MIDI does not say
+/// which attack a release belongs to, so a key holds one note at a time: its last attack. A note ends at the
+/// next release on its key, at the next attack there, or where the part does. So an attack is never given up
+/// for a release that has not come, and a release with no note to end, whose note belongs to the part before
+/// or to a pause, is left out.
+///
+/// This is the one place that pairs them, by track, channel and key, for a take placed at Stop, one recovered and
+/// one drawn while it records.
+pub fn one_note_a_key(events: impl IntoIterator<Item = RecEvent>) -> Vec<RecEvent> {
+    let mut sounding: Vec<(u8, u8)> = Vec::new();
+    let mut out = Vec::new();
+    for e in events {
+        match e.msg {
+            Msg::NoteOn { pitch, .. } => {
+                if sounding.contains(&(e.channel, pitch)) {
+                    out.push(RecEvent { msg: Msg::NoteOff { pitch, velocity: 0 }, ..e });
+                } else {
+                    sounding.push((e.channel, pitch));
+                }
+            }
+            Msg::NoteOff { pitch, .. } => {
+                let Some(at) = sounding.iter().position(|key| *key == (e.channel, pitch)) else { continue };
+                sounding.swap_remove(at);
+            }
+            _ => {}
+        }
+        out.push(e);
+    }
+    out
+}
+
 /// One track's events of `part`, as offsets from its begin, the earliest instant first: the pickups
 /// (before the begin) and the rest.
 fn of_part(parts: &PassParts, track: TrackId, part: &Part) -> (Vec<RecEvent>, Vec<RecEvent>) {
@@ -16,6 +47,7 @@ fn of_part(parts: &PassParts, track: TrackId, part: &Part) -> (Vec<RecEvent>, Ve
     mine.sort_by_key(|(instant, _)| *instant);
     let mut mine: Vec<RecEvent> = mine.into_iter().map(|(_, e)| e).collect();
     mine.sort_by_key(|e| e.offset);
+    let mut mine = one_note_a_key(mine);
     let after = mine.split_off(mine.partition_point(|e| e.offset < 0));
     (mine, after)
 }

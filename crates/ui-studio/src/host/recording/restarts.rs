@@ -254,6 +254,7 @@ impl StudioApp {
             .map(|(e, at)| transit_engine::midi_take::RecEvent { track: e.track, channel: e.channel, offset: at - start, tempo_shift: 0, msg: e.msg })
             .collect();
         events.sort_by_key(|e| e.offset);
+        let events = transit_engine::midi_take::one_note_a_key(events);
         let cut = transit_engine::midi_take::Cut { start, pass: None, punch, stop: end - start, count_in: Some(0) };
         let s = self.engine.session();
         let built = transit_engine::midi_take::build_wrapping(&s.tempo, s.sample_rate, &events, &cut, None);

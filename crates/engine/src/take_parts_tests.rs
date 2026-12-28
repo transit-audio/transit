@@ -240,6 +240,54 @@ fn a_held_note_ends_with_its_part() {
     assert_eq!(notes(2), vec![(72, 5_000, 500)]);
 }
 
+/// No attack is given up because a release is missing. A key held across the stop and struck again in the next part
+/// gives a note in each: the first cut at the stop, the second ended by the release on its key. One whose
+/// release never comes ends where its key is struck next, or with the part.
+#[test]
+fn a_note_ends_at_its_release_the_next_attack_on_its_key_or_its_parts_end() {
+    let mut r = rig("parts-attacks", 200_000);
+    let (a, b) = (part(0, 0, 0, 0, 40_000), part(1, 50_000, 0, 50_000, 40_000));
+    let on = |p: &Part, after, pitch| note(r.keys, p, after, pitch, 0)[0];
+    let off = |p: &Part, after, pitch| note(r.keys, p, after, pitch, 0)[1];
+    let other_channel = PartEvent { channel: 1, ..on(&b, 6_500, 62) };
+    let events = vec![
+        on(&a, 10_000, 60),
+        on(&b, 5_000, 60),
+        off(&b, 6_000, 60),
+        // The release of the first one, late.
+        off(&b, 6_250, 60),
+        on(&b, 7_000, 60),
+        on(&b, 8_000, 60),
+        off(&b, 8_500, 60),
+        on(&b, 6_000, 62),
+        other_channel,
+    ];
+    r.place(&pass(vec![a, b], events));
+    let notes = |take| {
+        let mut notes: Vec<_> = r.sequence(take).notes.iter().map(|n| (n.channel, n.pitch, n.start * TICK, n.length * TICK)).collect();
+        notes.sort_unstable();
+        notes
+    };
+    assert_eq!(notes(1), [(0, 60, 10_000, 30_000)]);
+    let second = [(0, 60, 5_000, 1_000), (0, 60, 7_000, 1_000), (0, 60, 8_000, 500), (0, 62, 6_000, 34_000), (1, 62, 6_500, 33_500)];
+    assert_eq!(notes(2), second);
+}
+
+/// A part in which only a key from before it comes up holds nothing: it gives no take, and a note played just before
+/// it is still all it holds.
+#[test]
+fn a_release_alone_makes_no_take() {
+    let mut r = rig("parts-release-alone", 200_000);
+    let (a, b, c) = (part(0, 0, 0, 0, 40_000), part(1, 50_000, 0, 50_000, 40_000), part(2, 100_000, 48_000, 100_000, 40_000));
+    let [on, _] = note(r.keys, &a, 10_000, 60, 0);
+    let off = |p: &Part| note(r.keys, p, 1_000, 60, 0)[1];
+    let events = [vec![on, off(&b), off(&c)], note(r.keys, &c, -500, 62, 250).to_vec()].concat();
+    let placed = r.place(&pass(vec![a, b, c], events));
+    assert_eq!(placed.midi_takes, 2);
+    assert_eq!(r.plays(r.keys), [(0, 40_000, vec![60], Some(1)), (47_500, 88_000, vec![62], Some(3))]);
+    assert_eq!(r.notices().iter().filter(|n| n.contains("contains only")).count(), 1);
+}
+
 /// A take of a later part begins with the controllers as they were when it began: the pass's snapshot, then
 /// every move in the order it was played, also one during the pause and one whose position lies after the
 /// restart's. The first take, started by the master, is given none, as any straight take.

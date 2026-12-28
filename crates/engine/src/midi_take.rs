@@ -43,6 +43,7 @@ use press::{press_pieces, press_taken};
 
 #[path = "midi_take_parts.rs"]
 mod parts;
+pub use parts::one_note_a_key;
 
 /// One captured channel message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
