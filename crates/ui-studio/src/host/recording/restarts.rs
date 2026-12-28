@@ -53,7 +53,7 @@ pub(crate) struct KeptPass {
     waits_since: Option<std::time::Duration>,
     told: bool,
     /// The notes it recorded, as it was placed.
-    pub(super) notes: Option<usize>,
+    pub(super) note_count: Option<usize>,
     /// The file with the boundaries beside the takes, and why it is not whole.
     file: Option<std::path::PathBuf>,
     file_error: Option<String>,

@@ -785,7 +785,7 @@ impl StudioApp {
             Some(parts) => transit_engine::io::place_parts(&mut self.engine, &plan, takes, midi_pass, parts, false),
             None => transit_engine::io::place_pass(&mut self.engine, &plan, takes, true, midi_pass),
         };
-        self.restarts.pass.notes = parts.as_ref().map(|_| pass.midi_notes);
+        self.restarts.pass.note_count = parts.as_ref().map(|_| pass.midi_notes);
         // An interruption the audio thread already marked is said with this pass's outcomes; one
         // marked later, at the pass's receipts (B3).
         if let (Some(reader), Some(m)) = (watched, midi.as_ref().filter(|m| m.start.is_some())) {
@@ -1300,7 +1300,7 @@ impl StudioApp {
         }
         let in_clips: usize =
             placed.iter().map(|(_, c)| if let transit_model::ClipContent::Midi { sequence } = &c.content { sequence.notes.len() } else { 0 }).sum();
-        let notes = self.restarts.pass.notes.unwrap_or(in_clips);
+        let notes = self.restarts.pass.note_count.unwrap_or(in_clips);
         // The pass's takes: the distinct laps its new clips came from, across every track (B.7).
         let passes = takes;
         if passes > 1 {
