@@ -88,6 +88,8 @@ pub struct PassParts {
     /// Of a pass cut off by a crash: where in the take files, in session samples, what is known of the
     /// playback ends. The rest of them is not placed.
     pub rest_from: Option<Samples>,
+    /// Why the file that says where the pass's audio lies could not be read: none of it can be placed.
+    pub unread: Option<String>,
 }
 
 impl PassParts {

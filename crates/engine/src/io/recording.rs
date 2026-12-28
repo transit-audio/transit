@@ -615,8 +615,8 @@ fn place(
     // 2026-12-13, 4.1).
     let (reconciled, audio, mut unplaced, mut said) = crate::take_origin::reconciled(e.session().sample_rate.hz(), plan, audio, |p| p.as_path());
     let plan = &reconciled;
-    let audio = if from.parts.is_some_and(crate::take_parts::PassParts::no_audio) {
-        crate::take_origin::keep_apart(plan, audio, &mut unplaced, &mut said)
+    let audio = if let Some(parts) = from.parts.filter(|parts| parts.no_audio()) {
+        crate::take_origin::keep_apart(plan, audio, parts.unread.as_deref(), &mut unplaced, &mut said)
     } else {
         audio
     };

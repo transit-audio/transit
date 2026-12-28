@@ -3,9 +3,11 @@
 //! from the file after a crash is one rule, so both read them here ([`PassHeard::add`]).
 //!
 //! Every line is a fact about output frames, input frames or file frames, never about the timeline alone.
-//! The file is only appended to. A line cut off by a crash is ignored, and so is everything after a line that
-//! cannot be read: what it said is not known. [`Line::Safe`] says how much of the take's audio every line
-//! before it accounts for: after a crash nothing past it is placed, since playback may have stopped there.
+//! The file is only appended to, so a crash can leave its last line without its end: that line is ignored. A
+//! whole line that cannot be read, or does not follow from those before it, is no trace of a crash: the file is
+//! refused, with the reason ([`Unreadable`]), and nothing is placed by what stands before or after it.
+//! [`Line::Safe`] says how much of the take's audio every line before it accounts for: after a crash nothing past
+//! it is placed, since playback may have stopped there.
 
 use crate::PassId;
 use serde::{Deserialize, Serialize};
@@ -193,20 +195,57 @@ pub fn write(file: &mut impl Write, lines: &[Line]) -> std::io::Result<()> {
     file.write_all(&out)
 }
 
-/// Read the lines of `from` up to the first that is not whole or does not follow, and say what they tell.
-pub fn read(mut from: impl BufRead) -> std::io::Result<PassHeard> {
-    let mut heard = PassHeard::default();
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        if from.read_until(b'\n', &mut line)? == 0 {
-            return Ok(heard);
-        }
-        let whole = line.strip_suffix(b"\n").and_then(|body| serde_json::from_slice::<Line>(body).ok());
-        if !whole.is_some_and(|line| heard.add(line)) {
-            return Ok(heard);
+/// Why a file is not read: nothing of it is used.
+#[derive(Debug)]
+pub enum Unreadable {
+    /// It was written in another version of the format than [`VERSION`].
+    Version(u32),
+    /// The line of this number (the first is 1) is whole and not one of these; what is wrong with it.
+    Malformed {
+        line: usize,
+        why: String,
+    },
+    /// This line does not follow from those before it.
+    OutOfPlace {
+        line: usize,
+    },
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unreadable::Version(version) => write!(f, "it has format version {version}, and this version of transit reads version {VERSION}"),
+            Unreadable::Malformed { line, .. } => write!(f, "line {line} is damaged"),
+            Unreadable::OutOfPlace { line } => write!(f, "line {line} does not follow from those before it"),
+            Unreadable::Io(error) => error.fmt(f),
         }
     }
+}
+
+impl std::error::Error for Unreadable {}
+
+/// Read the lines of `from`, and say what they tell. A last line without its end was cut off as it was
+/// written: it is left out, and the lines before it stand.
+pub fn read(mut from: impl BufRead) -> Result<PassHeard, Unreadable> {
+    let mut heard = PassHeard::default();
+    let mut bytes = Vec::new();
+    for line in 1.. {
+        bytes.clear();
+        from.read_until(b'\n', &mut bytes).map_err(Unreadable::Io)?;
+        let Some(body) = bytes.strip_suffix(b"\n") else { break };
+        let malformed = |why: String| Unreadable::Malformed { line, why };
+        let said = serde_json::from_slice::<Line>(body).map_err(|e| malformed(e.to_string()))?;
+        if heard.add(said) {
+            continue;
+        }
+        return Err(match said {
+            Line::Start(start) if heard.start.is_none() && start.version != VERSION => Unreadable::Version(start.version),
+            Line::Start(_) if heard.start.is_none() => malformed("a rate is missing or 0".to_string()),
+            _ => Unreadable::OutOfPlace { line },
+        });
+    }
+    Ok(heard)
 }
 
 #[cfg(test)]

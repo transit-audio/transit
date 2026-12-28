@@ -60,35 +60,89 @@ fn a_file_cut_off_anywhere_tells_its_whole_lines() {
     }
 }
 
-/// Nothing after a line that cannot be read, or that does not follow, is believed.
+/// Why `bytes` are refused.
+fn refused(bytes: &[u8]) -> Unreadable {
+    read(bytes).unwrap_err()
+}
+
+/// A whole line that cannot be read is not what a crash leaves: the file is refused, whatever is before or after
+/// that line, and says which line it was. The same bytes without the line's end are a line cut off.
 #[test]
-fn what_follows_a_broken_line_is_not_read() {
-    let mut bytes = Vec::new();
-    write(&mut bytes, &[start(), begin(0, 1_000)]).unwrap();
-    let before = read(&bytes[..]).unwrap();
-    bytes.extend(b"{\"begin\":7}\n");
-    write(&mut bytes, &[end(0, 2_000)]).unwrap();
-    assert_eq!(read(&bytes[..]).unwrap(), before);
+fn a_damaged_line_refuses_the_file_and_one_cut_off_does_not() {
+    let mut whole = Vec::new();
+    write(&mut whole, &[start(), begin(0, 1_000)]).unwrap();
+    let before = read(&whole[..]).unwrap();
+    for damaged in [&b"{\"begin\":7}"[..], b"", b"{\"loop\":{\"part\":1}}", b"\xff\xfe", b"{\"end\":{\"part\":0}}"] {
+        let mut bytes = [&whole[..], damaged].concat();
+        assert_eq!(read(&bytes[..]).unwrap(), before, "{damaged:?} without its end");
+        bytes.push(b'\n');
+        assert!(matches!(refused(&bytes), Unreadable::Malformed { line: 3, .. }), "{damaged:?} at the end");
+        write(&mut bytes, &[end(0, 2_000)]).unwrap();
+        let why = refused(&bytes);
+        assert!(matches!(why, Unreadable::Malformed { line: 3, .. }), "{damaged:?} before another line");
+        assert_eq!(why.to_string(), "line 3 is damaged");
+    }
+}
+
+/// So is a line that does not follow from those before it.
+#[test]
+fn a_line_out_of_place_refuses_the_file() {
+    let before = told(&[start(), begin(0, 1_000)]);
     for line in [start(), begin(0, 3_000), begin(1, 3_000), end(1, 3_000), timed(0, true, Some(1)), timed(3, false, Some(1))] {
         let mut heard = before.clone();
         assert!(!heard.add(line), "{line:?} does not follow");
         assert_eq!(heard, before);
+        let mut bytes = Vec::new();
+        write(&mut bytes, &[start(), begin(0, 1_000), line]).unwrap();
+        let why = refused(&bytes);
+        assert!(matches!(why, Unreadable::OutOfPlace { line: 3 }), "{line:?}: {why:?}");
+        assert_eq!(why.to_string(), "line 3 does not follow from those before it");
     }
     assert!(!PassHeard::default().add(Line::Close), "nothing before the start");
 }
 
-/// A start that leaves out its version or a rate tells nothing, and neither does what follows it.
+/// A file of another version is refused as that, one whose start lacks a rate as damaged.
 #[test]
-fn a_start_without_its_version_or_a_rate_is_refused() {
+fn a_start_of_another_version_or_without_a_rate_is_refused() {
     let whole = serde_json::to_value(start()).unwrap();
-    for field in ["version", "rate", "output_rate", "session_rate"] {
-        let mut left_out = whole.clone();
-        left_out["start"].as_object_mut().unwrap().remove(field).unwrap();
-        let mut bytes = serde_json::to_vec(&left_out).unwrap();
+    let with = |field: &str, value: Option<u32>| {
+        let mut changed = whole.clone();
+        let start = changed["start"].as_object_mut().unwrap();
+        match value {
+            Some(value) => drop(start.insert(field.to_string(), value.into())),
+            None => drop(start.remove(field).unwrap()),
+        }
+        let mut bytes = serde_json::to_vec(&changed).unwrap();
         bytes.push(b'\n');
         write(&mut bytes, &[begin(0, 1_000)]).unwrap();
-        assert_eq!(read(&bytes[..]).unwrap(), PassHeard::default(), "without {field}");
+        refused(&bytes)
+    };
+    for (value, version) in [(Some(VERSION + 1), VERSION + 1), (None, 0)] {
+        let why = with("version", value);
+        assert!(matches!(why, Unreadable::Version(v) if v == version), "{why:?}");
+        assert_eq!(why.to_string(), format!("it has format version {version}, and this version of transit reads version {VERSION}"));
     }
+    for field in ["rate", "output_rate", "session_rate"] {
+        for value in [None, Some(0)] {
+            let why = with(field, value);
+            assert!(matches!(why, Unreadable::Malformed { line: 1, .. }), "{field} {value:?}: {why:?}");
+        }
+    }
+}
+
+/// A file that cannot be read to its end is refused with that error.
+#[test]
+fn a_read_error_refuses_the_file() {
+    struct Fails;
+    impl std::io::Read for Fails {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("the disk is gone"))
+        }
+    }
+    let mut bytes = Vec::new();
+    write(&mut bytes, &[start()]).unwrap();
+    let why = read(std::io::BufReader::new(std::io::Read::chain(&bytes[..], Fails))).unwrap_err();
+    assert!(matches!(why, Unreadable::Io(_)) && why.to_string() == "the disk is gone", "{why:?}");
 }
 
 /// Input frames and file frames are told apart: the file begins at its own origin, and an input frame it does

@@ -202,6 +202,30 @@ fn without_the_parts_file_the_audio_is_kept_and_not_placed() {
     }
 }
 
+/// A parts file with a damaged line, or of another version, is no file cut off by the crash: nothing of the audio is
+/// placed by the lines before it. The take is listed with the reason and says it, and the MIDI is placed.
+#[test]
+fn a_damaged_parts_file_is_refused_with_the_reason() {
+    let keys = rig("parts-lines", 10).keys;
+    let whole = audio_lines();
+    let mut newer = whole.clone();
+    let Line::Start(start) = &mut newer[0] else { panic!() };
+    start.version = VERSION + 1;
+    // A second start in the middle of the file.
+    let out_of_place = [&whole[..8], &whole[..1], &whole[8..]].concat();
+    let version = format!("it has format version {}, and this version of transit reads version {VERSION}", VERSION + 1);
+    for (lines, why) in [(newer, version), (out_of_place, "line 9 does not follow from those before it".to_string())] {
+        let (r, vox, midi) = recovered(Some(&lines), Some(&midi_lines(keys)));
+        assert!(vox.is_empty(), "{vox:?}");
+        assert_eq!(midi.len(), 4);
+        let why = format!("Vox_01.wav.parts could not be read: {why}");
+        let [transit_model::UnplacedTake::File { reason, .. }] = &r.e.session().unplaced_takes[..] else { panic!("one take is listed") };
+        assert_eq!(*reason, why);
+        let said = r.notices();
+        assert!(said.iter().any(|n| n.starts_with(&format!("Recording kept but not placed: {why}. The audio is in "))), "{said:?}");
+    }
+}
+
 /// An event of a part the journal does not have is not placed, and said.
 #[test]
 fn an_event_of_an_unknown_part_is_said() {

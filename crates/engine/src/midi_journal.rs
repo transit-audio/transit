@@ -27,14 +27,16 @@ pub mod parts;
 use parts::JournalParts;
 pub use parts::PartsLine;
 
-/// The parts file beside the first of `takes` that has one, read. A file that cannot be read tells nothing,
-/// as one that was cut off in its first line: the pass had parts, and where its audio lies is not known.
-pub(crate) fn parts_file_beside<'a>(takes: impl Iterator<Item = &'a Path>) -> Option<transit_model::parts_file::PassHeard> {
-    let file = takes.map(transit_model::parts_file::parts_file).find(|file| file.is_file())?;
-    let read = std::fs::File::open(&file).and_then(|f| transit_model::parts_file::read(std::io::BufReader::new(f)));
-    Some(read.unwrap_or_else(|e| {
-        log::warn!("{}: {e}", file.display());
-        Default::default()
+/// The parts file beside the first of `takes` that has one, read, or why it could not be.
+pub(crate) fn parts_file_beside<'a>(
+    takes: impl Iterator<Item = &'a Path>,
+) -> Option<std::result::Result<transit_model::parts_file::PassHeard, String>> {
+    use transit_model::parts_file::{Unreadable, parts_file, read};
+    let file = takes.map(parts_file).find(|file| file.is_file())?;
+    let read = std::fs::File::open(&file).map_err(Unreadable::Io).and_then(|f| read(BufReader::new(f)));
+    Some(read.map_err(|e| {
+        log::warn!("{}: {e:?}", file.display());
+        format!("{} could not be read: {e}", file.file_name().unwrap_or_default().to_string_lossy())
     }))
 }
 

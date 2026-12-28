@@ -77,7 +77,8 @@ pub fn audio_parts(heard: &PassHeard) -> PassParts {
 
 /// The parts of a pass whose take files are `takes`, `midi` its journal's side; none: it has no parts.
 pub fn of_pass<'a>(takes: impl Iterator<Item = &'a Path>, midi: Option<PassParts>) -> Option<PassParts> {
-    joined(midi, crate::midi_journal::parts_file_beside(takes).map(|heard| audio_parts(&heard)))
+    let unread = |why| PassParts { unread: Some(why), ..PassParts::default() };
+    joined(midi, crate::midi_journal::parts_file_beside(takes).map(|heard| heard.map_or_else(unread, |heard| audio_parts(&heard))))
 }
 
 /// One pass from its two sides, `midi` (the journal's boundaries and events) and `audio`
@@ -107,7 +108,7 @@ pub fn joined(midi: Option<PassParts>, audio: Option<PassParts>) -> Option<PassP
         }
     }
     parts.sort_by_key(|p| p.number);
-    Some(PassParts { parts, events: midi.events, lost_from: midi.lost_from, rest_from: audio.rest_from })
+    Some(PassParts { parts, events: midi.events, lost_from: midi.lost_from, rest_from: audio.rest_from, unread: audio.unread })
 }
 
 /// The MIDI side of a pass: its boundaries as `heard`, and its `events`. A part still playing as the lines
@@ -129,7 +130,7 @@ pub fn midi_parts(heard: &PassHeard, events: Vec<PartEvent>, lost_from: Option<u
             Part { number: p.number, begin, end, audio: PartAudio::NotKnown { after: 0 } }
         })
         .collect();
-    PassParts { parts, events, lost_from, rest_from: None }
+    PassParts { parts, events, lost_from, ..PassParts::default() }
 }
 
 #[cfg(test)]
