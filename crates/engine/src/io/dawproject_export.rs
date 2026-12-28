@@ -419,7 +419,9 @@ fn project_xml(s: &Session, stems: &[Stem]) -> String {
         );
         line!(
             "      <Mute value=\"{}\" id=\"mute-{index}\"/><Pan unit=\"normalized\" min=\"0\" max=\"1\" value=\"{}\" id=\"pan-{index}\"/><Volume unit=\"decibel\" value=\"{}\" id=\"volume-{index}\"/></Channel></Track>",
-            t.mixer.mute,
+            // The Master has no mute (ADR 0058 decision 12): the mix this file describes is never
+            // silenced by a mute an earlier build stored on it.
+            t.muted(),
             number(pan),
             number(f64::from(t.mixer.volume_db))
         );

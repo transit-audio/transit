@@ -193,8 +193,8 @@ fn name_row(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: 
         let r = tag(p, tag_row, right, "FX", TOKENS.text_muted);
         right = r.min.x - 4.0;
     }
-    // A muted or inactive channel dims its name.
-    let ink = if t.inactive || t.mixer.mute { TOKENS.text_faint } else { TOKENS.text };
+    // A muted or inactive channel dims its name (the main bus has no mute: `Track::muted`).
+    let ink = if t.inactive || t.muted() { TOKENS.text_faint } else { TOKENS.text };
     let name_r = Rect::from_min_max(row.min, pos2(right, row.max.y));
     text_in(p, &NAME, &t.name, ink, name_r, Align2::LEFT_CENTER);
     sl.name_rect = r4(row);
@@ -416,8 +416,10 @@ fn pan(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &Trac
     sl.pan_text = pan_text;
 }
 
-/// M S / R I: the kit's toggles. The main bus has M, Mono, Dim and Ref ([`super::main_bus`]); an
-/// unavailable toggle stays, ghosted, so every strip keeps its layout.
+/// M S / R I: the kit's toggles. The main bus has Mono, Dim and Ref ([`super::main_bus`]) beside a
+/// ghosted M: it has no mute (ADR 0058 decision 12), so its M takes no click, shows no state and
+/// offers no MIDI mapping, whatever the session stores. An unavailable toggle stays, ghosted, so
+/// every strip keeps its layout.
 #[allow(clippy::too_many_arguments)]
 fn toggles(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &Track, a: &Anatomy, sl: &mut StripLayout, menu: &mut Vec<MenuItem>) {
     let id = t.id;
@@ -432,7 +434,7 @@ fn toggles(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &
         None => (own(m.record_arm), own(m.input_monitor), !main && t.kind.has_playlist(), !main && t.kind == TrackKind::Audio),
     };
     let cells: [(&str, Role, Lit, &str, bool); 4] = [
-        ("M", Role::Mute, own(m.mute), "mix.mute", true),
+        ("M", Role::Mute, own(t.muted()), "mix.mute", t.can_mute()),
         ("S", Role::Solo, own(m.solo), "mix.solo", !main),
         ("R", Role::Arm, arm, "mix.record_arm", can_arm),
         ("I", Role::Monitor, monitor, "mix.input_monitor", can_monitor),
@@ -452,6 +454,7 @@ fn toggles(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &
             ui,
             &resp,
             match (label, group.is_some()) {
+                ("M", _) if main => crate::help::Id::MixerStripMasterMute,
                 ("M", _) => crate::help::Id::MixerStripMute,
                 ("S", _) => crate::help::Id::MixerStripSolo,
                 ("R", false) => crate::help::Id::MixerStripArm,
@@ -507,7 +510,7 @@ fn toggles(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &
 fn fader_and_meter(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &Track, a: &Anatomy, vol_db: f32, sl: &mut StripLayout) {
     let id = t.id;
     let main = t.kind == TrackKind::Master;
-    let lay = kit_fader::paint(p, a.fader, kit_fader::Variant::Channel, vol_db, t.mixer.mute);
+    let lay = kit_fader::paint(p, a.fader, kit_fader::Variant::Channel, vol_db, t.muted());
     let travel = rect(lay.track);
     let column = Rect::from_min_max(a.fader.min, pos2(a.fader.min.x + kit_fader::CHANNEL_FADER_W, a.fader.max.y));
     let me = Target::Fader(id);

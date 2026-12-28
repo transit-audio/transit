@@ -78,6 +78,9 @@ pub struct State {
     /// knob held back by pickup was reported since it last moved its control.
     heard: (u32, Vec<u32>),
     pickup_told: Vec<bool>,
+    /// The sources of stored mappings to the Master's mute whose press was answered with the
+    /// notice: each is told once, not at every press.
+    no_mute_told: Vec<transit_model::MidiSource>,
     /// "Learn next touched parameter" waits on this hosted plug-in's editor (track, slot).
     pub(crate) next: Option<(TrackId, usize)>,
     /// The uid of the plug-in `next` was armed for: a swapped plug-in or another session differs.
@@ -653,6 +656,9 @@ impl StudioApp {
             _ => true,
         };
         let active: Vec<Resolved> = all.iter().filter(|r| !r.overridden && live(r)).cloned().collect();
+        // A mapping that is gone, or no longer on a Master's mute, starts over.
+        let dead = |r: &Resolved| r.control == Control::Mute && self.engine.session().track(r.track).is_some_and(|t| !t.can_mute());
+        self.midi_learn.no_mute_told.retain(|s| active.iter().any(|r| r.mapping.source == *s && dead(r)));
         self.midi_learn.all = all;
         self.midi_learn.resolved = active;
         let msgs = self.midi_learn_sync();
@@ -941,6 +947,15 @@ impl StudioApp {
         let Some(r) = self.midi_learn.resolved.get(index).cloned() else { return };
         if let Some(n) = self.midi_learn.applied.get_mut(index) {
             *n = n.wrapping_add(1);
+        }
+        // A mapping to the Master's mute from an earlier build stays and does nothing: the Master
+        // has no mute. Its first press says so; a pad played in time would fill the status line.
+        if r.control == Control::Mute && self.engine.session().track(r.track).is_some_and(|t| !t.can_mute()) {
+            if !self.midi_learn.no_mute_told.contains(&r.mapping.source) {
+                self.midi_learn.no_mute_told.push(r.mapping.source.clone());
+                self.status.set(transit_engine::cmd::NO_MASTER_MUTE);
+            }
+            return;
         }
         let id = match r.control {
             Control::Mute => "mix.mute",

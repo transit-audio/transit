@@ -258,6 +258,7 @@ impl StudioApp {
                         | "clip.split_to_mono"
                         | "mix.record_arm"
                         | "mix.input_monitor"
+                        | "mix.mute"
                 ) && let Some(notice) = v["notice"].as_str()
                 {
                     self.status.set(notice.to_string());

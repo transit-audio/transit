@@ -30,7 +30,7 @@ pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, t: &Track, r: Rect, list: R
         ("I", monitor, TOKENS.monitor, "mix.input_monitor", can_monitor),
         ("R", arm, TOKENS.record, "mix.record_arm", can_arm),
         ("S", own(t.mixer.solo), TOKENS.solo, "mix.solo", true),
-        ("M", own(t.mixer.mute), TOKENS.mute, "mix.mute", true),
+        ("M", own(t.muted()), TOKENS.mute, "mix.mute", true),
     ] {
         if !applicable {
             continue;
@@ -38,6 +38,19 @@ pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, t: &Track, r: Rect, list: R
         let on = lit == Lit::On;
         let b = Rect::from_min_size(pos2(right - 19.0, content.center().y - 8.0), vec2(19.0, 16.0));
         right -= 22.0;
+        if command == "mix.mute" {
+            (row.mute_lit, row.mute_available) = (lit, t.can_mute());
+        }
+        if command == "mix.mute" && !t.can_mute() {
+            // The Master has no mute (ADR 0058 decision 12): its M keeps its place as a ghost,
+            // painted as the taller header paints an unavailable toggle, and takes no click.
+            let response = ui.interact(b.intersect(clip), ui.id().with((command, t.id.0)), Sense::hover());
+            crate::help::hover(ui, &response, crate::help::Id::ArrangeHeaderMasterMute);
+            p.rect_filled(b, crate::theme::RADIUS_SM, TOKENS.button);
+            p.text(b.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.0), TOKENS.text_dim.gamma_multiply(0.5));
+            row.mute = r4(b);
+            continue;
+        }
         let response = ui.interact(b.intersect(clip), ui.id().with((command, t.id.0)), Sense::click());
         let response = match (&group, command) {
             (Some(g), "mix.record_arm" | "mix.input_monitor") => {

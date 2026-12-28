@@ -79,7 +79,7 @@ pub struct LaneView {
 /// The flat groups of `t`, as (section, label, lane id). Both the popup and the query use this list.
 fn base_choices(app: &mut StudioApp, s: &Session, t: &Track) -> Vec<(String, String, String)> {
     let mut v = Vec::new();
-    for l in [Lane::Volume, Lane::Pan, Lane::Mute] {
+    for l in [Lane::Volume, Lane::Pan, Lane::Mute].into_iter().filter(|l| l.valid(t)) {
         v.push(("Mixer".to_string(), l.label(app, s, t), l.id()));
     }
     for (i, snd) in t.mixer.sends.iter().enumerate() {

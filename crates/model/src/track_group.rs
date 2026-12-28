@@ -9,6 +9,21 @@ use crate::{AutoParam, AutomationLane, Session, Track, TrackId, TrackKind};
 const MAX_DEPTH: usize = 64;
 
 impl Track {
+    /// Whether the track has a mute: every kind but the Master, whose level stage has none (ADR
+    /// 0058 decision 12). A Master's `mixer.mute` and Mute lane, as an earlier build may have
+    /// stored them, stay in the session as they are and are neither read nor shown.
+    #[must_use]
+    pub fn can_mute(&self) -> bool {
+        self.kind != TrackKind::Master
+    }
+
+    /// Whether the track's own mute is on, as an interface shows it: never for the Master
+    /// ([`Track::can_mute`]), whatever its stored field holds.
+    #[must_use]
+    pub fn muted(&self) -> bool {
+        self.can_mute() && self.mixer.mute
+    }
+
     /// Whether its record-arm button works: a track that holds clips (audio, MIDI, instrument).
     #[must_use]
     pub fn can_record_arm(&self) -> bool {
@@ -242,6 +257,21 @@ impl Session {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use crate::{ChannelFormat, Rack, Session, TrackId, TrackKind};
+
+    /// The Master has no mute (#944): what a session stores on it stays, and never counts.
+    #[test]
+    fn every_kind_but_the_master_has_a_mute() {
+        let mut s = Session::default();
+        for kind in TrackKind::ALL {
+            let id = s.add_track(kind, ChannelFormat::Stereo, None);
+            let t = s.track_mut(id).unwrap();
+            assert!(!t.muted(), "{kind:?}: not muted until its mute is on");
+            t.mixer.mute = true;
+            let has = kind != TrackKind::Master;
+            assert_eq!((t.can_mute(), t.muted()), (has, has), "{kind:?}");
+            assert!(t.mixer.mute, "{kind:?}: the stored field is as it was");
+        }
+    }
 
     #[test]
     fn a_group_reaches_its_nested_members_but_not_a_racks_chains_or_itself() {

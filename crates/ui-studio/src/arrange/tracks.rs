@@ -109,13 +109,14 @@ pub(super) fn track_header(
             ("mix.input_monitor", true) => Some(crate::help::Id::ArrangeGroupMonitor),
             ("mix.record_arm", true) => Some(crate::help::Id::ArrangeGroupArm),
             ("mix.solo", _) => Some(crate::help::Id::ArrangeHeaderSolo),
+            ("mix.mute", _) if !t.can_mute() => Some(crate::help::Id::ArrangeHeaderMasterMute),
             ("mix.mute", _) => Some(crate::help::Id::ArrangeHeaderMute),
             _ => None,
         };
         if let Some(help) = help {
             crate::help::hover(ui, &resp, help);
         }
-        let resp = if cmd == "mix.mute" && t.inactive { resp.on_hover_text("Mute (track is inactive)") } else { resp };
+        let resp = if cmd == "mix.mute" && t.inactive && t.can_mute() { resp.on_hover_text("Mute (track is inactive)") } else { resp };
         let resp = match (&group, cmd) {
             (Some(g), "mix.record_arm" | "mix.input_monitor") => resp.on_hover_text(g.tip(cmd == "mix.record_arm")),
             (None, "mix.record_arm") => match crate::group_arm::frozen_arm_tip(t) {
@@ -167,7 +168,11 @@ pub(super) fn track_header(
     }
     (row.arm_lit, row.monitor_lit) = (arm, monitor);
     row.solo = toggle(app, "S", Lit::of(usize::from(m.solo), 1), TOKENS.solo, "mix.solo", true);
-    row.mute = toggle(app, "M", Lit::of(usize::from(m.mute), 1), TOKENS.mute, "mix.mute", true);
+    // The Master has no mute (ADR 0058 decision 12): its M keeps its place as a ghost that takes
+    // no click and shows no state, whatever the session stores.
+    row.mute_lit = Lit::of(usize::from(t.muted()), 1);
+    row.mute_available = t.can_mute();
+    row.mute = toggle(app, "M", row.mute_lit, TOKENS.mute, "mix.mute", row.mute_available);
     // Slice 7: A shows the track's automation lanes (Ableton's automation toggle). View state.
     let shown = app.ui.auto_shown.contains(&t.id);
     let b = Rect::from_min_size(pos2(x - 20.0, r.min.y + 5.0), vec2(19.0, 16.0));
