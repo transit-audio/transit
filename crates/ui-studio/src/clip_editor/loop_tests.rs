@@ -190,3 +190,92 @@ fn opening_zoom_to_clip_and_coming_back_show_the_first_cycle() {
     let v = r.l().view;
     assert!(v.scroll <= START as f64 && v.scroll + v.span(r.width_pt()) > START as f64, "the cycle's start is in view: {v:?}");
 }
+
+/// A one-bar loop at 140 BPM (82,285.71 samples, stored as 82,286) out to four bars, its start
+/// trimmed by `cut`, as a split there leaves the right half, and opened afresh.
+fn trimmed(cut: i64, want: (i64, i64)) -> R {
+    const CYCLE: i64 = 82_286;
+    let mut r = R::new(2, 0, START, CYCLE);
+    let id = r.clip.0;
+    r.app.run("clip.set_loop", json!({"clip": id, "start": 0, "end": CYCLE})).unwrap();
+    r.app.run("clip.loop_to", json!({"clip": id, "to": START + 4 * CYCLE})).unwrap();
+    r.app.run("edit.trim_clip", json!({"clip": id, "start": START + cut})).unwrap();
+    let c = r.app.engine.session().find_clip(r.clip).unwrap().1;
+    assert_eq!((c.start, c.looping), (START + cut, Some(ClipLoop { start: want.0, end: want.1 })), "the trim moves the loop");
+    r.frames(2);
+    assert!(r.app.open_clip(r.clip));
+    r.frames(2);
+    r
+}
+
+/// The editor on a trimmed loop: opening, Zoom to Clip and coming back all show the whole cycle,
+/// the part before the clip's start included, and playing the clip through never moves the view.
+fn keeps_its_whole_cycle(cut: i64, (lo, end): (i64, i64)) {
+    let mut r = trimmed(cut, (lo, end));
+    let (start, length) = {
+        let c = r.app.engine.session().find_clip(r.clip).unwrap().1;
+        (c.start, c.length)
+    };
+    let whole = super::view::View::fit(start + lo, end - lo, r.width_pt());
+    assert_eq!(r.l().view, whole, "opened on one cycle and its margins");
+    r.app.run("transport.play", json!({"from": 0})).unwrap();
+    let frames = length / 800;
+    let mut moved = 0;
+    for k in 0..frames {
+        let pos = r.play_at(start + k * 800);
+        moved += usize::from(r.l().view != whole);
+        if pos < start + length {
+            let x = r.l().playhead.expect("the playhead is on screen in every pass");
+            let at = whole.pos(r.l().well[0], x) - start as f64;
+            assert!(at > lo as f64 - whole.spp && at < end as f64 + whole.spp, "at {pos} it stands in the cycle: {at}");
+        }
+    }
+    assert_eq!(moved, 0, "the view moved in {moved} of {frames} frames");
+    r.app.run("transport.stop", json!({})).unwrap();
+    r.show(start + 2 * BAR, BAR);
+    r.app.clip_editor_zoom_to_clip();
+    r.frames(1);
+    assert_eq!(r.l().view, whole, "Zoom to Clip");
+    // Coming back, at a zoom the cycle just fits and at one far closer.
+    for span in [(end - lo) * 6 / 5, BAR / 20] {
+        r.show(start + 3 * BAR, span);
+        assert!(r.app.open_clip(r.clip));
+        r.frames(1);
+        let v = r.l().view;
+        let margin = (start + lo) as f64 - v.scroll;
+        assert!(margin > 0.0 && margin <= v.span(r.width_pt()) / 10.0 + 1.0, "{span} wide: back at the cycle's start: {v:?}");
+    }
+}
+
+/// Split on the bar 3 line at 140 BPM, one sample before the seam: the first pass is one sample.
+#[test]
+fn a_loop_split_on_a_bar_line_opens_on_its_whole_cycle_and_stays() {
+    keeps_its_whole_cycle(164_571, (-82_285, 1));
+}
+
+/// Split three quarters into bar 2: a quarter of the cycle plays before the first repeat.
+#[test]
+fn a_loop_split_inside_a_bar_opens_on_its_whole_cycle_and_stays() {
+    keeps_its_whole_cycle(82_286 + 61_714, (-61_714, 20_572));
+}
+
+/// A cycle longer than the clip a trim left, over a source shorter still: the zoom's bounds leave
+/// room for the whole of it.
+#[test]
+fn a_cycle_longer_than_its_clip_still_fits_the_view() {
+    let mut r = R::new(2, 0, START, BAR);
+    {
+        let c = r.app.engine.session_mut().find_clip_mut(r.clip).unwrap();
+        c.looping = Some(ClipLoop { start: -8 * BAR, end: BAR / 4 });
+        c.length = BAR / 2;
+    }
+    r.frames(2);
+    assert!(r.app.open_clip(r.clip));
+    r.frames(2);
+    assert_eq!(r.l().view, super::view::View::fit(START - 8 * BAR, 8 * BAR + BAR / 4, r.width_pt()));
+    // With no repeats the same loop plays nothing before the clip's start: the clip, whole.
+    r.app.engine.session_mut().find_clip_mut(r.clip).unwrap().length = BAR / 8;
+    r.app.clip_editor_zoom_to_clip();
+    r.frames(1);
+    assert_eq!(r.l().view, super::view::View::fit(START, BAR / 8, r.width_pt()));
+}

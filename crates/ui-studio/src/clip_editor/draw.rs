@@ -167,20 +167,23 @@ fn stack_view(app: &mut StudioApp, ui: &mut Ui, s: &Session, area: Rect, o: &Ope
     let frames = o.source.as_ref().map_or(0, |x| x.frames);
     let disk = o.audio.as_ref().is_some_and(|a| a.is_disk());
     let source_span = (axis.pos_of(frames as f64) - axis.pos_of(0.0)).abs();
-    let limits = view::limits(ppp, width, source_span, c.length, disk, c.rate());
+    // Wide enough for the fitted span: a cycle can be longer than what a trim left of its clip.
+    let (lo, hi) = editable(c);
+    let limits = view::limits(ppp, width, source_span, c.length.max(hi.saturating_sub(lo)), disk, c.rate());
     {
         let e = &mut app.clip_editor;
         if std::mem::take(&mut e.fit) {
-            e.view = View::fit(c.start, editable_length(c), width);
+            e.view = fitted(c, width);
             e.reveal = false;
         }
         if std::mem::take(&mut e.reveal) {
-            // Back to the clip at its start with the opening margin, the zoom kept. For a looped
-            // clip the margin is at most a tenth of the view, or a long cycle seen close would come
-            // back to a view that ends before the clip (#966).
-            let margin = editable_length(c) as f64 * view::MARGIN;
+            // Back to the start of the clip's editable span with the opening margin, the zoom kept.
+            // For a looped clip the margin is at most a tenth of the view, or a long cycle seen
+            // close would come back to a view that ends before it (#966).
+            let (lo, hi) = editable(c);
+            let margin = hi.saturating_sub(lo) as f64 * view::MARGIN;
             let looped = c.looping.is_some_and(|lp| lp.is_valid());
-            e.view.scroll = c.start as f64 - if looped { margin.min(e.view.span(width) * view::MARGIN) } else { margin };
+            e.view.scroll = c.start.saturating_add(lo) as f64 - if looped { margin.min(e.view.span(width) * view::MARGIN) } else { margin };
         }
         e.view.spp = e.view.spp.clamp(limits.0, limits.1);
     }
@@ -411,17 +414,32 @@ pub(super) fn folded(c: &Clip, rel: Samples) -> Samples {
     phase.saturating_add(rel - a)
 }
 
-/// How much of the clip from its start is not a repeat: a looped clip's first pass, any other
-/// clip's whole length. Opening and Zoom to Clip fit this part (#966).
-pub(super) fn editable_length(c: &Clip) -> Samples {
-    c.looping.filter(|lp| lp.is_valid()).map_or(c.length, |lp| lp.end.min(c.length))
+/// The part of the clip that is edited, in clip time (#966): everything that plays outside the
+/// repeats, and all of the cycle they play. In a clip with repeats that is the first pass, from the
+/// clip's start to the loop's end, and the cycle's own start when a split or a start trim left it
+/// before the clip's; any other clip, whole. Opening, Zoom to Clip, coming back to the clip and
+/// following all keep to this span.
+pub(super) fn editable(c: &Clip) -> (Samples, Samples) {
+    repeating(c).map_or((0, c.length), |lp| (lp.start.min(0), lp.end))
+}
+
+/// The loop of a clip that has repeats: one whose first pass ends before the clip does.
+fn repeating(c: &Clip) -> Option<ClipLoop> {
+    c.looping.filter(|lp| lp.is_valid() && lp.end < c.length)
+}
+
+/// The editor's view fitted to the editable span.
+pub(super) fn fitted(c: &Clip, width: f32) -> View {
+    let (lo, hi) = editable(c);
+    View::fit(c.start.saturating_add(lo), hi.saturating_sub(lo), width)
 }
 
 /// What following keeps to while session position `at` is inside a clip with repeats (#966).
 fn follow_cycle(c: &Clip, at: Samples) -> Option<crate::follow::Cycle> {
-    let lp = c.looping.filter(|lp| lp.is_valid() && lp.end < c.length)?;
+    repeating(c)?;
+    let (lo, end) = editable(c);
     let pos = |rel: Samples| c.start.saturating_add(rel) as f64;
-    (at >= c.start && at < c.end()).then(|| crate::follow::Cycle { at: pos(folded(c, at - c.start)), lo: pos(lp.start.min(0)), end: pos(lp.end) })
+    (at >= c.start && at < c.end()).then(|| crate::follow::Cycle { at: pos(folded(c, at - c.start)), lo: pos(lo), end: pos(end) })
 }
 
 /// The axis a cycle segment plays through: the segment as a clip of its own that reads the file

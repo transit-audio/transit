@@ -5,7 +5,6 @@
 //! arrangement. Runs before the arrangement's keys, so + and − are the editor's while it is focused.
 
 use super::MIN_H;
-use super::view::View;
 use crate::StudioApp;
 use crate::shortcuts::{Action as A, pressed};
 use crate::tokens::clip_editor as ce;
@@ -87,13 +86,12 @@ impl StudioApp {
     }
 
     /// Zoom to Clip (Z with no range, Decided 7): the clip fitted with the opening margin, a
-    /// looped clip by its first pass (#966). The view before it is kept for X.
+    /// looped clip by its editable cycle (#966). The view before it is kept for X.
     pub fn clip_editor_zoom_to_clip(&mut self) {
         let Some((_, c)) = self.clip_editor.clip.and_then(|c| self.engine.session().find_clip(c)) else { return };
-        let (start, length) = (c.start, super::draw::editable_length(c));
         let (width, _) = self.clip_editor_width();
+        let mut fitted = super::draw::fitted(c, width);
         let before = self.clip_editor.view;
-        let mut fitted = View::fit(start, length, width);
         let limits = self.clip_editor.layout.zoom_limits;
         if limits.1 > 0.0 {
             fitted.spp = fitted.spp.clamp(limits.0, limits.1);
