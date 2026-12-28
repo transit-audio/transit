@@ -567,6 +567,7 @@ mod loop_corner_tests {
             let r = loop_corner_rect(rect, strip).expect("fits");
             assert!(rect.contains_rect(r) && strip.contains_rect(r));
             assert!(rect.max.x - r.max.x >= EDGE.min(w / 4.0), "clear of the trim edge");
+            assert!(w < 200.0 || r.size() == vec2(14.0, 14.0), "full size on a wide clip: {r:?}");
             assert_eq!(zone(r4(rect), r.center(), true), DragKind::Loop, "inside the hot zone");
         }
     }
@@ -711,17 +712,17 @@ mod loop_corner_tests {
         assert_eq!(name_and_glyph(&rig).1, Some(idle));
     }
 
-    /// A looped clip shows its corner from the shortest height that keeps a header, and none below it.
+    /// A looped clip shows its corner on every row, the shortest (24 points) included.
     #[test]
-    fn a_looped_clip_too_short_for_a_header_shows_no_loop_glyph() {
+    fn a_looped_clip_shows_its_loop_glyph_at_every_row_height() {
         let mut rig = Rig::new();
         let track = rig.app.arrange.layout.clips.last().expect("a clip is laid out").track;
         // The clip is 2 points shorter than its row.
-        for (row, shown) in [(24.0, false), (27.0, false), (28.0, true), (46.0, true)] {
+        for row in [24.0, 27.0, 28.0, 46.0] {
             rig.app.run("track.height", json!({"tracks": [track], "height": row})).unwrap();
             rig.frames(3, None);
             assert_eq!(rig.clip().height(), row - 2.0);
-            assert_eq!(name_and_glyph(&rig).1.is_some(), shown, "a {row} point row");
+            assert!(name_and_glyph(&rig).1.is_some(), "a {row} point row");
         }
     }
 

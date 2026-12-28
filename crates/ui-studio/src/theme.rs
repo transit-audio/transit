@@ -301,9 +301,11 @@ pub const TRANSPORT_H: f32 = 40.0;
 pub const STATUS_H: f32 = 22.0;
 /// Height of a clip's header strip (its name and loop corner).
 pub const CLIP_NAME_H: f32 = 18.0;
-/// The shortest clip with a loop corner: it leaves 8 points of body under the header to move the
-/// clip by. A shorter clip shows only its name, trims at its edges and moves everywhere else.
-pub const CLIP_HEADER_MIN_H: f32 = CLIP_NAME_H + 8.0;
+/// The shortest clip with a loop corner: the clip of the shortest row (24 points, less the 2 between
+/// rows), since the corner is the only gesture that loops a clip. It is moved by the rest of its
+/// header and the 4 points under it. A shorter clip (in a take lane) trims at its edges and moves
+/// everywhere else. The waveform, notes and fades need more: a body of their own over 4 points.
+pub const CLIP_HEADER_MIN_H: f32 = CLIP_NAME_H + 4.0;
 
 /// egui's own widgets in `t`'s colors, by the application chrome rules (#326, the maintainer's
 /// second design document; `chrome` in tokens.json): flat graphite, no shadows.
