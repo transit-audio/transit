@@ -288,6 +288,51 @@ fn a_live_read_that_fails_is_reported_and_the_next_prime_streams_the_file_not_th
     }
 }
 
+/// A file held in memory that counts the frames its readers read.
+struct Counting {
+    inner: Fake,
+    read: Arc<AtomicUsize>,
+}
+
+impl DiskFile for Counting {
+    fn read_at(&mut self, at: u64, frames: usize, out: &mut Vec<Vec<f32>>) -> std::io::Result<usize> {
+        let n = self.inner.read_at(at, frames, out)?;
+        self.read.fetch_add(n, Ordering::Relaxed);
+        Ok(n)
+    }
+}
+
+#[test]
+fn two_distant_clips_of_one_file_read_it_in_step_not_a_window_per_pass_issue_957() {
+    let frames: usize = 200_000;
+    let data = ramp(1, frames);
+    let shared = Arc::new(data.clone());
+    let read = Arc::new(AtomicUsize::new(0));
+    let (file, counted) = (Arc::clone(&shared), Arc::clone(&read));
+    let opener: Opener =
+        Arc::new(move || Ok(Box::new(Counting { inner: Fake { data: Arc::clone(&file) }, read: Arc::clone(&counted) }) as Box<dyn DiskFile>));
+    // Reader windows of 4,096 frames, rings of 1,024: the two clips sit 100,000 frames apart.
+    let d = DiskSource::with_windows(PathBuf::from("long.wav"), 1, frames as u64, 48_000, 1_024, 4_096, opener);
+    let (near, far) = (map(1, 150_000), map(2, 150_000));
+    d.cue(&near, 0);
+    d.cue(&far, 100_000);
+    d.pump();
+    let mut k = 0;
+    while k < 20_000 {
+        for (m, at) in [(&near, k), (&far, 100_000 + k)] {
+            let v = d.stream(m, at, 64).unwrap_or_else(|| panic!("clip {} short at {at}", m.clip));
+            assert_eq!(v.get(0, at), data[0][at as usize], "clip {} at {at}", m.clip);
+            drop(v);
+        }
+        d.pump();
+        k += 64;
+    }
+    let played = 2 * k as usize;
+    let bound = 2 * played;
+    let read = read.load(Ordering::Relaxed);
+    assert!(read <= bound, "the streamer read {read} frames from the file for {played} played; at most {bound} expected");
+}
+
 #[test]
 fn the_threshold_reads_the_session_setting() {
     let mut s = Session::default();

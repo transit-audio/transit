@@ -25,7 +25,12 @@ pub(crate) struct Pump {
     /// The slot's read count when last seen, and the pass it last changed in.
     seen: Vec<(u64, u64)>,
     pass: u64,
-    cache: Option<Cache>,
+    /// One reader of the file per slot (by slot index), so rings at distant positions of one file
+    /// each keep their own window and do not reload it on every pass (issue #957).
+    caches: Vec<Option<Cache>>,
+    /// A reader the first pass opened before any slot needed one, so a file that cannot be opened
+    /// is recorded at once; the first slot that needs a reader takes it.
+    spare: Option<Cache>,
     /// One frame of every channel, for [`fill`] (sized once, on the first pass).
     frame: Vec<f32>,
     /// The file could not be opened, or a read failed: the fault is recorded on the source, which
@@ -41,6 +46,7 @@ impl DiskSource {
         let p = &mut *guard;
         p.pass += 1;
         p.maps.resize(self.slots.len(), None);
+        p.caches.resize_with(self.slots.len(), || None);
         p.frame.resize(self.channels, 0.0);
         p.seen.resize(self.slots.len(), (0, 0));
         for (i, slot) in self.slots.iter().enumerate() {
@@ -54,19 +60,12 @@ impl DiskSource {
                 self.cue_slot(p, &map, k);
             }
         }
-        if p.cache.is_none() && !p.broken {
-            match (self.opener())() {
-                Ok(file) => {
-                    p.cache = Some(Cache::new(file, self.frames, self.channels, self.cache_frames));
-                    self.clear(STREAMER);
-                }
-                Err(e) => {
-                    self.record(STREAMER, format!("could not be opened: {e}"));
-                    p.broken = true;
-                }
-            }
+        // As before the per-slot readers, a pass with no reader open opens the file, so a file that
+        // cannot be opened is recorded at once; the slots that need a reader take this one first.
+        if !p.broken && p.spare.is_none() && p.caches.iter().all(Option::is_none) {
+            let spare = self.open_reader(p);
+            p.spare = spare;
         }
-        let Some(cache) = p.cache.as_mut() else { return 0 };
         let mut written = 0;
         for (i, slot) in self.slots.iter().enumerate() {
             let (Some(map), Some(ring)) = (p.maps[i], slot.ring.get()) else { continue };
@@ -75,6 +74,21 @@ impl DiskSource {
             }
             let target = slot.read.load(Ordering::Acquire).saturating_add(self.window as i64).min(map.length);
             let mut head = slot.head.load(Ordering::Relaxed);
+            if head >= target {
+                continue;
+            }
+            if p.caches[i].is_none() {
+                if p.broken {
+                    continue;
+                }
+                let reader = match p.spare.take() {
+                    Some(reader) => Some(reader),
+                    None => self.open_reader(p),
+                };
+                let Some(reader) = reader else { continue };
+                p.caches[i] = Some(reader);
+            }
+            let Some(cache) = p.caches[i].as_mut() else { continue };
             while head < target {
                 let n = usize::try_from(target - head).unwrap_or(0).min(CHUNK);
                 fill(ring, self.window, &mut p.frame, &map, head, n, cache);
@@ -82,10 +96,10 @@ impl DiskSource {
                 slot.head.store(head, Ordering::Release);
                 written += n;
             }
-        }
-        if let Some(why) = cache.take_error() {
-            self.record(STREAMER, why);
-            p.broken = true;
+            if let Some(why) = cache.take_error() {
+                self.record(STREAMER, why);
+                p.broken = true;
+            }
         }
         written
     }
@@ -102,9 +116,26 @@ impl DiskSource {
     /// Drop the streamer's reader, so the next pass opens the file anew. After a failure the rings
     /// filled since hold silence in place of the file: they are freed too.
     pub(super) fn drop_reader(&self, p: &mut Pump) {
-        p.cache = None;
+        p.caches.iter_mut().for_each(|c| *c = None);
+        p.spare = None;
         if std::mem::take(&mut p.broken) {
             self.free_rings(p);
+        }
+    }
+
+    /// Open a new reader of the file. A failed open is recorded on the source and marks the
+    /// source broken; `None` then.
+    fn open_reader(&self, p: &mut Pump) -> Option<Cache> {
+        match (self.opener())() {
+            Ok(file) => {
+                self.clear(STREAMER);
+                Some(Cache::new(file, self.frames, self.channels, self.cache_frames))
+            }
+            Err(e) => {
+                self.record(STREAMER, format!("could not be opened: {e}"));
+                p.broken = true;
+                None
+            }
         }
     }
 
