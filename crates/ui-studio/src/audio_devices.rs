@@ -105,6 +105,9 @@ pub struct AudioDevicesLayout {
     pub calibration_measure: CalibrationLayout,
     /// The Output latency line (ADR 0072 section 5.1), while an output is open.
     pub output_latency: Option<String>,
+    /// The status on the row under it: estimating, or delay compensation off; `None` leaves the
+    /// row empty.
+    pub output_latency_status: Option<String>,
     /// The drivers of the chosen system that failed to load, as said under the Output list
     /// (native ASIO's per-driver diagnostics).
     pub diagnostics: Vec<String>,

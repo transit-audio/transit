@@ -1123,11 +1123,11 @@ calibration times the round trip and is not used for the playhead.
 
 After a change of what delays the audio (inserting, removing, reordering or bypassing a device, a
 routing change, adding or deleting a track, freezing, Low Latency on or off, or a plug-in changing
-its own latency), the line says **(estimating: audio timing not settled)** for a moment, from
+its own latency), the row under the line says **Estimating: audio timing not settled** for a moment, from
 under half a second in a small session to several seconds in a large one; meanwhile the playhead
 may be off the sound by up to the compensation involved, and it waits in place while the
 compensation grows. Fader, pan, mute, solo, parameter moves and clip edits change nothing here.
-With **Delay Compensation** off the line says so: the playhead follows Main through the master
+With **Delay Compensation** off that row says so: the playhead follows Main through the master
 inserts only, and tracks with latent plug-ins sound later than it.
 
 Meters, the metronome's visual pulse and the MIDI Monitor still run slightly ahead of the playhead,

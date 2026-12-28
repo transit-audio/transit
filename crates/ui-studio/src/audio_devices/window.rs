@@ -586,11 +586,14 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                                                     label(ui, "Output latency");
                                                     ui.vertical(|ui| {
                                                         ui.set_max_width(ui.available_width());
-                                                        let text = egui::RichText::new(&line).color(TOKENS.text_dim).size(11.5);
-                                                        let shown = ui.add(egui::Label::new(text).wrap());
-                                                        controls.push((line.clone(), "output_latency", shown.rect));
+                                                        let shown = super::output_latency::show(ui, &line);
+                                                        controls.push((line.sentence.clone(), "output_latency", shown.sentence));
+                                                        if let (Some(status), Some(rect)) = (line.status, shown.status) {
+                                                            controls.push((status.into(), "output_latency_status", rect));
+                                                        }
                                                     });
-                                                    lay.output_latency = Some(line);
+                                                    lay.output_latency = Some(line.sentence);
+                                                    lay.output_latency_status = line.status.map(str::to_owned);
                                                     ui.end_row();
                                                 }
 
