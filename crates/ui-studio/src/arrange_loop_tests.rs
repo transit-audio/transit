@@ -7,14 +7,25 @@ fn the_loop_handle_is_the_header_corner_clear_of_the_trim_edge_and_the_move_area
     // A 200-point wide clip at x 100..300, y 50..110 (the header strip is its top 18 points).
     let r = [100.0, 50.0, 300.0, 110.0];
     assert_eq!(zone(r, pos2(290.0, 55.0), false), DragKind::Loop, "upper right of the header");
-    assert_eq!(zone(r, pos2(281.0, 67.0), false), DragKind::Loop, "the zone is 20 points wide, the strip tall");
+    // The zone runs from 26 points before the right edge to the trim edge, over the whole strip.
+    for y in 50..=68 {
+        for x in [274.0, 280.0, 293.5] {
+            assert_eq!(zone(r, pos2(x, y as f32), true), DragKind::Loop, "at {x}, {y}");
+        }
+        assert_eq!(zone(r, pos2(273.5, y as f32), true), DragKind::Move, "before the zone, at {y}");
+        assert_eq!(zone(r, pos2(294.0, y as f32), true), DragKind::TrimEnd, "the trim edge, at {y}");
+    }
+    assert_eq!(zone(r, pos2(290.0, 68.5), false), DragKind::Move, "just under the strip");
     assert_eq!(zone(r, pos2(299.0, 55.0), false), DragKind::TrimEnd, "the right edge still trims, in the header too");
     assert_eq!(zone(r, pos2(294.0, 55.0), false), DragKind::TrimEnd, "up to the edge width");
     assert_eq!(zone(r, pos2(290.0, 80.0), false), DragKind::Move, "below the strip: move");
     assert_eq!(zone(r, pos2(270.0, 55.0), false), DragKind::Move, "the rest of the header moves");
     assert_eq!(zone(r, pos2(200.0, 55.0), false), DragKind::Move);
     assert_eq!(zone(r, pos2(101.0, 55.0), false), DragKind::TrimStart);
-    // A narrow clip keeps a move area between the edges and the loop zone.
+    // On a narrow clip the zone is a third of the width, so a move area stays between the edges.
+    let third = [0.0, 0.0, 60.0, 60.0];
+    assert_eq!(zone(third, pos2(40.0, 5.0), false), DragKind::Loop);
+    assert_eq!(zone(third, pos2(39.5, 5.0), false), DragKind::Move);
     let n = [0.0, 0.0, 24.0, 60.0];
     assert_eq!(zone(n, pos2(12.0, 5.0), false), DragKind::Move);
     assert_eq!(zone(n, pos2(23.0, 5.0), false), DragKind::TrimEnd);

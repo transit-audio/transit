@@ -439,8 +439,8 @@ pub(crate) fn loop_note_spans(s: &Session, c: &Clip, l: ClipLoop, later: bool, a
 
 /// Smallest loop glyph (points) worth drawing; a clip too narrow for it shows no corner.
 const LOOP_GLYPH_MIN: f32 = 6.0;
-/// The loop corner glyph's full size (points).
-const LOOP_GLYPH: f32 = 10.0;
+/// The loop corner glyph's full size (points): the header strip less 2 points above and below.
+const LOOP_GLYPH: f32 = CLIP_NAME_H - 4.0;
 /// The loop cursor badge's size (points).
 const LOOP_BADGE: f32 = 11.0;
 /// How far right and below the pointer tip the badge is centered (points).
@@ -665,7 +665,7 @@ mod loop_corner_tests {
                 Shape::Text(t) if t.galley.text() == "LoopName" => *name = Some(clip),
                 Shape::Path(path)
                     if path.points.len() == LOOP_ARC_POINTS
-                        && (path.stroke.width - 10.0 * 1.25 / 11.0).abs() < 0.01
+                        && (path.stroke.width - LOOP_GLYPH * 1.25 / 11.0).abs() < 0.01
                         && strip.contains_rect(Rect::from_points(&path.points)) =>
                 {
                     if let egui::epaint::ColorMode::Solid(c) = path.stroke.color {

@@ -43,7 +43,7 @@ pub(crate) const EDGE: f32 = 6.0;
 /// Opacity of a loop-drag ghost cycle and the notes drawn in it.
 pub(crate) const GHOST_ALPHA: f32 = 0.45;
 /// Width (points) of the loop handle's hot zone, measured back from a clip's right edge.
-const LOOP_ZONE_W: f32 = 20.0;
+const LOOP_ZONE_W: f32 = 26.0;
 /// Room under the rows for the Add Track buttons: the gap, three rows of buttons, a margin.
 const ADD_STACK_H: f32 = 8.0 + 60.0 + 22.0 + 8.0;
 /// Quick-add buttons: height, the gap between them, and the reserved right-hand slot.
