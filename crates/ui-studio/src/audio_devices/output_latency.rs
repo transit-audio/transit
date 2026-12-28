@@ -44,13 +44,19 @@ pub(crate) const SETTLED_FRAMES: u32 = 60;
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct EstimatingHold {
     left: u32,
+    /// The stream generation of the record last read: another stream's records start anew.
+    generation: u64,
     /// The last record was settled.
     settled: bool,
 }
 
 impl EstimatingHold {
-    /// Whether to show the status this frame, `approximate` being what the record says now.
-    pub(crate) fn shown(&mut self, approximate: bool) -> bool {
+    /// Whether to show the status this frame, `approximate` being what the newest record says and
+    /// `generation` its stream's. Nothing is held over from another stream.
+    pub(crate) fn shown(&mut self, generation: u64, approximate: bool) -> bool {
+        if generation != self.generation {
+            *self = EstimatingHold { generation, ..Default::default() };
+        }
         self.settled = !approximate;
         self.left = if approximate { SETTLED_FRAMES } else { self.left.saturating_sub(1) };
         self.left > 0
@@ -72,7 +78,8 @@ pub(crate) fn text(app: &mut StudioApp) -> Option<Line> {
         app.audio_devices.estimating = EstimatingHold::default();
         return None;
     };
-    latency.approximate = app.audio_devices.estimating.shown(latency.approximate);
+    let generation = app.heard.shown.map_or(0, |h| h.generation);
+    latency.approximate = app.audio_devices.estimating.shown(generation, latency.approximate);
     let s = app.engine.session();
     Some(line(&latency, calibrated, s.edit.delay_compensation, s.sample_rate.as_f64()))
 }
@@ -266,17 +273,26 @@ mod tests {
     #[test]
     fn estimating_stays_until_timing_has_been_settled_for_a_run_of_frames() {
         let mut hold = EstimatingHold::default();
-        assert!(!hold.shown(false), "settled from the start: nothing to hold");
-        assert!(hold.shown(true), "shown at the first approximate record");
+        assert!(!hold.shown(1, false), "settled from the start: nothing to hold");
+        assert!(hold.shown(1, true), "shown at the first approximate record");
         for frame in 0..600 {
-            assert!(hold.shown(frame % 7 == 0), "flickering, frame {frame}");
+            assert!(hold.shown(1, frame % 7 == 0), "flickering, frame {frame}");
         }
-        assert!(hold.shown(true));
+        assert!(hold.shown(1, true));
         for frame in 1..SETTLED_FRAMES {
-            assert!(hold.shown(false), "settled for {frame} frames");
+            assert!(hold.shown(1, false), "settled for {frame} frames");
         }
-        assert!(!hold.shown(false), "settled for {SETTLED_FRAMES} frames");
-        assert!(!hold.shown(false));
+        assert!(!hold.shown(1, false), "settled for {SETTLED_FRAMES} frames");
+        assert!(!hold.shown(1, false));
+    }
+
+    /// A new stream starts without the old one's hold. Negative control: the generation ignored.
+    #[test]
+    fn nothing_is_held_over_from_another_stream() {
+        let mut hold = EstimatingHold::default();
+        assert!(hold.shown(1, true) && hold.shown(1, false), "held in its own stream");
+        assert!(!hold.shown(2, false), "the next stream is settled");
+        assert!(hold.shown(2, true) && hold.shown(2, false), "and holds its own");
     }
 
     /// Frames are asked for only to finish a count: none at rest, none for as long as the record
@@ -286,14 +302,14 @@ mod tests {
     fn the_window_is_redrawn_only_while_settled_frames_are_counted() {
         let mut hold = EstimatingHold::default();
         assert!(!hold.wants_frame(), "nothing read yet");
-        hold.shown(false);
+        hold.shown(1, false);
         assert!(!hold.wants_frame(), "settled from the start");
         for frame in 0..600 {
-            hold.shown(true);
+            hold.shown(1, true);
             assert!(!hold.wants_frame(), "approximate, frame {frame}");
         }
         let mut asked = 0;
-        while hold.shown(false) {
+        while hold.shown(1, false) {
             assert!(hold.wants_frame(), "counting, {asked} asked for");
             asked += 1;
         }

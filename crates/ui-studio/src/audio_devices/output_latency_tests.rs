@@ -52,6 +52,22 @@ fn the_output_latency_line_is_drawn_while_an_output_is_open() {
     }
 }
 
+/// Closing the window ends the hold: opened again on settled timing it does not say estimating.
+/// Negative control: the hold kept over the close.
+#[test]
+fn a_reopened_window_does_not_show_a_held_status() {
+    let mut t = open_rig(1.0);
+    script(&t, false);
+    t.frames(2);
+    assert_eq!(t.layout()["output_latency_status"], crate::audio_devices::output_latency::ESTIMATING, "held");
+    t.app.audio_devices.open = false;
+    t.frames(1);
+    t.open_window();
+    t.frames(2);
+    assert!(t.layout()["output_latency"].is_string(), "the line is drawn again");
+    assert!(t.layout()["output_latency_status"].is_null(), "nothing is held over");
+}
+
 /// The settled and estimating states and the compensation switch change one row's text and move
 /// nothing: every control of the window keeps its place (#968). Base: the clause wrapped the line,
 /// and the Sample rate row and all below it moved. Negative control: the status row drawn only
