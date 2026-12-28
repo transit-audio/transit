@@ -680,3 +680,78 @@ fn step_entry_started_in_a_repeat_starts_at_the_playhead_in_the_cycle() {
     t.frames(1);
     assert_eq!(started(&mut t), 0, "stopped in a repeat, where no playhead is drawn in the cycle");
 }
+
+/// A trimmed loop at bar 1, open in the piano roll, its cycle running from three quarters of a bar
+/// before the song's start: at a view of one bar and of four and a half, the playhead is on screen
+/// in every frame of six bars, and the note before bar 1 is drawn and can be clicked.
+fn plays_in_view_at_bar_one(t: &mut T, clip: ClipId, bar: i64) {
+    let (lo, end) = (-bar * 3 / 4, bar / 4);
+    assert_eq!((t.app.keys.layout.clip, t.app.keys.layout.clip_start_ticks), (Some(clip.0), 0));
+    assert_eq!(t.app.keys.layout.loop_cycle, Some((lo, end)));
+    for bars in [1.01, 4.5] {
+        t.view_bars(bars);
+        t.app.open_keys(clip);
+        t.frames(2);
+        let g = t.app.keys.layout.grid;
+        t.play();
+        let mut lost = Vec::new();
+        for k in 0..6 * 32 {
+            let rel = t.playhead_at(k * bar / 32);
+            if !t.app.keys.layout.playhead.is_some_and(|x| x >= g[0] && x <= g[2]) {
+                lost.push(rel);
+            }
+        }
+        assert!(lost.is_empty(), "{bars} bars wide: no playhead on screen in {} of 192 frames, first at {:?}", lost.len(), lost.first());
+        t.app.run("transport.stop", json!({})).unwrap();
+        // Scrolled as far left as it goes, the view starts at the cycle's start and no earlier.
+        t.app.keys.scroll = (-10 * bar) as f64;
+        t.frames(2);
+        assert_eq!(t.view().0, lo as f64, "{bars} bars wide");
+        let note = t.app.keys.layout.notes.iter().find(|n| n.start == lo).expect("the note before bar 1 is drawn").rect;
+        assert!(note[0] >= g[0] && note[2] <= g[2] && note[1] >= g[1] && note[3] <= g[3], "{note:?} in {g:?}");
+        t.frames(40);
+        t.click(mid(note));
+        t.frames(2);
+        let selected: Vec<_> = t.app.keys.layout.notes.iter().filter(|n| n.selected).map(|n| n.start).collect();
+        assert_eq!(selected, [lo], "{bars} bars wide: a click takes the note before bar 1");
+    }
+}
+
+/// The start of a trimmed loop set to bar 1.
+#[test]
+fn a_trimmed_loop_at_bar_one_plays_in_view() {
+    let mut t = T::open();
+    let bar = t.clip_ticks();
+    // An unlooped clip at bar 1 has nothing earlier to show: its view stops at bar 1.
+    t.app.keys.scroll = -bar as f64;
+    t.frames(2);
+    assert_eq!(t.view().0, 0.0);
+    t.add(60, 0, bar / 8);
+    t.loop_to_bars(0, 8);
+    let clip = t.clip;
+    t.app.run("edit.trim_clip", json!({"clip": clip.0, "start": t.samples(bar + bar * 3 / 4)})).unwrap();
+    t.app.engine.session_mut().find_clip_mut(clip).unwrap().start = 0;
+    t.frames(2);
+    plays_in_view_at_bar_one(&mut t, clip, bar);
+}
+
+/// The same by hand: a looped clip split inside bar 2 and its right half moved to bar 1.
+#[test]
+fn the_right_half_of_a_split_loop_moved_to_bar_one_plays_in_view() {
+    let mut t = T::open();
+    let bar = t.clip_ticks();
+    t.add(60, 0, bar / 8);
+    t.loop_to_bars(0, 8);
+    let cut = t.samples(bar + bar * 3 / 4);
+    t.app.run("edit.separate", json!({"tracks": [t.track.0], "at": cut})).unwrap();
+    let right = {
+        let s = t.app.engine.session();
+        let track = s.tracks.iter().find(|x| x.id == t.track).unwrap();
+        track.clips().iter().find(|c| c.start == cut).expect("the right half").id
+    };
+    t.app.run("edit.move_clips", json!({"clips": [right.0], "to": 0})).unwrap();
+    t.frames(2);
+    assert!(t.app.open_keys(right));
+    t.frames(2);
+    plays_in_view_at_bar_one(&mut t, right, bar);
+}

@@ -113,8 +113,11 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
     }
     let last_row = row_map.last_rank();
     app.keys.top = row_map.pitch(row_map.rank(app.keys.top).clamp((rows - 1.0).min(last_row), last_row));
-    // Never before the session start: bar 1, or the start of a pre-count zone (ADR 0052).
-    app.keys.scroll = app.keys.scroll.max((s.tempo.samples_to_ticks(s.start(), s.sample_rate) - cv.c0) as f64);
+    // Never before the session start: bar 1, or the start of a pre-count zone (ADR 0052). A trimmed
+    // loop near it can have the start of its cycle earlier still: that is edited and shows the
+    // playhead in every repeat, so the view reaches it (#966).
+    let first = s.tempo.samples_to_ticks(s.start(), s.sample_rate) - cv.c0;
+    app.keys.scroll = app.keys.scroll.max(cv.editable_cycle().map_or(first, |(lo, _)| first.min(lo)) as f64);
     let step_cur = app.step_cursor(ppt, grid.width());
     let map = Map {
         gx0: grid.min.x,
