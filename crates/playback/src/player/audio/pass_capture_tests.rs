@@ -193,13 +193,12 @@ fn a_pause_keeps_what_was_heard_before_it_and_says_of_the_rest_that_it_is_in_no_
     rig.event(1_760, 100, on(61));
     rig.event(1_800, 80, on(62));
     rig.event(1_900, 80, on(63));
-    let (events, losses) = rig.got();
-    let got: Vec<_> = events.iter().map(|e| (e.event.message, e.spots)).collect();
     let heard = |arrival: u64| [Spot::Nowhere, part(0, arrival as Samples * 10), part(0, (arrival as Samples - 48) * 10)];
-    assert_eq!((got, losses), (vec![(on(60), heard(1_650))], None), "the others were played in the pause, which is not over");
+    assert_eq!(rig.got(), (Vec::new(), None), "each may have come with the next start, which is not there yet");
     rig.restart(1, 2_000, 0.0);
     rig.play(2_100, 1.0, 2_300);
-    let of_the_pause = [(on(61), heard(1_660)), (on(62), [Spot::Nowhere, Spot::Nowhere, part(0, 16_720)]), (on(63), [Spot::Nowhere; 3])];
+    let of_the_pause =
+        [(on(60), heard(1_650)), (on(61), heard(1_660)), (on(62), [Spot::Nowhere, Spot::Nowhere, part(0, 16_720)]), (on(63), [Spot::Nowhere; 3])];
     assert_eq!(rig.spots(), of_the_pause, "each says where it is for each way of placing it, the one that is in none too");
     rig.event(2_050, 40, on(64));
     // Before the start's first frame, in the time a frame takes: one sample.
@@ -223,6 +222,42 @@ fn a_note_that_would_sound_after_a_restart_with_no_stop_is_in_no_part_as_it_soun
     assert_eq!(got, [(on(60), Spot::Nowhere, heard(1_650)), (on(61), part(0, 16_900), heard(1_590))]);
 }
 
+/// With no Stop before it the start's Clock arrives while the part before still plays. A note that came with the Clock is
+/// at the new part's start as it sounded, wherever it would have come out; by its arrival it is in the part that
+/// played. One that came before the Clock stays as it is.
+#[test]
+fn a_note_that_came_with_a_restart_without_a_stop_is_at_the_new_parts_start() {
+    let mut rig = Rig::new();
+    rig.play(1_100, 11.0, 1_700);
+    for (n, frame) in [1_650, 1_690, 1_720, 1_820].into_iter().enumerate() {
+        rig.event(frame, (frame - 1_640) as u32, on(60 + n as u8));
+        rig.event(frame, (frame - 1_639) as u32, on(70 + n as u8));
+    }
+    rig.b.stop(at(1_700), &place, EndedBy::Restart);
+    rig.restart(1, 1_700, 0.0);
+    rig.b.take_with_start(1_640, &place);
+    rig.play(1_800, 1.0, 2_000);
+    let sounded = [part(0, 16_500), part(0, 16_900), part(1, 0), part(1, 0)];
+    let before = [part(0, 16_500), part(0, 16_900), Spot::Nowhere, Spot::Nowhere];
+    let mut expected = Vec::new();
+    for n in 0..4 {
+        expected.push((on(60 + n), [sounded[usize::from(n)], part(0, 16_400), part(0, 15_920)]));
+        expected.push((on(70 + n), [before[usize::from(n)], part(0, 16_390), part(0, 15_910)]));
+    }
+    assert_eq!(rig.spots(), expected);
+}
+
+/// The recording ends while the master stands: what was played in the pause is given out as in no part.
+#[test]
+fn a_note_of_a_pause_that_ends_with_the_recording_is_given_out() {
+    let mut rig = Rig::new();
+    rig.play(1_100, 11.0, 1_700);
+    rig.b.stop(at(1_700), &place, EndedBy::MasterStop);
+    rig.event(1_900, 0, on(60));
+    rig.b.close(at(2_000), &place, ClosedBy::Stop);
+    assert_eq!(rig.spots(), [(on(60), [Spot::Nowhere; 3])]);
+}
+
 /// The frame a stop takes effect at is not heard any more: an event at that very frame waits until it was
 /// presented, and is in no part if the stop comes first.
 #[test]
@@ -233,6 +268,7 @@ fn an_event_at_the_very_frame_of_the_stop_did_not_sound() {
     rig.event(1_700, 0, on(60));
     rig.event(1_699, 0, on(61));
     rig.b.stop(at(1_700), &place, EndedBy::MasterStop);
+    rig.b.close(at(1_800), &place, ClosedBy::Stop);
     let sounded: Vec<_> = rig.spots().into_iter().map(|(message, spots)| (message, spots[0])).collect();
     assert_eq!(sounded, [(on(60), Spot::Nowhere), (on(61), part(0, 16_990))]);
 }
@@ -508,11 +544,28 @@ fn a_failed_fill_gives_up_its_notes_and_says_of_which_tracks() {
     let mut given = Vec::new();
     assert_eq!(rig.events.read(|captured| given.push(captured)), None);
     assert_eq!(given, [1, 2, 2].map(|track| Captured::GivenUp(transit_model::TrackId(track))));
+    assert!(rig.b.capture.waiting.is_empty(), "the next recording has all the room");
     assert_eq!(rig.events.read(|captured| panic!("given again: {captured:?}")), None);
     let mut records = Vec::new();
     let known = rig.readers[0].read(|r| records.push(r.what));
     assert!(known.closed && !known.engaged());
     assert_eq!(records.last(), Some(&What::Close { why: ClosedBy::Fault }));
+}
+
+/// More was played in the fill that failed than there is room for: that is said too.
+#[test]
+fn a_failed_fill_says_from_where_notes_may_be_missing() {
+    let mut rig = Rig::new();
+    rig.play(1_100, 11.0, 1_600);
+    let _ = rig.got();
+    rig.b.fill_begins(at(1_600), &place);
+    for _ in 0..=crate::midi_capture::CAPACITY {
+        rig.event(1_550, 0, on(61));
+    }
+    rig.b.fill_ends(false);
+    let mut given = 0;
+    assert_eq!(rig.events.read(|_| given += 1), Some(1_550));
+    assert_eq!(given, crate::midi_capture::CAPACITY);
 }
 
 /// A controller that changed in the pause is written once as the part begins, after what came before it.

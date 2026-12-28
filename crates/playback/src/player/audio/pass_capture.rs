@@ -206,11 +206,18 @@ impl PassBoundaries {
 
     /// The present part's start came with the Clock that arrived at `from` and is applied only now: the notes that
     /// arrived since were played with it, and belong to the part from its first frame on. They wait since the pause.
+    /// With no Stop before it they arrived while the part before still played: there they lie by their arrival and as
+    /// heard, but what the start silenced is at the start as it sounded.
     fn take_with_start(&mut self, from: u64, place: &impl Fn(f64) -> Samples) {
         let (Some(pass), Some(began)) = (self.pass.filter(|p| p.open), self.began[0]) else { return };
         for w in &mut self.capture.waiting {
-            if w.ticket == pass.ticket && w.open.is_none() && w.host_ns >= from && w.is_note() {
+            if w.ticket != pass.ticket || w.host_ns < from || !w.is_note() || w.open == Some(pass.part) {
+                continue;
+            }
+            if w.open.is_none() {
                 *w = Waiting { event: CapturedEvent { frame: began.first, lead: 0, ..w.event }, open: Some(pass.part), spots: [None; 3], ..*w };
+            } else if !matches!(w.spots[0], Some(Spot::Part { .. })) {
+                w.spots[0] = Some(Spot::Part { part: pass.part, position: began.from });
             }
         }
         self.look_again(self.capture.presented, false, place);
@@ -274,12 +281,14 @@ impl PassBoundaries {
         }
     }
 
-    /// Keeps `waiting` if it has all its answers, and, played in a pause, once that is over (`closed`: the pass is).
+    /// Keeps `waiting` if it has all its answers. A note played in a pause, or silenced by the stop, waits until that is
+    /// over (`closed`: the pass is), as it may have come with the next start.
     /// A note of the pause that is in no part is given out as that: which way of placing it counts, and so whether
     /// it is in its take, is known only to who reads it.
     fn settle(&mut self, waiting: &Waiting, closed: bool) -> bool {
         let pause = waiting.open.is_none();
-        if pause && waiting.is_note() && !closed && self.pass.is_some_and(|p| p.ticket == waiting.ticket && !p.open) {
+        let stopped = !closed && self.pass.is_some_and(|p| p.ticket == waiting.ticket && !p.open);
+        if stopped && waiting.is_note() && (pause || waiting.spots[0] == Some(Spot::Nowhere)) {
             return false;
         }
         let [Some(sounded), Some(arrival), Some(heard)] = waiting.spots else { return false };
@@ -378,7 +387,7 @@ impl PassBoundaries {
         let mut n = 0;
         while let Some(w) = self.capture.waiting.get(n).copied() {
             n += 1;
-            if w.ticket == ticket && w.is_attack() {
+            if w.ticket == ticket {
                 let event = PassEvent { order: w.order, event: w.event, delay: 0, spots: [Spot::Nowhere; 3] };
                 self.keep(Captured::Event(event), w.event.frame);
             }

@@ -312,6 +312,42 @@ fn keys_held_over_a_start_and_a_stop_are_whole_on_every_track_of_the_input() {
     }
 }
 
+/// A key struck with the master's restart is recorded once, whether or not a Stop came before the Start. After a Stop it
+/// is the new part's first note. With none the part before it still plays as the key arrives: what the start then
+/// silences is the new part's first note too, and what sounded before the start took effect, at the end of an audio
+/// block longer than the lookahead, is in the part it sounded in.
+#[test]
+fn a_key_struck_with_the_restart_is_recorded_with_a_stop_or_without() {
+    for block in [128, 512, 2_048] {
+        for stops in [true, false] {
+            let mut b = band("restart-on-the-beat", block);
+            let mut script = vec![
+                (10, Run("transport.record")),
+                (24, Drum(START)),
+                (48, Key(60, true)),
+                (54, Key(60, false)),
+                (144, Drum(START)),
+                (144, Key(62, true)),
+                (150, Key(62, false)),
+            ];
+            script.extend(stops.then_some((120, Drum(STOP))));
+            b.play(300, &script);
+            b.r.run("transport.stop", json!({})).unwrap();
+            let takes = b.in_clocks(b.track);
+            if stops || block <= LEAD as u64 {
+                // The part begins with the first block that plays it, so its first note lies less than a block in.
+                let [first, second] = &takes[..] else { panic!("{block} frames, a Stop first: {stops}: {takes:?}") };
+                let (key, at, length) = second[0];
+                assert_eq!((&first[..], second.len(), key, at + length), (&[(60, 24, 6)][..], 1, 62, 6), "{block} frames, a Stop first: {stops}");
+                assert!((0..=block as i64 / 1_000).contains(&at), "{block} frames, a Stop first: {stops}: at {at}");
+            } else {
+                assert_eq!(takes.concat().iter().map(|n| n.0).collect::<Vec<_>>(), [60, 62], "{block} frames: {takes:?}");
+            }
+            assert_eq!(b.notices(), Vec::<String>::new(), "{block} frames, a Stop first: {stops}");
+        }
+    }
+}
+
 /// Stop while the recording waits for its master ends it at once: the take is what was played, up to where the
 /// master stopped. A note played in the pause is not in it, and that is said.
 #[test]
@@ -362,6 +398,8 @@ fn every_note_around_a_stop_is_in_a_take_or_told_of_on_its_own_track() {
         for track in [b.track, bass] {
             let (kept, said) = b.accounts(track);
             let told = said.iter().find(|text| text.ends_with("not recorded."));
+            let when = if asked { "just as the recording ended" } else { "while the master was stopped" };
+            assert!(told.is_none_or(|text| text.contains(when)), "{said:?}");
             let told: usize = told.map_or(0, |text| text.split(' ').next().unwrap().parse().unwrap());
             assert!(kept > 0, "{said:?}");
             missing.push((kept, told));

@@ -263,7 +263,7 @@ impl Kept {
                     let at = std::array::from_fn(|k| (instants[k], placed(e.spots[k])));
                     news.events.push(KeptEvent { track: e.event.track, channel: e.event.channel, message: e.event.message, at });
                 }
-                Captured::GivenUp(track) => news.given_up.extend(Some(track).filter(|track| tracks.contains(track))),
+                Captured::GivenUp(track) => news.given_up.push(track),
                 Captured::State { part, entry, .. } => {
                     let began = begins.iter().find(|(of, _)| *of == part).map_or(self.began, |(_, frame)| *frame);
                     // While the master stood: before the part it is written for, and in none.
