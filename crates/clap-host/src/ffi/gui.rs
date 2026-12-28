@@ -182,7 +182,8 @@ impl GuiLink {
             if let Some(show) = vt.show {
                 // SAFETY: live plugin with a created GUI; main thread (checked); in the window's
                 // plug-in scope when it is stretched (review round 3).
-                if !in_gui_scope(&g, || unsafe { show(g.plugin) }) {
+                let shown = in_gui_scope(&g, || unsafe { show(g.plugin) });
+                if !GuiLink::counts_as_shown(&g, shown, title) {
                     return Err("show failed".into());
                 }
             }
@@ -263,6 +264,7 @@ impl GuiLink {
             return Err("create failed".into());
         }
         g.created = true;
+        let name = title;
         let shown = self.header.view().title;
         let title = if shown.is_empty() { title } else { shown.as_str() };
         let header = Some(Arc::clone(&self.header));
@@ -341,13 +343,11 @@ impl GuiLink {
             GuiLink::destroy(g);
             return Err("set_parent failed".into());
         }
-        let shown = match vt.show {
-            // SAFETY: live plugin with a created, parented GUI; in the plug-in scope as above.
-            Some(f) => hostwin::in_plugin_scope(&win, || unsafe { f(g.plugin) }),
-            None => false,
-        };
+        // gui.h makes `show` a step of every open: without the function (`None`) the open fails.
+        // SAFETY: live plugin with a created, parented GUI; in the plug-in scope as above.
+        let shown = vt.show.map(|f| hostwin::in_plugin_scope(&win, || unsafe { f(g.plugin) }));
         g.window = Some(win);
-        if !shown {
+        if !shown.is_some_and(|shown| GuiLink::counts_as_shown(g, shown, name)) {
             GuiLink::destroy(g);
             return Err("show failed".into());
         }
@@ -355,6 +355,18 @@ impl GuiLink {
         log::info!("clap editor \"{title}\": scale: {}", g.scale.log_line());
         self.show_scale_menu(g);
         Ok(())
+    }
+
+    /// Whether the created GUI is shown after its `show` returned `shown`. False is not trusted for
+    /// an embedded GUI (issue #963): nih-plug returns it from every `show`, also when the editor
+    /// works, and the window on screen is the host's. The plug-in owns a floating window, so there
+    /// its answer is all the host knows.
+    fn counts_as_shown(g: &GuiInner, shown: bool, name: &str) -> bool {
+        if !shown && g.window.is_some() {
+            log::warn!("plug-in editor: {name}: show returned false; the embedded editor stays open");
+            return true;
+        }
+        shown
     }
 
     /// Puts the Scale submenu for the current state into the header strip's view (issue #153).
@@ -583,7 +595,9 @@ impl GuiLink {
                     && let Some(f) = vt.show
                 {
                     // SAFETY: live plugin with a created GUI, main thread; scoped as above.
-                    g.visible = in_gui_scope(&g, || unsafe { f(g.plugin) });
+                    let shown = in_gui_scope(&g, || unsafe { f(g.plugin) });
+                    // Not logged: a plug-in may ask at every idle. The rule is `counts_as_shown`'s.
+                    g.visible = shown || g.window.is_some();
                 }
                 if self.host.gui_hide.swap(false, Ordering::Relaxed)
                     && let Some(f) = vt.hide

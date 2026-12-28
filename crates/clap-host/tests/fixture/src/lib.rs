@@ -1014,7 +1014,8 @@ unsafe extern "C" fn gui_is_api_supported(p: *const clap_plugin, api: *const c_c
     // SAFETY: the host passes this live fixture instance on its main thread.
     let f = unsafe { fx(p) };
     match f.gui_mode {
-        Mode::NoX11 => floating,
+        Mode::NoX11 | Mode::ShowFalseFloating => floating,
+        Mode::ShowFalseEmbedded => true,
         Mode::Neither => false,
         Mode::Normal => floating || f.gui_embed > 0,
         _ => !floating,
@@ -1119,7 +1120,7 @@ unsafe extern "C" fn gui_show(p: *const clap_plugin) -> bool {
     let f = unsafe { fx(p) };
     assert!(f.gui_created, "show without create");
     gui_note(f, || "show".into());
-    if f.gui_mode == Mode::ShowFalse {
+    if matches!(f.gui_mode, Mode::ShowFalse | Mode::ShowFalseFloating) || (f.gui_mode == Mode::ShowFalseEmbedded && !f.gui_floating) {
         return false;
     }
     f.gui_visible = true;

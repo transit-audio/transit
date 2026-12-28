@@ -748,9 +748,9 @@ mod tests {
         link.close();
     }
 
-    /// The plug-in refuses to open its GUI the second time (its `show` fails once the window is
-    /// made): the open fails and no window is left behind (not even an empty frame); the editor
-    /// reads closed.
+    /// The plug-in refuses to open its GUI the second time (its `set_parent` fails once the window
+    /// is made; a false `show` does not fail an embedded open, #963): the open fails and no window
+    /// is left behind (not even an empty frame); the editor reads closed.
     #[cfg(windows)]
     #[test]
     fn a_gui_that_does_not_open_again_leaves_no_window() {
@@ -763,7 +763,7 @@ mod tests {
         show(&link);
         link.set_header(HeaderView::default(), stretch_picked());
         assert!(link.take_reopen());
-        assert!(inst.load_state(b"CMD:show_false"));
+        assert!(inst.load_state(b"CMD:set_parent_false"));
         link.close();
         assert!(link.open_with("again", |w| set_dpi(w, 144)).is_err());
         let g = link.lock();
