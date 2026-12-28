@@ -249,9 +249,9 @@ impl StudioApp {
     /// A looped clip that came to the front with only its repeats in view: the view goes to its
     /// editable cycle, as opening it does (#966).
     fn keys_leave_repeats(&mut self, clip: ClipId) {
-        let repeats_from = clip_view(self.engine.session(), clip).and_then(|v| v.cycle.map(|(_, end)| end).filter(|end| *end < v.full));
-        if repeats_from.is_some_and(|end| self.keys.scroll >= end as f64) {
-            self.keys.scroll = 0.0;
+        let cycle = clip_view(self.engine.session(), clip).and_then(|v| v.editable_cycle());
+        if let Some((lo, _)) = cycle.filter(|&(_, end)| self.keys.scroll >= end as f64) {
+            self.keys.scroll = lo as f64;
         }
     }
 

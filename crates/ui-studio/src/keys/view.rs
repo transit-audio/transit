@@ -107,8 +107,9 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
     }
     let (span_lo, span_hi) = all.span(cv.full);
     if std::mem::take(&mut app.keys.reveal) {
-        // From the earliest open clip (the foreground's start when it is the only one).
-        app.keys.scroll = span_lo as f64;
+        // From the earliest open clip (the foreground's start when it is the only one), or the
+        // foreground's cycle when a trim left that starting earlier still (#966).
+        app.keys.scroll = span_lo.min(cv.editable_cycle().map_or(0, |(lo, _)| lo)) as f64;
     }
     let last_row = row_map.last_rank();
     app.keys.top = row_map.pitch(row_map.rank(app.keys.top).clamp((rows - 1.0).min(last_row), last_row));

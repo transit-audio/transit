@@ -467,10 +467,16 @@ impl ClipView {
         tick - self.repeat_at(tick) * self.cycle.map_or(0, |(start, end)| end - start)
     }
 
+    /// The editable part of a clip with repeats (#966): from the clip's start, or the cycle's when a
+    /// split or a start trim left that earlier, to the loop's end. `None` with no repeats.
+    fn editable_cycle(&self) -> Option<(i64, i64)> {
+        self.cycle.filter(|&(_, end)| end < self.full).map(|(start, end)| (start.min(0), end))
+    }
+
     /// What following keeps to while the playhead at `tick` is inside a clip with repeats (#966).
     fn follow_cycle(&self, tick: i64) -> Option<crate::follow::Cycle> {
-        let (start, end) = self.cycle.filter(|&(_, end)| end < self.full)?;
-        (tick >= 0 && tick < self.full).then(|| crate::follow::Cycle { at: self.folded(tick) as f64, lo: start.min(0) as f64, end: end as f64 })
+        let (lo, end) = self.editable_cycle()?;
+        (tick >= 0 && tick < self.full).then(|| crate::follow::Cycle { at: self.folded(tick) as f64, lo: lo as f64, end: end as f64 })
     }
 
     /// The repeats of a looped clip's cycle from `loop.end` to the arrangement length (ADR 0019): the

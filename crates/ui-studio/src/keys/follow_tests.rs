@@ -596,3 +596,54 @@ fn opening_a_looped_clip_shows_its_editable_cycle() {
         assert!(t.shows_clip(), "playing {playing}: following the selection: {:?}", t.view());
     }
 }
+
+/// A looped clip split three quarters into bar 2: a quarter of the cycle plays before the first
+/// repeat, and the rest of it lies before the clip's start. Opening the clip, a double-click on it
+/// after the view left it and bringing it to the front of a group all show the whole cycle, and
+/// playing the clip through never moves the view.
+#[test]
+fn a_loop_split_inside_a_bar_opens_on_its_whole_cycle_and_stays() {
+    let mut t = T::open();
+    let bar = t.loop_to_bars(0, 8);
+    let first = t.clip;
+    let cut = bar + bar * 3 / 4;
+    t.app.run("edit.trim_clip", json!({"clip": first.0, "start": t.samples(cut)})).unwrap();
+    t.frames(2);
+    let (lo, end) = (-bar * 3 / 4, bar / 4);
+    assert_eq!((t.app.keys.layout.clip_start_ticks, t.app.keys.layout.loop_cycle), (cut, Some((lo, end))));
+    t.view_bars(1.01);
+    let on_cycle = |t: &T| t.view().0 == lo as f64 && t.view().1 >= end as f64;
+    // Another clip open, then this one.
+    let track = t.app.run("track.new", json!({"kind": "instrument"})).unwrap()["tracks"][0].as_u64().unwrap();
+    let (a, b) = (t.samples(6 * bar), t.samples(7 * bar));
+    let other = ClipId(t.app.run("midi.new_clip", json!({"tracks": [track], "start": a, "end": b})).unwrap()["clip"].as_u64().unwrap());
+    assert!(t.app.open_keys(other));
+    t.frames(2);
+    assert!(t.app.open_keys(first));
+    t.frames(1);
+    assert!(on_cycle(&t), "opened on the cycle: {:?}", t.view());
+    t.app.keys.scroll = (3 * bar) as f64;
+    t.frames(1);
+    t.double_click_clip(first);
+    assert!(on_cycle(&t), "back on the cycle: {:?}", t.view());
+    let held = t.view();
+    t.play();
+    let mut moved = 0;
+    for k in 0..200 {
+        let rel = t.playhead_at(cut + k * bar / 32);
+        moved += usize::from(t.view() != held);
+        assert!(rel >= 8 * bar - cut || t.on_screen(t.drawn_playhead() as i64), "at {rel} the playhead is in the cycle");
+    }
+    assert_eq!(moved, 0, "the view moved in {moved} of 200 frames");
+    t.app.run("transport.stop", json!({})).unwrap();
+    // The group's bar 7 clip in front, where this one only repeats, then this one.
+    t.app.run("edit.select", json!({"clips": [first.0, other.0]})).unwrap();
+    assert!(t.app.open_keys(other));
+    t.frames(2);
+    t.app.keys.scroll = 0.0;
+    t.frames(1);
+    t.app.keys_follow(first);
+    t.frames(1);
+    assert_eq!((t.app.keys.layout.clip, t.app.keys.layout.clips.len()), (Some(first.0), 2));
+    assert!(on_cycle(&t), "in front on its cycle: {:?}", t.view());
+}
