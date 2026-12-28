@@ -2,6 +2,7 @@
 //! while the playhead is inside what the editor shows (the open clips' spans, a looped clip's
 //! repeats included); playback elsewhere in the song leaves the view where it is. A double-click on
 //! a clip brings it into view, also when it is already the open clip, with the zoom and pitch kept.
+//! In a looped clip the view stays on the cycle being edited, never on the repeats (#966).
 
 use super::*;
 use transit_midi::Sequence;
@@ -163,21 +164,22 @@ fn the_playhead_entering_the_edited_clip_is_followed_and_paged_through_it() {
 }
 
 #[test]
-fn a_looped_clip_is_followed_through_its_repeats_and_not_past_them() {
+fn a_looped_clip_stays_on_its_cycle_through_its_repeats_and_past_them() {
     let (mut t, fill, bar) = report();
     let first = t.clip;
     // Open the fill, then the looped clip again (the report's way back).
     t.double_click_clip(fill);
     t.double_click_clip(first);
     assert!(t.shows_clip());
-    // Zoomed in so bar 8 is off screen while bar 6 is shown.
+    // Zoomed in so bars 6 and 8 are off screen while bar 1 is shown.
     t.zoom_to(240.0);
-    t.app.run("transport.play", json!({"from": 0})).unwrap();
-    // A repeat in bar 6 (inside the looped length, drawn as ghosts): followed.
-    let rel = t.playhead_at(5 * bar + bar / 2);
-    assert!(t.on_screen(rel), "the repeat at {rel} is followed: {:?}", t.view());
-    // The fill clip at bar 8 is past the looped clip's end: the view stays.
     let held = t.view();
+    t.app.run("transport.play", json!({"from": 0})).unwrap();
+    // A repeat in bar 6 (inside the looped length, drawn as ghosts): the view stays on bar 1.
+    let rel = t.playhead_at(5 * bar + bar / 2);
+    assert!(!t.on_screen(rel), "the repeat at {rel} is not paged to: {:?}", t.view());
+    assert_eq!(t.view(), held, "the view stays on the cycle");
+    // The fill clip at bar 8 is past the looped clip's end: the view stays.
     for k in 0..8 {
         let rel = t.playhead_at(7 * bar + k * bar / 4);
         assert!(!t.on_screen(rel), "the playhead {rel} is off screen");
@@ -274,4 +276,240 @@ fn following_the_playhead_does_not_page_under_a_lane_point_drag() {
     let moved = sequence.ctrls.iter().find(|c| c.kind == transit_midi::CtrlKind::PitchBend).copied().unwrap();
     assert_eq!(moved.value, 2000);
     assert_ne!(moved.tick, tick, "the drag committed: {moved:?}");
+}
+
+impl T {
+    /// The drawn playhead's tick from the open clip's start.
+    fn drawn_playhead(&self) -> f64 {
+        self.tick_at(self.app.keys.layout.playhead.expect("a moving playhead"))
+    }
+
+    /// The dimmer playhead's tick, when it is drawn.
+    fn drawn_repeat(&self) -> Option<f64> {
+        self.app.keys.layout.playhead_repeat.map(|x| self.tick_at(x))
+    }
+
+    /// The tick drawn at `x`, in a frame that did not page (the published scroll is the next
+    /// frame's).
+    fn tick_at(&self, x: f32) -> f64 {
+        let l = &self.app.keys.layout;
+        l.scroll_ticks + f64::from(x - l.grid[0]) / l.px_per_tick
+    }
+
+    /// Zoom so the grid is `bars` bars wide, the view at the clip's start.
+    fn view_bars(&mut self, bars: f32) {
+        let g = self.app.keys.layout.grid;
+        self.zoom_to((g[2] - g[0]) / (4.0 * bars));
+        self.app.keys.scroll = 0.0;
+        self.frames(1);
+    }
+
+    fn play(&mut self) {
+        self.app.run("transport.play", json!({"from": 0})).unwrap();
+    }
+
+    /// Full-height vertical lines painted at `x` in the last frame: their width and color.
+    fn lines_at(&self, x: f32) -> Vec<(f32, egui::Color32)> {
+        let l = &self.app.keys.layout;
+        let (top, bottom) = (l.ruler[1], l.velocity[3]);
+        self.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::LineSegment { points: [a, b], stroke }
+                    if (a.x - x).abs() < 0.01 && (b.x - x).abs() < 0.01 && (a.y - top).abs() < 0.01 && (b.y - bottom).abs() < 0.01 =>
+                {
+                    Some((stroke.width, stroke.color))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// Within a point of `want` at the drawn zoom.
+fn near(t: &T, got: f64, want: i64) -> bool {
+    (got - want as f64).abs() * t.app.keys.layout.px_per_tick < 1.0
+}
+
+/// #966's report: a one-bar clip looped to four bars, bar 1 filling the view. Through the repeats
+/// the view stays and the playhead shows at the matching tick of bar 1.
+#[test]
+fn a_one_bar_loop_keeps_its_bar_in_view_through_every_repeat() {
+    let mut t = T::open();
+    let bar = t.loop_to_bars(0, 4);
+    t.view_bars(1.01);
+    let held = t.view();
+    t.play();
+    for pass in 0..4 {
+        for k in 0..32 {
+            let rel = t.playhead_at(pass * bar + k * bar / 32);
+            assert!(rel >= pass * bar && rel < (pass + 1) * bar, "in bar {}: {rel}", pass + 1);
+            assert_eq!(t.view(), held, "the playhead at {rel}: the view stays on bar 1");
+            assert!(near(&t, t.drawn_playhead(), rel - pass * bar), "at {rel} the playhead shows at {}", t.drawn_playhead());
+            assert_eq!(t.drawn_repeat().is_some(), pass > 0 && t.on_screen(rel), "a second playhead at {rel} only in a repeat on screen");
+        }
+    }
+    // After the last repeat: the view stays, and the playhead is where it is.
+    for k in 0..4 {
+        let rel = t.playhead_at(4 * bar + k * bar);
+        assert_eq!(t.view(), held, "past the clip at {rel}");
+        assert!(near(&t, t.drawn_playhead(), rel), "past the clip the playhead is not folded");
+    }
+}
+
+/// Zoomed in closer than the cycle the view still follows inside it, the same in every pass, and
+/// never shows past the loop end.
+#[test]
+fn a_view_closer_than_the_cycle_pages_inside_it_in_every_pass() {
+    let mut t = T::open();
+    let bar = t.loop_to_bars(0, 4);
+    t.view_bars(0.5);
+    let w = t.view().1 - t.view().0;
+    t.play();
+    // Inside bar 1, past 97 percent of the view: it pages as before.
+    let rel = t.playhead_at(bar * 49 / 100);
+    assert!((t.view().0 - (rel as f64 - w * 0.05)).abs() < 1e-6, "paged 5 percent in: {:?} at {rel}", t.view());
+    let mut passes = Vec::new();
+    for pass in 0..4 {
+        let mut pages = Vec::new();
+        for k in 0..32 {
+            let rel = t.playhead_at(pass * bar + k * bar / 32);
+            let (lo, hi) = t.view();
+            let at = (rel - pass * bar) as f64;
+            assert!(at >= lo && at <= hi, "the position {at} inside the cycle is on screen: {:?}", (lo, hi));
+            assert!(hi <= bar as f64 + 1e-6, "the view {lo}..{hi} ends at the loop end {bar}");
+            if pages.last() != Some(&lo) {
+                pages.push(lo);
+            }
+        }
+        passes.push(pages.len());
+    }
+    assert!(passes.iter().all(|n| *n >= 3), "paged through the bar in every pass: {passes:?}");
+}
+
+/// Zoomed out over the repeats, the playhead also shows in the repeat it is in, thinner and in the
+/// repeats' own dimmed color.
+#[test]
+fn a_repeat_on_screen_shows_a_second_dimmer_playhead() {
+    let mut t = T::open();
+    let bar = t.loop_to_bars(0, 4);
+    t.view_bars(5.0);
+    let held = t.view();
+    t.play();
+    let rel = t.playhead_at(bar / 3);
+    assert!(near(&t, t.drawn_playhead(), rel));
+    assert_eq!(t.drawn_repeat(), None, "one playhead in the first pass");
+    for pass in 1..4 {
+        let rel = t.playhead_at(pass * bar + bar / 3);
+        assert_eq!(t.view(), held);
+        assert!(near(&t, t.drawn_playhead(), rel - pass * bar), "the main playhead is in the cycle");
+        assert!(near(&t, t.drawn_repeat().expect("the repeat is on screen"), rel), "the second one in the repeat");
+        let l = &t.app.keys.layout;
+        let (main, second) = (t.lines_at(l.playhead.unwrap()), t.lines_at(l.playhead_repeat.unwrap()));
+        assert_eq!(main, [(1.5, crate::theme::TOKENS.accent)]);
+        assert_eq!(second, [(1.0, crate::keys::ghost_colors().1)], "thinner and dimmer");
+    }
+    t.playhead_at(4 * bar + bar / 3);
+    assert_eq!(t.drawn_repeat(), None, "past the last repeat there is one playhead");
+}
+
+/// The fold is the clip's own loop: a loop shorter than the clip after a lead-in, a loop over the
+/// clip's first half, and one whose start a trim put before the clip's.
+#[test]
+fn the_playhead_folds_by_the_loop_region_not_the_clip_length() {
+    let bar = transit_time::TICKS_PER_QUARTER * 4;
+    let (h, q) = (bar / 2, bar / 4);
+    // Loop start and end, then a position and where it plays in the cycle.
+    let cases = [
+        (h, bar, [(q, q), (bar + q, h + q), (2 * bar + q, h + q), (3 * bar + h + q, h + q)]),
+        (0, h, [(q, q), (h + q, q), (bar + q, q), (3 * bar + h, 0)]),
+        (-q, h, [(q, q), (h + q / 2, -q / 2), (h + q, 0), (bar + q, -q)]),
+    ];
+    for (start, end, at) in cases {
+        let mut t = T::open();
+        // The clip at bar 3, so a cycle that starts before it has room on screen.
+        let looping = transit_model::ClipLoop { start: t.samples(start), end: t.samples(end) };
+        let (at_bar_3, length) = (t.samples(2 * bar), t.samples(4 * bar));
+        let id = t.clip;
+        {
+            let c = t.app.engine.session_mut().find_clip_mut(id).unwrap();
+            c.start = at_bar_3;
+            c.looping = Some(looping);
+            c.length = length;
+        }
+        t.frames(2);
+        t.view_bars(6.0);
+        t.app.keys.scroll = -bar as f64;
+        t.frames(1);
+        assert_eq!(t.app.keys.layout.loop_cycle, Some((start, end)));
+        t.play();
+        for (pos, want) in at {
+            let rel = t.playhead_at(2 * bar + pos);
+            let want = want + rel - pos;
+            let x = t.drawn_playhead();
+            assert!(near(&t, x, want), "loop {start}..{end}: the playhead at {rel} shows at {x}, wanted {want}");
+            assert_eq!(t.drawn_repeat().is_some(), pos >= end, "loop {start}..{end} at {rel}: a second playhead only in a repeat");
+        }
+        // Off the clip on both sides nothing folds.
+        for pos in [bar + h, 6 * bar + q] {
+            let rel = t.playhead_at(pos);
+            assert!(near(&t, t.drawn_playhead(), rel), "outside the clip at {rel}");
+        }
+    }
+}
+
+/// Following stays off while a gesture is held, in a repeat too.
+#[test]
+fn a_held_gesture_stops_paging_in_a_repeat() {
+    let mut t = T::open();
+    let bar = t.loop_to_bars(0, 4);
+    t.view_bars(0.5);
+    t.play();
+    t.app.keys.gesture = Some(crate::keys::KeysGesture::Band { press: egui::Pos2::ZERO, additive: false });
+    let held = t.view();
+    for at in [bar * 3 / 4, bar + bar * 3 / 4, 3 * bar + bar / 2] {
+        t.app.keys.gesture = Some(crate::keys::KeysGesture::Band { press: egui::Pos2::ZERO, additive: false });
+        t.playhead_at(at);
+        assert_eq!(t.view(), held, "no paging under a gesture at {at}");
+    }
+    t.app.keys.gesture = None;
+    t.playhead_at(bar + bar * 3 / 4);
+    assert_ne!(t.view(), held, "following resumes after it");
+}
+
+/// Several clips open: the foreground's loop decides. The bar 1 clip looped to bar 4 with another
+/// track's clip at bar 3 beside it and a third at bar 6.
+#[test]
+fn with_several_clips_open_the_foreground_loop_decides() {
+    let mut t = T::open();
+    let bar = t.loop_to_bars(0, 4);
+    let r = t.app.run("track.new", json!({"kind": "instrument"})).unwrap();
+    let track = r["tracks"][0].as_u64().unwrap();
+    let mut add = |at: i64| {
+        let (a, b) = (t.samples(at * bar), t.samples((at + 1) * bar));
+        ClipId(t.app.run("midi.new_clip", json!({"tracks": [track], "start": a, "end": b})).unwrap()["clip"].as_u64().unwrap())
+    };
+    let (third, sixth) = (add(2), add(5));
+    let first = t.clip;
+    t.app.run("edit.select", json!({"clips": [first.0, third.0, sixth.0]})).unwrap();
+    assert!(t.app.open_keys(first));
+    t.frames(3);
+    assert_eq!((t.app.keys.layout.clip, t.app.keys.layout.clips.len()), (Some(first.0), 3));
+    t.view_bars(1.01);
+    let held = t.view();
+    t.play();
+    // Bar 3 is a repeat of the foreground, though another open clip plays there.
+    let rel = t.playhead_at(2 * bar + bar / 2);
+    assert_eq!(t.view(), held);
+    assert!(near(&t, t.drawn_playhead(), rel - 2 * bar));
+    // Bar 6 is past the foreground's repeats and inside another open clip: followed, as before.
+    let rel = t.playhead_at(5 * bar + bar / 2);
+    assert!(t.on_screen(rel), "{rel}: {:?}", t.view());
+    // The unlooped bar 3 clip in front: bar 3 is followed there, unfolded.
+    t.app.keys_follow(third);
+    t.app.keys.scroll = (3 * bar) as f64;
+    t.frames(1);
+    let rel = t.playhead_at(2 * bar + bar / 2);
+    assert!(t.on_screen(rel), "{rel}: {:?}", t.view());
+    assert_eq!(t.drawn_repeat(), None);
 }

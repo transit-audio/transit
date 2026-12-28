@@ -436,7 +436,7 @@ const GHOST_LINE_ALPHA: f32 = 0.5;
 const NOTE_MIN_ALPHA: f32 = 0.45;
 
 /// The fill and outline of a ghost repeat.
-fn ghost_colors() -> (egui::Color32, egui::Color32) {
+pub(crate) fn ghost_colors() -> (egui::Color32, egui::Color32) {
     (TOKENS.accent.gamma_multiply(GHOST_FILL_ALPHA), TOKENS.accent.gamma_multiply(GHOST_LINE_ALPHA))
 }
 
@@ -459,6 +459,18 @@ impl ClipView {
             Some((start, end)) if tick >= end && tick < self.full => (tick - end) / (end - start) + 1,
             _ => 0,
         }
+    }
+
+    /// `tick` folded into the editable cycle: in a repeat, the tick whose content it plays (the
+    /// inverse of the shift [`ClipView::ghosts`] draws it with); anywhere else `tick` itself.
+    fn folded(&self, tick: i64) -> i64 {
+        tick - self.repeat_at(tick) * self.cycle.map_or(0, |(start, end)| end - start)
+    }
+
+    /// What following keeps to while the playhead at `tick` is inside a clip with repeats (#966).
+    fn follow_cycle(&self, tick: i64) -> Option<crate::follow::Cycle> {
+        let (start, end) = self.cycle.filter(|&(_, end)| end < self.full)?;
+        (tick >= 0 && tick < self.full).then(|| crate::follow::Cycle { at: self.folded(tick) as f64, lo: start.min(0) as f64, end: end as f64 })
     }
 
     /// The repeats of a looped clip's cycle from `loop.end` to the arrangement length (ADR 0019): the

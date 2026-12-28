@@ -63,7 +63,7 @@ impl View {
     /// (the open clip, its loop repeats included) and off the right 3 percent or before the left
     /// edge, the view pages so the playhead sits 5 percent in; elsewhere it stays.
     pub fn followed(&self, width: f32, pos: f64, span: (f64, f64)) -> View {
-        View { spp: self.spp, scroll: crate::follow::paged(self.scroll, self.span(width), pos, span) }
+        View { spp: self.spp, scroll: crate::follow::paged(self.scroll, self.span(width), pos, span, None) }
     }
 }
 

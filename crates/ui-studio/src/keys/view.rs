@@ -222,15 +222,26 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
     if app.is_playing() {
         // At the heard position: what Main plays now (ADR 0072 section 3).
         let rel = to_rel(app.heard_position());
-        let px = map.x(rel);
-        p.line_segment([pos2(px, ruler.min.y), pos2(px, vel.max.y)], Stroke::new(1.5, TOKENS.accent));
+        // In a repeat of the foreground clip the playhead shows where it is in the cycle being
+        // edited, and, dimmed as the repeats are, in the repeat itself when that is on screen (#966).
+        let at = cv.folded(rel);
+        let line = |x: f32, stroke: Stroke| p.line_segment([pos2(x, ruler.min.y), pos2(x, vel.max.y)], stroke);
+        if at != rel {
+            let x = map.x(rel);
+            if x >= grid.min.x && x <= grid.max.x {
+                line(x, Stroke::new(1.0, ghost_colors().1));
+                layout.playhead_repeat = Some(x);
+            }
+        }
+        let px = map.x(at);
+        line(px, Stroke::new(1.5, TOKENS.accent));
         layout.playhead = Some(px);
         // Page the view so the playhead stays on screen, only while it plays inside what the editor
         // shows (the open clips, a looped clip's repeats included); elsewhere the editor stays on
-        // its clip (#785).
+        // its clip (#785). In a clip with repeats it stays on the cycle being edited (#966).
         let w = f64::from(grid.width()) / ppt;
         if app.keys.gesture.is_none() && !app.keys.cc.dragging() {
-            app.keys.scroll = crate::follow::paged(app.keys.scroll, w, rel as f64, (span_lo as f64, span_hi as f64));
+            app.keys.scroll = crate::follow::paged(app.keys.scroll, w, rel as f64, (span_lo as f64, span_hi as f64), cv.follow_cycle(rel));
         }
         ui.ctx().request_repaint();
     }
