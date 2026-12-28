@@ -544,7 +544,8 @@ fn a_looped_clip_brought_to_the_front_shows_its_cycle() {
 
 /// Every way of opening a looped clip shows its editable cycle, the transport playing a repeat or
 /// not: a double-click on the repeated part in the arrangement, the same on the clip already open
-/// after the view went to the repeats by hand, Ctrl+Alt+K, and following a selection.
+/// after the view went to the repeats by hand, Ctrl+Alt+K, and following a selection. Paging to
+/// the repeats fails the playing half: the frame after opening left the cycle.
 #[test]
 fn opening_a_looped_clip_shows_its_editable_cycle() {
     for playing in [false, true] {
