@@ -97,9 +97,9 @@ pub(crate) fn line(l: &Latency, calibrated: bool, compensation_on: bool, rate: f
     };
     let pdc = l.compensation as f64 * 1000.0 / rate.max(1.0);
     let device = l.output_delay_ns.map(|ns| ns as f64 / 1_000_000.0);
-    // Three digits before the point in every figure, the total's included (which digits, `show`
+    // Four digits before the point in every figure, the total's included (which digits, `show`
     // decides); the driver may not have reported its own yet.
-    let longest = [Some(444.4), None].map(|device| sentence(l.provenance, device, 444.4, calibrated));
+    let longest = [Some(4444.4), None].map(|device| sentence(l.provenance, device, 4444.4, calibrated));
     Line { sentence: sentence(l.provenance, device, pdc, calibrated), status, reported: device.is_some(), longest }
 }
 
@@ -328,25 +328,30 @@ mod tests {
     }
 
     /// The height the line takes does not depend on its figures, on whether the driver has reported
-    /// one, or on the status, at any width the text wraps at (#968). Negative control: a row as tall
-    /// as its own text only.
+    /// one, or on the status, at any width the text wraps at (#968), and no text is wider than the
+    /// room, up to figures of 9,999.9 ms in all. Negative controls: a row as tall as its own text
+    /// only; the longest form with three digits, which lets a line run past the room.
     #[test]
     fn the_height_is_the_same_for_every_figure_and_status() {
         let ctx = egui::Context::default();
-        for width in (260..=640).step_by(20) {
+        for width in (180..=640).step_by(20) {
             for provenance in PROVENANCES {
                 for calibrated in [false, true] {
                     let mut heights = Vec::new();
                     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                         heights.clear();
-                        for output_delay_ns in [None, Some(0), Some(2_900_000), Some(12_900_000), Some(488_800_000)] {
-                            for compensation in [0, 341, 4_800, 23_990] {
+                        for output_delay_ns in [None, Some(0), Some(2_900_000), Some(12_900_000), Some(488_800_000), Some(4_999_900_000)] {
+                            for compensation in [0, 341, 4_800, 23_990, 240_000] {
                                 for (approximate, on) in [(false, true), (true, true), (true, false)] {
                                     let l = line(&Latency { provenance, output_delay_ns, compensation, approximate }, calibrated, on, RATE);
                                     let used = ui.vertical(|ui| {
                                         ui.set_max_width(width as f32);
-                                        show(ui, &l);
+                                        show(ui, &l)
                                     });
+                                    let right = used.response.rect.min.x + width as f32;
+                                    let texts = [Some(used.inner.sentence), used.inner.status];
+                                    let widest = texts.into_iter().flatten().map(|r| r.max.x).fold(0.0, f32::max);
+                                    assert!(widest <= right + 0.01, "{l:?} at {width}: ends at {widest}, the room at {right}");
                                     heights.push(used.response.rect.height());
                                 }
                             }
