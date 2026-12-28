@@ -24,7 +24,9 @@ pub(super) fn has_copied_track(e: &Engine) -> std::result::Result<(), String> {
 
 pub(super) fn copy(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "track.copy";
-    let tracks = copyable(e.session(), tracks_required(e, id, p)?);
+    let asked = copyable(e.session(), tracks_required(e, id, p)?);
+    // In session order, as they are pasted: the first one of the paste's reply is the top one.
+    let tracks: Vec<TrackId> = e.session().tracks.iter().map(|t| t.id).filter(|t| asked.contains(t)).collect();
     if tracks.is_empty() {
         return Err(bad(id, "the master track can't be copied"));
     }

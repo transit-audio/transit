@@ -63,7 +63,8 @@ fn several_copied_tracks_are_pasted_together_in_session_order_and_name_each_othe
     let key = KeySource { from: KeyFrom::Track(last), tap: Tap::Pre };
     e.session_mut().track_mut(keys).unwrap().mixer.inserts[0].as_mut().unwrap().key = Some(key);
     copy_track(&mut e, &["Last", "Keys"]);
-    paste_below(&mut e, "Verb");
+    let first = paste_below(&mut e, "Verb");
+    assert_eq!(first, id_of(&e, "Keys 1"), "the reply names the top one first, whatever order was asked for");
     assert_eq!(names(&e), ["Verb", "Keys 1", "Last 1", "Keys", "Last"]);
     let key = track(&e, "Keys 1").mixer.inserts[0].as_ref().unwrap().key.unwrap();
     assert_eq!(key.from, KeyFrom::Track(id_of(&e, "Last 1")));
