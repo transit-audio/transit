@@ -6,7 +6,7 @@ use super::*;
 use crate::edit as ops;
 use crate::{Clipboard, TransportRequest, cmd};
 use serde_json::json;
-use transit_model::{AutoParam, AutomationLane, Clip, ClipContent, ClipId, EditMode, Playlist, Session};
+use transit_model::{AutoParam, AutomationLane, AutomationPoint, Clip, ClipContent, ClipId, EditMode, Playlist, Session};
 use transit_time::{Range, Samples};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -302,11 +302,11 @@ fn auto_copy(e: &mut Engine, p: &Value, which: Lanes, cut: bool, id: &str) -> Re
                         let mut out = AutomationLane::new(l.param.clone());
                         out.enabled = l.enabled;
                         let (_, _, def) = l.param.range();
-                        out.set_point(0, l.value_at(r.start, def));
-                        for pt in l.points.iter().filter(|pt| pt.at > r.start && pt.at < r.end) {
-                            out.set_point(pt.at - r.start, pt.value);
-                        }
-                        out.set_point(r.len() - 1, l.value_at(r.end - 1, def));
+                        // The curve's own points, and one at each end where it has none.
+                        out.insert_points([AutomationPoint { at: 0, value: l.value_at(r.start, def) }]);
+                        out.insert_points([AutomationPoint { at: r.len() - 1, value: l.value_at(r.end - 1, def) }]);
+                        let inside = l.points.iter().filter(|pt| r.contains(pt.at));
+                        out.insert_points(inside.map(|pt| AutomationPoint { at: pt.at - r.start, value: pt.value }));
                         out
                     })
                     .collect()
@@ -549,10 +549,10 @@ fn paste_to_current_automation(e: &mut Engine, p: &Value) -> Result<Value> {
         }
         let lane = tr.lane_mut(&dst);
         lane.clear_range(at, at.saturating_add(cb.length));
-        for pt in &src.points {
-            lane.set_point(at.saturating_add(pt.at), map_value(pt.value, &src.param, &dst));
-            written += 1;
-        }
+        lane.insert_points(
+            src.points.iter().map(|pt| AutomationPoint { at: at.saturating_add(pt.at), value: map_value(pt.value, &src.param, &dst) }),
+        );
+        written += src.points.len();
     }
     Ok(super::mix_mute::noted(json!({"points": written}), skipped))
 }
@@ -570,9 +570,7 @@ fn duplicate_extend(e: &mut Engine, p: &Value) -> Result<Value> {
         if follow && let Some(tr) = s.track_mut(*t) {
             for l in &mut tr.automation {
                 let pts: Vec<_> = l.points.iter().filter(|pt| r.contains(pt.at)).copied().collect();
-                for pt in pts {
-                    l.set_point(pt.at.saturating_add(r.len()), pt.value);
-                }
+                l.insert_points(pts.into_iter().map(|pt| AutomationPoint { at: pt.at.saturating_add(r.len()), value: pt.value }));
             }
         }
     }
@@ -880,13 +878,19 @@ fn trim_glide(e: &mut Engine, p: &Value, glide: bool, pan_only: bool, id: &str) 
             let after = l.guard(r.end, cur);
             let from = l.guard(r.start, cur);
             if glide {
-                l.clear_range(r.start, r.end.saturating_add(2));
+                // The old curve goes on from the sample after the glide: read there, and left alone
+                // where the lane already has a point.
+                let next = r.end.saturating_add(1);
+                let resume = (!l.points.iter().any(|p| p.at == next)).then(|| l.guard(next, cur));
+                l.clear_range(r.start, next);
                 if r.start > 0 {
                     l.set_point(before.at, before.value);
                 }
                 l.set_point(from.at, from.value);
                 l.set_point(r.end, cur);
-                l.set_point(r.end.saturating_add(1), after.value);
+                if let Some(resume) = resume {
+                    l.set_point(resume.at, resume.value);
+                }
             } else {
                 let delta = cur - from.value;
                 let last = l.guard(r.end - 1, cur);

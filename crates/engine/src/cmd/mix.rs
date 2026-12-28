@@ -1033,9 +1033,7 @@ fn copy_to_send(e: &mut Engine, p: &Value) -> Result<Value> {
             if pts.is_empty() {
                 lane.set_point(0, v);
             }
-            for pt in pts {
-                lane.set_point(pt.at, pt.value);
-            }
+            lane.insert_points(pts);
         }
     }
     Ok(json!({}))

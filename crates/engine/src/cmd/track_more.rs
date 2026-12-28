@@ -7,7 +7,9 @@ use super::*;
 use crate::cmd;
 use serde_json::json;
 use transit_dsp::Category;
-use transit_model::{AutoParam, AutomationLane, ChannelFormat, Clip, ClipContent, Insert, Route, Session, Track, TrackId, TrackKind};
+use transit_model::{
+    AutoParam, AutomationLane, AutomationPoint, ChannelFormat, Clip, ClipContent, Insert, Route, Session, Track, TrackId, TrackKind,
+};
 use transit_time::Samples;
 
 /// Trim automation lives in a lane addressed past the last insert slot, so the mixer ignores it
@@ -513,13 +515,19 @@ fn add_to_volume(tr: &mut Track, offset: &AutomationLane, offset_default: f32) {
     }
     times.sort_unstable();
     times.dedup();
-    let base = |at: Samples| vol.as_ref().map_or(fader, |l| l.value_at(at, fader));
-    let pts: Vec<(Samples, f32)> = times.iter().map(|&at| (at, base(at) + offset.value_at(at, offset_default))).collect();
+    // At each time the sum there, and the sum just after it where either lane jumps.
+    let mut pts = Vec::with_capacity(times.len());
+    for at in times {
+        let here = vol.as_ref().map_or(fader, |l| l.value_at(at, fader)) + offset.value_at(at, offset_default);
+        let after = vol.as_ref().map_or(fader, |l| l.value_after(at, fader)) + offset.value_after(at, offset_default);
+        pts.push(AutomationPoint { at, value: here });
+        if after.to_bits() != here.to_bits() {
+            pts.push(AutomationPoint { at, value: after });
+        }
+    }
     let lane = tr.lane_mut(&AutoParam::Volume);
     lane.points.clear();
-    for (at, v) in pts {
-        lane.set_point(at, v);
-    }
+    lane.insert_points(pts);
 }
 
 fn coalesce_trim(e: &mut Engine, p: &Value) -> Result<Value> {

@@ -468,9 +468,7 @@ fn paste(e: &mut Engine, p: &Value) -> Result<Value> {
                 if !l.points.is_empty() {
                     dst.clear_range(at, at + cb.length);
                 }
-                for pt in &l.points {
-                    dst.set_point(pt.at + at, pt.value);
-                }
+                dst.insert_points(l.points.iter().map(|pt| transit_model::AutomationPoint { at: pt.at + at, value: pt.value }));
             }
         }
     }
@@ -710,9 +708,7 @@ fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
         if follow && let Some(tr) = s.track_mut(*t) {
             for l in &mut tr.automation {
                 let pts: Vec<_> = l.points.iter().filter(|p| range.contains(p.at)).copied().collect();
-                for pt in pts {
-                    l.set_point(pt.at + range.len(), pt.value);
-                }
+                l.insert_points(pts.into_iter().map(|pt| transit_model::AutomationPoint { at: pt.at + range.len(), value: pt.value }));
             }
         }
     }
