@@ -13,6 +13,14 @@ holds the keyboard as system menus do: no other shortcut acts until it closes (E
 
 Ableton's Info View and Logic's Quick Help both use Shift+?. The panel sits bottom-left and explains the control or figure under the pointer, with its key and a More button for the docs page. Help > Info Panel does the same.
 
+## Settings
+
+| Scope | Action | Keys |
+|---|---|---|
+| Global | Settings | Ctrl+, |
+
+Opens the [Settings window](user-guide.md#settings) with the keyboard in its search field, as Ableton Live and Logic Pro do. Options > Settings… does the same.
+
 ## Context menus
 
 | Scope | Action | Keys |

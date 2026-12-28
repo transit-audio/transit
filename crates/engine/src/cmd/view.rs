@@ -11,6 +11,8 @@ pub fn specs() -> Vec<CommandSpec> {
         // Window > MIDI Monitor (#91): the studio app owns the window; listed here for agents and the palette.
         cmd!(view "window.midi_mappings", "MIDI Mappings", [], None, "{value?: bool; without it the window flips}", always, |_, _| Err(bad("window.midi_mappings", "runs in the transit app only"))),
         cmd!(view "window.midi_monitor", "MIDI Monitor", [], None, "{value?: bool; without it the window flips}", always, |_, _| Err(bad("window.midi_monitor", "runs in the transit app only"))),
+        // Options > Settings... (#973): the studio app owns the window; listed here for agents.
+        cmd!(view "window.settings", "Settings...", [], None, "{value?: bool; without it the window flips}", always, |_, _| Err(bad("window.settings", "runs in the transit app only"))),
         // Window > Plug-in Windows Follow transit (#173): a studio app preference; listed for agents.
         cmd!(view "window.editors_follow", "Plug-in Windows Follow transit", [], None, "{value?: bool; without it the setting flips}", always, |_, _| Err(bad("window.editors_follow", "runs in the transit app only"))),
         // Window > Close All Editors (326-M): the studio app owns the editor windows; listed for agents.

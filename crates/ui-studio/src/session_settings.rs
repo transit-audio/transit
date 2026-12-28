@@ -28,8 +28,13 @@ pub(super) fn window(app: &mut StudioApp, ctx: &egui::Context) {
 
 fn automation(app: &mut StudioApp, ui: &mut egui::Ui) -> egui::Response {
     ui.heading("Automation");
+    touch_return(app, ui, "Touch return ramp")
+}
+
+/// The slider of the Touch return ramp, followed by `text` (Options > Settings… names it itself).
+pub(crate) fn touch_return(app: &mut StudioApp, ui: &mut egui::Ui, text: &str) -> egui::Response {
     let mut ms = app.engine.session().touch_return_ms;
-    let response = ui.add(egui::Slider::new(&mut ms, 0..=Session::MAX_TOUCH_RETURN_MS).text("Touch return ramp").suffix(" ms"));
+    let response = ui.add(egui::Slider::new(&mut ms, 0..=Session::MAX_TOUCH_RETURN_MS).text(text).suffix(" ms"));
     help::hover(ui, &response, help::Id::AutomationTouchReturn);
     if response.drag_started() {
         app.engine.end_merge();

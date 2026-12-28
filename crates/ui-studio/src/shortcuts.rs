@@ -155,6 +155,7 @@ pub enum Action {
     ZoomInterfaceIn,
     ZoomInterfaceOut,
     ResetInterfaceZoom,
+    Settings,
     Group,
     Ungroup,
     TrackUp,
@@ -416,6 +417,7 @@ pub const TABLE: &[Shortcut] = &[
     row(A::ZoomInterfaceIn, "Zoom Interface In", CMD_SHIFT, Key::Plus, S::Global, "The + key where it takes Shift."),
     row(A::ZoomInterfaceOut, "Zoom Interface Out", CMD, Key::Minus, S::Global, "Ableton: scale the whole interface."),
     row(A::ResetInterfaceZoom, "Reset Interface Zoom", CMD, Key::Num0, S::Global, "Reset the interface to 100%."),
+    row(A::Settings, "Settings", CMD, Key::Comma, S::Global, "Ableton and Logic agree."),
     row(A::ToggleBrowser, "Browser", CMD_ALT, Key::B, S::Global, "Ableton."),
     row(A::ToggleMixer, "Mixer", CMD_ALT, Key::M, S::Global, "Ableton (mixer section). Cubase's F3 opens the full mixer below."),
     row(A::ToggleDevices, "Devices", CMD_ALT, Key::L, S::Global, "Ableton (detail view)."),
@@ -842,6 +844,7 @@ fn key_name(k: Key) -> &'static str {
         Key::CloseBracket => "]",
         Key::Questionmark => "?",
         Key::Slash => "/",
+        Key::Comma => ",",
         other => other.name(),
     }
 }

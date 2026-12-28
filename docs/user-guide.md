@@ -23,6 +23,18 @@ Plug-in editor windows follow the display scale, not this zoom (each one has its
 
 See the [shortcuts reference](shortcuts.md) and **Help > Keyboard Shortcuts** for key bindings.
 
+## Settings
+
+**Options > Settings…** (**Ctrl+,**, Cmd+, on macOS) shows settings from several menus in one window. Pick
+a category on the left, or type in the search field to look through all of them: "buffer size" finds
+Audio Devices, "theme" finds Appearance. Several words must all match. **Escape** in the search field
+clears it, and closes the window when it is empty.
+
+Every change made in this window applies at once, and each setting is still in its menu. **Audio
+Devices** and **Keyboard Shortcuts** open their own windows from here; a device, rate or buffer size
+chosen in Audio Devices still waits for its Apply button. What is under **This session** is saved in the session and
+can be undone; the rest is saved on this computer.
+
 ## The window between runs
 
 The main window opens the way you left it: its size, where it was, and maximized or full screen.
