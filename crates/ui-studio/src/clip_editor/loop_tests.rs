@@ -183,4 +183,10 @@ fn opening_zoom_to_clip_and_coming_back_show_the_first_cycle() {
     r.click_mods((x, (c[1] + c[3]) / 2.0 + 6.0), 2, json!({}));
     assert!(shows_cycle(&r), "back on the first cycle: {:?}", r.l().view);
     assert_eq!(r.l().view.spp, spp, "the zoom is kept");
+    // Closer than the margin a fit leaves: the clip's start is still on screen.
+    r.show(START + 5 * BAR, BAR / 20);
+    r.frames(40);
+    r.click_mods((x, (c[1] + c[3]) / 2.0 + 6.0), 2, json!({}));
+    let v = r.l().view;
+    assert!(v.scroll <= START as f64 && v.scroll + v.span(r.width_pt()) > START as f64, "the cycle's start is in view: {v:?}");
 }
