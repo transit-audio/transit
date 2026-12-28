@@ -261,6 +261,7 @@ fn a_note_ends_at_its_release_the_next_attack_on_its_key_or_its_parts_end() {
         off(&b, 8_500, 60),
         on(&b, 6_000, 62),
         other_channel,
+        PartEvent { channel: 1, ..off(&b, 7_500, 62) },
     ];
     r.place(&pass(vec![a, b], events));
     let notes = |take| {
@@ -269,7 +270,7 @@ fn a_note_ends_at_its_release_the_next_attack_on_its_key_or_its_parts_end() {
         notes
     };
     assert_eq!(notes(1), [(0, 60, 10_000, 30_000)]);
-    let second = [(0, 60, 5_000, 1_000), (0, 60, 7_000, 1_000), (0, 60, 8_000, 500), (0, 62, 6_000, 34_000), (1, 62, 6_500, 33_500)];
+    let second = [(0, 60, 5_000, 1_000), (0, 60, 7_000, 1_000), (0, 60, 8_000, 500), (0, 62, 6_000, 34_000), (1, 62, 6_500, 1_000)];
     assert_eq!(notes(2), second);
 }
 
