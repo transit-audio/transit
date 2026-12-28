@@ -319,21 +319,28 @@ fn stack_view(app: &mut StudioApp, ui: &mut Ui, s: &Session, area: Rect, o: &Ope
     // Playhead: moving while the transport plays the clip on an active track, unmuted; else the
     // edit cursor, standing.
     let moving = app.is_playing() && !c.muted && !o.inactive;
-    // Moving, at the heard position (ADR 0072 section 3).
+    // Moving, at the heard position (ADR 0072 section 3). In a loop repeat it shows where it is in
+    // the cycle being edited, and dimmed in the repeat itself when that is on screen (#966).
     let at = if moving { app.heard_position() } else { app.cursor() };
-    let px = v.x(x0, at as f64);
-    if px >= stack_rect.min.x && px <= stack_rect.max.x {
-        p.line_segment([pos2(px, ruler.min.y), pos2(px, source_ruler.max.y)], Stroke::new(1.0, t.cursor));
-        l.playhead = Some(px);
-    }
+    let shown = if moving { c.start.saturating_add(folded(c, at.saturating_sub(c.start))) } else { at };
+    let line = |pos: Samples, ink: Color32| {
+        let x = v.x(x0, pos as f64);
+        (x >= stack_rect.min.x && x <= stack_rect.max.x).then(|| {
+            p.line_segment([pos2(x, ruler.min.y), pos2(x, source_ruler.max.y)], Stroke::new(1.0, ink));
+            x
+        })
+    };
+    l.playhead_repeat = (shown != at).then(|| line(at, t.cursor.gamma_multiply(alpha::DISABLED_SECTION))).flatten();
+    l.playhead = line(shown, t.cursor);
     l.playhead_moving = moving;
 
     input(app, ui, s, ruler, source_ruler, stack_rect, x0, l);
     // Following (decision 9): only while the playhead is inside the open clip, never while a
-    // gesture is held, never for a muted clip, an inactive track or a stopped transport.
+    // gesture is held, never for a muted clip, an inactive track or a stopped transport. In a
+    // looped clip it stays on the cycle being edited (#966).
     if moving && app.clip_editor.gesture.is_none() {
         let v = app.clip_editor.view;
-        app.clip_editor.view = v.followed(width, at as f64, (c.start as f64, c.end() as f64));
+        app.clip_editor.view = v.followed(width, at as f64, (c.start as f64, c.end() as f64), follow_cycle(c, at));
     }
     if app.is_playing() {
         ui.ctx().request_repaint();
@@ -388,6 +395,23 @@ fn segment_of(c: &Clip, rel: Samples) -> (i64, Samples, Samples, Samples) {
         Some(lp) => segment_at(c, lp, rel),
         None => (0, 0, c.length, 0),
     }
+}
+
+/// Clip time `rel` folded into the editable cycle through the segment that draws it: in a repeat,
+/// the clip time whose content it plays; in the first pass and outside the clip `rel` itself.
+pub(super) fn folded(c: &Clip, rel: Samples) -> Samples {
+    if rel < 0 || rel >= c.length {
+        return rel;
+    }
+    let (_, a, _, phase) = segment_of(c, rel);
+    phase.saturating_add(rel - a)
+}
+
+/// What following keeps to while session position `at` is inside a clip with repeats (#966).
+fn follow_cycle(c: &Clip, at: Samples) -> Option<crate::follow::Cycle> {
+    let lp = c.looping.filter(|lp| lp.is_valid() && lp.end < c.length)?;
+    let pos = |rel: Samples| c.start.saturating_add(rel) as f64;
+    (at >= c.start && at < c.end()).then(|| crate::follow::Cycle { at: pos(folded(c, at - c.start)), lo: pos(lp.start.min(0)), end: pos(lp.end) })
 }
 
 /// The axis a cycle segment plays through: the segment as a clip of its own that reads the file

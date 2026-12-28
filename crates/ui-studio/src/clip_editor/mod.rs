@@ -161,6 +161,10 @@ pub struct Layout {
     pub source_labels: Vec<(String, f32)>,
     /// The playhead's x when drawn, and whether it moves (playing, not muted, track active).
     pub playhead: Option<f32>,
+    /// The second, dimmer playhead's x: the playing position itself, while it is in a loop repeat
+    /// on screen (`playhead` is then its place in the cycle being edited).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playhead_repeat: Option<f32>,
     pub playhead_moving: bool,
     pub view: View,
     pub zoom_limits: (f64, f64),
@@ -321,6 +325,8 @@ pub fn source_path(app: &StudioApp, src: &transit_model::Source) -> Option<Strin
 mod format_tests;
 #[cfg(test)]
 mod geometry_tests;
+#[cfg(test)]
+mod loop_tests;
 #[cfg(test)]
 mod rig;
 #[cfg(test)]

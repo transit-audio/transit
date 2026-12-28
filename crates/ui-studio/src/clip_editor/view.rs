@@ -61,9 +61,10 @@ impl View {
 
     /// The view after following the playhead at `pos` (decision 9): while `pos` is inside `span`
     /// (the open clip, its loop repeats included) and off the right 3 percent or before the left
-    /// edge, the view pages so the playhead sits 5 percent in; elsewhere it stays.
-    pub fn followed(&self, width: f32, pos: f64, span: (f64, f64)) -> View {
-        View { spp: self.spp, scroll: crate::follow::paged(self.scroll, self.span(width), pos, span, None) }
+    /// edge, the view pages so the playhead sits 5 percent in; elsewhere it stays. In a clip with
+    /// repeats it keeps to `cycle`, the one being edited (#966).
+    pub(crate) fn followed(&self, width: f32, pos: f64, span: (f64, f64), cycle: Option<crate::follow::Cycle>) -> View {
+        View { spp: self.spp, scroll: crate::follow::paged(self.scroll, self.span(width), pos, span, cycle) }
     }
 }
 

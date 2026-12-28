@@ -255,7 +255,9 @@ the editor comes in the next steps.
   back, Page Up and Page Down move a screen. Alt+Shift+Up and Alt+Shift+Down make the pane taller
   or shorter, and Escape gives the keyboard back to the arrangement.
 - **While playing,** the editor scrolls along only while the playhead is inside the clip, as the
-  piano roll does; a muted clip or an inactive track shows no moving playhead.
+  piano roll does; a muted clip or an inactive track shows no moving playhead. In a looped clip it
+  stays on the first cycle: through the repeats the playhead runs inside that cycle, and a second,
+  dimmer one shows the repeat that is playing when it is on screen.
 - **Tags** at the top right of the waveform say what applies: `frozen`, `edit-locked`, `track
   inactive`, `muted`. A missing file is hatched with a card naming it.
 
