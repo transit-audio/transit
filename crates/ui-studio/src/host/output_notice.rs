@@ -37,7 +37,11 @@ impl StudioApp {
     pub(crate) fn watch_midi_withheld(&mut self) {
         let Some(player) = &self.player else { return };
         let Ok(status) = player.midi_status() else { return };
-        let on = status.output.withheld_on;
+        self.say_withheld(status.output.withheld_on);
+    }
+
+    /// Those of the output worker's report `on` not said yet, said.
+    pub(crate) fn say_withheld(&mut self, on: Vec<WithheldOn>) {
         let new = self.withheld.news(on);
         if new.is_empty() {
             return;
