@@ -48,6 +48,34 @@ fn failure(mode: &str, reason: &str) {
     assert_eq!(result, Err(reason.to_owned()));
     assert!(!inst.link().is_open());
 }
+const SHOW_FALSE_WARNING: &str = "plug-in editor: Fixture Gain: show returned false; the embedded editor stays open";
+const SHOW_FAILED_WARNING: &str = "plug-in editor not opened: Fixture Gain: show failed";
+fn warnings() -> Vec<String> {
+    LOG.with(|l| l.borrow().iter().filter(|(level, _)| *level == log::Level::Warn).map(|(_, s)| s.clone()).collect())
+}
+/// What `clap_host_gui.request_show` records.
+fn request_show(link: &GuiLink) {
+    link.host().gui_show.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+/// Set in the run of a window test on its private `Xvfb`.
+#[cfg(target_os = "linux")]
+const ON_PRIVATE_XVFB: &str = "TRANSIT_CLAP_EDITOR_ON_PRIVATE_XVFB";
+/// Runs `test`, which maps a top-level window, again on a private `Xvfb` as the XEmbed test does
+/// (E74); false where the caller runs it itself: in that run, without `Xvfb`, or not on Linux.
+fn rerun_on_private_xvfb(test: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os(ON_PRIVATE_XVFB).is_none()
+        && let Some(xvfb) = transit_test_support::xvfb::PrivateXvfb::start()
+    {
+        let module = module_path!().split_once("::").map_or(module_path!(), |(_, path)| path);
+        let args = [format!("{module}::{test}"), "--exact".into(), "--nocapture".into(), "--test-threads=1".into()];
+        let status = xvfb.rerun_current_exe(&args, ON_PRIVATE_XVFB);
+        assert!(status.success(), "{test} failed on its private Xvfb; its output is in the test log above");
+        return true;
+    }
+    let _ = test;
+    false
+}
 fn window_available() -> bool {
     cfg!(windows) || std::env::var_os("DISPLAY").is_some()
 }
@@ -71,11 +99,123 @@ fn set_parent_false_warns_once() {
         failure("set_parent_false", "set_parent failed");
     }
 }
+/// #963: nih-plug's `show` always returns false, also for an embedded editor that works. The host
+/// owns the window the GUI is parented in, so the open keeps both and warns once.
 #[test]
-fn show_false_warns_once() {
-    if window_available() {
-        failure("show_false", "show failed");
+fn show_false_keeps_an_embedded_editor_and_warns_once() {
+    if !window_available() {
+        return;
     }
+    let inst = gain("show_false");
+    let link = inst.link();
+    capture();
+    // Not raised: see the timer test on mapping windows on a shared display (E74).
+    let result = link.open_with("Fixture Gain", |_| {});
+    assert_eq!((result, warnings()), (Ok(()), vec![SHOW_FALSE_WARNING.to_owned()]));
+    {
+        let g = link.lock();
+        assert!(g.window.is_some() && g.created && g.visible, "the window and the GUI are kept, and count as visible");
+    }
+    link.close();
+}
+/// #963: a plug-in that offers both kinds stays embedded; before, false from the embedded `show`
+/// opened the floating editor instead.
+#[test]
+fn show_false_embedded_does_not_fall_back_to_floating() {
+    if !window_available() {
+        return;
+    }
+    let inst = gain("show_false_embedded");
+    let link = inst.link();
+    capture();
+    link.open_with("Fixture Gain", |_| {}).unwrap();
+    assert!(!inst.load_state(b"CMD:gui-was-floating"), "the last GUI made is the embedded one");
+    assert!(link.lock().window.is_some());
+    assert_eq!(warnings(), [SHOW_FALSE_WARNING]);
+    link.close();
+}
+/// #963: opening an embedded editor that is already created shows its window, also when `show`
+/// returns false.
+#[test]
+fn show_false_on_a_second_open_raises_the_embedded_editor() {
+    if rerun_on_private_xvfb("show_false_on_a_second_open_raises_the_embedded_editor") || !window_available() {
+        return;
+    }
+    let inst = gain("gui-embedded");
+    let link = inst.link();
+    link.open_with("Fixture Gain", |_| {}).unwrap();
+    let window = link.lock().window.as_ref().unwrap().raw();
+    assert!(!link.is_open(), "the first open here does not raise the window");
+    assert!(inst.load_state(b"CMD:show_false"));
+    capture();
+    let result = link.open_with("Fixture Gain", |_| {});
+    assert_eq!((result, warnings()), (Ok(()), vec![SHOW_FALSE_WARNING.to_owned()]));
+    assert!(link.is_open(), "raised");
+    assert_eq!(link.lock().window.as_ref().unwrap().raw(), window, "the same window");
+    link.close();
+}
+/// #963: `request_show` from the plug-in, handled at idle: an embedded editor stays visible, and
+/// one the plug-in had hidden is visible again, whatever `show` returns.
+#[test]
+fn show_false_at_idle_keeps_an_embedded_editor_visible() {
+    if rerun_on_private_xvfb("show_false_at_idle_keeps_an_embedded_editor_visible") || !window_available() {
+        return;
+    }
+    let inst = gain("gui-embedded");
+    let link = inst.link();
+    link.open("Fixture Gain").unwrap();
+    assert!(inst.load_state(b"CMD:show_false"));
+    request_show(&link);
+    link.idle();
+    assert!(link.is_open(), "still visible");
+    link.host().gui_hide.store(true, std::sync::atomic::Ordering::Relaxed);
+    link.idle();
+    assert!(!link.is_open(), "the plug-in hid it");
+    request_show(&link);
+    link.idle();
+    assert!(link.is_open(), "visible again");
+    link.close();
+}
+/// #963: the plug-in owns a floating window, so its `show` result is all the host knows: false
+/// fails the open, fails a second open, and at idle marks the editor hidden.
+#[test]
+fn show_false_fails_a_floating_editor_everywhere() {
+    failure("show_false_floating", "show failed");
+    let inst = gain("no_x11");
+    let link = inst.link();
+    link.open("Fixture Gain").unwrap();
+    assert!(inst.load_state(b"CMD:show_false_floating"));
+    capture();
+    let result = link.open("Fixture Gain");
+    assert_eq!((result, warnings()), (Err("show failed".to_owned()), vec![SHOW_FAILED_WARNING.to_owned()]));
+    request_show(&link);
+    link.idle();
+    assert!(!link.is_open(), "false marks a floating editor hidden");
+    link.close();
+}
+/// #963: gui.h makes `show` a step of every open ("After this call, the GUI may not be visible
+/// yet; don't forget to call show()", on `create`). Without the function the host cannot ask, so
+/// an embedded open fails and leaves nothing behind.
+#[test]
+fn a_missing_show_fails_an_embedded_editor() {
+    if !window_available() {
+        return;
+    }
+    let inst = gain("gui-embedded");
+    let link = inst.link();
+    {
+        let mut g = link.lock();
+        let mut vt = GuiLink::vt(&g).unwrap();
+        vt.show = None;
+        g.gui = Box::leak(Box::new(vt));
+    }
+    // Embedded only: the fixture's floating GUI would be the fallback.
+    assert!(inst.load_state(b"CMD:show_false"));
+    capture();
+    let result = link.open_with("Fixture Gain", |_| {});
+    assert_eq!((result, warnings()), (Err("show failed".to_owned()), vec![SHOW_FAILED_WARNING.to_owned()]));
+    let g = link.lock();
+    assert!(g.window.is_none() && !g.created && !g.visible);
 }
 #[test]
 fn zero_size_warns_once() {
@@ -166,7 +306,7 @@ fn host_passes_until(q: &transit_rt::gui_thread::MessageQueue, inst: &Instance, 
 #[cfg(target_os = "linux")]
 const XEMBED_ON_PRIVATE_XVFB: &str = "TRANSIT_CLAP_XEMBED_ON_PRIVATE_XVFB";
 
-/// The only test in this crate that maps a top-level window, run in a process of its own on a
+/// Maps a top-level window, so it runs in a process of its own on a
 /// private `Xvfb` (#697): this test binary runs again with only this test, on a display with no
 /// window manager and no other client. On a shared display a window manager configures the
 /// editor's frame on its own schedule (the content follows the frame by design), and one still

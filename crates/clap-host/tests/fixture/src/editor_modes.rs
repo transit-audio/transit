@@ -16,6 +16,10 @@ pub enum Mode {
     CreateFalse,
     SetParentFalse,
     ShowFalse,
+    /// Embedded and floating; only the embedded GUI's `show` returns false (#963).
+    ShowFalseEmbedded,
+    /// Floating only; its `show` returns false (#963).
+    ShowFalseFloating,
     ZeroSize,
     TimerRequired,
     XembedPlug,
@@ -30,6 +34,8 @@ impl Mode {
             "create_false" => Self::CreateFalse,
             "set_parent_false" => Self::SetParentFalse,
             "show_false" => Self::ShowFalse,
+            "show_false_embedded" => Self::ShowFalseEmbedded,
+            "show_false_floating" => Self::ShowFalseFloating,
             "zero_size" => Self::ZeroSize,
             "timer_required" => Self::TimerRequired,
             "xembed_plug" => Self::XembedPlug,
