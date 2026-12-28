@@ -145,6 +145,38 @@ fn ctrl_d_still_duplicates_clips_not_tracks() {
 }
 
 #[test]
+fn copy_track_and_paste_track_place_the_selection_below_the_clicked_header() {
+    let mut t = T::new();
+    t.select(&["A", "B"]);
+    let steps = undo_len(&mut t.app);
+    t.header_menu("A", "Copy Track");
+    assert_eq!(t.app.status, "Copied 2 tracks");
+    assert_eq!(undo_len(&mut t.app), steps, "a copy is not an undo step");
+    t.header_menu("C", "Paste Track");
+    assert_eq!(t.names(), ["A", "B", "C", "A 1", "B 1"]);
+    assert_eq!(undo_len(&mut t.app), steps + 1, "one undo step for both");
+    assert_eq!(t.app.engine.session().track_by_name("A 1").unwrap().clips().len(), 1, "with its clip");
+    assert_eq!(t.selected(), ["A 1", "B 1"]);
+    t.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(t.names(), ["A", "B", "C"]);
+}
+
+#[test]
+fn copy_track_on_an_unselected_header_takes_it_alone_and_paste_track_is_gray_before() {
+    let mut t = T::new();
+    t.select(&["A", "C"]);
+    t.header_menu("B", "Paste Track");
+    assert_eq!(t.names(), ["A", "B", "C"], "nothing to paste yet");
+    send_control(&mut t.app, "ui.key", json!({"key": "Escape"}));
+    t.frames(6);
+    t.select(&["A", "C"]);
+    t.header_menu("B", "Copy Track");
+    t.header_menu("A", "Paste Track");
+    assert_eq!(t.names(), ["A", "B 1", "B", "C"]);
+    assert_eq!(t.app.status, "Pasted as B 1");
+}
+
+#[test]
 fn the_master_is_never_a_track_to_copy() {
     let mut t = T::new();
     let master = match t.app.engine.session().master() {

@@ -518,6 +518,8 @@ fn only_changes_that_drop_a_hosted_device_capture_first() {
         // A copy of a track is made from its stored state.
         ("track.duplicate", json!({"tracks": [a]}), true),
         ("track.duplicate", json!({"tracks": [b]}), false),
+        ("track.copy", json!({"tracks": [a]}), true),
+        ("track.copy", json!({"tracks": [b]}), false),
         ("mix.insert_remove", json!({"track": a, "slot": 0}), true),
         ("mix.insert_remove", json!({"track": b, "slot": 0}), false),
         ("mix.insert", json!({"track": a, "slot": 0, "plugin": "eq7"}), true),

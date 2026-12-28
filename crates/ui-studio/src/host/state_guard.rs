@@ -214,7 +214,7 @@ impl StudioApp {
             // A width change makes its hosted instances again at once, from the stored state
             // (the instance's identity includes its channel count).
             // A group's members are copied with it.
-            "track.duplicate" => named_tracks_host(s, params) || (named_tracks_where(s, params, Track::is_folder) && any_hosted(s)),
+            "track.duplicate" | "track.copy" => named_tracks_host(s, params) || (named_tracks_where(s, params, Track::is_folder) && any_hosted(s)),
             "track.delete" | "track.change_width" | "track.load_preset" => named_tracks_host(s, params),
             "mix.instrument" | "mix.sampler_new_patch" => named_tracks_where(s, params, hosted_instrument),
             // An External Instrument also takes the track's hosted MIDI effect stages away (a stage
