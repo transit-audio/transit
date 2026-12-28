@@ -61,7 +61,7 @@ pub use player::{
 #[cfg(any(test, feature = "test-hooks"))]
 pub use player::{Clock, Deferred, Factory, PluginTestHooks};
 pub use player::{EditorOpened, LoadedIn};
-pub use player::{KeptEvent, KeptLosses, KeptNews, RecordingOver};
+pub use player::{KeptEvent, KeptNews, RecordingOver};
 pub use player::{MapHeard, MapSpec};
 /// What a reopen holds of the device's links between the old Player and its replacement
 /// ([`Player::snapshot_links`]).

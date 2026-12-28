@@ -481,7 +481,7 @@ fn no_arrival_of_a_followed_take_is_before_the_latch_or_out_of_arrival_order() {
 /// is the first state of the next part. Nothing is allocated or freed.
 #[test]
 fn the_keys_of_a_pass_lie_in_the_parts_they_were_heard_in() {
-    use super::pass_boundary::{Boundary, Captured, Losses, Spot, What, boundaries};
+    use super::pass_boundary::{Boundary, Captured, Spot, What, boundaries};
     const MS: u64 = 1_000_000;
     for callback in [128, 512, 2_048] {
         let mut k = Keys::with(Presentation::Map, 1, callback);
@@ -531,8 +531,10 @@ fn the_keys_of_a_pass_lie_in_the_parts_they_were_heard_in() {
         let begins: Vec<_> =
             told.iter().filter_map(|b| if let What::Begin { position } = b.what { Some((b.output_frame, position)) } else { None }).collect();
         assert_eq!((told.len(), begins.len()), (3, 2), "{told:?}");
-        let (mut notes, mut states) = (Vec::new(), Vec::new());
+        let (mut notes, mut nowhere, mut states) = (Vec::new(), Vec::new(), Vec::new());
         let losses = events.read(|captured| match captured {
+            // Played into the pause: for a track placed by arrival, in no part.
+            Captured::Event(e) if e.spots[1] == Spot::Nowhere => nowhere.push(e.event.message),
             Captured::Event(e) => {
                 let Spot::Part { part, position } = e.spots[1] else { panic!("{e:?}") };
                 let (frame, from) = begins[usize::from(part)];
@@ -541,12 +543,13 @@ fn the_keys_of_a_pass_lie_in_the_parts_they_were_heard_in() {
                 notes.push((part, e.event.message));
             }
             Captured::State { part, entry, .. } => states.push((part, entry.message)),
+            Captured::GivenUp(track) => panic!("no fill failed: {track:?}"),
         });
         // The release at 1,400 is of a note of the pause. It is given out as it came: what it ends is settled as the take is built.
         let expected = [(0, on(60)), (1, off(61)), (1, on(62)), (1, off(62)), (1, on(61)), (1, off(61))];
         assert_eq!(notes, expected, "{callback} frames");
         assert_eq!(states, [(1, bend)], "{callback} frames");
-        assert_eq!(losses, Losses { paused_notes: 1, ..Losses::default() }, "{callback} frames");
+        assert_eq!((nowhere, losses), (vec![on(61)], None), "{callback} frames");
         assert!(k.run.measured().iter().all(|h| h.allocs == 0 && h.frees == 0), "{callback} frames");
     }
 }

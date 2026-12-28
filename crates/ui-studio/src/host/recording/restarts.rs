@@ -13,7 +13,7 @@ use transit_engine::midi_journal::PartsLine;
 use transit_engine::recording_notice::{Reason, Said};
 use transit_engine::take_parts::{PartEvent, PassParts, Place, ordinal, read};
 use transit_model::parts_file::PassHeard;
-use transit_playback::{KeptEvent, KeptLosses, KeptNews, RecordingOver};
+use transit_playback::{KeptEvent, KeptNews, RecordingOver};
 
 /// While the master stands.
 pub(crate) const WAITING_FOR_THE_MASTER: &str =
@@ -45,8 +45,13 @@ pub(crate) struct KeptPass {
     latched: bool,
     heard: PassHeard,
     events: Vec<PartEvent>,
-    losses: KeptLosses,
+    /// The track of each note played as the output failed.
+    given_up: Vec<TrackId>,
+    /// The output frame from which events may be missing.
+    lost_from: Option<u64>,
     over: Option<RecordingOver>,
+    /// The output frame it was over at.
+    over_at: Option<u64>,
     /// What the journal does not have yet.
     unwritten: Vec<PartsLine>,
     /// Since when it waits, by the host's clock, and whether the musician was told.
@@ -74,7 +79,9 @@ impl KeptPass {
     fn take_in(&mut self, news: KeptNews, events: Vec<PartEvent>) {
         self.kept = true;
         self.latched |= news.latched;
-        self.over = self.over.or(news.over);
+        if self.over.is_none() {
+            (self.over, self.over_at) = (news.over, news.over_at);
+        }
         for line in news.lines {
             if self.heard.add(line) {
                 self.unwritten.push(PartsLine::Boundary(line));
@@ -82,12 +89,13 @@ impl KeptPass {
                 log::warn!("recording: a boundary does not follow those before it: {line:?}");
             }
         }
-        if self.losses.lost_from.is_none()
-            && let Some(frame) = news.losses.lost_from
+        if self.lost_from.is_none()
+            && let Some(frame) = news.lost_from
         {
             self.unwritten.push(PartsLine::LostFrom(frame));
         }
-        self.losses = news.losses;
+        self.lost_from = news.lost_from;
+        self.given_up.extend(news.given_up);
         self.unwritten.extend(events.iter().copied().map(PartsLine::Event));
         self.events.extend(events);
     }
@@ -156,31 +164,30 @@ impl KeptPass {
         }
     }
 
-    /// The outcomes that concern what is not in the takes, or not where it was played, each on its track.
+    /// The outcomes that concern what is not in the takes, or not where it was played, each on its track. A note is in
+    /// no take when it has no place by the way its track is placed, so the same key can be in the take of one track and
+    /// not in another's: each track is told of its own.
     fn outcomes(&self, tracks: &[TrackId], position: impl Fn(Samples) -> String) -> Vec<Said> {
-        let mut texts = Vec::new();
-        let KeptLosses { paused_notes, unplaced_notes, lost_from } = self.losses;
-        let were = |n| if n == 1 { "was" } else { "were" };
-        if paused_notes > 0 {
-            texts.push(format!(
-                "{} played while the master was stopped {} not recorded.",
-                counted(paused_notes as usize, "note"),
-                were(paused_notes)
-            ));
-        }
-        if unplaced_notes > 0 {
-            let what = "on a key held across a stop of the master";
-            texts.push(format!("{} {what} {} not recorded.", counted(unplaced_notes as usize, "note"), were(unplaced_notes)));
-        }
-        if let Some(at) = lost_from.map(|frame| position(self.position_of(frame))) {
-            texts.push(format!("Too many events. Notes and controllers after {at} may be missing."));
-        }
+        let lost = self.lost_from.map(|frame| position(self.position_of(frame)));
         let mut out = Vec::new();
         for &track in tracks {
+            let of_track = |e: &&PartEvent| e.track == track && is_attack(e);
+            let mut texts = Vec::new();
+            for missed in [Missed::BeforeIt, Missed::InAPause, Missed::AtARestart, Missed::AtTheEnd, Missed::AtTheFault] {
+                let notes = match missed {
+                    Missed::AtTheFault => self.given_up.iter().filter(|of| **of == track).count(),
+                    _ => self.events.iter().filter(of_track).filter(|e| e.place.is_none() && self.missed(e.instant) == missed).count(),
+                };
+                if notes > 0 {
+                    let were = if notes == 1 { "was" } else { "were" };
+                    texts.push(format!("{} played {} {were} not recorded.", counted(notes, "note"), missed.when()));
+                }
+            }
+            texts.extend(lost.iter().map(|at| format!("Too many events. Notes and controllers after {at} may be missing.")));
             if !texts.is_empty() {
                 out.push(Said::new(track, Reason::MidiNotRecorded(texts.join(" "))));
             }
-            let early = self.events.iter().filter(|e| e.track == track && self.is_early(e)).count();
+            let early = self.events.iter().filter(of_track).filter(|e| self.is_early(e)).count();
             if early > 0 {
                 let kept = if early == 1 { "the restarted take is" } else { "a restarted take are" };
                 let text = format!("{} played just before {kept} kept before the clip's start.", counted(early, "note"));
@@ -190,11 +197,23 @@ impl KeptPass {
         out
     }
 
+    /// When a note was played that is in no part, by the output frame that counts for its track.
+    fn missed(&self, instant: i64) -> Missed {
+        let past = |frame: u64| u64::try_from(instant).is_ok_and(|instant| instant >= frame);
+        let Some(part) = self.heard.parts.iter().rfind(|p| past(p.begin.frame)) else { return Missed::BeforeIt };
+        match part.end {
+            // The recording ended while it played: no pause.
+            Some(end) if past(end.frame) && self.over_at == Some(end.frame) => Missed::AtTheEnd,
+            Some(end) if past(end.frame) => Missed::InAPause,
+            // It would have sounded in this part, and was silenced by the start of it.
+            _ => Missed::AtARestart,
+        }
+    }
+
     /// A note played just before a part after the first one began.
     fn is_early(&self, e: &PartEvent) -> bool {
-        let note = matches!(e.msg, transit_engine::midi_take::Msg::NoteOn { velocity: 1.., .. });
         let begin = |number| self.heard.parts.iter().find(|p| p.number == number).map(|p| p.begin.position);
-        note && e.place.is_some_and(|at| at.part > 0 && begin(at.part).is_some_and(|begin| at.at < begin))
+        e.place.is_some_and(|at| at.part > 0 && begin(at.part).is_some_and(|begin| at.at < begin))
     }
 
     /// The session sample played at output frame `frame`: in its part by the session's tempo, which is near enough to
@@ -206,6 +225,32 @@ impl KeptPass {
         let at = part.begin.position.saturating_add(Samples::try_from(after).unwrap_or(Samples::MAX));
         part.end.map_or(at, |end| at.min(end.position))
     }
+}
+
+/// When a note was played that is in no take.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Missed {
+    BeforeIt,
+    InAPause,
+    AtARestart,
+    AtTheEnd,
+    AtTheFault,
+}
+
+impl Missed {
+    fn when(self) -> &'static str {
+        match self {
+            Missed::BeforeIt => "before the recording began",
+            Missed::InAPause => "while the master was stopped",
+            Missed::AtARestart => "just as the master restarted",
+            Missed::AtTheEnd => "just as the recording ended",
+            Missed::AtTheFault => "as the audio output failed",
+        }
+    }
+}
+
+fn is_attack(e: &PartEvent) -> bool {
+    matches!(e.msg, transit_engine::midi_take::Msg::NoteOn { velocity: 1.., .. })
 }
 
 /// `report` as a sentence.
@@ -355,7 +400,7 @@ impl StudioApp {
         }
         let rate = self.engine.session().sample_rate.hz();
         let pass = &mut self.restarts.pass;
-        let of_midi = pass.has_parts().then(|| read::midi_parts(&pass.heard, pass.events.clone(), pass.losses.lost_from, rate));
+        let of_midi = pass.has_parts().then(|| read::midi_parts(&pass.heard, pass.events.clone(), pass.lost_from, rate));
         let of_audio = followed.as_ref().map(|followed| read::audio_parts(&followed.heard));
         if let Some(followed) = followed {
             (pass.file, pass.file_error) = (followed.file, followed.file_error);

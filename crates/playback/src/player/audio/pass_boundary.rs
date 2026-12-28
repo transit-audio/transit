@@ -39,7 +39,7 @@ const SETS: usize = 4;
 
 #[path = "pass_capture.rs"]
 mod capture;
-pub(super) use capture::{Arrived, Losses};
+pub(super) use capture::Arrived;
 pub(crate) use capture::{Captured, Spot};
 
 /// How long a pass waits for its master to start again.
@@ -178,9 +178,8 @@ pub(super) struct PassSet {
     /// The records written, and whether the pass is closed: published when the fill is over.
     records: u16,
     captured: u32,
-    losses: Losses,
-    /// The notes captured in the present fill.
-    attacks: u32,
+    /// The output frame from which captured MIDI may be missing.
+    lost_from: Option<u64>,
     closed: bool,
     /// The close was published: nothing more is.
     done: bool,
@@ -196,8 +195,7 @@ impl PassSet {
 
     fn publish(&mut self) {
         if !self.done {
-            self.publication.count(self.losses);
-            self.attacks = 0;
+            self.publication.lost_from(self.lost_from);
             let word = Word { records: self.records, events: self.captured, closed: self.closed, fault: false, latched: true };
             self.publication.publish(self.input_seen, word);
             self.done = self.closed;
@@ -206,6 +204,7 @@ impl PassSet {
 
     fn fail(&mut self, end: Option<FaultEnd>) {
         if !self.done {
+            self.publication.lost_from(self.lost_from);
             self.publication.fail(end);
             self.done = true;
         }
@@ -310,8 +309,7 @@ impl Staging {
             input_seen: None,
             records: 0,
             captured: 0,
-            losses: Losses::default(),
-            attacks: 0,
+            lost_from: None,
             closed: false,
             done: false,
         };
@@ -370,7 +368,7 @@ impl PassBoundaries {
             // A part still being led in to is empty: it ends where it would have begun.
             let ended = pass.filter(|p| p.open).map(|p| position.map_or(p.from, place));
             let part = pass.map_or(0, |p| p.part);
-            Entry { ticket: set.ticket, end: FaultEnd { output_frame: at.output_frame, host_ns: at.host_ns, input_seen, part, ended, attacks: 0 } }
+            Entry { ticket: set.ticket, end: FaultEnd { output_frame: at.output_frame, host_ns: at.host_ns, input_seen, part, ended } }
         });
     }
 
@@ -383,12 +381,11 @@ impl PassBoundaries {
                 self.unlatched();
             }
         } else {
-            let waiting = self.attacks_waiting();
+            self.give_up_waiting();
             let entry = self.entry.take();
             let of = |set: &PassSet| entry.filter(|e| e.ticket == set.ticket).map(|e| e.end);
             for set in self.leaving[0].iter_mut().chain(&mut self.set) {
-                let end = of(set).map(|end| FaultEnd { attacks: set.attacks.saturating_add(waiting), ..end });
-                set.fail(end);
+                set.fail(of(set));
             }
             self.pass = None;
             if let Some(entry) = entry {

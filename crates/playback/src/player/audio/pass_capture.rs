@@ -57,17 +57,9 @@ pub(crate) enum Captured {
         order: u32,
         entry: StreamEntry,
     },
-}
-
-/// What was not captured, or cannot be placed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Losses {
-    /// Notes played while the master was stopped.
-    pub(crate) paused_notes: u32,
-    /// Notes of a fill that failed.
-    pub(crate) unplaced_notes: u32,
-    /// The output frame from which captured MIDI may be missing.
-    pub(crate) lost_from: Option<u64>,
+    /// A note for this track of a fill that failed: it was not heard. The reader makes these; the callback writes the
+    /// note as any and does not publish it.
+    GivenUp(transit_model::TrackId),
 }
 
 /// A live event as it is admitted.
@@ -248,14 +240,10 @@ impl PassBoundaries {
         order
     }
 
-    fn count(&mut self, change: impl FnOnce(&mut Losses)) {
-        if let Some(set) = &mut self.set {
-            change(&mut set.losses);
-        }
-    }
-
     fn lost(&mut self, frame: u64) {
-        self.count(|losses| losses.lost_from = Some(losses.lost_from.map_or(frame, |lost| lost.min(frame))));
+        if let Some(set) = &mut self.set {
+            set.lost_from = Some(set.lost_from.map_or(frame, |lost| lost.min(frame)));
+        }
     }
 
     /// Into the pass's ring. `frame`: from where MIDI may be missing if it has no room.
@@ -264,7 +252,6 @@ impl PassBoundaries {
             let kept = set.events.push(captured).is_ok();
             if kept {
                 set.captured += 1;
-                set.attacks += u32::from(matches!(captured, Captured::Event(e) if matches!(e.event.message, Message::NoteOn { .. })));
             }
             kept
         });
@@ -288,17 +275,15 @@ impl PassBoundaries {
     }
 
     /// Keeps `waiting` if it has all its answers, and, played in a pause, once that is over (`closed`: the pass is).
-    /// A note of the pause that is in no part is counted instead.
+    /// A note of the pause that is in no part is given out as that: which way of placing it counts, and so whether
+    /// it is in its take, is known only to who reads it.
     fn settle(&mut self, waiting: &Waiting, closed: bool) -> bool {
         let pause = waiting.open.is_none();
         if pause && waiting.is_note() && !closed && self.pass.is_some_and(|p| p.ticket == waiting.ticket && !p.open) {
             return false;
         }
         let [Some(sounded), Some(arrival), Some(heard)] = waiting.spots else { return false };
-        if pause && !waiting.in_a_part() {
-            if waiting.is_attack() {
-                self.count(|losses| losses.paused_notes = losses.paused_notes.saturating_add(1));
-            }
+        if pause && !waiting.in_a_part() && !waiting.is_attack() {
             return true;
         }
         let delay = self.capture.delay_frames(waiting.ticket).unwrap_or(0);
@@ -386,11 +371,19 @@ impl PassBoundaries {
         self.capture.order = order;
     }
 
-    /// The notes of the present pass that wait.
-    pub(super) fn attacks_waiting(&self) -> u32 {
-        let of = self.pass.map(|p| p.ticket);
-        let notes = self.capture.waiting.iter().filter(|w| Some(w.ticket) == of && w.is_attack());
-        u32::try_from(notes.count()).unwrap_or(u32::MAX)
+    /// The fill failed: the notes of the present pass that wait go where those captured in the fill are, none of
+    /// which is published.
+    pub(super) fn give_up_waiting(&mut self) {
+        let Some(ticket) = self.pass.map(|p| p.ticket) else { return };
+        let mut n = 0;
+        while let Some(w) = self.capture.waiting.get(n).copied() {
+            n += 1;
+            if w.ticket == ticket && w.is_attack() {
+                let event = PassEvent { order: w.order, event: w.event, delay: 0, spots: [Spot::Nowhere; 3] };
+                self.keep(Captured::Event(event), w.event.frame);
+            }
+        }
+        self.capture.waiting.retain(|w| w.ticket != ticket);
     }
 }
 

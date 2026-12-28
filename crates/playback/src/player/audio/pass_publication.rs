@@ -13,7 +13,7 @@
 //!
 //! Stores only on the audio thread: no allocation, no lock, no wait.
 
-use super::pass_boundary::{Boundary, Captured, Losses};
+use super::pass_boundary::{Boundary, Captured};
 use super::*;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64};
 
@@ -58,8 +58,6 @@ pub(super) struct FaultEnd {
     /// The last part, and where it ends if it was still open.
     pub(super) part: u16,
     pub(super) ended: Option<Samples>,
-    /// The notes captured since the last publication, which are given up.
-    pub(super) attacks: u32,
 }
 
 /// Shared by the callback and the readers of one pass.
@@ -70,10 +68,10 @@ pub(super) struct Publication {
     incomplete: AtomicBool,
     /// Main no longer wants a pass that has not latched.
     withdrawn: AtomicBool,
-    fault: [AtomicU64; 5],
+    fault: [AtomicU64; 4],
     ended: AtomicI64,
-    /// [`Losses`], each number only growing, the frame only going back.
-    losses: [AtomicU64; 3],
+    /// The output frame from which captured MIDI may be missing. It only goes back.
+    lost_from: AtomicU64,
 }
 
 impl Publication {
@@ -85,7 +83,7 @@ impl Publication {
             withdrawn: AtomicBool::new(false),
             fault: std::array::from_fn(|_| AtomicU64::new(NONE)),
             ended: AtomicI64::new(0),
-            losses: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(NONE)],
+            lost_from: AtomicU64::new(NONE),
         }
     }
 
@@ -101,9 +99,7 @@ impl Publication {
     pub(super) fn fail(&self, end: Option<FaultEnd>) {
         if let Some(end) = end {
             let part = u64::from(end.part) | u64::from(end.ended.is_some()) << 16;
-            for (slot, value) in
-                self.fault.iter().zip([end.output_frame, end.host_ns.unwrap_or(NONE), end.input_seen.unwrap_or(NONE), part, u64::from(end.attacks)])
-            {
+            for (slot, value) in self.fault.iter().zip([end.output_frame, end.host_ns.unwrap_or(NONE), end.input_seen.unwrap_or(NONE), part]) {
                 slot.store(value, Ordering::Relaxed);
             }
             self.ended.store(end.ended.unwrap_or(0), Ordering::Relaxed);
@@ -117,7 +113,7 @@ impl Publication {
     }
 
     fn fault_end(&self) -> Option<FaultEnd> {
-        let [frame, host, input, part, attacks] = self.fault.each_ref().map(|slot| slot.load(Ordering::Relaxed));
+        let [frame, host, input, part] = self.fault.each_ref().map(|slot| slot.load(Ordering::Relaxed));
         let some = |value: u64| (value != NONE).then_some(value);
         Some(FaultEnd {
             output_frame: some(frame)?,
@@ -125,22 +121,12 @@ impl Publication {
             input_seen: some(input),
             part: part as u16,
             ended: (part >> 16 & 1 == 1).then(|| self.ended.load(Ordering::Relaxed)),
-            attacks: u32::try_from(attacks).unwrap_or(u32::MAX),
         })
     }
 
     /// The callback, before the word that counts what came before.
-    pub(super) fn count(&self, losses: Losses) {
-        let of = [u64::from(losses.paused_notes), u64::from(losses.unplaced_notes), losses.lost_from.unwrap_or(NONE)];
-        for (slot, value) in self.losses.iter().zip(of) {
-            slot.store(value, Ordering::Relaxed);
-        }
-    }
-
-    fn losses(&self) -> Losses {
-        let [paused, unplaced, lost] = self.losses.each_ref().map(|slot| slot.load(Ordering::Relaxed));
-        let notes = |n| u32::try_from(n).unwrap_or(u32::MAX);
-        Losses { paused_notes: notes(paused), unplaced_notes: notes(unplaced), lost_from: (lost != NONE).then_some(lost) }
+    pub(super) fn lost_from(&self, frame: Option<u64>) {
+        self.lost_from.store(frame.unwrap_or(NONE), Ordering::Relaxed);
     }
 
     pub(super) fn lose(&self) {
@@ -241,9 +227,9 @@ impl Events {
         Self { ring, publication, taken: 0 }
     }
 
-    /// Gives `take` the events published since the last call. Then what the pass lost so far; of a pass a fault
-    /// ended also the notes of the fill that failed.
-    pub(crate) fn read(&mut self, mut take: impl FnMut(Captured)) -> Losses {
+    /// Gives `take` the events published since the last call; of a pass a fault ended also the notes of the fill that
+    /// failed, as given up. Returns the output frame from which events may be missing.
+    pub(crate) fn read(&mut self, mut take: impl FnMut(Captured)) -> Option<u64> {
         let word = self.publication.word();
         while self.taken < word.events
             && let Ok(captured) = self.ring.pop()
@@ -251,13 +237,18 @@ impl Events {
             self.taken += 1;
             take(captured);
         }
-        let mut losses = self.publication.losses();
-        if word.fault
-            && let Some(end) = self.publication.fault_end()
-        {
-            losses.unplaced_notes = losses.unplaced_notes.saturating_add(end.attacks);
+        if word.fault && self.publication.fault_end().is_some() {
+            // The callback wrote its last: what is left is what it did not publish.
+            while let Ok(captured) = self.ring.pop() {
+                if let Captured::Event(e) = captured
+                    && matches!(e.event.message, transit_dsp::event::Message::NoteOn { .. })
+                {
+                    take(Captured::GivenUp(e.event.track));
+                }
+            }
         }
-        losses
+        let lost_from = self.publication.lost_from.load(Ordering::Relaxed);
+        (lost_from != NONE).then_some(lost_from)
     }
 }
 

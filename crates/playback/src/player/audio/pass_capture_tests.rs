@@ -92,15 +92,15 @@ impl Rig {
     }
 
     /// What is given out once the fill is over.
-    fn got(&mut self) -> (Vec<PassEvent>, Losses) {
+    fn got(&mut self) -> (Vec<PassEvent>, Option<u64>) {
         self.b.fill_ends(true);
         let mut out = Vec::new();
-        let losses = self.events.read(|captured| match captured {
+        let lost = self.events.read(|captured| match captured {
             Captured::Event(event) => out.push(event),
-            Captured::State { .. } => panic!("no controller changed"),
+            other => panic!("neither a controller changed nor a fill failed: {other:?}"),
         });
         out.sort_by_key(|e| e.order);
-        (out, losses)
+        (out, lost)
     }
 
     fn spots(&mut self) -> Vec<(Message, [Spot; 3])> {
@@ -181,10 +181,10 @@ fn an_event_that_still_waits_at_the_close_is_given_out() {
 }
 
 /// The master stops at 1,700 and starts from the top at 2,000. What was heard before the stop is captured though it
-/// arrives after it, but did not sound; what is played into the pause is counted; what is played right after the
+/// arrives after it, but did not sound; what is played into the pause is in no part; what is played right after the
 /// start was heard before it.
 #[test]
-fn a_pause_keeps_what_was_heard_before_it_and_counts_the_rest() {
+fn a_pause_keeps_what_was_heard_before_it_and_says_of_the_rest_that_it_is_in_no_part() {
     let mut rig = Rig::new();
     rig.play(1_100, 11.0, 1_700);
     rig.block(1_700, 17.0);
@@ -196,13 +196,11 @@ fn a_pause_keeps_what_was_heard_before_it_and_counts_the_rest() {
     let (events, losses) = rig.got();
     let got: Vec<_> = events.iter().map(|e| (e.event.message, e.spots)).collect();
     let heard = |arrival: u64| [Spot::Nowhere, part(0, arrival as Samples * 10), part(0, (arrival as Samples - 48) * 10)];
-    assert_eq!((got, losses), (vec![(on(60), heard(1_650))], Losses::default()), "the others were played in the pause, which is not over");
+    assert_eq!((got, losses), (vec![(on(60), heard(1_650))], None), "the others were played in the pause, which is not over");
     rig.restart(1, 2_000, 0.0);
     rig.play(2_100, 1.0, 2_300);
-    let (events, losses) = rig.got();
-    let got: Vec<_> = events.iter().map(|e| (e.event.message, e.spots)).collect();
-    assert_eq!(got, [(on(61), heard(1_660)), (on(62), [Spot::Nowhere, Spot::Nowhere, part(0, 16_720)])]);
-    assert_eq!(losses, Losses { paused_notes: 1, ..Losses::default() });
+    let of_the_pause = [(on(61), heard(1_660)), (on(62), [Spot::Nowhere, Spot::Nowhere, part(0, 16_720)]), (on(63), [Spot::Nowhere; 3])];
+    assert_eq!(rig.spots(), of_the_pause, "each says where it is for each way of placing it, the one that is in none too");
     rig.event(2_050, 40, on(64));
     // Before the start's first frame, in the time a frame takes: one sample.
     assert_eq!(rig.spots(), [(on(64), [part(1, 500), part(1, 100), Spot::Pickup { part: 1, position: -38 }])]);
@@ -286,10 +284,10 @@ fn no_attack_after_a_restart_is_given_up_for_a_release_that_is_missing() {
     }
     let (events, losses) = rig.got();
     let sounded: Vec<_> = events.iter().map(|e| (e.event.message, e.spots[0])).collect();
-    let mut expected = vec![(on(60), part(0, 13_000))];
+    let mut expected = vec![(on(60), part(0, 13_000)), (on(61), Spot::Nowhere), (on(62), Spot::Nowhere)];
     expected.extend(after.into_iter().enumerate().map(|(n, message)| (message, part(1, 1_000 + 100 * n as Samples))));
     assert_eq!(sounded, expected);
-    assert_eq!(losses, Losses { paused_notes: 2, ..Losses::default() }, "those of the pause alone");
+    assert_eq!(losses, None);
 }
 
 /// A key struck just before the master's first start and held into the take was kept while Record waited, and is given
@@ -304,7 +302,6 @@ fn a_key_held_into_the_first_part_is_whole_on_every_track_of_its_input() {
         rig.routed(tracks, 1_050, off(60));
         rig.play(1_100, 11.0, 1_200);
         assert_eq!(rig.by_track(), each(tracks, &[(on(60), part(0, 10_000)), (off(60), part(0, 10_500))]));
-        assert_eq!(rig.got().1, Losses::default());
     }
 }
 
@@ -338,12 +335,12 @@ fn a_key_struck_before_the_latch_is_whole_on_every_track_of_its_input() {
         let got: Vec<_> = got.into_iter().map(|(_, track, message, spot)| (track, message, spot)).collect();
         let pickup = Spot::Pickup { part: 0, position: 14_500 };
         assert_eq!(got, each(tracks, &[(on(60), pickup), (off(60), part(0, 15_500))]));
-        assert_eq!(losses, Losses::default());
+        assert_eq!(losses, None);
     }
 }
 
 /// A key struck with the master's restart, before the callback saw it: each track has the note once, in the part that
-/// began, and nothing is counted. One struck before the Clock is of the pause, and counted once for each track.
+/// began. One struck before the Clock is of the pause, and in no part, once for each track.
 #[test]
 fn a_key_struck_with_the_restart_is_in_the_part_on_every_track_of_its_input() {
     for tracks in [&[1][..], &[1, 2]] {
@@ -358,8 +355,8 @@ fn a_key_struck_with_the_restart_is_in_the_part_on_every_track_of_its_input() {
         rig.play(2_100, 1.0, 2_200);
         let (events, losses) = rig.got();
         let got: Vec<_> = events.into_iter().map(|e| (e.event.track.0, e.event.message, e.spots[0])).collect();
-        assert_eq!(got, each(tracks, &[(on(60), part(1, 0)), (off(60), part(1, 500))]));
-        assert_eq!(losses, Losses { paused_notes: tracks.len() as u32, ..Losses::default() });
+        assert_eq!(got, each(tracks, &[(on(59), Spot::Nowhere), (on(60), part(1, 0)), (off(60), part(1, 500))]));
+        assert_eq!(losses, None);
     }
 }
 
@@ -377,7 +374,7 @@ fn a_note_played_with_the_restart_is_given_out_once() {
     let start = [part(1, 0), part(1, 0), part(0, 16_920)];
     let (events, losses) = rig.got();
     let got: Vec<_> = events.iter().map(|e| (e.event.message, e.spots)).collect();
-    assert_eq!((got, losses), (vec![(on(60), start)], Losses::default()));
+    assert_eq!((got, losses), (vec![(on(60), start)], None));
 }
 
 /// The start is applied some frames before the first one that presents it. What arrived with the first Clock or
@@ -388,7 +385,7 @@ fn what_is_played_with_the_start_lies_at_the_start() {
     rig.play(1_100, 11.0, 1_700);
     rig.b.stop(at(1_700), &place, EndedBy::MasterStop);
     rig.event(1_980, 0, on(60));
-    assert_eq!(rig.got(), (Vec::new(), Losses::default()), "whether it was played with the start is not known yet");
+    assert_eq!(rig.got(), (Vec::new(), None), "whether it was played with the start is not known yet");
     rig.restart(1, 2_000, 0.0);
     rig.b.take_with_start(1_980, &place);
     rig.event(1_990, 10, on(61));
@@ -401,7 +398,7 @@ fn what_is_played_with_the_start_lies_at_the_start() {
     assert_eq!(got[..2], [(on(60), start), (on(61), start)]);
     assert_eq!(got[2], (on(62), [Spot::Nowhere; 3]));
     assert_eq!(got[3].0, off(60), "the release of a note taken into the part is the part's");
-    assert_eq!(losses.paused_notes, 0);
+    assert_eq!((got.len(), losses), (4, None), "the note played with the start is given out once");
 }
 
 /// A key still down from before the master's stop, struck again with its next start: both notes are kept, the first in
@@ -419,7 +416,7 @@ fn a_key_down_across_the_stop_and_struck_with_the_start_is_in_both_parts() {
     let (events, losses) = rig.got();
     let notes: Vec<_> = events.iter().map(|e| (e.event.message, e.spots[0])).collect();
     assert_eq!(notes, [(on(60), part(0, 15_000)), (on(60), part(1, 0))]);
-    assert_eq!(losses, Losses::default());
+    assert_eq!(losses, None);
 }
 
 /// An event played since the press of a pass that has not latched waits for its latch, and lies before its first
@@ -450,7 +447,7 @@ fn what_is_played_after_the_press_belongs_to_the_pass_that_latches() {
         .into_iter()
         .map(|c| match c {
             Captured::Event(e) => (e.order, e.event.message, e.spots[1]),
-            Captured::State { .. } => panic!("no controller changed"),
+            other => panic!("neither a controller changed nor a fill failed: {other:?}"),
         })
         .collect();
     got.sort_by_key(|e| e.0);
@@ -468,14 +465,14 @@ fn a_full_waiting_list_says_from_where_events_may_be_missing_and_is_empty_at_the
         rig.event(5_000 + n as u64, 0, message(n));
     }
     let (events, losses) = rig.got();
-    assert_eq!((events.len(), losses.lost_from), (0, Some(5_000 + WAITING as u64)));
+    assert_eq!((events.len(), losses), (0, Some(5_000 + WAITING as u64)));
     let (_readers, mut next) = rig.staging.stage(2, None).unwrap();
     rig.latch(2, 1_050);
     let (events, losses) = rig.got();
-    assert_eq!((events.len(), losses.lost_from), (WAITING, Some(5_000 + WAITING as u64)));
+    assert_eq!((events.len(), losses), (WAITING, Some(5_000 + WAITING as u64)));
     assert!(events.iter().enumerate().all(|(n, e)| e.order == n as u32 && e.spots == [Spot::Nowhere; 3] && e.event.message == message(n)));
     let mut of_next = 0;
-    assert_eq!(next.read(|_| of_next += 1), Losses::default());
+    assert_eq!(next.read(|_| of_next += 1), None);
     assert_eq!(of_next, 0);
 }
 
@@ -490,26 +487,28 @@ fn a_full_ring_says_from_where_events_may_be_missing() {
         rig.event(1_500 + u64::from(n >= capacity), 0, bend(n));
     }
     let (events, losses) = rig.got();
-    assert_eq!((events.len(), losses.lost_from), (capacity, Some(1_501)));
+    assert_eq!((events.len(), losses), (capacity, Some(1_501)));
     assert!(events.iter().enumerate().all(|(n, e)| e.event.message == bend(n)));
 }
 
-/// A fill that fails gives up what it captured: its events do not count, and its notes are told as not placed, those
-/// that waited for a block too.
+/// A fill that fails gives up what it captured: its events do not count, and each of its notes is told as given up,
+/// for its own track, those that waited for a block too.
 #[test]
-fn a_failed_fill_gives_up_its_notes_and_says_so() {
+fn a_failed_fill_gives_up_its_notes_and_says_of_which_tracks() {
     let mut rig = Rig::new();
     rig.play(1_100, 11.0, 1_600);
     rig.event(1_200, 0, on(60));
     assert_eq!(rig.spots().len(), 1);
     rig.b.fill_begins(at(1_600), &place);
-    rig.event(1_550, 0, on(61));
-    rig.event(1_555, 0, off(61));
-    rig.event(1_650, 0, on(62));
+    rig.routed(&[1, 2], 1_550, on(61));
+    rig.routed(&[1, 2], 1_555, off(61));
+    rig.routed(&[2], 1_650, on(62));
+    rig.routed(&[2], 1_660, off(62));
     rig.b.fill_ends(false);
-    let mut events = 0;
-    let losses = rig.events.read(|_| events += 1);
-    assert_eq!((events, losses.unplaced_notes), (0, 2));
+    let mut given = Vec::new();
+    assert_eq!(rig.events.read(|captured| given.push(captured)), None);
+    assert_eq!(given, [1, 2, 2].map(|track| Captured::GivenUp(transit_model::TrackId(track))));
+    assert_eq!(rig.events.read(|captured| panic!("given again: {captured:?}")), None);
     let mut records = Vec::new();
     let known = rig.readers[0].read(|r| records.push(r.what));
     assert!(known.closed && !known.engaged());

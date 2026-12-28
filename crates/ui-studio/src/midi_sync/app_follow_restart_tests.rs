@@ -26,10 +26,12 @@ enum Do {
     Key(u8, bool),
     /// A key goes down 3 ms after it.
     Late(u8),
+    /// These keys go down one after the other, a millisecond apart, from it on.
+    Roll(u8, u8),
     /// A command of the musician.
     Run(&'static str),
 }
-use Do::{Drum, Key, Late, Run};
+use Do::{Drum, Key, Late, Roll, Run};
 
 struct Band {
     r: Rig,
@@ -75,6 +77,9 @@ impl Band {
                         Drum(byte) => assert!(input(&self.drum).deliver_at(0, at - 1_000_000, &[byte])),
                         Key(key, on) => assert!(input(&self.keys).deliver_at(0, at, &[if on { 0x90 } else { 0x80 }, key, 100 * u8::from(on)])),
                         Late(key) => assert!(input(&self.keys).deliver_at(0, at + 3_000_000, &[0x90, key, 100])),
+                        Roll(from, to) => (from..to).enumerate().for_each(|(n, key)| {
+                            assert!(input(&self.keys).deliver_at(0, at + n as u64 * 1_000_000, &[0x90, key, 100]));
+                        }),
                         Run(command) => {
                             let _ = self.r.run(command, json!({}));
                         }
@@ -161,6 +166,29 @@ impl Band {
         let mut takes: Vec<_> = takes.into_values().filter(|notes| !notes.is_empty()).collect();
         takes.iter_mut().for_each(|notes| notes.sort_unstable_by_key(|n| (n.1, n.0)));
         takes
+    }
+
+    /// Of each track, how many notes are in its takes, and what is said of it.
+    fn accounts(&self, track: TrackId) -> (usize, Vec<String>) {
+        let of = |n: &&transit_engine::notice::Event| matches!(&n.subject, transit_engine::notice::Subject::Track { id, .. } if *id == track);
+        let said = self.r.app.engine.notices().events().filter(of).map(|n| n.reason.clone()).collect();
+        (self.in_clocks(track).iter().map(Vec::len).sum(), said)
+    }
+
+    /// Bed compensates 20 ms, and `track` is placed as it was heard.
+    fn placed_as_heard(&mut self, track: TrackId) {
+        self.r.app.placement.test_apply = Some(true);
+        let bed = self.r.run("track.new", json!({"kind": "audio", "name": "Bed"})).unwrap()["tracks"][0].as_u64().unwrap();
+        let s = self.r.app.engine.session_mut();
+        s.edit.delay_compensation = true;
+        for slot in s.track_mut(TrackId(bed)).unwrap().mixer.inserts.iter_mut().take(2) {
+            let mut insert = transit_model::Insert::new("compressor");
+            insert.params.insert("lookahead".into(), 10.0);
+            *slot = Some(insert);
+        }
+        self.r.run("mix.placement", json!({"track": track.0, "value": "heard"})).unwrap();
+        self.r.steps(2);
+        self.r.until_session_plays();
     }
 
     fn notices(&self) -> Vec<String> {
@@ -266,6 +294,11 @@ fn keys_held_over_a_start_and_a_stop_are_whole_on_every_track_of_the_input() {
             (190, Key(64, true)),
             (196, Key(64, false)),
         ];
+        b.play(200, &script);
+        // While it records the take under way is drawn with the same notes.
+        let drawn = b.r.app.midi_live.clone().expect("the second take is drawn");
+        let notes = drawn.built.iter().filter(|built| built.track == b.track).flat_map(|built| &built.sequence.notes);
+        assert_eq!(notes.map(|n| (n.pitch, (n.length + 20).div_euclid(40))).collect::<Vec<_>>(), [(62, 6), (64, 6), (64, 10), (64, 6)]);
         // Longer than the first take, so that one is whole beside it.
         b.play(250, &script);
         b.r.run("transport.stop", json!({})).unwrap();
@@ -308,6 +341,38 @@ fn stop_ends_a_recording_that_waits_and_the_notes_of_the_pause_are_said() {
     let read = transit_engine::midi_journal::read(&journal).unwrap();
     assert!(read.parts.heard.closed);
     assert_eq!(b.r.app.player.as_ref().unwrap().poll_kept_recording(), None);
+}
+
+/// Seventy keys go down around the master's stop, a millisecond apart, on two tracks: Keys keeps what sounded before it,
+/// Bass, placed as heard 20 ms late, also what was played to the end of what was still heard. Each track is told of
+/// its own missing notes, and each note is either in a take or told of. So it is when Stop ends the recording while
+/// it plays.
+#[test]
+fn every_note_around_a_stop_is_in_a_take_or_told_of_on_its_own_track() {
+    for asked in [false, true] {
+        let mut b = band(if asked { "restart-notes-at-stop" } else { "restart-notes-at-the-masters-stop" }, 512);
+        let bass = b.beside("Bass", true);
+        b.placed_as_heard(bass);
+        let stop = if asked { Run("transport.stop") } else { Drum(STOP) };
+        b.play(140, &[(10, Run("transport.record")), (24, Drum(START)), (119, Roll(30, 100)), (120, stop)]);
+        if !asked {
+            b.r.run("transport.stop", json!({})).unwrap();
+        }
+        let mut missing = Vec::new();
+        for track in [b.track, bass] {
+            let (kept, said) = b.accounts(track);
+            let told = said.iter().find(|text| text.ends_with("not recorded."));
+            let told: usize = told.map_or(0, |text| text.split(' ').next().unwrap().parse().unwrap());
+            assert!(kept > 0, "{said:?}");
+            missing.push((kept, told));
+        }
+        let [(keys, keys_missing), (bass, bass_missing)] = missing[..] else { panic!() };
+        assert!(keys < bass, "what was heard late: {missing:?}");
+        assert!(keys_missing > 0, "{missing:?}");
+        // What arrives after Stop is no part of the recording: the tracks then agree on how many did before it.
+        assert_eq!(keys + keys_missing, if asked { bass + bass_missing } else { 70 });
+        assert_eq!(bass + bass_missing, keys + keys_missing);
+    }
 }
 
 /// The master starts again and again with no Stop between: after 255 restarts the recording has all the parts it can
@@ -405,18 +470,7 @@ fn audio_and_midi_of_a_restarted_recording_are_placed_together() {
 #[test]
 fn a_note_just_before_the_restart_is_kept_with_the_restarted_take() {
     let mut b = band("restart-pickup", 512);
-    b.r.app.placement.test_apply = Some(true);
-    let bed = b.r.run("track.new", json!({"kind": "audio", "name": "Bed"})).unwrap()["tracks"][0].as_u64().unwrap();
-    let s = b.r.app.engine.session_mut();
-    s.edit.delay_compensation = true;
-    for slot in s.track_mut(TrackId(bed)).unwrap().mixer.inserts.iter_mut().take(2) {
-        let mut insert = transit_model::Insert::new("compressor");
-        insert.params.insert("lookahead".into(), 10.0);
-        *slot = Some(insert);
-    }
-    b.r.run("mix.placement", json!({"track": b.track.0, "value": "heard"})).unwrap();
-    b.r.steps(2);
-    b.r.until_session_plays();
+    b.placed_as_heard(b.track);
     let script = [
         (10, Run("transport.record")),
         (24, Drum(START)),

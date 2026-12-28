@@ -117,7 +117,7 @@ mod device;
 pub use device::KeptForTest;
 #[cfg(feature = "test-hooks")]
 pub use device::TestRefusal;
-pub use device::{KeptEvent, KeptLosses, KeptNews, RecordingOver};
+pub use device::{KeptEvent, KeptNews, RecordingOver};
 pub use device::{MidiInputs, MidiTake, Player, PlayerNotice};
 
 pub const SESSION_REQUESTS: usize = 64;

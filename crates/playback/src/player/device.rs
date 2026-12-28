@@ -924,7 +924,7 @@ mod recording_api;
 mod restarts_api;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use restarts_api::KeptForTest;
-pub use restarts_api::{KeptEvent, KeptLosses, KeptNews, RecordingOver};
+pub use restarts_api::{KeptEvent, KeptNews, RecordingOver};
 mod telemetry_api;
 mod transport_api;
 

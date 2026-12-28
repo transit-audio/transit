@@ -63,19 +63,8 @@ pub struct KeptEvent {
     pub channel: u8,
     pub message: Message,
     /// For a track placed as it sounded, one placed by arrival and one placed as heard: the output frame that
-    /// counts, and the part and session sample there.
+    /// counts, and the part and session sample there; none: a note there was heard in no part, and is in no take.
     pub at: [(i64, Option<(u16, Samples)>); 3],
-}
-
-/// What was not recorded.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct KeptLosses {
-    /// Notes played while the master stood.
-    pub paused_notes: u32,
-    /// Notes of the audio block in which the output failed.
-    pub unplaced_notes: u32,
-    /// The output frame from which events may be missing.
-    pub lost_from: Option<u64>,
 }
 
 /// What happened since the host last looked.
@@ -84,11 +73,15 @@ pub struct KeptNews {
     /// The boundaries, as the file beside the takes has them: a start line, then what was played.
     pub lines: Vec<Line>,
     pub events: Vec<KeptEvent>,
-    /// In all.
-    pub losses: KeptLosses,
+    /// The track of each note played as the output failed: the audio block it was in was not heard.
+    pub given_up: Vec<TrackId>,
+    /// The output frame from which events may be missing.
+    pub lost_from: Option<u64>,
     /// The recording began, over a followed clock or not.
     pub latched: bool,
     pub over: Option<RecordingOver>,
+    /// The output frame it was over at.
+    pub over_at: Option<u64>,
     /// It is over and everything of it was given out.
     pub closed: bool,
 }
@@ -242,10 +235,9 @@ impl Kept {
         let mut records: Vec<Boundary> = Vec::new();
         // The events first: every boundary they speak of is published by then.
         let mut captured: Vec<Captured> = Vec::new();
-        let losses = self.events.read(|event| captured.push(event));
+        news.lost_from = self.events.read(|event| captured.push(event));
         let known = self.reader.read(|record| records.push(record));
         (news.latched, news.closed) = (known.latched, known.closed);
-        news.losses = KeptLosses { paused_notes: losses.paused_notes, unplaced_notes: losses.unplaced_notes, lost_from: losses.lost_from };
         if !self.started && !records.is_empty() {
             self.started = true;
             news.lines.push(Line::Start(self.start));
@@ -254,7 +246,7 @@ impl Kept {
         for record in records {
             match record.what {
                 What::Begin { .. } => begins.push((record.part, record.output_frame)),
-                What::Close { why } => news.over = Some(over(why)),
+                What::Close { why } => (news.over, news.over_at) = (Some(over(why)), Some(record.output_frame)),
                 What::End { .. } => {}
             }
             news.lines.push(line_of(record));
@@ -271,6 +263,7 @@ impl Kept {
                     let at = std::array::from_fn(|k| (instants[k], placed(e.spots[k])));
                     news.events.push(KeptEvent { track: e.event.track, channel: e.event.channel, message: e.event.message, at });
                 }
+                Captured::GivenUp(track) => news.given_up.extend(Some(track).filter(|track| tracks.contains(track))),
                 Captured::State { part, entry, .. } => {
                     let began = begins.iter().find(|(of, _)| *of == part).map_or(self.began, |(_, frame)| *frame);
                     // While the master stood: before the part it is written for, and in none.
