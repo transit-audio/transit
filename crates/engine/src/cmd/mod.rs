@@ -72,6 +72,7 @@ mod track_copy;
 mod track_height;
 mod track_more;
 mod track_outputs;
+mod track_paste;
 mod track_preset_kit;
 mod transport;
 mod view;

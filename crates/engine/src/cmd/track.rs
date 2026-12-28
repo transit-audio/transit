@@ -20,6 +20,24 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("track.ungroup", "Delete Group", [], None, "{group: id|name}", always, delete_group),
         cmd!("track.group_toggle", "Toggle Group Active", [], None, "{group: id|name}", always, toggle_group),
         cmd!(
+            noundo "track.copy",
+            "Copy Track",
+            [],
+            None,
+            "{tracks?} — whole tracks as they are now, for track.paste; replaces copied clips",
+            has_selection,
+            super::track_paste::copy
+        ),
+        cmd!(
+            "track.paste",
+            "Paste Track",
+            [],
+            None,
+            "{below?: track (default: the last selected track, else the end)} — the tracks of track.copy, with everything on them",
+            super::track_paste::has_copied_track,
+            super::track_paste::paste
+        ),
+        cmd!(
             "track.duplicate",
             "Duplicate...",
             ["Track"],

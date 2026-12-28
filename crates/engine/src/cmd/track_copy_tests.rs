@@ -5,15 +5,15 @@ use super::*;
 use transit_midi::{Note, Sequence};
 use transit_model::{ChannelFormat, Clip, ClipId, Insert, KeySource, SendSlot, Tap};
 
-fn id_of(e: &Engine, name: &str) -> TrackId {
+pub(in crate::cmd) fn id_of(e: &Engine, name: &str) -> TrackId {
     e.session().track_by_name(name).unwrap_or_else(|| panic!("no track {name}")).id
 }
 
-fn track<'a>(e: &'a Engine, name: &str) -> &'a Track {
+pub(in crate::cmd) fn track<'a>(e: &'a Engine, name: &str) -> &'a Track {
     e.session().track_by_name(name).unwrap_or_else(|| panic!("no track {name}"))
 }
 
-fn names(e: &Engine) -> Vec<&str> {
+pub(in crate::cmd) fn names(e: &Engine) -> Vec<&str> {
     e.session().tracks.iter().filter(|t| t.kind != TrackKind::Master).map(|t| t.name.as_str()).collect()
 }
 
@@ -23,7 +23,7 @@ fn note(start: i64) -> Note {
 
 /// The issue's track (#956): an instrument track with a MIDI clip, a compressor with a changed
 /// setting, a send, a changed volume and a pan automation point, below an FX channel.
-fn song() -> Engine {
+pub(in crate::cmd) fn song() -> Engine {
     let mut s = Session::default();
     let bus = s.add_bus("Verb", ChannelFormat::Stereo);
     let verb = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Verb"));
@@ -45,12 +45,12 @@ fn song() -> Engine {
     e
 }
 
-fn clip_of(e: &Engine, name: &str) -> Clip {
+pub(in crate::cmd) fn clip_of(e: &Engine, name: &str) -> Clip {
     track(e, name).clips()[0].clone()
 }
 
 /// `a` and `b` hold the same thing, their names and the ids of the tracks and clips apart.
-fn assert_same_content(a: &Track, b: &Track) {
+pub(in crate::cmd) fn assert_same_content(a: &Track, b: &Track) {
     let mut b = b.clone();
     (b.id, b.name) = (a.id, a.name.clone());
     for (x, y) in b.playlists.iter_mut().flat_map(|p| &mut p.clips).zip(a.playlists.iter().flat_map(|p| &p.clips)) {

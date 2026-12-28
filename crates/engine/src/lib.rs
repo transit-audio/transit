@@ -161,6 +161,18 @@ pub struct Clipboard {
     pub grid_offset: Samples,
     /// Copy Special › Automation: pasting it leaves the clips alone, in Shuffle mode too.
     pub automation_only: bool,
+    /// Copy Track: whole tracks, for Paste Track (#956).
+    pub whole_tracks: Option<TrackCopy>,
+}
+
+/// Tracks held by Copy Track: the document they were copied from, as it was then.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrackCopy {
+    pub doc: Arc<Session>,
+    pub tracks: Vec<TrackId>,
+    /// The numbers of `doc` from here on name nothing of it any more: an edit after an undo dropped
+    /// what they named, and gave them out again.
+    pub known_below: u64,
 }
 
 impl Clipboard {
@@ -176,6 +188,8 @@ impl Clipboard {
     /// answers as for an empty clipboard. Everything else is stored as values and pastes the same
     /// anywhere: MIDI clips (notes in ticks), automation points, clip gain, clip effects, markers.
     pub fn forget_session_sources(&mut self) {
+        // A whole track also names its session's busses, tracks and stored settings.
+        self.whole_tracks = None;
         let audio = self.tracks.iter().flatten().any(|c| matches!(c.content, transit_model::ClipContent::Audio { .. }));
         if audio {
             self.tracks.clear();
@@ -985,6 +999,10 @@ impl Engine {
         self.undo.push(HistoryEntry { label: label.to_string(), doc: before, states, profile });
         self.undo_pushes += 1;
         self.redo.clear();
+        // What an undo took back is gone for good now, and this edit gave its numbers out again.
+        if let (Some(held), Some(before)) = (&mut self.clipboard.whole_tracks, self.undo.last()) {
+            held.known_below = held.known_below.min(before.doc.next_id);
+        }
         if self.undo.len() > self.history_limit {
             let excess = self.undo.len() - self.history_limit;
             self.undo.drain(..excess);

@@ -1,4 +1,4 @@
-//! Copies of whole tracks: `track.duplicate`.
+//! Copies of whole tracks: `track.duplicate`, and the copy `track.paste` makes ([`super::track_paste`]).
 //!
 //! A copy is verbatim: clips (hidden events included, ADR 0052 decision 17.10), instrument, MIDI
 //! effects, inserts, sends, routing, mixer settings and automation. What names the original by its id
@@ -69,29 +69,29 @@ pub(super) fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 /// The tracks of `asked` that can be copied, each once: a session has one master.
-fn copyable(s: &Session, asked: Vec<TrackId>) -> Vec<TrackId> {
+pub(super) fn copyable(s: &Session, asked: Vec<TrackId>) -> Vec<TrackId> {
     let mut seen = BTreeSet::new();
     asked.into_iter().filter(|t| s.track(*t).is_some_and(|t| t.kind != TrackKind::Master) && seen.insert(t.0)).collect()
 }
 
 /// The tracks of `asked` that are not inside another one of them.
-fn roots(s: &Session, asked: &[TrackId]) -> Vec<TrackId> {
+pub(super) fn roots(s: &Session, asked: &[TrackId]) -> Vec<TrackId> {
     asked.iter().copied().filter(|t| !asked.iter().any(|root| root != t && in_folder(s, *t, *root))).collect()
 }
 
 /// `asked` and every track inside a group among them, in session order.
-fn with_members(s: &Session, asked: &[TrackId]) -> Vec<TrackId> {
+pub(super) fn with_members(s: &Session, asked: &[TrackId]) -> Vec<TrackId> {
     s.tracks.iter().map(|t| t.id).filter(|t| asked.iter().any(|a| a == t || in_folder(s, *t, *a))).collect()
 }
 
-fn copy_of(copies: &[(TrackId, TrackId)], original: TrackId) -> Option<TrackId> {
+pub(super) fn copy_of(copies: &[(TrackId, TrackId)], original: TrackId) -> Option<TrackId> {
     copies.iter().find(|(o, _)| *o == original).map(|(_, c)| *c)
 }
 
 /// Appends a copy of each of `tracks` (tracks of `from`, in its order) to `s` and returns the pairs
 /// (original, copy). `prepare` changes a copy before it gets its ids; the name it leaves is made
 /// unique. The caller places the copies.
-fn copy_tracks(s: &mut Session, from: &Session, tracks: &[TrackId], prepare: impl Fn(&mut Track)) -> Vec<(TrackId, TrackId)> {
+pub(super) fn copy_tracks(s: &mut Session, from: &Session, tracks: &[TrackId], prepare: impl Fn(&mut Track)) -> Vec<(TrackId, TrackId)> {
     let (mut groups, mut loops) = (Renumbered::new(), Renumbered::new());
     let mut copies = Vec::new();
     for t in tracks.iter().filter_map(|t| from.track(*t)) {
@@ -219,17 +219,17 @@ fn follow(t: &mut Track, copies: &[(TrackId, TrackId)], busses: &[(BusId, BusId)
 }
 
 /// The copies of `root` and of the tracks inside it, in order.
-fn block_of(s: &Session, copies: &[(TrackId, TrackId)], from: &Session, root: TrackId) -> Vec<TrackId> {
+pub(super) fn block_of(s: &Session, copies: &[(TrackId, TrackId)], from: &Session, root: TrackId) -> Vec<TrackId> {
     copies.iter().filter(|(o, c)| (*o == root || in_folder(from, *o, root)) && s.track(*c).is_some()).map(|(_, c)| *c).collect()
 }
 
 /// The place below `t`: after the last track inside it when it is a group.
-fn end_of(s: &Session, t: TrackId) -> usize {
+pub(super) fn end_of(s: &Session, t: TrackId) -> usize {
     s.tracks.iter().rposition(|x| x.id == t || in_folder(s, x.id, t)).map_or(s.tracks.len(), |i| i + 1)
 }
 
 /// Moves the tracks `block`, which are at or after index `at`, to `at`, in the order given.
-fn place(s: &mut Session, block: &[TrackId], at: usize) {
+pub(super) fn place(s: &mut Session, block: &[TrackId], at: usize) {
     for (i, t) in block.iter().enumerate() {
         if let Some(now) = s.track_index(*t) {
             let track = s.tracks.remove(now);
@@ -241,7 +241,7 @@ fn place(s: &mut Session, block: &[TrackId], at: usize) {
 /// The copy of a rack member (ADR 0034) in the same rack is a member too, with the member's zones
 /// and the macro mappings to it, so the rack's macros and their automation move both alike:
 /// a track in a rack's folder that is not one of its members never plays. A full rack refuses it.
-fn join_rack_as(s: &mut Session, from: &Session, original: TrackId, copy: TrackId) -> std::result::Result<(), String> {
+pub(super) fn join_rack_as(s: &mut Session, from: &Session, original: TrackId, copy: TrackId) -> std::result::Result<(), String> {
     let Some(folder) = s.track(copy).and_then(|t| t.folder) else { return Ok(()) };
     let member = from.track(folder).and_then(|f| f.rack.as_ref()).and_then(|r| r.member(original)).cloned();
     let Some(rack) = from.track(folder).and_then(|f| f.rack.as_ref()) else { return Ok(()) };
@@ -262,4 +262,4 @@ fn join_rack_as(s: &mut Session, from: &Session, original: TrackId, copy: TrackI
 
 #[cfg(test)]
 #[path = "track_copy_tests.rs"]
-mod tests;
+pub(super) mod tests;
