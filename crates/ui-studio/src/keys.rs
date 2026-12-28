@@ -451,6 +451,16 @@ impl ClipView {
         self.ctrl_src.iter().position(|i| *i == index).map(|k| &self.ctrls[k])
     }
 
+    /// Which repeat of the loop cycle plays at `tick`: repeat `k` covers `end + (k - 1) * cycle ..
+    /// end + k * cycle` up to the arrangement length and sounds the cycle's content `k` cycles later.
+    /// 0 where no repeat plays: in the first pass, outside the clip, and for an unlooped clip.
+    fn repeat_at(&self, tick: i64) -> i64 {
+        match self.cycle {
+            Some((start, end)) if tick >= end && tick < self.full => (tick - end) / (end - start) + 1,
+            _ => 0,
+        }
+    }
+
     /// The repeats of a looped clip's cycle from `loop.end` to the arrangement length (ADR 0019): the
     /// notes that start inside the cycle, shifted one cycle per repeat, each cut at its seam and at the end.
     /// Only the repeats that touch the view `view.0..view.1` (ticks) are built, at most `MAX_GHOST_CYCLES`
@@ -464,8 +474,8 @@ impl ClipView {
         }
         let cycle_notes: Vec<&Note> = self.notes.iter().filter(|n| n.start >= start && n.start < end).collect();
         let mut out = Vec::new();
-        // Repeat k covers `end + (k - 1) * cycle .. end + k * cycle`; start at the first one in view.
-        let first = ((lo - end) / cycle + 1).max(1);
+        // Start at the first repeat in view.
+        let first = self.repeat_at(lo);
         let mut walked = 0;
         for k in first.. {
             if end + (k - 1) * cycle >= hi || walked >= MAX_GHOST_CYCLES {
