@@ -513,3 +513,31 @@ fn with_several_clips_open_the_foreground_loop_decides() {
     assert!(t.on_screen(rel), "{rel}: {:?}", t.view());
     assert_eq!(t.drawn_repeat(), None);
 }
+
+/// Two clips open, the view on the bar 6 one, where the looped one only repeats: a click on the
+/// looped clip in the arrangement brings it to the front and the view to its cycle.
+#[test]
+fn a_looped_clip_brought_to_the_front_shows_its_cycle() {
+    let mut t = T::open();
+    let bar = t.loop_to_bars(0, 8);
+    let track = t.app.run("track.new", json!({"kind": "instrument"})).unwrap()["tracks"][0].as_u64().unwrap();
+    let (a, b) = (t.samples(5 * bar), t.samples(6 * bar));
+    let sixth = ClipId(t.app.run("midi.new_clip", json!({"tracks": [track], "start": a, "end": b})).unwrap()["clip"].as_u64().unwrap());
+    let first = t.clip;
+    t.app.run("edit.select", json!({"clips": [first.0, sixth.0]})).unwrap();
+    assert!(t.app.open_keys(sixth));
+    t.frames(2);
+    t.view_bars(1.5);
+    assert_eq!(t.view().0, 0.0, "on the bar 6 clip");
+    t.app.run("edit.select", json!({"clips": [first.0]})).unwrap();
+    t.app.editor_follow(first);
+    t.frames(2);
+    assert_eq!((t.app.keys.layout.clip, t.app.keys.layout.clips.len()), (Some(first.0), 2), "in front, the group kept");
+    assert!(t.shows_clip(), "the view shows the cycle, not the repeats at bar 6: {:?}", t.view());
+    // With its cycle in view already, bringing a clip forward moves nothing.
+    t.app.keys.scroll = bar as f64 / 2.0;
+    t.app.keys_follow(sixth);
+    t.app.keys_follow(first);
+    t.frames(1);
+    assert_eq!(t.view().0, bar as f64 / 2.0);
+}
