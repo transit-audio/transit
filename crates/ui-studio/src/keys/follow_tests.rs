@@ -541,3 +541,58 @@ fn a_looped_clip_brought_to_the_front_shows_its_cycle() {
     t.frames(1);
     assert_eq!(t.view().0, bar as f64 / 2.0);
 }
+
+/// Every way of opening a looped clip shows its editable cycle, the transport playing a repeat or
+/// not: a double-click on the repeated part in the arrangement, the same on the clip already open
+/// after the view went to the repeats by hand, Ctrl+Alt+K, and following a selection.
+#[test]
+fn opening_a_looped_clip_shows_its_editable_cycle() {
+    for playing in [false, true] {
+        let (mut t, fill, bar) = report();
+        let first = t.clip;
+        t.zoom_to(180.0);
+        if playing {
+            t.play();
+            t.playhead_at(4 * bar + bar / 2);
+        }
+        let repeats = |t: &mut T| {
+            t.app.keys.scroll = (3 * bar) as f64;
+            if !playing {
+                t.frames(1);
+                assert!(!t.shows_clip(), "the view is on the repeats by hand: {:?}", t.view());
+            }
+        };
+        let double_click_a_repeat = |t: &mut T| {
+            let r = t.app.arrange.layout.clips.iter().find(|c| c.id == first.0).unwrap().rect;
+            t.frames(40);
+            // Bar 6 of 7.
+            t.click_n((r[0] + (r[2] - r[0]) * 5.5 / 7.0, (r[1] + r[3]) / 2.0), 2, json!({}));
+            assert_eq!(t.app.keys.layout.clip, Some(first.0));
+        };
+        repeats(&mut t);
+        double_click_a_repeat(&mut t);
+        assert!(t.shows_clip(), "playing {playing}: a double-click on a repeat of the open clip: {:?}", t.view());
+
+        assert!(t.app.open_keys(fill));
+        t.frames(2);
+        double_click_a_repeat(&mut t);
+        assert!(t.shows_clip(), "playing {playing}: a double-click on a repeat opens the cycle: {:?}", t.view());
+
+        repeats(&mut t);
+        t.app.run("edit.select", json!({"clips": [first.0]})).unwrap();
+        t.app.toggle_clip_editor();
+        t.frames(1);
+        assert!(!t.app.keys.layout.visible, "Ctrl+Alt+K hid the editor");
+        t.app.toggle_clip_editor();
+        t.frames(1);
+        assert!(t.shows_clip(), "playing {playing}: Ctrl+Alt+K opens on the cycle: {:?}", t.view());
+
+        assert!(t.app.open_keys(fill));
+        t.frames(2);
+        t.app.run("edit.select", json!({"clips": [first.0]})).unwrap();
+        t.app.editor_follow(first);
+        t.frames(1);
+        assert_eq!(t.app.keys.layout.clip, Some(first.0));
+        assert!(t.shows_clip(), "playing {playing}: following the selection: {:?}", t.view());
+    }
+}
