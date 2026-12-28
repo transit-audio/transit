@@ -224,6 +224,8 @@ pub struct AudioDevicesState {
     pub(crate) injected_backend: Option<(Option<transit_playback::telemetry::StreamStats>, Option<transit_playback::telemetry::StreamStats>)>,
     /// The wake counters sampled at the last panel refreshes (output, input), for the rates.
     wake_rates: (WakeRate, WakeRate),
+    /// Keeps the Output latency line's estimating status readable while timing flickers.
+    pub(crate) estimating: output_latency::EstimatingHold,
     /// A native ASIO driver's settings panel that is open; its result arrives when it closes.
     pub(crate) panel: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     /// The driver whose settings the window's "Driver settings" opened with fake devices (tests).

@@ -69,7 +69,8 @@ fn the_status_moves_nothing_in_the_window() {
         ] {
             script(&t, approximate);
             t.app.engine.session_mut().edit.delay_compensation = on;
-            t.frames(2);
+            // Past the frames the estimating status is held for once timing settles (#968).
+            t.frames(crate::audio_devices::output_latency::SETTLED_FRAMES as usize + 2);
             let layout = t.layout();
             assert_eq!(layout["output_latency_status"].as_str(), status, "ppp {ppp}");
             let places: Vec<(String, serde_json::Value)> = layout["controls"]

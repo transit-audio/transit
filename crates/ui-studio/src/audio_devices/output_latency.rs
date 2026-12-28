@@ -34,12 +34,42 @@ pub(crate) struct Line {
     longest: [String; 2],
 }
 
+/// How many frames in a row timing must be settled before [`ESTIMATING`] goes.
+pub(crate) const SETTLED_FRAMES: u32 = 60;
+
+/// Holds [`ESTIMATING`] on screen. The heard record says anew at every audio callback whether it is
+/// approximate, and under overload the answer can change each time, faster than it can be read. The
+/// status shows at the first approximate record and goes after [`SETTLED_FRAMES`] settled ones in
+/// a row, one read per frame. Only what is drawn is held, never the record.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct EstimatingHold {
+    left: u32,
+}
+
+impl EstimatingHold {
+    /// Whether to show the status this frame, `approximate` being what the record says now.
+    pub(crate) fn shown(&mut self, approximate: bool) -> bool {
+        self.left = if approximate { SETTLED_FRAMES } else { self.left.saturating_sub(1) };
+        self.left > 0
+    }
+
+    /// Frames are still being counted: the window must be drawn again for the status to go.
+    pub(crate) fn counting(self) -> bool {
+        self.left > 0
+    }
+}
+
 /// The line for the open output, `None` without one (no Player, the silent clock, no record yet).
-pub(crate) fn text(app: &StudioApp) -> Option<Line> {
-    let p = app.player.as_ref().filter(|p| !p.silent)?;
-    let latency = app.heard.latency?;
+/// Once per frame: it counts the frames of [`EstimatingHold`].
+pub(crate) fn text(app: &mut StudioApp) -> Option<Line> {
+    let calibrated = app.player.as_ref().filter(|p| !p.silent).map(|p| p.calibration.is_some());
+    let (Some(calibrated), Some(mut latency)) = (calibrated, app.heard.latency) else {
+        app.audio_devices.estimating = EstimatingHold::default();
+        return None;
+    };
+    latency.approximate = app.audio_devices.estimating.shown(latency.approximate);
     let s = app.engine.session();
-    Some(line(&latency, p.calibration.is_some(), s.edit.delay_compensation, s.sample_rate.as_f64()))
+    Some(line(&latency, calibrated, s.edit.delay_compensation, s.sample_rate.as_f64()))
 }
 
 /// The line for the newest heard record's figures: `calibrated` when a loop calibration is stored
@@ -224,6 +254,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The status shows at once, stays through a flag that flickers, and goes only after
+    /// [`SETTLED_FRAMES`] settled frames in a row. Negative control: `approximate` returned as is.
+    #[test]
+    fn estimating_stays_until_timing_has_been_settled_for_a_run_of_frames() {
+        let mut hold = EstimatingHold::default();
+        assert!(!hold.shown(false), "settled from the start: nothing to hold");
+        assert!(hold.shown(true), "shown at the first approximate record");
+        for frame in 0..600 {
+            assert!(hold.shown(frame % 7 == 0), "flickering, frame {frame}");
+        }
+        assert!(hold.shown(true));
+        for frame in 1..SETTLED_FRAMES {
+            assert!(hold.shown(false) && hold.counting(), "settled for {frame} frames");
+        }
+        assert!(!hold.shown(false) && !hold.counting(), "settled for {SETTLED_FRAMES} frames");
+        assert!(!hold.shown(false));
     }
 
     /// The words stay on their lines when a figure grows, and no line is wider than the room.

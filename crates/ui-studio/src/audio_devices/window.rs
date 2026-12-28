@@ -592,6 +592,9 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                                                             controls.push((status.into(), "output_latency_status", rect));
                                                         }
                                                     });
+                                                    if app.audio_devices.estimating.counting() {
+                                                        ui.ctx().request_repaint();
+                                                    }
                                                     lay.output_latency = Some(line.sentence);
                                                     lay.output_latency_status = line.status.map(str::to_owned);
                                                     ui.end_row();
