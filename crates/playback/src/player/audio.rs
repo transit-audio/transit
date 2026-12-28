@@ -30,6 +30,7 @@ pub(in crate::player) use external::FRAME_PRESENTATION;
 pub(in crate::player) use external::MEASURE_NOTE_STAMPS;
 pub(in crate::player) mod follow;
 mod follow_played;
+mod follow_slot;
 mod midi;
 mod render;
 mod tempo;
