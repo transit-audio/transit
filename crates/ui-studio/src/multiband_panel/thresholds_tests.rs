@@ -231,13 +231,16 @@ fn the_keys_step_a_handle_with_the_focus_and_the_one_last_pressed() {
     t.set(tr, "low_thr_up", start);
     t.ctx.memory_mut(|m| m.request_focus(id));
     t.frames(2);
+    let undo = t.undo_len();
     t.key("ArrowUp");
     assert_eq!(t.param(tr, "low_thr_up"), start + 1.0);
     t.key("ArrowDown");
     t.send("ui.key", json!({"key": "ArrowDown", "shift": true}));
     assert!((t.param(tr, "low_thr_up") - (start - 0.1)).abs() < 1e-4, "{}", t.param(tr, "low_thr_up"));
+    assert_eq!(t.undo_len(), undo + 3, "a pause between presses starts a new step");
     assert_eq!(t.ctx.memory(|m| m.focused()), Some(id), "the arrows never move the focus on");
-    // Presses in consecutive frames all count.
+    // Presses in consecutive frames are one undo step.
+    let undo = t.undo_len();
     for _ in 0..5 {
         for pressed in [true, false] {
             let key = egui::Key::ArrowUp;
@@ -246,6 +249,7 @@ fn the_keys_step_a_handle_with_the_focus_and_the_one_last_pressed() {
     }
     t.frames(12);
     assert!((t.param(tr, "low_thr_up") - (start + 4.9)).abs() < 1e-3, "{}", t.param(tr, "low_thr_up"));
+    assert_eq!(t.undo_len(), undo + 1, "merged");
     // Delete resets, Enter types.
     t.key("Delete");
     assert_eq!(t.param(tr, "low_thr_up"), super::test_rig::info().param("low_thr_up").unwrap().default);

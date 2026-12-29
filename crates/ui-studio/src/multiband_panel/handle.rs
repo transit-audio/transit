@@ -176,6 +176,16 @@ pub(crate) fn interact(app: &mut StudioApp, ui: &mut Ui, h: &Handle) -> HandleOu
     if let Some(text) = typed {
         gesture = Some(Gesture::Typed(text));
     }
+    // The app ends no gesture while a widget has the keyboard focus, so what starts one here ends the
+    // one before: every gesture but a drag going on and a step right after a step.
+    let goes_on = match gesture {
+        Some(Gesture::Drag { started, .. }) => !started,
+        Some(Gesture::Step { .. }) => app.builtin_editor.devices.wheeling,
+        _ => false,
+    };
+    if gesture.is_some() && !goes_on {
+        app.end_gesture();
+    }
     if matches!(gesture, Some(Gesture::Step { .. })) {
         // Repeated steps merge into one undo step until a frame passes without one.
         app.builtin_editor.devices.wheel_now = true;
