@@ -296,8 +296,7 @@ impl StudioApp {
                     d.plugin_failures = m.plugin_failures.count;
                     // The plug-in that silenced the track: the first failed one of its chain when
                     // several failed, else the one the count names.
-                    let last = if m.plugin_failures.last_input { transit_mix::ContainedCause::Input } else { transit_mix::ContainedCause::Invalid };
-                    taken_out = Some((*id, m.contained.map_or((m.plugin_failures.last, last), |c| (c.slot, c.cause))));
+                    taken_out = Some((*id, super::silenced::taken_out(m.contained, &m.plugin_failures)));
                 }
                 if m.plugin_failures.errors != d.plugin_errors {
                     d.plugin_errors = m.plugin_failures.errors;

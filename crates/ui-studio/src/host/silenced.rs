@@ -35,6 +35,13 @@ pub(crate) fn status(plugin: &str, track: &str, cause: ContainedCause) -> String
     format!("{plugin} on {track} {what}, so {track} is silenced. {RESTORE}")
 }
 
+/// The plug-in the status line names when a strip's failure count moves: the one that silenced
+/// the strip, which is the first of its chain when several failed, else the one the count names.
+pub(crate) fn taken_out(contained: Option<Contained>, failures: &transit_mix::PluginFailures) -> (usize, ContainedCause) {
+    let last = if failures.last_input { ContainedCause::Input } else { ContainedCause::Invalid };
+    contained.map_or((failures.last, last), |c| (c.slot, c.cause))
+}
+
 /// The plug-in id in `slot` of `t`: an insert index or the instrument slot.
 fn plugin_at(t: &Track, slot: usize) -> Option<&str> {
     let ins = if slot == INSTRUMENT_SLOT { t.instrument.as_ref() } else { t.mixer.inserts.get(slot)?.as_ref() };

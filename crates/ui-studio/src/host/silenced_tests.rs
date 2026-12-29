@@ -202,6 +202,12 @@ fn the_status_line_names_the_plugin_and_the_way_back() {
         assert!(!line.contains("until playback is stopped"));
         assert_eq!(line.rsplit(". ").next(), tip.rsplit(". ").next(), "both end with the same way back");
     }
+    // Two plug-ins of one strip failed: the line names the first, which silenced the strip, not
+    // the one that failed last. With nothing published yet, the one the count names.
+    let failures = transit_mix::PluginFailures { count: 2, last: 3, last_input: false, ..Default::default() };
+    let first = Contained { slot: 1, cause: ContainedCause::Input, at: Some(0) };
+    assert_eq!(super::silenced::taken_out(Some(first), &failures), (1, ContainedCause::Input));
+    assert_eq!(super::silenced::taken_out(None, &failures), (3, ContainedCause::Invalid));
     // In the app: a built-in by its name, never by its id; nothing for an empty slot.
     let mut t = T::new(1.0);
     let track = t.fx_track("Keys");
