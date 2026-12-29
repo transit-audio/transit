@@ -334,6 +334,21 @@ pub(crate) fn total_gain(ui: &Ui, st: &MeterState, r: Rect) -> Option<(String, [
     Some((format!("{delta}{number}"), r4(d.union(n))))
 }
 
+/// A meter's hover over `r`: its help entry `help` and its accessible name `label`. It takes no
+/// click.
+pub(crate) fn describe(ui: &Ui, dev: Dev, name: &str, r: Rect, help: crate::help::Id, label: String) {
+    let resp = ui.interact(r, egui::Id::new(("multiband_meter", dev.uid(), name)), egui::Sense::hover());
+    crate::help::hover(ui, &resp, help);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &label));
+}
+
+/// A gain change meter's accessible name: the band and the readouts with their unit (`Low gain
+/// change: +7.4 dB, −3.1 dB`), `off` and the bypassed dash as they print.
+pub(crate) fn gain_label(band: &str, rec: &GainRecord) -> String {
+    let with_unit = |t: &String| if t.ends_with(|c: char| c.is_ascii_digit()) { format!("{t} dB") } else { t.clone() };
+    format!("{band} gain change: {}", rec.readouts.iter().map(|r| with_unit(&r.0)).collect::<Vec<_>>().join(", "))
+}
+
 /// A clip cell: `line` at rest, `meter.hot` while `latched`, radius 1. A click on it clears the
 /// latch: returns whether it was clicked.
 pub(crate) fn clip_cell(ui: &Ui, dev: Dev, name: &str, r: Rect, latched: bool) -> bool {
@@ -349,6 +364,7 @@ pub(crate) fn choice(app: &mut StudioApp, ui: &mut Ui, dev: Dev, st: &MeterState
     let at = Rect::from_min_size(pos2(right - size.x, cy - size.y / 2.0), size);
     let mut c = crate::device_editor::child(ui, at);
     let seg = segmented::show(&mut c, egui::Id::new(("multiband_ballistics", dev.uid())), &CHOICES, usize::from(st.avg), None);
+    describe(ui, dev, "ballistics", at, crate::help::Id::MultibandBallistics, "Meters".to_string());
     if let Some(i) = seg.picked {
         update(app, dev, |st| st.avg = i == 1);
     }

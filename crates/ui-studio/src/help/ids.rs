@@ -158,6 +158,11 @@ ids! {
     MultibandBandGain => "multiband_dynamics.band_gain",
     MultibandBandSolo => "multiband_dynamics.band_solo",
     MultibandBandOn => "multiband_dynamics.band_on",
+    MultibandGainChange => "multiband_dynamics.gain_change",
+    MultibandBandLevel => "multiband_dynamics.band_level",
+    MultibandIoLevel => "multiband_dynamics.io_level",
+    MultibandTotalGain => "multiband_dynamics.total_gain_change",
+    MultibandBallistics => "multiband_dynamics.meter_ballistics",
     // help\filter.toml
     FilterCurve => "filter.curve",
     FilterMode => "filter.mode",

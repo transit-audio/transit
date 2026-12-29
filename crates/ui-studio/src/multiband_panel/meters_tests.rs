@@ -445,6 +445,34 @@ fn the_ballistics_choice_ends_the_label_row_clear_of_the_hint_down_to_the_minimu
 }
 
 #[test]
+fn every_meter_has_its_help_and_the_gain_change_reads_out_its_name() {
+    use crate::help::Id;
+    let (mut t, tr) = T::open();
+    let tap = t.tap(tr);
+    t.app.help.open = true;
+    t.frames(2);
+    tap.push_band_meters(&BandMeters { bands: [[7.4, 3.1, 0.5, 0.5]; 3], io: [[0.5; 2]; 2] });
+    t.frames(1);
+    let p = t.panel(tr);
+    let hot = |t: &mut T, r: R4| {
+        t.send("ui.move", serde_json::json!({"x": mid(r).0, "y": mid(r).1}));
+        tap.push_band_meters(&BandMeters { bands: [[0.0; 4]; 3], io: [[0.5; 2]; 2] });
+        t.frames(2);
+        t.app.help.shown
+    };
+    for b in &p.bands {
+        assert_eq!(hot(&mut t, b.gain_change), Some(Id::MultibandGainChange), "{}", b.name);
+        assert_eq!(hot(&mut t, b.threshold), Some(Id::MultibandBandLevel), "{}", b.name);
+        assert_eq!(super::meters::gain_label(&b.name, &b.gain), format!("{} gain change: +7.4 dB, \u{2212}3.1 dB", b.name));
+    }
+    for io in &p.io {
+        assert_eq!(hot(&mut t, io.wells[0]), Some(Id::MultibandIoLevel), "{}", io.name);
+    }
+    assert_eq!(hot(&mut t, p.total.unwrap().1), Some(Id::MultibandTotalGain));
+    assert_eq!(hot(&mut t, p.choice.unwrap().segments[1]), Some(Id::MultibandBallistics));
+}
+
+#[test]
 fn the_shipped_fonts_have_every_mark_the_readouts_print() {
     let t = T::new();
     for (role, marks) in [(crate::tokens::LABEL_CAPTION, "\u{394}"), (crate::tokens::VALUE, "+\u{2212}\u{2013}0123456789. dBof")] {

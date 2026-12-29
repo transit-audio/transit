@@ -13,6 +13,7 @@ use super::{BANDS, Dev, MultibandLayout, WellRecord, knob_at, panel, power_butto
 use crate::StudioApp;
 use crate::builtin_editor::EditorLayout;
 use crate::device_editor::child;
+use crate::help::Id;
 use crate::theme::TOKENS;
 use crate::tokens::{self, multiband as mb};
 use crate::widgets::{self, knob, r4};
@@ -222,6 +223,7 @@ fn band(
     }
     let on = dev.on(app, &format!("{id}_on"));
     rec.gain = meters::gain_change(ui, st, b, on, gc, gx + mb::GC_READOUT_COLUMN - mb::GC_READOUT_GAP, out);
+    meters::describe(ui, dev, &format!("{id}.gain_change"), gc, Id::MultibandGainChange, meters::gain_label(name, &rec.gain));
     let ov = mb::GC_CENTER_OVERHANG;
     hline(ui, gc.min.x - ov, gc.max.x + ov, gc.center().y, t.line_strong);
     for db in mb::GC_LABELS {
@@ -239,6 +241,7 @@ fn band(
     let ct = gy + mb::CLIP_TOP;
     let cell = Rect::from_min_max(pos2(tm.min.x, ct), pos2(tm.max.x, ct + mb::TM_CLIP_CELL));
     rec.clip = r4(cell);
+    meters::describe(ui, dev, &format!("{id}.level"), tm.union(cell), Id::MultibandBandLevel, format!("{name} level"));
     if meters::clip_cell(ui, dev, id, cell, st.clip[b]) {
         meters::update(app, dev, |st| st.clip[b] = false);
     }
@@ -284,6 +287,7 @@ fn io(
         let x = px + c as f32 * (mb::IO_WIDTH + mb::IO_GAP);
         let w = Rect::from_min_max(pos2(x, wt), pos2(x + mb::IO_WIDTH, wb));
         rec.wells[c] = well(ui, &format!("{}.{c}", name.to_lowercase()), w, out);
+        meters::describe(ui, dev, &format!("{name}.level.{c}"), w, Id::MultibandIoLevel, format!("{label} level"));
         rec.levels[c] = meters::io_level(ui, st, end, c, w, out);
         let ct = gy + mb::CLIP_TOP;
         let cell = Rect::from_min_max(pos2(x, ct), pos2(x + mb::IO_WIDTH, ct + mb::TM_CLIP_CELL));
@@ -299,7 +303,11 @@ fn io(
     }
     if !left {
         let y = gy + mb::GROUP_H + mb::TOTAL_GAP;
-        out.total = meters::total_gain(ui, st, Rect::from_x_y_ranges(col.x_range(), y..=y + mb::TOTAL_HEIGHT));
+        let row = Rect::from_x_y_ranges(col.x_range(), y..=y + mb::TOTAL_HEIGHT);
+        out.total = meters::total_gain(ui, st, row);
+        if let Some((text, _)) = &out.total {
+            meters::describe(ui, dev, "total", row, Id::MultibandTotalGain, format!("Total gain change: {text}"));
+        }
     }
     knob_at(app, ui, dev, param, label, knob::Size::M, col.center().x, knob_top, lay, out);
     out.io.push(rec);

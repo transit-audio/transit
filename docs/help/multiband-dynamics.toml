@@ -1,6 +1,6 @@
 # Multiband Dynamics' panel (the built-in three-band dynamics insert, ADR 0053, #448): the controls
-# its first panel installment draws. The meters, the frequency strip and the threshold handles get
-# their entries as they are built.
+# its panel draws and its meters. The frequency strip and the threshold handles get their entries as
+# they are built.
 area = "multiband-dynamics"
 title = "Multiband Dynamics"
 link = "design/language/README.md#multiband-dynamics"
@@ -49,3 +49,28 @@ text = "Listen to this band alone: while any band is soloed, the bands that are 
 id = "multiband_dynamics.band_on"
 name = "Band On"
 text = "The band's power button: off, the band passes as split, without its compression and its Gain (the band is still heard). A toggle fades over 5 ms, so it never clicks."
+
+[[entry]]
+id = "multiband_dynamics.gain_change"
+name = "Gain change"
+text = "What the band's compression is doing right now, in dB about the center line: up for the boost of quiet detail, down for the reduction of loud peaks, both at once when a band does both. The numbers are the largest of the last second; past 24 dB the bar stops under a cap and the number goes on. It does not include the band's Gain. A band switched off reads off."
+
+[[entry]]
+id = "multiband_dynamics.band_level"
+name = "Band level"
+text = "The band before and after its compression, -60 to 0 dB: the wide ghost is what comes in, the narrow bar what goes out (with the band's Gain), and the line its highest level of the last second. The ghost above the bar means the band is pulled down; the bar above the ghost, lifted. The cell on top lights when the band's output passes 0 dBFS and stays lit until you click it."
+
+[[entry]]
+id = "multiband_dynamics.io_level"
+name = "Input and output level"
+text = "The left and right peak level into the device (before Input) or out of it (after Output), -60 to 0 dB. A mono track shows the same level on both. A cell on top lights when its channel passes 0 dBFS and stays lit until you click it."
+
+[[entry]]
+id = "multiband_dynamics.total_gain_change"
+name = "Total gain change"
+text = "How much louder or quieter the whole device makes the signal: its loudest output channel against its loudest input channel, smoothed, with Input, Output and the band Gains included. Blank while the input is under -60 dB and while the device is bypassed."
+
+[[entry]]
+id = "multiband_dynamics.meter_ballistics"
+name = "PEAK or AVG"
+text = "How every meter in this window moves. PEAK jumps to each peak, falls back and holds the highest value for a second. AVG averages over 300 ms and shows no holds. It changes the picture only, not the sound, and a window opened again starts at PEAK."
