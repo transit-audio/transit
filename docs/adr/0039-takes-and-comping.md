@@ -2653,8 +2653,8 @@ interrupted one cannot be told from how long its files are, as the end of any ot
    the session position the recording has reached (of one with parts only up to its first Stop or Start, and
    recovery does not read it); it tells them only while the recording goes on, so whatever ends it lies at or
    past them. The host reads both, hands the MIDI journal's lines to the file, and then gives both to the
-   autosave's thread, which appends one line to `recording-reached.jsonl` beside the plan: at most every 250 ms,
-   about 80 bytes, not synced, as the journal's lines are not.
+   autosave's thread at most once in 250 ms. That thread appends one line to `recording-reached.jsonl` beside
+   the plan, about 80 bytes, not synced, as the journal's lines are not.
 3. **Recovery without a written end places the recording up to the newest line,** the audio and the MIDI each by
    its own figure, as it places one that ended there, and says so. A take whose file holds less is placed with
    what it holds. What came after the newest usable saved line is not placed. The host hands over progress at
