@@ -161,6 +161,34 @@ fn meter_snapshots_follow_confirmed_layout_and_clear_without_audio_heap_work() {
     control.retire(audio);
 }
 
+/// A master insert taken out after it was handed a mix that was already out of range: the control
+/// side's snapshot carries that with the failure, so the status line does not blame the insert.
+#[test]
+fn meter_snapshots_say_a_failed_insert_was_handed_audio_out_of_range() {
+    let (mut control, mut audio) = plan_bridge::pair(target(), PlanLimits::default());
+    let mut s = Session::default();
+    s.pool.insert(SourceId(7), Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![vec![f32::MAX; 4096]; 2] })));
+    for _ in 0..2 {
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+        let clip = s.new_clip_id();
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(clip, "loud", SourceId(7), 0, 0, 4096));
+    }
+    // Two tracks at the float limit sum to infinity on the main mix, which the master's Gain passes on.
+    let master = s.add_track(TrackKind::Master, ChannelFormat::Stereo, None);
+    s.track_mut(master).unwrap().mixer.inserts[0] = Some(Insert::new("gain"));
+    control.request(Arc::new(s), None);
+    control.prepare(&mut make).unwrap();
+    adopt(&mut audio);
+    let ((), stats) = measure(|| audio.render(0, 128));
+    assert!(stats.is_zero(), "{stats:?}");
+    control.poll();
+    let mut meters = MeterSnapshot::default();
+    control.copy_meters(&mut meters);
+    let failures = meters.tracks[&master].plugin_failures;
+    assert_eq!((failures.count, failures.last, failures.last_input), (1, 0, true));
+    control.retire(audio);
+}
+
 /// #395: the per-channel RMS rides the same publication as the peaks: the control side's snapshot
 /// carries it per channel (and the stereo pair), the callback publishes it without heap work, and
 /// clearing zeroes it.

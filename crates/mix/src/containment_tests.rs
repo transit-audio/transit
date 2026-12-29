@@ -580,3 +580,75 @@ fn a_failed_pad_silences_its_track_at_every_render_worker_count() {
         assert_eq!(failures_of(&rig, a).count, 1, "{workers:?} workers");
     }
 }
+
+/// A burst at the float limit on two tracks is infinite on the main mix. The master's insert, which
+/// only scales, puts out infinity and is taken out, so the main mix is silent; the failure says the
+/// insert was handed a signal that was already out of range. The same for an aux's insert handed a
+/// bus far out of range (finite), which overflows in arithmetic of its own.
+#[test]
+fn an_insert_handed_a_signal_already_out_of_range_is_not_named_as_the_cause() {
+    let burst = || {
+        scripted(|io, frames, call| io.iter_mut().for_each(|c| c.iter_mut().take(frames).for_each(|x| *x = if call == 4 { f32::MAX } else { *x })))
+    };
+    let mut s = quiet_session();
+    let (a, b) = (tone_track(&mut s, 0.25), tone_track(&mut s, 0.25));
+    for t in [a, b] {
+        s.track_mut(t).unwrap().mixer.inserts[0] = Some(Insert::new(TEST_ID));
+    }
+    let m = s.add_track(TrackKind::Master, ChannelFormat::Stereo, None);
+    s.track_mut(m).unwrap().mixer.inserts[0] = Some(Insert::new(TEST_ID));
+    let mut rig = PlanRig::new(BLOCK).fake(a, 0, burst()).fake(b, 0, burst()).fake(m, 0, each(|x| x * 0.1));
+    rig.publish(&s);
+    assert_eq!(last(&run(&mut rig, 0, 4)), [0.5 * 0.1; 2]);
+    let from_failure = run(&mut rig, 4, 21);
+    assert!(silent(&from_failure), "the main mix is silent, not ten times louder: peak {}", peak_of(&from_failure, 21 * BLOCK));
+    assert_eq!(failures_of(&rig, m), PluginFailures { count: 1, last: 0, last_input: true, ..PluginFailures::default() });
+    assert_eq!((failures_of(&rig, a).count, failures_of(&rig, b).count), (0, 0), "the tracks' inserts put out finite samples");
+
+    // An aux reading a bus at 1e30: its insert squares what it is handed.
+    let mut s = quiet_session();
+    let bus = s.add_bus("Bus", ChannelFormat::Stereo);
+    let a = tone_track(&mut s, 0.25);
+    s.track_mut(a).unwrap().mixer.output = Route::Bus(bus);
+    s.track_mut(a).unwrap().mixer.inserts[0] = Some(Insert::new(TEST_ID));
+    let aux = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, None);
+    {
+        let t = s.track_mut(aux).unwrap();
+        t.mixer.input = Route::Bus(bus);
+        t.mixer.pan = vec![-1.0, 1.0];
+        t.mixer.inserts[0] = Some(Insert::new(TEST_ID));
+    }
+    let loud =
+        scripted(|io, frames, call| io.iter_mut().for_each(|c| c.iter_mut().take(frames).for_each(|x| *x = if call == 4 { 1.0e30 } else { *x })));
+    let mut rig = PlanRig::new(BLOCK).fake(a, 0, loud).fake(aux, 0, each(|x| x * x));
+    rig.publish(&s);
+    assert_eq!(last(&run(&mut rig, 0, 4)), [0.25 * 0.25; 2]);
+    let from_failure = run(&mut rig, 4, 21);
+    assert!(silent(&from_failure), "peak {}", peak_of(&from_failure, 21 * BLOCK));
+    assert_eq!(failures_of(&rig, aux), PluginFailures { count: 1, last: 0, last_input: true, ..PluginFailures::default() });
+    assert_eq!(failures_of(&rig, a).count, 0, "the track's insert put out finite samples");
+}
+
+/// The limits of that wording. An insert that fails on a signal in range is named as the cause, on
+/// a master too. And a track's own insert is still named when the track's source was already far
+/// out of range: the source is overwritten in place, so the mix cannot tell.
+#[test]
+fn an_insert_that_fails_on_a_signal_in_range_is_named_and_so_is_a_tracks_own_insert() {
+    let mut s = quiet_session();
+    tone_track(&mut s, 0.5);
+    let m = s.add_track(TrackKind::Master, ChannelFormat::Stereo, None);
+    s.track_mut(m).unwrap().mixer.inserts[0] = Some(Insert::new(TEST_ID));
+    let mut rig = PlanRig::new(BLOCK).fake(m, 0, pad(4, f32::INFINITY, None));
+    rig.publish(&s);
+    let _ = run(&mut rig, 0, 6);
+    assert_eq!(failures_of(&rig, m), PluginFailures { count: 1, last: 0, last_input: false, ..PluginFailures::default() });
+
+    let mut s = quiet_session();
+    let t = tone_track(&mut s, 1.0e30);
+    s.track_mut(t).unwrap().mixer.inserts[0] = Some(Insert::new(TEST_ID));
+    let mut rig = PlanRig::new(BLOCK).fake(t, 0, each(|x| x * x));
+    rig.publish(&s);
+    let out = run(&mut rig, 0, 6);
+    assert!(silent(&out));
+    assert_eq!(failures_of(&rig, t), PluginFailures { count: 1, last: 0, last_input: false, ..PluginFailures::default() });
+}

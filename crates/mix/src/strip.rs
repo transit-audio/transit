@@ -27,7 +27,7 @@ pub(crate) fn service_idle_states(s: &Session, t: &Track, strip: &mut Strip, pos
         inst.plugin.service_idle_state();
     }
 }
-use crate::containment::{contain_failure, finite, silence};
+use crate::containment::{contain_failure, finite, out_of_range, silence};
 use transit_math::gain::{TRIM_CAP_DB, db_to_gain_f64_unrounded};
 use transit_rt::phase_marker::Phase;
 
@@ -329,7 +329,7 @@ fn process_strip_source(t: &Track, strip: &mut Strip, block: &StripRender<'_>, t
                         tap.push_positions(at.get(..n).unwrap_or(&[]));
                     }
                 }
-                let mut invalid = contain_failure(inst, &mut strip.buf, frames);
+                let mut invalid = contain_failure(inst, &mut strip.buf, frames, || false).is_some();
                 // A non-finite taken output contains the instrument as its main output would.
                 if !invalid && strip.outs.iter().any(|o| !finite(&o.buf, frames)) {
                     silence(&mut strip.buf, frames);
@@ -337,7 +337,7 @@ fn process_strip_source(t: &Track, strip: &mut Strip, block: &StripRender<'_>, t
                     invalid = true;
                 }
                 if invalid {
-                    strip.failures.record(INSTRUMENT_SLOT);
+                    strip.failures.record(INSTRUMENT_SLOT, false);
                 } else if errored {
                     silence(&mut strip.buf, frames);
                     inst.failed = true;
@@ -451,8 +451,16 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
         }
         let ran = run_insert(slot, &mut strip.buf, key, frames, transport, live.no_suspend);
         strip.failures.note_errors(slot, i);
-        if ran && contain_failure(slot, &mut strip.buf, frames) {
-            strip.failures.record(i);
+        // An aux's or a group's insert is not the cause when the bus it reads was already out of
+        // range: the bus still holds the block. A track's own source is gone by now.
+        let handed = || match &t.mixer.input {
+            Route::Bus(b) if matches!(t.kind, TrackKind::Aux | TrackKind::Folder) => {
+                block.busses.bus(*b).is_some_and(|x| out_of_range(&x.buf, frames))
+            }
+            _ => false,
+        };
+        if ran && let Some(input) = contain_failure(slot, &mut strip.buf, frames, handed) {
+            strip.failures.record(i, input);
             slot.counted.see(0, &mut strip.heard);
             contained = true;
             continue;
@@ -658,8 +666,10 @@ pub(crate) fn process_master(
             }
             let ran = run_insert(slot, &mut strip.buf, None, frames, transport, live.no_suspend);
             strip.failures.note_errors(slot, i);
-            if ran && contain_failure(slot, &mut strip.buf, frames) {
-                strip.failures.record(i);
+            // The mix the master received is still in `main`: an insert handed a mix that was
+            // already out of range is not the cause.
+            if ran && let Some(input) = contain_failure(slot, &mut strip.buf, frames, || out_of_range(main, frames)) {
+                strip.failures.record(i, input);
                 contained = true;
             } else if let Some(tap) = &slot.tap {
                 tap.push(&strip.buf, frames, slot.plugin.gain_reduction_db(), slot.plugin.detector_level_db());

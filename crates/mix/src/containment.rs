@@ -16,16 +16,31 @@
 
 use super::*;
 
+/// The largest sample magnitude an insert can be handed and still be named as the cause when it
+/// then fails: a million times full scale (+120 dBFS). A session's own gain stages lift a
+/// full-scale source by at most 84 dB on one strip (clip gain, trim and fader at their caps), and
+/// arithmetic on values far above this overflows inside a plug-in that did nothing wrong. Used
+/// for the wording of the failure only: no audio depends on it.
+pub const INPUT_RANGE: f32 = 1.0e6;
+
 /// Silences a block the plugin filled with NaN or infinity and takes the plugin out until the
-/// next [`MixEngine::reset`]. True then.
-pub(crate) fn contain_failure(slot: &mut PluginSlot, buf: &mut [Vec<f32>], frames: usize) -> bool {
+/// next [`MixEngine::reset`]. `None` when the block is finite; else whether the signal the plug-in
+/// was handed was already out of range, which `input` answers (it is asked only on a failure).
+pub(crate) fn contain_failure(slot: &mut PluginSlot, buf: &mut [Vec<f32>], frames: usize, input: impl FnOnce() -> bool) -> Option<bool> {
     // A branch-free fold vectorizes; `all` runs about 8 times slower here.
     if buf.iter().all(|c| c.get(..frames).unwrap_or(c).iter().fold(true, |ok, x| ok & x.is_finite())) {
-        return false;
+        return None;
     }
     silence(buf, frames);
     slot.failed = true;
-    true
+    Some(input())
+}
+
+/// Whether the first `frames` of any channel hold a sample that is NaN, infinite or beyond
+/// [`INPUT_RANGE`]. Run only when an insert has just failed, on the signal it was handed.
+pub(crate) fn out_of_range(buf: &[Vec<f32>], frames: usize) -> bool {
+    // NaN compares false, so it counts as out of range.
+    !buf.iter().all(|c| c.get(..frames).unwrap_or(c).iter().fold(true, |ok, x| ok & (x.abs() <= INPUT_RANGE)))
 }
 
 /// Whether the first `frames` of every channel are finite (the fold `contain_failure` uses).
