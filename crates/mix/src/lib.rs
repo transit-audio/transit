@@ -813,6 +813,9 @@ struct Strip {
     /// for any other route. The audio thread reads these indices only: no name lookup, no table.
     input_route: Option<Vec<Option<u16>>>,
     failures: PluginFailures,
+    /// The plug-in that silences the strip, while one does ([`containment::contained`]): kept on
+    /// the strip, which a render worker may hold, and copied to its meter where the strip is mixed.
+    contained: Option<Contained>,
     /// The strip's identity across plans. [`SlotGen::VACANT`] in a strip shell that waits for a
     /// move and in a strip whose state moved out.
     generation: SlotGen,
@@ -947,6 +950,7 @@ impl Strip {
             sink_routes: Vec::new(),
             input_route: None,
             failures: PluginFailures::default(),
+            contained: None,
             generation: SlotGen::VACANT,
             track: 0,
             id: TrackId(0),

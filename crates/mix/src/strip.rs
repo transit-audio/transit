@@ -491,8 +491,8 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
         silence(&mut strip.buf, frames);
         gr = 0.0;
     }
-    if contained || strip.meter.contained.is_some() {
-        strip.meter.contained = crate::containment::contained(strip);
+    if contained || strip.contained.is_some() {
+        strip.contained = crate::containment::contained(strip);
     }
     strip.gr = gr;
     strip.latency = latency.saturating_add(midi_latency(strip)).min(MAX_LATENCY);
@@ -687,8 +687,8 @@ pub(crate) fn process_master(
     if contained {
         silence(&mut strip.buf, frames);
     }
-    if contained || strip.meter.contained.is_some() {
-        strip.meter.contained = crate::containment::contained(strip);
+    if contained || strip.contained.is_some() {
+        strip.contained = crate::containment::contained(strip);
     }
     // The master's level stage per sample (ADR 0058, decision 12): its Volume term with its +12 dB
     // cap and the in-place rule, written into the main mix, with its hand ramp (decision 7).

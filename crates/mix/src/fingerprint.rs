@@ -333,6 +333,7 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
         gr: _,
         meter: _,
         failures: _,
+        contained: _,
         // The heard position's observation (ADR 0072): it changes no audio.
         heard: _,
         frozen_term: _,

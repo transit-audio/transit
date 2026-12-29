@@ -275,6 +275,7 @@ pub(crate) fn reset_render_state(st: &mut Strip) {
         i.failed = false;
         i.invalid = None;
     }
+    st.contained = None;
     st.meter.contained = None;
     st.chase = true;
 }

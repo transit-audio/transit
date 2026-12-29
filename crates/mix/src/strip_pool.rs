@@ -1303,6 +1303,8 @@ mod graph_tests;
 #[cfg(test)]
 mod latency_away_tests;
 #[cfg(test)]
+mod silenced_tests;
+#[cfg(test)]
 pub(crate) use tests::switches;
 
 #[cfg(test)]
