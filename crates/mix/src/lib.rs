@@ -86,6 +86,7 @@ mod clip_direct_tests;
 mod clip_loop_tests;
 mod clips;
 mod compile;
+mod containment;
 mod continuation;
 pub use continuation::continuation_overflow_total;
 mod delay_line;
