@@ -6,6 +6,7 @@ use super::*;
 use crate::io::{FollowedPass, Take};
 use crate::midi_journal::{Header, Latch, Record, Writer};
 use crate::midi_take::Msg;
+use crate::take_placement::{LeadPiece, Shifts};
 use serde_json::json;
 use transit_model::{ClipContent, TrackId};
 use transit_time::Samples;
@@ -20,6 +21,7 @@ struct Scene {
     root: PathBuf,
     e: Engine,
     audio: [TrackId; 2],
+    keys: TrackId,
     takes: [PathBuf; 2],
     journal: PathBuf,
 }
@@ -50,7 +52,7 @@ fn scene(tag: &str) -> Scene {
     w.append(&Header::new(latch, &plan_at(), None, vec![keys]), &[note(10_000, 60), note(55_000, 64)].concat(), 4).unwrap();
     w.flush().unwrap();
     drop(w);
-    Scene { _dir: dir, root, e, audio, takes, journal }
+    Scene { _dir: dir, root, e, audio, keys, takes, journal }
 }
 
 fn plan_at() -> Recording {
@@ -158,4 +160,31 @@ fn a_followed_recording_that_had_not_begun_says_nothing() {
     let (e, recovery) = s.recovered(plan);
     assert_eq!((placed(&e), recovery.refused), (Placed::default(), None));
     assert!(e.session().unplaced_takes.iter().all(|u| !format!("{u:?}").contains("_01.wav")), "{:?}", e.session().unplaced_takes);
+}
+
+/// A pass that ended at its very start, as Stop places it: a take with nothing before the end makes no
+/// clip, one with a press lead keeps the lead, and what was played is kept, each on its own.
+#[test]
+fn a_recording_that_ended_at_its_start_keeps_only_what_came_before_and_what_was_played() {
+    let s = scene("zero");
+    let lead = 4_800;
+    for (audio, led, played) in
+        [(true, [false, false], false), (true, [true, true], false), (false, [false, false], true), (true, [false, true], true)]
+    {
+        let mut plan = Recording { end: Some(0), followed: Some(FollowedPass { midi_end: Some(1) }), ..s.plan(audio, played) };
+        for (take, led) in plan.takes.iter_mut().zip(led) {
+            take.press_lead = if led { vec![LeadPiece { at: AT - lead, len: lead }] } else { Vec::new() };
+        }
+        let key = crate::midi_take::RecEvent { track: s.keys, channel: 0, offset: 0, tempo_shift: 0, msg: Msg::NoteOn { pitch: 72, velocity: 90 } };
+        let events = if played { vec![key] } else { Vec::new() };
+        let midi_plan = Recording { end: Some(1), ..plan.clone() };
+        let midi = crate::io::MidiPass { shifts: Shifts(&[]), plan: &midi_plan, events: &events, stop: 1, wrap: None, held: &[] };
+        let mut e = Engine::default();
+        *e.session_mut() = s.e.session().clone();
+        let takes = plan.takes.iter().map(|t| (t.track, t.path.clone())).collect();
+        let done = crate::io::place_pass(&mut e, &plan, takes, true, played.then_some(midi));
+        assert_eq!(done.refused, None);
+        let clips: Vec<_> = s.audio.iter().zip(led).filter(|(_, led)| *led).map(|(t, _)| (*t, AT - lead, lead, 0)).collect();
+        assert_eq!(placed(&e), (clips, if played { vec![(72, AT)] } else { vec![] }), "audio {audio}, lead {led:?}, played {played}");
+    }
 }

@@ -971,7 +971,12 @@ fn prepare_audio(
         // the take was collected (ADR 0069 section 1.5). What lies past the end stays in the file,
         // hidden past the clip's edge. A pass ended by Stop has an end at or past its files. The end
         // counts from the take's origin (ADR 0073 rule 3.3), so the file is cut at `end + lead`.
-        let frames = end.map_or(frames, |end| frames.min(end.saturating_add(lead).max(1)));
+        let frames = end.map_or(frames, |end| frames.min(end.saturating_add(lead)));
+        if frames <= 0 {
+            // The pass ended before this take's first sample: what its file holds came after.
+            e.message(format!("The take {} ended before any audio was recorded.", path.display()));
+            continue;
+        }
         // The line follows the piece placed: decided on the frames the pass keeps (review N-B2).
         let shift = member.and_then(|m| plan.takes.get(m)).or_else(|| plan.takes.iter().find(|t| t.track == tid)).map_or(0, |t| t.shift().samples);
         let lead_only = match file_frames.filter(|_| from.recovered).and_then(|f| crate::take_origin::verified_lead_end(&path, f, shift, rate)) {
