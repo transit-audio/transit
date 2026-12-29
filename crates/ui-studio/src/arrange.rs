@@ -223,6 +223,10 @@ pub struct TrackRow {
     /// The unresponsive-plug-in marker beside the subtitle (empty: none, #213), and its rect.
     pub unresponsive: String,
     pub unresponsive_rect: R4,
+    /// The marker of a track silenced by a plug-in the engine took out: its tooltip (empty:
+    /// none) and its rect (the status dot on a compact header).
+    pub silenced: String,
+    pub silenced_rect: R4,
     /// The track's automation mode on the header (#516): the chip's form, its rect (the dot's for
     /// the dot form, the ring's for the ring form; zero when not shown), the mode's word, and the
     /// chip's widget id.

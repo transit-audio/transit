@@ -184,6 +184,10 @@ pub struct StripLayout {
     /// naming them; zero and empty otherwise.
     pub fx_alert: R4,
     pub fx_alert_tip: String,
+    /// The circle-alert in the name row while the track is silenced by a plug-in the engine took
+    /// out, and its tooltip; zero and empty otherwise.
+    pub silenced: R4,
+    pub silenced_tip: String,
     /// The short variant's open list (FX or Snd) under its button; zero while closed.
     pub list_rect: R4,
     pub snd_button: R4,
@@ -299,6 +303,9 @@ pub struct InsertRow {
     /// The plug-in does not answer (#213): the circle-alert in `meter.hot` takes the power
     /// glyph's place and the name drops to `text.muted`; a click opens its device card.
     pub alert: bool,
+    /// The plug-in was taken out by the engine and silenced the track: the same glyph, with this
+    /// tooltip; empty otherwise.
+    pub silenced: String,
 }
 
 /// Last frame's mixer geometry.

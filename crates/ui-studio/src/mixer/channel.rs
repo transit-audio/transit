@@ -193,6 +193,17 @@ fn name_row(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: 
         let r = tag(p, tag_row, right, "FX", TOKENS.text_muted);
         right = r.min.x - 4.0;
     }
+    // A track silenced by a plug-in the engine took out: the circle-alert, left of the tags, for
+    // as long as it is silenced; its tooltip says what happened and how to get the track back.
+    if let Some(tip) = app.silenced_tip(id) {
+        let size = cs::UNRESPONSIVE_SIZE;
+        let mark = crate::host::silenced::paint_mark(p, pos2(right - size / 2.0, row.center().y));
+        let resp = ui.interact(mark.intersect(clip), ui.id().with(("strip_silenced", id.0)), Sense::hover());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &tip));
+        resp.on_hover_text(&tip);
+        (sl.silenced, sl.silenced_tip) = (r4(mark), tip);
+        right = mark.min.x - 4.0;
+    }
     // A muted or inactive channel dims its name (the main bus has no mute: `Track::muted`).
     let ink = if t.inactive || t.muted() { TOKENS.text_faint } else { TOKENS.text };
     let name_r = Rect::from_min_max(row.min, pos2(right, row.max.y));

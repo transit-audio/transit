@@ -95,6 +95,22 @@ pub(super) fn track_header(
         row.unresponsive = crate::devices::UNRESPONSIVE.to_string();
         row.unresponsive_rect = r4(m);
     }
+    // A track silenced by a plug-in the engine took out: the marker in the same place, for as long
+    // as it is silenced. A plug-in that does not answer is said first.
+    if row.unresponsive.is_empty()
+        && let Some(tip) = app.silenced_tip(t.id)
+    {
+        let room = Rect::from_min_max(pos2(subtitle.max.x + 6.0, r.min.y + 22.0), pos2(r.max.x - 100.0, r.min.y + 38.0));
+        let m = crate::chrome::status_text(
+            &p.with_clip_rect(room.intersect(list)),
+            room.left_center(),
+            crate::host::silenced::SILENCED,
+            FontId::proportional(10.5),
+            crate::chrome::Severity::Error,
+        );
+        ui.interact(m.intersect(room).intersect(list), ui.id().with(("silenced", t.id.0)), Sense::hover()).on_hover_text(&tip);
+        (row.silenced, row.silenced_rect) = (tip, r4(m));
+    }
     // Toggles, right-aligned on the first line. A group's R and I stand for its members (#779).
     let m = &t.mixer;
     let group = crate::group_arm::of(app.engine.session(), t);

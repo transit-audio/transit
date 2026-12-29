@@ -290,6 +290,7 @@ impl StudioApp {
                 let d = self.meters.entry(*id).or_default();
                 feed_meter(d, m.peak, m.gain_reduction_db, dt);
                 d.rms = m.rms;
+                d.contained = m.contained;
                 if m.plugin_failures.count != d.plugin_failures {
                     d.plugin_failures = m.plugin_failures.count;
                     if let Some(msg) = failed_plugin_status(self.engine.session(), *id, m.plugin_failures.last, m.plugin_failures.last_input) {

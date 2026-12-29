@@ -297,8 +297,13 @@ fn card_body(
     let hang = if load.is_none() { app.slot_hang(t, key_slot, &plugin) } else { None };
     // A live plug-in that refused to activate when it was made (ADR 0018 E.4): silent, and said.
     let refused = load.is_none() && hang.is_none() && ins.is_some() && app.player.as_ref().is_some_and(|pl| pl.could_not_start(t, key_slot));
+    // A plug-in the engine took out, which silenced the track: the same marker, and its hover
+    // says what happened and how to get the track back.
+    let silenced = if load.is_none() && hang.is_none() && !refused { app.slot_silenced_tip(t, key_slot) } else { None };
     let kind = if hang.is_some() {
         UNRESPONSIVE.to_string()
+    } else if silenced.is_some() {
+        crate::host::silenced::SILENCED.to_string()
     } else if refused {
         COULD_NOT_START.to_string()
     } else {
@@ -307,7 +312,7 @@ fn card_body(
     // Unresponsive and Could not start are errors (#326): the message in `text` after a
     // `meter.hot` triangle.
     let kind_at = pos2(r.min.x + 8.0, title.max.y + 12.0);
-    let kind_r = if hang.is_some() || refused {
+    let kind_r = if hang.is_some() || refused || silenced.is_some() {
         crate::chrome::status_text(&pc, kind_at, &kind, FontId::proportional(10.0), crate::chrome::Severity::Error)
     } else {
         pc.text(kind_at, Align2::LEFT_CENTER, &kind, FontId::proportional(10.0), TOKENS.text_dim)
@@ -317,6 +322,9 @@ fn card_body(
     }
     if refused {
         ui.interact(kind_r.intersect(lane), ui.id().with(("could_not_start", t.0, salt)), Sense::hover()).on_hover_text(could_not_start_tip(&name));
+    }
+    if let Some(tip) = silenced {
+        ui.interact(kind_r.intersect(lane), ui.id().with(("silenced", t.0, salt)), Sense::hover()).on_hover_text(tip);
     }
     if let Some(load) = load {
         // How long so far, the phase and how long it took last time (#67), on the status text itself.

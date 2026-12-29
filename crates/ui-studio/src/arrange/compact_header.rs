@@ -107,13 +107,21 @@ pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, t: &Track, r: Rect, list: R
         let name = app.plugin_name(&plugin, false);
         status.push(app.hang_tip(hang, &name));
     }
-    // The status dot is for arm, monitor and a hang; a writing automation mode has its letter chip.
-    let dotted = t.mixer.record_arm || t.mixer.input_monitor || !row.unresponsive.is_empty();
+    if let Some(tip) = app.silenced_tip(t.id) {
+        status.push(tip.clone());
+        row.silenced = tip;
+    }
+    // The status dot is for arm, monitor, a hang and a silenced track; a writing automation mode
+    // has its letter chip.
+    let dotted = t.mixer.record_arm || t.mixer.input_monitor || !row.unresponsive.is_empty() || !row.silenced.is_empty();
     if dotted {
         let dot = Rect::from_center_size(pos2(right - 4.0, content.center().y), vec2(6.0, 6.0));
         p.circle_filled(dot.center(), 3.0, if t.mixer.record_arm { TOKENS.record } else { TOKENS.solo });
         if !row.unresponsive.is_empty() {
             row.unresponsive_rect = r4(dot);
+        }
+        if !row.silenced.is_empty() {
+            row.silenced_rect = r4(dot);
         }
         let tip = status.join("\n");
         let resp = ui.interact(dot.intersect(clip), ui.id().with(("track_status", t.id.0)), Sense::hover());
