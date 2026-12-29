@@ -41,7 +41,7 @@ fn an_insert_that_puts_out_nan_is_taken_out_until_the_next_reset() {
     let failures = |rig: &PlanRig, t: TrackId| rig.eng.meters().find(|(id, _)| *id == t).map(|(_, m)| m.plugin_failures).unwrap();
     assert_eq!(failures(&rig, a), PluginFailures { count: 1, last: 2, ..PluginFailures::default() });
     assert_eq!(failures(&rig, b), PluginFailures::default());
-    assert_eq!(render_block(&mut rig, 1024), both);
+    assert_eq!(render_block(&mut rig, 1024), only_b, "the track stays silent: what its insert was handed does not pass");
     rig.eng.reset();
     assert_eq!(render_block(&mut rig, 1536), only_b);
     assert_eq!(failures(&rig, a).count, 2);
@@ -69,7 +69,7 @@ fn nan_from_an_instrument_or_a_master_insert_is_contained() {
     rig.publish(&s);
     assert_eq!(render_block(&mut rig, 512), 0.0);
     assert_eq!(failures(&rig, m), PluginFailures { count: 1, last: 0, ..PluginFailures::default() });
-    assert_eq!(render_block(&mut rig, 1024), only_b);
+    assert_eq!(render_block(&mut rig, 1024), 0.0, "the main mix stays silent: what the master's insert was handed does not pass");
 }
 
 /// Reports a processing error on each of its first `failing` blocks, as a CLAP host does
