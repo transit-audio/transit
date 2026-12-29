@@ -257,6 +257,8 @@ pub struct Observed {
     /// A take plan, a recorder take pending, or a MIDI pass prepared.
     pub take_resources: bool,
     pub reopen_pending: bool,
+    /// A track is silenced by a plug-in the engine took out.
+    pub silenced: bool,
 }
 
 /// What applying one step did.
@@ -310,6 +312,7 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
             finalizing: o.take_resources || self.requests.tracked().record_off,
             reopen_pending: o.reopen_pending,
             record_deferred: self.deferred.has_record(),
+            silenced: o.silenced,
         }
     }
 

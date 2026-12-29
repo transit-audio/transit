@@ -334,6 +334,11 @@ impl Run<'_> {
             }
             Op::Finish => self.push(Effect::FinishPass),
             Op::Park => self.stop_into(AfterStop::Park { end: ParkEnd::AtCursor }),
+            Op::ParkSilenced => {
+                if f.silenced {
+                    self.stop_into(AfterStop::Park { end: ParkEnd::Kept });
+                }
+            }
             Op::ParkRtz => self.stop_into(AfterStop::Park { end: ParkEnd::ReturnToZero }),
             Op::CloseGroup => self.push(Effect::CloseGroup),
             Op::EndRtz => self.phase = TransportPhase::StopPending { then: AfterStop::Park { end: ParkEnd::ReturnToZero } },
@@ -464,6 +469,7 @@ impl Run<'_> {
                             self.push(Effect::SetRetained(f.position));
                             self.push(Effect::SetPosition(f.cursor));
                         }
+                        ParkEnd::Kept => {}
                     }
                 }
             }

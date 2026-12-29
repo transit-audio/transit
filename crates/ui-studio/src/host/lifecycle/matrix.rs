@@ -205,6 +205,9 @@ pub enum Op {
     Finish,
     /// `STp`: StopPending Park with `end` AtCursor; Stop submitted (owed by W1 if refused).
     Park,
+    /// `STp with end = Kept; submit Stop` while a track is silenced by a plug-in the engine took
+    /// out, so that the Stop brings it back; nothing otherwise (C6 in Stopped).
+    ParkSilenced,
     /// `STp with end = ReturnToZero; submit Stop`.
     ParkRtz,
     /// `group closed`.
@@ -269,7 +272,7 @@ pub enum Op {
     /// R6: `when all Stops required by this continuation have retired, none is owed, and fresh
     /// playback is false` (otherwise the phase is retained).
     StopsSettled,
-    /// R6 in STp: the `end` branch (Target, ReturnToZero, AtCursor).
+    /// R6 in STp: the `end` branch (Target, ReturnToZero, AtCursor; Kept changes nothing).
     ApplyEnd,
     /// `S`.
     ToStopped,
@@ -370,7 +373,7 @@ pub fn row(row: Row) -> [&'static [Op]; 12] {
         // C5, C6, C7 in STr; C12 in STp and STr; V1, V2, V5 in STr: "submit Stop or owe it by W1"
         // (a new Stop even when one is tracked or owed, record section 4): Park and Reset submit it.
         Row::C5  => [&[ParkRtz],                    &[Park, CloseGroup],   &[Park],                &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[EndRtz, DropHeld] /* D9 */, &[Park],                 &[ResendStop],         TN, &[Finish, Park, DiscardDeferred]],
-        Row::C6  => [D /* D6 */,                    &[Park, CloseGroup],   &[Park],                &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[DropHeld],                &[Park],                   D,                     TN, &[Finish, Park, DiscardDeferred]],
+        Row::C6  => [&[ParkSilenced] /* D6 */,                  &[Park, CloseGroup],   &[Park],                &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[DropHeld],                &[Park],                   D,                     TN, &[Finish, Park, DiscardDeferred]],
         // C7 in STr: the restart is disabled before the drain; the Record is consumed here.
         Row::C7  => [&[Tr, Ta, Te, Rp],             &[Ts, Ta, Te, Rp],     &[Ts, Ta, Te, RpPunch],     &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[EndPass],      &[Hold] /* D4 */,           &[Park, DiscardDeferred],  D,                     TN, &[DeferRecord]],
         Row::C8  => [&[Cursor, Position, Retained], &[Cursor, Retained],   &[LocatePlayer, Cursor, Retained], &[Finish, TakeSafe, Retained], &[Finish, TakeSafe, Retained], &[Finish, TakeSafe, Retained], &[Finish, TakeSafe, Retained], &[EndTarget, Cursor] /* D5 */, &[Retarget, Retained], D,                     TN, &[Defer]],

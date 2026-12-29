@@ -237,6 +237,7 @@ fn kind(phase: &TransportPhase) -> &'static str {
         TransportPhase::StopPending { then: AfterStop::Park { end: ParkEnd::AtCursor } } => "Park AtCursor",
         TransportPhase::StopPending { then: AfterStop::Park { end: ParkEnd::Target(_) } } => "Park Target",
         TransportPhase::StopPending { then: AfterStop::Park { end: ParkEnd::ReturnToZero } } => "Park ReturnToZero",
+        TransportPhase::StopPending { then: AfterStop::Park { end: ParkEnd::Kept } } => "Park Kept",
         TransportPhase::Rendering { job: RenderJob::Live } => "Rendering Live",
         TransportPhase::Rendering { job: RenderJob::Retired { .. } } => "Rendering Retired",
         TransportPhase::Stopped
@@ -270,6 +271,7 @@ fn phases() -> Vec<TransportPhase> {
         park(ParkEnd::AtCursor),
         park(ParkEnd::Target(AT)),
         park(ParkEnd::ReturnToZero),
+        park(ParkEnd::Kept),
         TransportPhase::StopPending { then: AfterStop::Resume(500) },
         TransportPhase::StopPending { then: AfterStop::Reset },
         TransportPhase::Rendering { job: RenderJob::Live },
@@ -409,6 +411,7 @@ fn worlds(phase: &TransportPhase) -> Vec<Facts> {
                                                         finalizing: false,
                                                         reopen_pending: false,
                                                         record_deferred: false,
+                                                        silenced: false,
                                                     };
                                                     out.push(facts);
                                                 }
@@ -451,6 +454,7 @@ fn the_matrix_has_no_empty_cell() {
         "Park AtCursor",
         "Park Target",
         "Park ReturnToZero",
+        "Park Kept",
         "STr",
         "STz",
         "Rendering Live",
@@ -643,4 +647,31 @@ fn the_effect_interface_carries_the_start_and_orders_half_speed_first() {
     assert_eq!(run(TransportPhase::Stopped, Event::HalfSpeed, f).effects, [half, Effect::NewGroup, start]);
     assert_eq!(run(TransportPhase::StartPending, Event::HalfSpeed, f).effects, [half, start]);
     assert_eq!(run(TransportPhase::Playing, Event::HalfSpeed, f).effects, [half, Effect::CloseGroup, Effect::NewGroup, start]);
+}
+
+/// Pause while stopped: nothing, unless a plug-in has silenced a track; then one Stop is sent, and
+/// when it has retired the transport is stopped again with no position written: the retained
+/// position (where the next Play starts), the position and the cursor are what they were.
+#[test]
+fn pause_while_stopped_sends_a_stop_only_while_a_track_is_silenced() {
+    let quiet = run(TransportPhase::Stopped, Event::Pause, Facts::default());
+    assert_eq!((quiet.phase, quiet.effects.len()), (TransportPhase::Stopped, 0));
+    let silenced = run(TransportPhase::Stopped, Event::Pause, Facts { silenced: true, ..Facts::default() });
+    let kept = TransportPhase::StopPending { then: AfterStop::Park { end: ParkEnd::Kept } };
+    assert_eq!((silenced.phase, silenced.effects.as_slice()), (kept, [Effect::SubmitStop].as_slice()));
+    let done = run(kept, Event::StopFrontier, Facts { position: 70, cursor: 40, ..Facts::default() });
+    assert_eq!((done.phase, done.effects.as_slice()), (TransportPhase::Stopped, [Effect::Outcome(Outcome::Stopped)].as_slice()));
+    // A Locate or a Stop meanwhile decides the end as in any Park.
+    let f = Facts::default();
+    assert_eq!(run(kept, Event::Locate(AT), f).phase, TransportPhase::StopPending { then: AfterStop::Park { end: ParkEnd::Target(AT) } });
+    assert_eq!(run(kept, Event::Stop, f).phase, TransportPhase::StopPending { then: AfterStop::Park { end: ParkEnd::ReturnToZero } });
+    // The fact changes this one cell: a Pause anywhere else does what it did.
+    for phase in phases() {
+        if phase == TransportPhase::Stopped {
+            continue;
+        }
+        let was = run(phase, Event::Pause, Facts::default());
+        let now = run(phase, Event::Pause, Facts { silenced: true, ..Facts::default() });
+        assert_eq!((now.phase, now.effects, now.result), (was.phase, was.effects, was.result), "{phase:?}");
+    }
 }
