@@ -56,12 +56,12 @@ fn returned(session: &Session, monitoring: Option<Monitoring>, blocks: usize) ->
     control.request(Arc::new(session.clone()), Some(Arc::clone(&ring))).unwrap();
     control.service(&mut make);
     let mut line: VecDeque<Vec<[f32; 2]>> = (0..DELAY).map(|_| vec![[0.0; 2]; BLOCK]).collect();
-    let mut planar = vec![Vec::with_capacity(blocks * BLOCK); OUTS];
+    let mut planar: Vec<Vec<f32>> = (0..OUTS).map(|_| Vec::with_capacity(blocks * BLOCK)).collect();
     let mut input = vec![0.0f32; BLOCK * (INS + 2)];
     let mut out = vec![0.0f32; BLOCK * OUTS];
     for k in 0..blocks {
         let back = line.pop_front().unwrap();
-        for (frame, back) in input.chunks_exact_mut(INS + 2).zip(&back) {
+        for (frame, back) in input.as_chunks_mut::<{ INS + 2 }>().0.iter_mut().zip(&back) {
             (frame[INS], frame[INS + 1]) = (back[0] + OTHER, back[1] + OTHER);
         }
         ring.push(&input);
@@ -70,7 +70,7 @@ fn returned(session: &Session, monitoring: Option<Monitoring>, blocks: usize) ->
         assert!(heap.is_zero(), "callback {k}: {heap:?}");
         control.service(&mut make);
         let mut back = Vec::with_capacity(BLOCK);
-        for frame in out.chunks_exact(OUTS) {
+        for frame in out.as_chunks::<OUTS>().0 {
             frame.iter().enumerate().for_each(|(c, v)| planar[c].push(*v));
             back.push([frame[0] + frame[2], frame[1] + frame[3]]);
         }
