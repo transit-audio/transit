@@ -191,6 +191,27 @@ fn opening_zoom_to_clip_and_coming_back_show_the_first_cycle() {
     assert!(v.scroll <= START as f64 && v.scroll + v.span(r.width_pt()) > START as f64, "the cycle's start is in view: {v:?}");
 }
 
+/// An unlooped clip seen far closer than a tenth of its length, the view elsewhere: a double-click
+/// on it brings its start back into view.
+#[test]
+fn a_long_unlooped_clip_comes_back_into_view_at_a_close_zoom() {
+    let mut r = R::new(2, 0, START, 4 * BAR);
+    r.app.run("view.scroll", json!({"to": START - BAR})).unwrap();
+    r.frames(2);
+    assert!(r.app.open_clip(r.clip));
+    r.frames(2);
+    for span in [BAR / 20, BAR / 3, 5 * BAR] {
+        r.show(START + 20 * BAR, span);
+        let spp = r.l().view.spp;
+        r.double_click(r.clip);
+        let v = r.l().view;
+        let margin = START as f64 - v.scroll;
+        let most = (v.span(r.width_pt()) / 10.0).min(4.0 * BAR as f64 / 10.0);
+        assert!((margin - most).abs() < 1.0, "{span} wide: the start a margin of {most} in, not {margin}");
+        assert_eq!(v.spp, spp, "the zoom is kept");
+    }
+}
+
 /// A one-bar loop at 140 BPM (82,285.71 samples, stored as 82,286) out to four bars, its start
 /// trimmed by `cut`, as a split there leaves the right half, and opened afresh.
 fn trimmed(cut: i64, want: (i64, i64)) -> R {

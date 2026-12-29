@@ -180,12 +180,11 @@ fn stack_view(app: &mut StudioApp, ui: &mut Ui, s: &Session, area: Rect, o: &Ope
         if std::mem::take(&mut e.reveal) {
             e.hand.resume();
             // Back to the start of the clip's editable span with the opening margin, the zoom kept.
-            // For a looped clip the margin is at most a tenth of the view, or a long cycle seen
-            // close would come back to a view that ends before it (#966).
+            // The margin is at most a tenth of the view, or a long clip seen close would come back
+            // to a view that ends before it (#966).
             let (lo, hi) = editable(c);
             let margin = hi.saturating_sub(lo) as f64 * view::MARGIN;
-            let looped = c.looping.is_some_and(|lp| lp.is_valid());
-            e.view.scroll = c.start.saturating_add(lo) as f64 - if looped { margin.min(e.view.span(width) * view::MARGIN) } else { margin };
+            e.view.scroll = c.start.saturating_add(lo) as f64 - margin.min(e.view.span(width) * view::MARGIN);
         }
         e.view.spp = e.view.spp.clamp(limits.0, limits.1);
     }
