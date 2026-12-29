@@ -142,6 +142,8 @@ pub struct MultibandLayout {
     pub neutral_hint: Option<(String, [f32; 4])>,
     /// Every column: `main`, `in`, `low`, `gutter.0`, `mid`, `gutter.1`, `high`, `out`.
     pub columns: Vec<(String, [f32; 4])>,
+    /// The body's opacity: `alpha.disabledSection` while the device is bypassed.
+    pub opacity: f32,
     /// The frequency strip's plot (an empty well in this installment) and its label row.
     pub strip: [f32; 4],
     pub strip_labels: [f32; 4],
@@ -345,6 +347,9 @@ pub(crate) fn body(app: &mut StudioApp, ui: &mut Ui, dev: Dev, lay: &mut EditorL
     // The window's inside: its width less the frame's edge (never under the minimum's).
     let width = ui.available_width().max(window::min_width(app) - crate::device_window::edge().x);
     let origin = ui.cursor().min;
+    // Bypassed, the panel dims and stays editable (README, States).
+    out.opacity = if meters::state(app, dev).bypassed { tokens::alpha::DISABLED_SECTION } else { 1.0 };
+    ui.multiply_opacity(out.opacity);
     let w = width - 2.0 * space::WINDOW_PADDING;
     let x = origin.x + space::WINDOW_PADDING;
     let mut y = origin.y + space::WINDOW_PADDING;

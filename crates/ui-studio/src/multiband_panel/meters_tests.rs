@@ -465,6 +465,21 @@ fn empty(t: &T, tr: transit_model::TrackId) -> bool {
 const LOUD: BandMeters = BandMeters { bands: [[30.0, 30.0, 1.5, 1.5]; 3], io: [[1.5; 2]; 2] };
 
 #[test]
+fn a_bypassed_device_dims_its_panel_once_and_stays_editable() {
+    let (mut t, tr) = T::open();
+    t.tap(tr);
+    t.set(tr, "mid_solo", 1.0);
+    assert_eq!(t.panel(tr).opacity, 1.0);
+    t.app.toggle_bypass(tr, SLOT).unwrap();
+    t.frames(1);
+    let p = t.panel(tr);
+    assert_eq!(p.opacity, crate::tokens::alpha::DISABLED_SECTION);
+    let at = mid(p.button("mid_solo").unwrap().rect);
+    t.click(at, 1);
+    assert_eq!(t.param(tr, "mid_solo"), 0.0);
+}
+
+#[test]
 fn a_bypass_by_the_button_or_by_low_latency_empties_every_meter_at_once() {
     for by_mode in [false, true] {
         let (mut t, tr) = T::open();
