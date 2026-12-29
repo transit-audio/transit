@@ -1,11 +1,13 @@
 //! System Audio that is recorded but not monitored: what the user is told. A System Audio
 //! capture of the output the session plays to is never played back into that output
-//! ([`transit_playback::system_audio::monitoring`]); its track records and meters as ever. A
-//! track that would otherwise be heard from it (armed or with input monitoring on) carries a
-//! struck badge on its input-monitor control's top-left corner, with the reason on the badge's
-//! and the control's hover, in arrange headers (full and compact) and mixer strips. Audio
-//! Devices says the same in one line under the System Audio status
-//! ([`crate::audio_devices_system`]). Nothing is shown while the capture is heard or not running.
+//! ([`transit_playback::system_audio::monitoring`]); an armed track records and meters it as
+//! ever. A track that would otherwise be heard from it (input monitoring on, or armed while
+//! Monitor Armed Tracks is on) carries a struck badge on its input-monitor control's top-left
+//! corner, with the reason on the control's hover (and on the badge's own where it lies outside
+//! the control), in arrange headers (full and compact) and mixer strips. A track that is not
+//! armed records nothing, so its sentence does not say "recorded". Audio Devices says the same
+//! in one line under the System Audio status ([`crate::audio_devices_system`]). Nothing is shown
+//! while the capture is heard, has stopped or does not run.
 
 use crate::StudioApp;
 use crate::theme::TOKENS;
@@ -18,13 +20,21 @@ use transit_playback::system_audio::Monitoring;
 const SIZE: f32 = 10.0;
 const INSET: f32 = 2.0;
 
-/// The hover on the badge and on the input-monitor control, one sentence for each reason.
-pub const OWN_OUTPUT_HOVER: &str = "System Audio is recorded but not monitored: it captures the output this session plays to.";
-pub const UNKNOWN_HOVER: &str = "System Audio is recorded but not monitored: transit cannot tell it apart from the output this session plays to.";
-pub const ASIO_HOVER: &str =
-    "System Audio is recorded but not monitored: this session plays through an ASIO driver, which does not say which Windows output it reaches.";
-pub const NO_OUTPUT_HOVER: &str = "System Audio is recorded but not monitored: no audio output is open.";
-pub const NOT_CHECKED_HOVER: &str = "System Audio is recorded but not monitored: its output has not been checked yet.";
+/// One reason as two sentences: `$armed` for a track that records the input, `$listening` for a
+/// track that only listens to it (input monitoring on, not armed), where nothing is recorded.
+macro_rules! hovers {
+    ($armed:ident, $listening:ident, $why:literal) => {
+        pub const $armed: &str = concat!("System Audio is recorded but not monitored: ", $why);
+        pub const $listening: &str = concat!("System Audio is not monitored: ", $why);
+    };
+}
+
+// The hover on the badge and on the input-monitor control, one sentence for each reason.
+hovers!(OWN_OUTPUT_HOVER, OWN_OUTPUT_LISTENING, "it captures the output this session plays to.");
+hovers!(UNKNOWN_HOVER, UNKNOWN_LISTENING, "transit cannot tell it apart from the output this session plays to.");
+hovers!(ASIO_HOVER, ASIO_LISTENING, "this session plays through an ASIO driver, which does not say which Windows output it reaches.");
+hovers!(NO_OUTPUT_HOVER, NO_OUTPUT_LISTENING, "no audio output is open.");
+hovers!(NOT_CHECKED_HOVER, NOT_CHECKED_LISTENING, "its output has not been checked yet.");
 /// The line in Audio Devices, under the System Audio status, one for each reason.
 pub const OWN_OUTPUT_NOTE: &str =
     "Recorded but not monitored: this is the output the session plays to, and monitoring it would play the output back into itself.";
@@ -40,7 +50,20 @@ pub struct Badge {
     pub hover: &'static str,
 }
 
-/// The hover for a capture in state `monitoring`; none while it is heard.
+/// The hover of a track that only listens to a capture in state `monitoring` (not armed, so
+/// nothing is recorded); none while it is heard.
+pub fn hover_listening(monitoring: Monitoring) -> Option<&'static str> {
+    match monitoring {
+        Monitoring::OwnOutput => Some(OWN_OUTPUT_LISTENING),
+        Monitoring::Unknown => Some(UNKNOWN_LISTENING),
+        Monitoring::AsioSession => Some(ASIO_LISTENING),
+        Monitoring::NoOutput => Some(NO_OUTPUT_LISTENING),
+        Monitoring::NotChecked => Some(NOT_CHECKED_LISTENING),
+        Monitoring::Heard => None,
+    }
+}
+
+/// The hover of an armed track for a capture in state `monitoring`; none while it is heard.
 pub fn hover(monitoring: Monitoring) -> Option<&'static str> {
     match monitoring {
         Monitoring::OwnOutput => Some(OWN_OUTPUT_HOVER),
@@ -64,11 +87,12 @@ pub fn note(monitoring: Monitoring) -> Option<&'static str> {
     }
 }
 
-/// Whether track `t` would be heard from the System Audio input: an audio track on that input,
-/// armed or with input monitoring on.
-pub fn listens(t: &Track) -> bool {
+/// Whether track `t` would be heard from the System Audio input: an audio track on that input
+/// with input monitoring on, or armed while armed tracks are monitored (`monitor_armed`, the
+/// Monitor Armed Tracks option). An armed track with both off is not heard from any input.
+pub fn listens(t: &Track, monitor_armed: bool) -> bool {
     t.kind == TrackKind::Audio
-        && (t.mixer.record_arm || t.mixer.input_monitor)
+        && (t.mixer.input_monitor || (t.mixer.record_arm && monitor_armed))
         && matches!(&t.mixer.input, Route::Hardware(name) if transit_model::is_system_audio(name))
 }
 
@@ -88,12 +112,14 @@ impl StudioApp {
 }
 
 /// Why track `t`'s input is not monitored although the track asks for it; none for every other
-/// track and while the capture is heard.
+/// track and while the capture is heard. An armed track is told its input is recorded; a track
+/// that only listens is not.
 pub fn tip(app: &StudioApp, t: &Track) -> Option<&'static str> {
-    if !listens(t) {
+    if !listens(t, app.ui.monitor_armed) {
         return None;
     }
-    hover(app.system_audio_monitoring()?)
+    let monitoring = app.system_audio_monitoring()?;
+    if t.mixer.record_arm { hover(monitoring) } else { hover_listening(monitoring) }
 }
 
 /// Track `t`'s badge riding its input-monitor control `monitor`'s top-left corner, ringed in

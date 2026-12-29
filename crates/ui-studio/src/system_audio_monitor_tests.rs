@@ -125,11 +125,13 @@ fn a_track_listening_to_a_capture_that_is_not_monitored_carries_the_badge_and_sa
     assert_eq!(r.badges(sampled), (None, None), "neither armed nor monitoring: nothing would be heard anyway");
     r.app.run("mix.input_monitor", json!({"tracks": [sampled.0], "value": true})).unwrap();
     r.frame(Vec::new());
-    assert_eq!(r.badges(sampled), (Some(OWN_OUTPUT_HOVER), Some(OWN_OUTPUT_HOVER)));
+    // A track that only listens records nothing: its sentence does not say "recorded".
+    assert_eq!(r.badges(sampled), (Some(OWN_OUTPUT_LISTENING), Some(OWN_OUTPUT_LISTENING)));
+    assert_eq!(OWN_OUTPUT_LISTENING, "System Audio is not monitored: it captures the output this session plays to.");
     // The compact header.
     r.app.engine.session_mut().track_mut(sampled).unwrap().height = transit_model::TrackHeight::Mini;
     r.frame(Vec::new());
-    assert_eq!(r.badges(sampled).0, Some(OWN_OUTPUT_HOVER), "the compact header");
+    assert_eq!(r.badges(sampled).0, Some(OWN_OUTPUT_LISTENING), "the compact header");
     // Nothing the user set was changed.
     let m = &r.app.engine.session().track(sampled).unwrap().mixer;
     assert!(m.input_monitor && !m.record_arm && r.app.engine.session().track(mic).unwrap().mixer.record_arm);
@@ -146,6 +148,42 @@ fn shown(state: Monitoring) -> [Option<&'static str>; 3] {
     let (header, strip) = r.badges(sampled);
     let session = r.app.engine.session_arc();
     [header, strip, tip(&r.app, session.track(sampled).unwrap())]
+}
+
+/// The badge marks a track that would otherwise be heard. An armed track is heard only while
+/// Monitor Armed Tracks is on or its own input monitoring is: with both off no input of it is
+/// played, so there is nothing to mark.
+#[test]
+fn an_armed_track_that_would_not_be_heard_anyway_carries_no_badge() {
+    let mut r = Rig::new();
+    let sampled = r.track("Sampled");
+    r.app.engine.execute("track.input", &json!({"tracks": [sampled.0], "input": "system audio"})).unwrap();
+    r.app.run("mix.record_arm", json!({"tracks": [sampled.0], "value": true})).unwrap();
+    r.capture(Some(Monitoring::OwnOutput));
+    assert!(r.app.ui.monitor_armed, "Monitor Armed Tracks is on by default");
+    assert_eq!(r.badges(sampled), (Some(OWN_OUTPUT_HOVER), Some(OWN_OUTPUT_HOVER)));
+    r.app.ui.monitor_armed = false;
+    r.frame(Vec::new());
+    assert_eq!(r.badges(sampled), (None, None), "armed, Monitor Armed Tracks off, I off: not heard from any input");
+    let session = r.app.engine.session_arc();
+    assert_eq!(tip(&r.app, session.track(sampled).unwrap()), None);
+    // Its own input monitoring asks to hear it again; armed, so the input is recorded.
+    r.app.run("mix.input_monitor", json!({"tracks": [sampled.0], "value": true})).unwrap();
+    r.frame(Vec::new());
+    assert_eq!(r.badges(sampled), (Some(OWN_OUTPUT_HOVER), Some(OWN_OUTPUT_HOVER)));
+    let m = &r.app.engine.session().track(sampled).unwrap().mixer;
+    assert!(m.record_arm && m.input_monitor && !r.app.ui.monitor_armed, "nothing the user set was changed");
+}
+
+/// Each reason, said to a track that only listens: the armed track's sentence without "recorded".
+#[test]
+fn a_track_that_only_listens_is_not_told_its_input_is_recorded() {
+    for state in [Monitoring::OwnOutput, Monitoring::Unknown, Monitoring::AsioSession, Monitoring::NoOutput, Monitoring::NotChecked] {
+        let (armed, listening) = (hover(state).unwrap(), hover_listening(state).unwrap());
+        assert_eq!(listening, armed.replace("is recorded but not monitored", "is not monitored"), "{state:?}");
+        assert!(!listening.contains("recorded"), "{state:?}: {listening}");
+    }
+    assert_eq!(hover_listening(Monitoring::Heard), None);
 }
 
 /// The reason is on the input-monitor control's own hover in the header, the compact header and
