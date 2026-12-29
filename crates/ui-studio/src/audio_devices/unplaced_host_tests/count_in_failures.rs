@@ -28,6 +28,9 @@ fn block(r: &mut Rig, input: bool, output: bool) {
         .unwrap();
     });
     r.block += 1;
+    if input {
+        r.input_pumped(Clock::Degraded);
+    }
 }
 
 /// Everything asked of the output is answered, with both directions running.

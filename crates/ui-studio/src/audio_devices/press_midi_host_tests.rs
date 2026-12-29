@@ -75,6 +75,7 @@ fn blocks_without_frames(r: &mut Rig, n: usize) {
             .unwrap();
         });
         r.block += 1;
+        r.input_pumped(clock);
         r.wait_for_the_clocks();
     }
 }

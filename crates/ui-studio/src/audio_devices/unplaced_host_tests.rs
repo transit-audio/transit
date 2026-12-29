@@ -45,6 +45,7 @@ fn pump_input(r: &mut Rig, n: usize) {
             .unwrap();
         });
         r.block += 1;
+        r.input_pumped(Clock::Degraded);
         r.t.frames(1);
     }
 }
@@ -414,6 +415,8 @@ fn a_kept_take_of_a_real_pass_has_every_fact_a_list_shows() {
 fn a_block_at_the_writers_join(r: &mut Rig) -> f32 {
     let (driver, block) = (r.driver.clone(), r.block);
     r.block += 1;
+    // Counted, not waited for: the block is pumped later, from the writer's join.
+    r.unstamped += 1;
     r.t.app.test_at_writer_join = Some(Box::new(move |_| {
         std::thread::spawn(move || {
             let data = [signal(block); 512];
