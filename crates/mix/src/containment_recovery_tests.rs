@@ -205,3 +205,219 @@ fn an_echo_after_the_failed_insert_adds_nothing_while_silenced_or_when_the_strip
     assert_eq!(after, reference, "no tail from before the failure or from the silence");
     assert!(after[0][0] == 0.5 * PAD && last(&after)[0] > 0.5 * PAD, "and it is the signal, with a new echo");
 }
+
+/// A pure delay of `n` samples that reports it as its latency.
+struct Late {
+    n: usize,
+    line: Vec<Vec<f32>>,
+    at: usize,
+}
+
+impl Late {
+    fn new(n: usize) -> Self {
+        Late { n, line: vec![vec![0.0; n]; 2], at: 0 }
+    }
+}
+
+impl Plugin for Late {
+    fn info(&self) -> &'static transit_dsp::PluginInfo {
+        transit_dsp::plugin_info("gain").unwrap()
+    }
+    fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+    fn reset(&mut self) {
+        self.line.iter_mut().for_each(|line| line.fill(0.0));
+    }
+    fn set_param(&mut self, _: &str, _: f32) -> bool {
+        true
+    }
+    fn param(&self, _: &str) -> Option<f32> {
+        None
+    }
+    fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        for (ch, line) in io.iter_mut().zip(self.line.iter_mut()) {
+            for (f, x) in ch.iter_mut().take(frames).enumerate() {
+                std::mem::swap(x, &mut line[(self.at + f) % self.n]);
+            }
+        }
+        self.at = (self.at + frames) % self.n;
+    }
+    fn latency(&self) -> usize {
+        self.n
+    }
+}
+
+/// An instrument that puts out NaN on its first block when `fails`, a steady level after, and
+/// reports a processing error on its third block.
+struct Faulty {
+    fails: bool,
+    call: u64,
+    errors: u64,
+}
+
+impl Plugin for Faulty {
+    fn info(&self) -> &'static transit_dsp::PluginInfo {
+        transit_dsp::plugin_info("gain").unwrap()
+    }
+    fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+    fn reset(&mut self) {}
+    fn set_param(&mut self, _: &str, _: f32) -> bool {
+        true
+    }
+    fn param(&self, _: &str) -> Option<f32> {
+        None
+    }
+    fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        let value = if self.fails && self.call == 0 { f32::NAN } else { 0.5 };
+        io.iter_mut().for_each(|c| c.iter_mut().take(frames).for_each(|x| *x = value));
+        if self.call == 2 {
+            self.errors += 1;
+        }
+        self.call += 1;
+    }
+    fn process_errors(&self) -> u64 {
+        self.errors
+    }
+}
+
+/// The reset brings back every plug-in of the chain that was taken out, not only the first: an
+/// instrument and two inserts that failed in one block all play again, with an echo behind them
+/// that adds nothing of its own. The instrument is as new: when it reports a processing error
+/// later, that is what the meter names, not the invalid audio from before the reset.
+#[test]
+fn the_reset_brings_back_every_failed_plugin_of_the_chain() {
+    let render = |fails: bool| {
+        let mut s = synth_session(-6.0);
+        let synth = s.tracks[0].id;
+        s.track_mut(synth).unwrap().instrument = Some(Insert::new(TEST_ID));
+        for i in 0..3 {
+            s.track_mut(synth).unwrap().mixer.inserts[i] = Some(Insert::new(TEST_ID));
+        }
+        let mut rig = PlanRig::new(BLOCK);
+        rig.fakes.push((synth, INSTRUMENT_SLOT, Box::new(Faulty { fails, call: 0, errors: 0 })));
+        let pad: &'static [u64] = if fails { &[0] } else { &[] };
+        rig.fakes.push((synth, 0, Box::new(failing_pad(pad))));
+        rig.fakes.push((synth, 1, Box::new(failing_pad(pad))));
+        rig.fakes.push((synth, 2, Box::new(Echo::new())));
+        rig.publish(&s);
+        let first = run(&mut rig, 0, 1);
+        let named = contained_of(&rig, synth);
+        let count = failures_of(&rig, synth).count;
+        rig.eng.reset();
+        let cleared = contained_of(&rig, synth);
+        let back = run(&mut rig, 1, 1);
+        let playing = contained_of(&rig, synth);
+        let _ = run(&mut rig, 2, 1);
+        (first, named, count, cleared, back, playing, meter_of(&rig, synth).contained)
+    };
+    let (first, named, count, cleared, back, playing, later) = render(true);
+    let (_, never, _, _, healthy, _, healthy_later) = render(false);
+    assert!(silent(&first));
+    assert_eq!((named, count), (Some((INSTRUMENT_SLOT, ContainedCause::Invalid)), 3), "the instrument and both inserts failed");
+    assert_eq!((never, cleared, playing), (None, None, None));
+    assert!(back.iter().flatten().all(|x| *x != 0.0), "all three play again in the first block after the reset");
+    // The echo plays back two blocks later, so the second block is the chain alone in both.
+    assert_eq!(back, healthy, "what a chain that never failed plays in that block");
+    let error = Some(Contained { slot: INSTRUMENT_SLOT, cause: ContainedCause::Error, at: None });
+    assert_eq!((later, healthy_later), (error, error), "a later processing error is named as one, with no position kept from before the reset");
+}
+
+/// The reset clears every insert of the chain, before the failed one and after it: with an echo
+/// on each side, the strip plays from the reset on exactly what a strip that never failed plays
+/// after the same reset.
+#[test]
+fn the_reset_clears_the_inserts_on_both_sides_of_the_failed_one() {
+    let render = |fails: &'static [u64]| {
+        let mut s = quiet_session();
+        let t = tone_track(&mut s, 0.5);
+        for i in 0..3 {
+            s.track_mut(t).unwrap().mixer.inserts[i] = Some(Insert::new(TEST_ID));
+        }
+        let mut rig = PlanRig::new(BLOCK);
+        rig.fakes.push((t, 0, Box::new(Echo::new())));
+        rig.fakes.push((t, 1, Box::new(failing_pad(fails))));
+        rig.fakes.push((t, 2, Box::new(Echo::new())));
+        rig.publish(&s);
+        let before = run(&mut rig, 0, 5);
+        let during = run(&mut rig, 5, 5);
+        rig.eng.reset();
+        (before, during, run(&mut rig, 10, 6))
+    };
+    let (before, during, after) = render(&[5]);
+    let (same_before, _, reference) = render(&[]);
+    assert_eq!(before, same_before);
+    assert!(last(&before)[0] > 0.5 * PAD * 2.0, "both echoes hold audio: {:?}", last(&before));
+    assert!(silent(&during));
+    assert_eq!(after, reference, "no tail from either echo");
+    assert_eq!(after[0][0], 0.5 * PAD, "the first sample after the reset is the signal alone");
+}
+
+/// The reset clears the strip's delay lines. A strip that waits for a slower one (2,400 samples)
+/// still holds audio from before the failure when it is silenced; after the reset none of it
+/// comes out, on the main mix or on a bus the strip sends to before its fader: both carry what
+/// a session that never failed carries after the same reset.
+#[test]
+fn the_reset_clears_the_delay_lines_of_a_strip_that_waits_for_a_slower_one() {
+    const WAIT: usize = 2_400;
+    let render = |fails: &'static [u64]| {
+        let mut s = quiet_session();
+        s.edit.delay_compensation = true;
+        let bus = s.add_bus("Pre", ChannelFormat::Stereo);
+        let a = tone_track(&mut s, 0.5);
+        let b = tone_track(&mut s, 0.25);
+        for t in [a, b] {
+            s.track_mut(t).unwrap().mixer.inserts[0] = Some(Insert::new(TEST_ID));
+        }
+        s.track_mut(a).unwrap().mixer.sends[0] =
+            Some(transit_model::SendSlot { level_db: 0.0, pre_fader: true, ..transit_model::SendSlot::new(Route::Bus(bus)) });
+        let mut rig = PlanRig::new(BLOCK).fake(a, 0, failing_pad(fails)).fake(b, 0, Late::new(WAIT));
+        rig.publish(&s);
+        let mut sent = Vec::new();
+        let mut blocks = |rig: &mut PlanRig, from: usize, n: usize| {
+            let mut main = Vec::new();
+            for k in from..from + n {
+                main.push(rig.render((k * BLOCK) as i64));
+                let mut out = vec![vec![0.0f32; BLOCK]; 2];
+                rig.eng.copy_bus_active(bus, BLOCK, &mut out);
+                sent.push(out);
+            }
+            main
+        };
+        let before = blocks(&mut rig, 0, 12);
+        // One block of silence behind 1,920 samples of the signal in the line, then the reset.
+        let during = blocks(&mut rig, 12, 1);
+        rig.eng.reset();
+        let after = blocks(&mut rig, 13, 12);
+        (before, during, after, sent)
+    };
+    let (before, _, after, sent) = render(&[12]);
+    let (same_before, _, reference, reference_sent) = render(&[]);
+    assert_eq!(before, same_before);
+    let both = 0.25 + 0.5 * PAD;
+    assert!((before[11][0][BLOCK - 1] - both).abs() < 1e-6, "both strips arrive together: {}", before[11][0][BLOCK - 1]);
+    assert!(silent(&after[0]) && silent(&reference[0]), "nothing kept from before the reset comes out after it");
+    assert_eq!(after, reference, "the main mix");
+    assert_eq!(sent[13..], reference_sent[13..], "the bus the strip sends to before its fader");
+    assert!((after[11][0][BLOCK - 1] - both).abs() < 1e-6, "and both strips are back");
+}
+
+/// The reset releases the notes an instrument holds: a note that was sounding when an insert
+/// behind the instrument failed does not sound on after the reset, where the clip has no note.
+#[test]
+fn the_reset_releases_the_notes_held_behind_a_failed_insert() {
+    let mut s = synth_session(-6.0);
+    let synth = s.tracks[0].id;
+    s.track_mut(synth).unwrap().mixer.inserts[0] = Some(Insert::new(TEST_ID));
+    s.track_mut(synth).unwrap().mixer.inserts[1] = Some(Insert::new(TEST_ID));
+    let mut rig = PlanRig::new(BLOCK).fake(synth, 0, failing_pad(&[6]));
+    rig.fakes.push((synth, 1, Box::new(Echo::new())));
+    rig.publish(&s);
+    let before = run(&mut rig, 0, 6);
+    assert!(peak_of(&before, 6 * BLOCK) > 0.0, "the note sounds through the pad");
+    assert!(silent(&run(&mut rig, 6, 4)), "silenced, the note still held by the instrument");
+    rig.eng.reset();
+    assert_eq!(contained_of(&rig, synth), None);
+    // Far past the clip: nothing is played there, so anything heard is the old note or its echo.
+    let far = 400;
+    let after = run(&mut rig, far, 8);
+    assert!(silent(&after), "peak {}", peak_of(&after, 8 * BLOCK));
+}
