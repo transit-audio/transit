@@ -1404,6 +1404,7 @@ pub(super) mod fakes;
 mod held_output;
 mod hosted_block;
 mod hosted_prepare;
+mod input_source_loop;
 mod loop_wrap;
 mod monitor_path;
 mod plain_start;

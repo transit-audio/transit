@@ -150,8 +150,8 @@ struct Buffers {
     /// The device channel of each sink channel, which follow Main's in `output` (ADR 0015).
     sink_dest: Vec<u16>,
     input_storage: Vec<Vec<f32>>,
-    /// The meter's storage for live input channels withheld from the mix (the System Audio pair
-    /// of an input that carries one); it travels with `input_storage`.
+    /// The meter's storage for live input channels withheld from the mix (the System Audio pair,
+    /// or an input that may carry the computer's own playback); it travels with `input_storage`.
     withheld_storage: Vec<Vec<f32>>,
     input: Option<Arc<InputRing>>,
     meters: Arc<MeterBank>,
@@ -173,9 +173,10 @@ impl Buffers {
         let sinks = transit_mix::plan_sinks(session, io, target.out_channels);
         let sink_channels = sinks.channels();
         let input_channels = input.as_ref().map_or(0, |r| r.channels.load(Ordering::Relaxed).clamp(1, u16::MAX as usize));
-        // Room to meter the System Audio pair while it is withheld from the mix: whether it is
-        // withheld can change while this plan plays, so the room is there whenever the pair is.
-        let withheld_channels = input.as_ref().and_then(|r| r.system_channel()).map_or(0, |_| crate::record::SYSTEM_PAIR);
+        // Room to meter the input's channels that can be withheld from the mix (the System Audio
+        // pair, or an input that may carry the computer's own playback): whether they are can
+        // change while this plan plays, so the room is there whenever the channels are.
+        let withheld_channels = input.as_ref().map_or(0, |r| r.withholdable_channels());
         let block = target.max_block.clamp(16, 16_384) as usize;
         let bytes = channels
             .checked_add(input_channels)
@@ -1287,10 +1288,10 @@ impl Audio {
             }
             (None, _) => false,
         };
-        // System Audio that records the output this plan plays to is taken out of the mix's input
-        // here, where the input enters it (recorded and metered, never played): no route, send,
-        // bus or hardware output can then carry it. One answer per block, from the ring.
-        let withheld = self.buffers.input.as_ref().and_then(|input| input.withheld_system_channels());
+        // Input that records the output this plan plays to, or that may, is taken out of the
+        // mix's input here, where the input enters it (recorded and metered, not played): no
+        // route, send, bus or hardware output can then carry it. One answer per block, from the ring.
+        let withheld = self.buffers.input.as_ref().and_then(|input| input.withheld_channels());
         self.mix.withhold_input(withheld, frames);
         self.mix.render_active(position, frames, &mut self.buffers.output);
         self.buffers.meters.publish(&self.mix);

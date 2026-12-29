@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 mod aligned;
 pub use aligned::Coordinates;
+mod source;
 mod system;
-pub(crate) use system::PAIR as SYSTEM_PAIR;
 
 /// Lifetime monitor diagnostics. Independent fields may straddle a callback.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -248,6 +248,13 @@ pub struct InputRing {
     system_monitoring: AtomicU8,
     /// The render endpoint the pair's capture records, once it is attached and said which.
     system_capture: std::sync::OnceLock<crate::system_audio::RenderEndpoint>,
+    /// What the input records ([`crate::input_source`]); set once, before the ring is shared.
+    source: std::sync::OnceLock<crate::input_source::InputSource>,
+    /// Whether the input itself is heard (the codes of `source`): a ring given a source that has
+    /// to be judged is not heard until an output has judged it.
+    input_state: AtomicU8,
+    /// The connection `input_state` is the answer for; 0 before the first.
+    connection: AtomicU64,
     /// Capture losses: pushes that dropped input frames (a full FIFO, contention, a fault, a
     /// partial frame). Each one invalidates the aligned read's anchor (rule 9's capture loss): a
     /// count of accepted frames alone never bridges a loss.
@@ -319,6 +326,9 @@ impl InputRing {
             system_channel: AtomicUsize::new(usize::MAX),
             system_monitoring: AtomicU8::new(system::UNKNOWN),
             system_capture: std::sync::OnceLock::new(),
+            source: std::sync::OnceLock::new(),
+            input_state: AtomicU8::new(source::HEARD),
+            connection: AtomicU64::new(0),
             aligned_backlog_blocks: if paired { ALIGNED_BACKLOG_BLOCKS_PAIRED } else { ALIGNED_BACKLOG_BLOCKS_UNPAIRED },
             counters: MonitorCounters::default(),
             losses: AtomicU64::new(0),

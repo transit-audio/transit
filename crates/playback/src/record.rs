@@ -643,6 +643,15 @@ impl Recorder {
         if tap.is_some() {
             monitor.set_system_channel(device_channels);
         }
+        // Before the capture can run: an input that may carry the computer's own playback is not
+        // heard until the output it feeds has judged it.
+        monitor.set_source(crate::input_source::source(&crate::input_source::OpenedInput {
+            system: backend.system(),
+            name: &endpoint.name,
+            id: &endpoint.id,
+            channel_names: &backend.channel_names(endpoint, ab::Direction::Input),
+            virtual_ports: &backend.guarded_ports(endpoint),
+        }));
         let (callback_clock, clock) = crate::device_clock::stream_clock(crate::device_clock::Direction::Input, format.rate)
             .map_err(|error| ab::OpenError::Other(error.into()))?;
         if let Some(progress) = &reader_progress {
@@ -723,6 +732,20 @@ impl Recorder {
     /// carries no running capture. Reads no meter (unlike [`Self::system_audio_report`]).
     pub fn system_audio_monitoring(&self) -> Option<crate::system_audio::Monitoring> {
         self.system_audio.running().then(|| self.monitor.system_monitoring())
+    }
+
+    /// What this input is heard as, where it may carry the computer's own playback
+    /// ([`crate::input_source`]); `None` for an input that is heard as the tracks ask.
+    pub fn input_monitoring(&self) -> Option<crate::input_source::InputMonitoring> {
+        self.monitor.input_monitoring()
+    }
+
+    /// The user turns monitoring of this input on or off, for `connection` of
+    /// [`Self::input_monitoring`] alone: it is not kept anywhere and ends with the connection.
+    /// `false`, and nothing changes, for any other connection and for the monitor of the output
+    /// the session plays to.
+    pub fn monitor_input(&self, connection: u64, on: bool) -> bool {
+        self.monitor.choose_input_monitoring(connection, on)
     }
 
     /// Start the input stream.
@@ -1193,6 +1216,8 @@ impl Recorder {
 
 impl Drop for Recorder {
     fn drop(&mut self) {
+        // What is still queued for a plan that holds the ring is not heard on an earlier choice.
+        self.monitor.connect_input(None);
         self.finish();
     }
 }
@@ -1363,5 +1388,4 @@ mod writer_start;
 use writer_start::WriterStart;
 
 mod monitor;
-pub(crate) use monitor::SYSTEM_PAIR;
 pub use monitor::{ALIGNED_BACKLOG_BLOCKS_PAIRED, ALIGNED_BACKLOG_BLOCKS_UNPAIRED, Coordinates, InputRing, MonitorTelemetry};
