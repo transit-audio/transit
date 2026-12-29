@@ -22,6 +22,7 @@
 
 pub(crate) mod card;
 mod fake_json;
+pub(crate) mod input_monitoring;
 pub(crate) mod jack_buffer;
 mod jack_calibration;
 pub(crate) mod jack_inputs;

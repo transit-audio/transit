@@ -1,0 +1,160 @@
+//! Monitor this input under the Input list, and the badge of a track on an input that is not
+//! monitored, driven like a user over scripted JACK clients whose Player and input are open.
+
+use super::*;
+use crate::audio_devices::input_monitoring::{MANAGED_NOTE, MONITOR_INPUT, ON_NOTE, OWN_OUTPUT_HOVER, OWN_OUTPUT_NOTE};
+use transit_playback::system_audio::Monitoring;
+
+/// The app with `input` of a client playing to `output` open, and an armed track on it.
+fn open_on(input: &str, output: &str) -> (T, transit_model::TrackId) {
+    let mut t = T::new();
+    let client = client(&["output_FL", "output_FR"])
+        .named("JACK", output)
+        .with_channel_names(vec!["monitor_FL".into(), "monitor_FR".into()], Vec::new())
+        .with_virtual_device("Built-in Audio", &["monitor_FL", "monitor_FR"]);
+    let reply = t.app.run("track.new", json!({"kind": "audio", "name": "Take", "format": "stereo"})).unwrap();
+    let id = transit_model::TrackId(reply["tracks"][0].as_u64().unwrap());
+    t.app.engine.session_mut().track_mut(id).unwrap().mixer.record_arm = true;
+    t.control("audio.fake_devices", jack_listing()).unwrap();
+    let cfg = AudioConfig { output: Some(output.into()), ..jack_cfg(input) };
+    reopen_on(&mut t, &client, &cfg);
+    open_input(&mut t);
+    (t, id)
+}
+
+/// The input of the open Player, as the app opens it for an armed track.
+fn open_input(t: &mut T) {
+    let fake = t.app.audio_devices.fake.take();
+    t.app.ensure_input();
+    t.app.audio_devices.fake = fake;
+    assert!(t.app.recorder.is_some(), "{:?}", t.app.input_failure);
+}
+
+/// The rows under the Input list: the checkbox's text and the line.
+fn rows(t: &T) -> (String, String) {
+    (control_text(t, "monitor_input"), control_text(t, "input_monitoring"))
+}
+
+fn state(t: &T) -> Option<Monitoring> {
+    t.app.input_monitoring().map(|now| now.state)
+}
+
+/// What track `id` says about its input, as its three input-monitor controls and badges ask.
+fn tip(t: &T, id: transit_model::TrackId) -> Option<&'static str> {
+    crate::system_audio_monitor::tip(&t.app, t.app.engine.session().track(id).unwrap())
+}
+
+#[test]
+fn monitor_this_input_is_off_until_it_is_ticked_and_changes_nothing_else() {
+    let (mut t, id) = open_on("Firefox", "Headset");
+    t.open_window();
+    assert_eq!(rows(&t), (MONITOR_INPUT.into(), MANAGED_NOTE.into()));
+    assert_eq!((state(&t), tip(&t, id)), (Some(Monitoring::Unknown), Some(MANAGED_NOTE)));
+    let (list, tick, line) = (t.control_rect("input"), t.control_rect("monitor_input"), t.control_rect("input_monitoring"));
+    assert!(tick[1] >= list[3] - 0.5 && line[1] >= tick[3] - 0.5, "under the Input list: {list:?} {tick:?} {line:?}");
+    let before = (serde_json::to_value(&t.app.ui).unwrap(), t.app.engine.session_arc(), t.app.engine.io_map().clone());
+    t.click(mid(t.control_rect("monitor_input")));
+    assert_eq!((state(&t), tip(&t, id)), (Some(Monitoring::Heard), None));
+    t.frames(1);
+    assert_eq!(rows(&t), (MONITOR_INPUT.into(), ON_NOTE.into()));
+    assert!(t.layout()["pending"].is_null(), "not a pending change");
+    assert!(t.reopened().is_empty(), "nothing reopened");
+    assert_eq!(serde_json::to_value(&t.app.ui).unwrap(), before.0, "nothing kept in the preferences");
+    assert!(*t.app.engine.session_arc() == *before.1 && *t.app.engine.io_map() == before.2, "nor in the session or its paths");
+    t.click(mid(t.control_rect("monitor_input")));
+    assert_eq!(state(&t), Some(Monitoring::Unknown), "unticked");
+}
+
+/// The next open of the same input asks again, and an answer given for the open before is not
+/// taken for it.
+#[test]
+fn the_next_open_asks_again() {
+    let (mut t, id) = open_on("Firefox", "Headset");
+    t.open_window();
+    t.click(mid(t.control_rect("monitor_input")));
+    let earlier = t.app.input_monitoring().unwrap();
+    assert_eq!(earlier.state, Monitoring::Heard);
+    t.app.close_input();
+    t.frames(1);
+    assert_eq!(rows(&t), (String::new(), String::new()), "no input is open");
+    assert_eq!(tip(&t, id), None);
+    open_input(&mut t);
+    t.frames(1);
+    assert_eq!((state(&t), rows(&t).1.as_str()), (Some(Monitoring::Unknown), MANAGED_NOTE));
+    t.app.monitor_open_input(earlier.connection, true);
+    assert_eq!(state(&t), Some(Monitoring::Unknown), "asked for the open before");
+    assert!(t.app.status.contains("The input was opened again"), "{}", t.app.status);
+}
+
+#[test]
+fn the_monitor_of_the_sessions_own_output_has_no_choice_and_says_why() {
+    let (mut t, id) = open_on("Built-in Audio", "Built-in Audio");
+    t.open_window();
+    assert_eq!(rows(&t), (String::new(), OWN_OUTPUT_NOTE.into()));
+    assert_eq!((state(&t), tip(&t, id)), (Some(Monitoring::OwnOutput), Some(OWN_OUTPUT_HOVER)));
+}
+
+/// A hardware input shows no rows and its tracks no badge; nor do the rows stay while another
+/// input is chosen in the window and not applied.
+#[test]
+fn the_rows_are_for_the_open_input_that_needs_them_only() {
+    let (mut t, id) = open_on("Mic", "Headset");
+    t.open_window();
+    assert_eq!((rows(&t), state(&t), tip(&t, id)), ((String::new(), String::new()), None, None));
+
+    let (mut t, _) = open_on("Firefox", "Headset");
+    t.open_window();
+    assert_eq!(rows(&t).0, MONITOR_INPUT);
+    t.app.audio_devices.draft.input = Some("Mic".into());
+    t.frames(1);
+    assert_eq!(rows(&t), (String::new(), String::new()), "another input is chosen");
+    t.app.audio_devices.draft.input = Some("Firefox".into());
+    t.app.audio_devices.draft.output = Some("Built-in Audio".into());
+    t.frames(1);
+    assert_eq!(rows(&t), (String::new(), String::new()), "another output is chosen");
+}
+
+/// The badge is for a track that would be heard: audio, armed or monitoring, from the device.
+#[test]
+fn only_a_track_that_would_be_heard_from_the_input_says_why_it_is_not() {
+    let (mut t, id) = open_on("Firefox", "Headset");
+    let mut with = |arm: bool, monitor: bool, input: transit_model::Route| {
+        let m = &mut t.app.engine.session_mut().track_mut(id).unwrap().mixer;
+        (m.record_arm, m.input_monitor, m.input) = (arm, monitor, input);
+        tip(&t, id)
+    };
+    let path = || transit_model::Route::Hardware("In 1-2".into());
+    assert_eq!(with(true, false, path()), Some(MANAGED_NOTE));
+    assert_eq!(with(false, true, path()), Some(MANAGED_NOTE));
+    assert_eq!(with(true, false, transit_model::Route::None), Some(MANAGED_NOTE), "no path chosen reads the input too");
+    assert_eq!(with(false, false, path()), None);
+    assert_eq!(with(true, true, transit_model::Route::Bus(transit_model::BusId(7))), None, "a bus");
+}
+
+#[test]
+fn the_words_are_the_documented_ones() {
+    assert_eq!(
+        MANAGED_NOTE,
+        "This input is managed by the sound server and may carry the computer's own playback. Monitoring it is off until you turn on Monitor this input in Audio Devices."
+    );
+    assert_eq!(OWN_OUTPUT_HOVER, "This input is recorded but not monitored: it carries the output this session plays to.");
+    assert!(OWN_OUTPUT_NOTE.starts_with("Recorded but not monitored: this input carries the output the session plays to"));
+}
+
+/// At a display scale of 150 percent the checkbox and its line stay inside the window, clear of
+/// each other and of the rows around them.
+#[test]
+fn the_rows_fit_the_window_at_150_percent() {
+    let (mut t, _) = open_on("Firefox", "Headset");
+    t.ctx.set_pixels_per_point(1.5);
+    t.open_window();
+    t.frames(2);
+    assert_eq!(t.ctx.pixels_per_point(), 1.5);
+    let window = t.layout()["window"].clone();
+    let (left, right) = (window[0].as_f64().unwrap() as f32, window[2].as_f64().unwrap() as f32);
+    let rows = ["input", "jack_timing_warning", "monitor_input", "input_monitoring", "rate"].map(|key| t.control_rect(key));
+    for pair in rows.windows(2) {
+        assert!(pair[1][1] >= pair[0][3] - 0.5, "one under the other: {rows:?}");
+    }
+    assert!(rows.iter().all(|r| r[0] >= left && r[2] <= right), "inside {left}..{right}: {rows:?}");
+}

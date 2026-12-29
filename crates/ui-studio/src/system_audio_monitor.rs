@@ -6,6 +6,8 @@
 //! and the control's hover, in arrange headers (full and compact) and mixer strips. Audio
 //! Devices says the same in one line under the System Audio status
 //! ([`crate::audio_devices_system`]). Nothing is shown while the capture is heard or not running.
+//! A track on an input that is not monitored as a whole carries the same badge, with that
+//! input's reason ([`crate::audio_devices::input_monitoring`]).
 
 use crate::StudioApp;
 use crate::theme::TOKENS;
@@ -75,8 +77,12 @@ impl StudioApp {
 }
 
 /// Why track `t`'s input is not monitored although the track asks for it; none for every other
-/// track and while the capture is heard.
+/// track and while its input is heard. The open input itself first
+/// ([`crate::audio_devices::input_monitoring`]), then its System Audio.
 pub fn tip(app: &StudioApp, t: &Track) -> Option<&'static str> {
+    if let Some(why) = crate::audio_devices::input_monitoring::tip(app, t) {
+        return Some(why);
+    }
     if !listens(t) {
         return None;
     }

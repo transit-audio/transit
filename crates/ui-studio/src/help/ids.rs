@@ -112,6 +112,7 @@ ids! {
     AudioDevicesRecovery => "audio_devices.recovery",
     AudioDevicesCalibration => "audio_devices.calibration",
     AudioDevicesSystemAudio => "audio_devices.system_audio",
+    AudioDevicesMonitorInput => "audio_devices.monitor_input",
     AudioDevicesApply => "audio_devices.apply",
     AudioDevicesRevert => "audio_devices.revert",
     AudioDevicesReconnect => "audio_devices.reconnect",

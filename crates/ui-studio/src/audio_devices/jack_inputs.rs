@@ -22,8 +22,9 @@ pub const VIRTUAL_NOTE: &str = "An application playing several streams appears a
 /// The timing warning, under the checkbox and on the hover of each virtual device (rule 7).
 pub const TIMING_WARNING: &str =
     "Choosing a virtual device can change the server's buffer size or rate; transit then stops, keeps the take and reopens.";
-/// The hover of the monitor of transit's own output (rule 13).
-pub const FEEDBACK_HOVER: &str = "Monitoring this input plays the output back into itself.";
+/// The hover of the monitor of transit's own output (rule 13): what [`super::input_monitoring`]
+/// does with it.
+pub const FEEDBACK_HOVER: &str = "This input carries the output this session plays to: it is recorded but not monitored.";
 /// The I/O paths page's action (rule 5).
 pub const USE_CURRENT_PORTS: &str = "Use the current ports";
 /// The line beside it.

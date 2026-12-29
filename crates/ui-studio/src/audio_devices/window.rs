@@ -227,6 +227,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     let running_output = app.player.as_ref().filter(|p| !p.silent).map(|p| p.device_name.clone());
     let ports_blocker = app.use_ports_blocker();
     let mut virtual_toggled = None;
+    let mut input_monitored = None;
     let system_view = app.system_audio_view();
     let mut system_meter = app.audio_devices.system_meter;
     let mut open = true;
@@ -482,6 +483,9 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                                                         draft.jack_show_virtual = on;
                                                         virtual_toggled = Some(on);
                                                     }
+                                                }
+                                                if let Some(now) = app.shown_input_monitoring(&draft) {
+                                                    input_monitored = super::input_monitoring::rows(ui, now, &mut controls);
                                                 }
                                                 if asio {
                                                     ui.label("");
@@ -745,6 +749,10 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
         if let Some(base) = app.audio_devices.base.as_mut() {
             base.jack_show_virtual = on;
         }
+    }
+    // Monitor this input acts on the open input at once and is kept nowhere.
+    if let Some((connection, on)) = input_monitored {
+        app.monitor_open_input(connection, on);
     }
     app.audio_devices.draft = draft.clone();
     app.audio_devices.layout = lay;

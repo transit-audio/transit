@@ -8,6 +8,9 @@ use crate::audio_devices::jack_inputs::{self, FEEDBACK_HOVER, SHOW_VIRTUAL, TIMI
 use transit_audio_backend as ab;
 use transit_playback::Player;
 
+#[path = "input_monitoring_tests.rs"]
+mod input_monitoring_tests;
+
 /// A PipeWire desktop as the native listing gives it: two physical inputs, and the virtual
 /// devices (a browser's stream and built-in audio's monitor, which also plays physically).
 fn jack_listing() -> Value {
