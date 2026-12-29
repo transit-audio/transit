@@ -256,6 +256,7 @@ pub(crate) fn show(
         let (id, name) = CROSSOVERS[i];
         let entry = dev.param(id).map(|p| crate::device_editor::entry_text(p, dev.value(app, id), app.ui.middle_c)).unwrap_or_default();
         let h = Handle {
+            uid: dev.uid(),
             id: handle_id(dev.uid(), id),
             axis: Axis::X,
             at: place.line_x,

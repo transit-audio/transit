@@ -4,7 +4,8 @@
 //! [`Gesture`] into a value.
 //!
 //! A press takes a handle only inside its own hit area or on its value label. The arrow keys move a
-//! handle that has the keyboard focus (Tab), and the one last pressed until a press lands elsewhere;
+//! handle that has the keyboard focus (Tab), and the one last pressed until a press lands elsewhere or
+//! its window stops showing it;
 //! Enter and Delete need the focus. A press takes no focus, so Space still plays.
 
 use crate::StudioApp;
@@ -53,6 +54,8 @@ pub(crate) enum Gesture {
 
 /// A handle as the caller placed it this frame.
 pub(crate) struct Handle<'a> {
+    /// The insert whose window draws it.
+    pub uid: u64,
     pub id: egui::Id,
     pub axis: Axis,
     /// Where the line sits on the axis.
@@ -142,15 +145,16 @@ pub(crate) fn interact(app: &mut StudioApp, ui: &mut Ui, h: &Handle) -> HandleOu
         }
     }
     // The keys: with the keyboard focus, or since the last press on this handle.
+    let this = (h.uid, h.id);
     let armed = &mut app.builtin_editor.devices.armed;
     if ui.input(|i| i.pointer.any_pressed()) {
         if (area.is_pointer_button_down_on() || label.is_pointer_button_down_on()) && on(pointer) {
-            *armed = Some(h.id);
-        } else if *armed == Some(h.id) {
+            *armed = Some(this);
+        } else if *armed == Some(this) {
             *armed = None;
         }
     }
-    let armed = *armed == Some(h.id);
+    let armed = *armed == Some(this);
     let focused = ui.memory(|m| m.has_focus(focus.id));
     let mut open = reset_click(&label) && clicked_on(&label);
     if focused {

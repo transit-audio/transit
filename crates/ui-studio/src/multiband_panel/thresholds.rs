@@ -166,6 +166,7 @@ pub(crate) fn handles(
         let tab = |y: f32| Rect::from_min_size(pos2(tab_x, y - mb::HANDLE_TAB[1] / 2.0), vec2(mb::HANDLE_TAB[0], mb::HANDLE_TAB[1]));
         let line = |y: f32, width: f32| Rect::from_min_max(pos2(tm.min.x - mb::HANDLE_OVERHANG, y - width / 2.0), pos2(tab_x, y + width / 2.0));
         let h = Handle {
+            uid: dev.uid(),
             id: handle_id(dev.uid(), &id),
             axis: Axis::Y,
             at: ys[w],

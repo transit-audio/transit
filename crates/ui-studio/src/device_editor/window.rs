@@ -92,9 +92,9 @@ pub struct State {
     pub(crate) band_meters: HashMap<u64, crate::multiband_panel::meters::MeterState>,
     /// The refused edit Multiband Dynamics' panels show, by insert uid.
     pub(crate) notes: HashMap<u64, crate::multiband_panel::note::Note>,
-    /// The handle last pressed in a device window: the arrow keys move it until a press lands
-    /// elsewhere.
-    pub(crate) armed: Option<egui::Id>,
+    /// The handle last pressed in a device window, with its insert's uid: the arrow keys move it until
+    /// a press lands elsewhere or its window stops showing it (closed, collapsed, moved on).
+    pub(crate) armed: Option<(u64, egui::Id)>,
     /// Rows Add route revealed, by insert uid (view state for the session; the Macro Oscillator).
     pub pending: HashMap<u64, Vec<usize>>,
     /// The editor Escape closes.
@@ -404,6 +404,10 @@ pub(crate) fn end_frame(app: &mut StudioApp, ctx: &egui::Context) {
     st.pending.retain(|u, _| now.iter().any(|s| s.0 == *u));
     st.collapsed.retain(|u| now.iter().any(|s| s.0 == *u));
     st.typing.retain(|u| now.iter().any(|s| s.0 == u.0));
+    // A handle nobody sees takes no arrow keys, and takes none again before a press.
+    if st.armed.is_some_and(|(u, _)| st.collapsed.contains(&u) || !now.iter().any(|s| s.0 == u)) {
+        st.armed = None;
+    }
     // A closed editor's preview requests and renders go (the workers end with no editor open).
     st.wave.retain(|u| now.iter().any(|s| s.0 == u));
     st.strike.retain(|u| now.iter().any(|s| s.0 == u));

@@ -272,6 +272,53 @@ fn the_keys_step_a_handle_with_the_focus_and_the_one_last_pressed() {
     assert_eq!(t.param(tr, "low_thr_down"), was + 1.0);
 }
 
+/// The handle last pressed takes the arrow keys only while its window shows it: every way the panel
+/// goes away ends that, so a panel that comes back moves nothing before a press.
+#[test]
+fn a_handle_gives_up_the_arrow_keys_when_its_window_closes_collapses_or_moves_on() {
+    type Route = (&'static str, fn(&mut T, TrackId));
+    let routes: [Route; 5] = [
+        ("Escape", |t, _| {
+            t.key("Escape");
+            assert!(t.app.builtin_editor.windows.is_empty(), "closed");
+            t.open_card(0);
+        }),
+        ("Close All Editors", |t, _| {
+            t.run("window.close_editors", json!({}));
+            assert!(t.app.builtin_editor.windows.is_empty(), "closed");
+            t.open_card(0);
+        }),
+        ("the insert's own window closed by the app", |t, tr| {
+            t.app.close_editor((tr, super::test_rig::SLOT));
+            t.frames(3);
+            t.open_card(0);
+        }),
+        ("collapse", |t, _| {
+            t.run("window.collapse_editors", json!({}));
+            t.run("window.expand_editors", json!({}));
+        }),
+        ("follow selection", |t, tr| {
+            let other = t.device_track();
+            assert_eq!(t.app.builtin_editor.windows[0].key.0, other, "the window went to the other track's device");
+            t.app.focus(tr);
+            t.frames(4);
+        }),
+    ];
+    for (route, away_and_back) in routes {
+        let (mut t, tr) = T::open();
+        t.app.ui.editor_follow.push((tr, super::test_rig::SLOT));
+        let at = grip(&handle(&t, tr, "low_thr_down"));
+        let was = t.param(tr, "low_thr_down");
+        t.click(at, 1);
+        t.key("ArrowUp");
+        assert_eq!(t.param(tr, "low_thr_down"), was + 1.0, "{route}: negative control: the pressed handle takes the key");
+        away_and_back(&mut t, tr);
+        assert_eq!(t.panel(tr).bands.len(), 3, "{route}: the panel is back");
+        t.key("ArrowUp");
+        assert_eq!(t.param(tr, "low_thr_down"), was + 1.0, "{route}: no press yet, so nothing moves");
+    }
+}
+
 #[test]
 fn a_command_wheel_steps_the_handle_under_the_pointer_and_a_plain_one_does_not() {
     let (mut t, tr) = T::open();
