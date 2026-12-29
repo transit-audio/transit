@@ -13,7 +13,8 @@ impl Player {
     /// Decide whether `input`'s System Audio pair is heard beside this Player's output, and
     /// publish it to the ring. Returns the answer. An input without the pair is left as it is.
     pub(super) fn judge_system_audio(&self, input: &record::InputRing) -> Monitoring {
-        let answer = monitoring(self.output_endpoint.as_ref(), input.system_capture());
+        // No stream: the session runs on the silent clock, and there is no output to compare.
+        let answer = if self.stream.is_none() { Monitoring::NoOutput } else { monitoring(self.output_endpoint.as_ref(), input.system_capture()) };
         if input.system_channel().is_some() {
             if answer != input.system_monitoring() {
                 match answer {
@@ -22,6 +23,11 @@ impl Player {
                     Monitoring::Unknown => {
                         log::info!("System Audio: it cannot be told which output it records beside this session's: recorded, not monitored")
                     }
+                    Monitoring::AsioSession => log::info!(
+                        "System Audio: the session plays through an ASIO driver, which does not say which output it reaches: recorded, not monitored"
+                    ),
+                    Monitoring::NoOutput => log::info!("System Audio: no audio output is open: recorded, not monitored"),
+                    Monitoring::NotChecked => {}
                 }
             }
             input.set_system_monitoring(answer);

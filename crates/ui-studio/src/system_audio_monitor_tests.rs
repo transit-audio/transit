@@ -108,6 +108,71 @@ fn a_track_listening_to_a_capture_that_is_not_monitored_carries_the_badge_and_sa
     assert!(m.input_monitor && !m.record_arm && r.app.engine.session().track(mic).unwrap().mixer.record_arm);
 }
 
+/// What a track armed on System Audio shows while the capture is in `state`: the badge's hover in
+/// the header and on the strip, and what the three input-monitor controls are given.
+fn shown(state: Monitoring) -> [Option<&'static str>; 3] {
+    let mut r = Rig::new();
+    let sampled = r.track("Sampled");
+    r.app.engine.execute("track.input", &json!({"tracks": [sampled.0], "input": "system audio"})).unwrap();
+    r.app.run("mix.record_arm", json!({"tracks": [sampled.0], "value": true})).unwrap();
+    r.capture(Some(state));
+    let (header, strip) = r.badges(sampled);
+    let session = r.app.engine.session_arc();
+    [header, strip, tip(&r.app, session.track(sampled).unwrap())]
+}
+
+#[test]
+fn a_session_on_an_asio_driver_says_the_driver_is_why() {
+    let text =
+        "System Audio is recorded but not monitored: this session plays through an ASIO driver, which does not say which Windows output it reaches.";
+    assert_eq!(shown(Monitoring::AsioSession), [Some(text); 3]);
+    assert_eq!(
+        note(Monitoring::AsioSession),
+        Some(
+            "Recorded but not monitored: this session plays through an ASIO driver, which does not say which Windows output it reaches, so monitoring could play the output back into itself."
+        )
+    );
+}
+
+#[test]
+fn no_open_output_says_that_no_output_is_open() {
+    let text = "System Audio is recorded but not monitored: no audio output is open.";
+    assert_eq!(shown(Monitoring::NoOutput), [Some(text); 3]);
+    assert_eq!(note(Monitoring::NoOutput), Some(text));
+}
+
+#[test]
+fn an_endpoint_that_cannot_be_identified_says_the_two_cannot_be_told_apart() {
+    let text = "System Audio is recorded but not monitored: transit cannot tell it apart from the output this session plays to.";
+    assert_eq!(shown(Monitoring::Unknown), [Some(text); 3]);
+    assert_eq!(
+        note(Monitoring::Unknown),
+        Some(
+            "Recorded but not monitored: transit cannot tell this output from the one the session plays to, and monitoring it could play the output back into itself."
+        )
+    );
+}
+
+#[test]
+fn an_input_no_output_has_judged_says_it_has_not_been_checked() {
+    let text = "System Audio is recorded but not monitored: its output has not been checked yet.";
+    assert_eq!(shown(Monitoring::NotChecked), [Some(text); 3]);
+    assert_eq!(note(Monitoring::NotChecked), Some(text));
+    assert_eq!(Monitoring::default(), Monitoring::NotChecked, "the state of a capture before any answer");
+}
+
+#[test]
+fn no_two_reasons_share_a_sentence() {
+    let states = [Monitoring::OwnOutput, Monitoring::Unknown, Monitoring::AsioSession, Monitoring::NoOutput, Monitoring::NotChecked];
+    for (i, a) in states.iter().enumerate() {
+        for b in &states[i + 1..] {
+            assert_ne!(hover(*a), hover(*b), "{a:?} and {b:?}: the hover");
+            assert_ne!(note(*a), note(*b), "{a:?} and {b:?}: the Audio Devices line");
+        }
+        assert!(hover(*a).is_some() && note(*a).is_some(), "{a:?} is told");
+    }
+}
+
 #[test]
 fn the_words_are_the_documented_ones() {
     assert_eq!(hover(Monitoring::OwnOutput), Some("System Audio is recorded but not monitored: it captures the output this session plays to."));

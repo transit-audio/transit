@@ -317,7 +317,7 @@ impl InputRing {
             align_pending: std::sync::atomic::AtomicBool::new(false),
             last_push_frames: AtomicUsize::new(0),
             system_channel: AtomicUsize::new(usize::MAX),
-            system_monitoring: AtomicU8::new(system::UNKNOWN),
+            system_monitoring: AtomicU8::new(system::NOT_CHECKED),
             system_capture: std::sync::OnceLock::new(),
             aligned_backlog_blocks: if paired { ALIGNED_BACKLOG_BLOCKS_PAIRED } else { ALIGNED_BACKLOG_BLOCKS_UNPAIRED },
             counters: MonitorCounters::default(),

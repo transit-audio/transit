@@ -253,15 +253,23 @@ fn an_endpoint_that_cannot_be_identified_is_treated_as_the_sessions_own() {
     assert_eq!(recorder.system_audio_monitoring(), Some(Monitoring::Unknown));
     assert_eq!(loudest(&speakers, &speakers, &player, 40), 0.0, "an unnamed capture is not heard");
     drop((player, recorder));
-    // The session plays through another audio system than the capture: a driver there may
-    // play to any output, the captured one included.
+    // The session plays through an ASIO driver, the capture records an output of the system's
+    // mixer: the driver may play to any output, the captured one included, and that is the
+    // reason given.
     let (driver, mixer) = (endpoint("ASIO", "Interface Driver"), endpoint("WASAPI", "Speakers"));
     let player = player_on(&driver, &s, NativeKind::Asio);
     let recorder = input_of(&mixer, None);
     player.set_input(Arc::clone(&recorder.monitor)).unwrap();
-    assert_eq!(recorder.system_audio_monitoring(), Some(Monitoring::Unknown));
+    assert_eq!(recorder.system_audio_monitoring(), Some(Monitoring::AsioSession));
     assert_eq!(loudest(&mixer, &driver, &player, 40), 0.0, "an output of another audio system is not known to differ");
     drop((player, recorder));
+    // No output is open at all: the session runs on the silent clock.
+    let silent = Player::silent_runtime(Arc::clone(&s), "no device".into());
+    let recorder = input_of(&mixer, None);
+    silent.set_input(Arc::clone(&recorder.monitor)).unwrap();
+    assert_eq!(recorder.system_audio_monitoring(), Some(Monitoring::NoOutput));
+    assert_eq!(recorder.monitor.withheld_system_channels(), Some((2, 2)));
+    drop((silent, recorder));
     // The session's output is open through a backend that names devices by display name: its
     // name says nothing about which endpoint it is, even beside a capture of another name.
     let by_name = endpoint("WASAPI", "Speakers (USB Audio)");
@@ -275,7 +283,7 @@ fn an_endpoint_that_cannot_be_identified_is_treated_as_the_sessions_own() {
     drop((player, recorder));
     // An input nobody handed to an output yet.
     let recorder = input_of(&mixer, None);
-    assert_eq!(recorder.system_audio_monitoring(), Some(Monitoring::Unknown));
+    assert_eq!(recorder.system_audio_monitoring(), Some(Monitoring::NotChecked));
     assert_eq!(recorder.monitor.withheld_system_channels(), Some((2, 2)));
     // A capture that did not open carries nothing and says nothing.
     mixer.fail_next_loopback(ab::OpenError::InUse("held exclusively".into()));

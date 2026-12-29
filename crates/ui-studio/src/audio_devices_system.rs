@@ -68,8 +68,8 @@ pub fn status_line(view: &View, draft_on: bool) -> String {
     }
 }
 
-/// The line under the status while the running capture is recorded but not monitored (it
-/// captures the output the session plays to, or it cannot be told apart from it); none otherwise.
+/// The line under the status while the running capture is recorded but not monitored, with its
+/// reason ([`crate::system_audio_monitor::note`]); none otherwise.
 pub fn monitoring_note(view: &View, draft_on: bool) -> Option<&'static str> {
     let report = view.report.as_ref().filter(|r| draft_on && view.running_on && r.state == "running")?;
     crate::system_audio_monitor::note(report.monitoring)

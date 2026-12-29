@@ -18,13 +18,20 @@ use transit_playback::system_audio::Monitoring;
 const SIZE: f32 = 10.0;
 const INSET: f32 = 2.0;
 
-/// The hover on the badge and on the input-monitor control.
+/// The hover on the badge and on the input-monitor control, one sentence for each reason.
 pub const OWN_OUTPUT_HOVER: &str = "System Audio is recorded but not monitored: it captures the output this session plays to.";
 pub const UNKNOWN_HOVER: &str = "System Audio is recorded but not monitored: transit cannot tell it apart from the output this session plays to.";
-/// The line in Audio Devices, under the System Audio status.
+pub const ASIO_HOVER: &str =
+    "System Audio is recorded but not monitored: this session plays through an ASIO driver, which does not say which Windows output it reaches.";
+pub const NO_OUTPUT_HOVER: &str = "System Audio is recorded but not monitored: no audio output is open.";
+pub const NOT_CHECKED_HOVER: &str = "System Audio is recorded but not monitored: its output has not been checked yet.";
+/// The line in Audio Devices, under the System Audio status, one for each reason.
 pub const OWN_OUTPUT_NOTE: &str =
     "Recorded but not monitored: this is the output the session plays to, and monitoring it would play the output back into itself.";
 pub const UNKNOWN_NOTE: &str = "Recorded but not monitored: transit cannot tell this output from the one the session plays to, and monitoring it could play the output back into itself.";
+pub const ASIO_NOTE: &str = "Recorded but not monitored: this session plays through an ASIO driver, which does not say which Windows output it reaches, so monitoring could play the output back into itself.";
+pub const NO_OUTPUT_NOTE: &str = NO_OUTPUT_HOVER;
+pub const NOT_CHECKED_NOTE: &str = NOT_CHECKED_HOVER;
 
 /// A badge as drawn, for `ui.inspect`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -38,6 +45,9 @@ pub fn hover(monitoring: Monitoring) -> Option<&'static str> {
     match monitoring {
         Monitoring::OwnOutput => Some(OWN_OUTPUT_HOVER),
         Monitoring::Unknown => Some(UNKNOWN_HOVER),
+        Monitoring::AsioSession => Some(ASIO_HOVER),
+        Monitoring::NoOutput => Some(NO_OUTPUT_HOVER),
+        Monitoring::NotChecked => Some(NOT_CHECKED_HOVER),
         Monitoring::Heard => None,
     }
 }
@@ -47,6 +57,9 @@ pub fn note(monitoring: Monitoring) -> Option<&'static str> {
     match monitoring {
         Monitoring::OwnOutput => Some(OWN_OUTPUT_NOTE),
         Monitoring::Unknown => Some(UNKNOWN_NOTE),
+        Monitoring::AsioSession => Some(ASIO_NOTE),
+        Monitoring::NoOutput => Some(NO_OUTPUT_NOTE),
+        Monitoring::NotChecked => Some(NOT_CHECKED_NOTE),
         Monitoring::Heard => None,
     }
 }

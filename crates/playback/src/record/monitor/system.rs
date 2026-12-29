@@ -18,13 +18,21 @@ use std::sync::atomic::Ordering;
 /// The channels of the pair.
 pub(crate) const PAIR: usize = 2;
 
-pub(super) const UNKNOWN: u8 = 0;
+/// The state of a ring no output has judged. The codes after `HEARD` are further reasons the
+/// pair is not heard; the audio thread tells only `HEARD` from the rest.
+pub(super) const NOT_CHECKED: u8 = 0;
 const OWN_OUTPUT: u8 = 1;
 const HEARD: u8 = 2;
+const UNKNOWN: u8 = 3;
+const ASIO_SESSION: u8 = 4;
+const NO_OUTPUT: u8 = 5;
 
 fn code(monitoring: Monitoring) -> u8 {
     match monitoring {
+        Monitoring::NotChecked => NOT_CHECKED,
         Monitoring::Unknown => UNKNOWN,
+        Monitoring::AsioSession => ASIO_SESSION,
+        Monitoring::NoOutput => NO_OUTPUT,
         Monitoring::OwnOutput => OWN_OUTPUT,
         Monitoring::Heard => HEARD,
     }
@@ -46,7 +54,7 @@ impl InputRing {
     /// records (`None`: its stream did not say). Whether the pair is heard is asked again by the
     /// output the ring feeds; until then it is not.
     pub(crate) fn set_system_capture(&self, captured: Option<RenderEndpoint>) {
-        self.system_monitoring.store(UNKNOWN, Ordering::Release);
+        self.system_monitoring.store(NOT_CHECKED, Ordering::Release);
         if let Some(captured) = captured {
             let _ = self.system_capture.set(captured);
         }
@@ -65,8 +73,12 @@ impl InputRing {
     /// Whether the pair is heard, and why not.
     pub fn system_monitoring(&self) -> Monitoring {
         match self.system_monitoring.load(Ordering::Acquire) {
+            NOT_CHECKED => Monitoring::NotChecked,
             OWN_OUTPUT => Monitoring::OwnOutput,
             HEARD => Monitoring::Heard,
+            ASIO_SESSION => Monitoring::AsioSession,
+            NO_OUTPUT => Monitoring::NoOutput,
+            // `UNKNOWN`, and any code no state names.
             _ => Monitoring::Unknown,
         }
     }
@@ -88,15 +100,19 @@ mod tests {
         let ring = InputRing::new(4, 48_000);
         assert_eq!(ring.withheld_system_channels(), None, "an input without the pair withholds nothing");
         ring.set_system_channel(2);
-        assert_eq!((ring.system_monitoring(), ring.withheld_system_channels()), (Monitoring::Unknown, Some((2, 2))), "before any answer");
+        assert_eq!((ring.system_monitoring(), ring.withheld_system_channels()), (Monitoring::NotChecked, Some((2, 2))), "before any answer");
         ring.set_system_monitoring(Monitoring::Heard);
         assert_eq!((ring.system_monitoring(), ring.withheld_system_channels()), (Monitoring::Heard, None));
         ring.set_system_monitoring(Monitoring::OwnOutput);
         assert_eq!((ring.system_monitoring(), ring.withheld_system_channels()), (Monitoring::OwnOutput, Some((2, 2))));
-        ring.set_system_monitoring(Monitoring::Unknown);
-        assert_eq!(ring.withheld_system_channels(), Some((2, 2)));
+        // Every reason it is not heard reads back as itself and is withheld.
+        for reason in [Monitoring::Unknown, Monitoring::AsioSession, Monitoring::NoOutput, Monitoring::NotChecked] {
+            ring.set_system_monitoring(Monitoring::Heard);
+            ring.set_system_monitoring(reason);
+            assert_eq!((ring.system_monitoring(), ring.withheld_system_channels()), (reason, Some((2, 2))));
+        }
         // A code no state names is not heard.
-        for stray in [3u8, 0x80, u8::MAX] {
+        for stray in [6u8, 0x80, u8::MAX] {
             ring.system_monitoring.store(stray, Ordering::Release);
             assert_eq!((ring.system_monitoring(), ring.withheld_system_channels()), (Monitoring::Unknown, Some((2, 2))), "code {stray}");
         }
@@ -110,5 +126,6 @@ mod tests {
         ring.set_system_capture(Some(RenderEndpoint::new("WASAPI", "speakers")));
         assert_eq!(ring.system_capture(), Some(&RenderEndpoint::new("WASAPI", "speakers")));
         assert_eq!(ring.withheld_system_channels(), Some((2, 2)), "an answer made before the capture was known does not stand");
+        assert_eq!(ring.system_monitoring(), Monitoring::NotChecked, "it waits for an output to judge it");
     }
 }
