@@ -149,7 +149,7 @@ pub(super) fn journal_pass(left: &Leftover) -> Midi {
                 let why = format!("its MIDI journal identifies a different {what}. The journal was kept at {}", at.display());
                 Midi::Conflict { why, journal: journal.to_path_buf() }
             }
-            None => Midi::Pass(Box::new(pass)),
+            None => Midi::Pass(Box::new(pass.ended_by(plan.as_ref()))),
         },
         Err(err) => unavailable(format!("its MIDI journal could not be read ({err})"), true),
     }

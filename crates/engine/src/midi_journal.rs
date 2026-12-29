@@ -756,6 +756,7 @@ pub fn read_pass(path: &Path, takes: Vec<crate::io::Take>) -> Result<JournalPass
         midi_tracks: Vec::new(),
         latch_id: h.latch_id,
         unplaced: None,
+        followed: None,
     };
     let held = journal.snapshot.clone();
     let parts = journal.parts.of_pass(h.session_rate);
@@ -839,6 +840,7 @@ mod tests {
             midi_expected: false,
             midi_tracks: Vec::new(),
             unplaced: None,
+            followed: None,
         };
         let latch = Latch { output_frame: 10_000, position: 48_000, device_rate: 48_000, session_rate: 48_000 };
         Header::new(latch, &plan, None, tracks)
@@ -1109,6 +1111,7 @@ mod tests {
             midi_expected: false,
             midi_tracks: Vec::new(),
             unplaced: None,
+            followed: None,
         };
         let latch = Latch { output_frame: 10_000, position: 96_000, device_rate: 48_000, session_rate: 48_000 };
         let header = Header::new(latch, &plan, loop_range, vec![t]);

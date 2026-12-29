@@ -187,6 +187,7 @@ impl T {
             midi_expected: false,
             midi_tracks: Vec::new(),
             unplaced: None,
+            followed: None,
         };
         self.app.place_takes(&plan, vec![(t, path)], start + i64::from(frames), 1);
         self.frames(3);

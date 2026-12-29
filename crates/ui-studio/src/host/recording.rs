@@ -284,6 +284,7 @@ impl StudioApp {
             // journal cannot be read (the coordinator's R1, 2026-12-16).
             midi_tracks: if self.midi_journal.is_some() { self.midi_armed() } else { Vec::new() },
             unplaced: None,
+            followed: None,
         });
     }
 
@@ -639,6 +640,7 @@ impl StudioApp {
             midi_expected: false,
             midi_tracks: Vec::new(),
             unplaced: None,
+            followed: None,
         });
         let mut journal = self.midi_journal.take();
         if let Some(midi) = &midi {

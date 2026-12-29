@@ -1150,26 +1150,7 @@ fn a_driver_reset_while_recording_ends_the_take_keeps_it_and_then_reopens() {
     std::fs::create_dir_all(&dir).unwrap();
     t.app.recorder.as_mut().expect("the monitored track took the input").arm(vec![(audio, vec![0], dir.join("take.wav"))]).unwrap();
     pump_capture(&driver, 4, 0.25);
-    t.app.take_plan = Some(transit_engine::io::Recording {
-        start: 0,
-        pass: None,
-        punch: None,
-        rate: 48_000,
-        takes: Vec::new(),
-        midi_journal: None,
-        midi_placed: false,
-        cycle: None,
-        end: None,
-        count_in: None,
-        pass_id: None,
-        punch_in: false,
-        press: None,
-        latch_id: None,
-        press_format: false,
-        midi_expected: false,
-        midi_tracks: Vec::new(),
-        unplaced: None,
-    });
+    t.app.take_plan = Some(transit_engine::io::Recording { rate: 48_000, ..transit_engine::io::Recording::new(0) });
     crate::host::testing::set_guard_recording(&mut t.app, true);
     let note = |frame, message| transit_playback::midi_capture::CapturedEvent {
         frame,

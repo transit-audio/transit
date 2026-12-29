@@ -90,6 +90,10 @@ pub struct Recording {
     /// a plan an older build wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unplaced: Option<String>,
+    /// The pass was recorded while following an external clock (#940): recovery places it only with
+    /// its `end`. `None` for every other pass and in a plan an older build wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub followed: Option<super::FollowedPass>,
 }
 
 impl Recording {
@@ -114,6 +118,7 @@ impl Recording {
             midi_tracks: Vec::new(),
             latch_id: None,
             unplaced: None,
+            followed: None,
         }
     }
 }

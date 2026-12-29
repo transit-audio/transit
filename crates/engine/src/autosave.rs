@@ -97,7 +97,7 @@ impl Autosaver {
     /// recording running in it. The ticket says when it is on disk (see [`Autosaver::landed`]).
     pub fn write(&self, session: Arc<Session>, origin: Option<String>, recording: Option<Recording>) -> Ticket {
         let n = self.queued.fetch_add(1, Ordering::Relaxed) + 1;
-        self.send(Job::Write(session, origin, recording.map(Box::new), n));
+        self.send(Job::Write(session, origin, recording.map(|plan| Box::new(plan.into_written())), n));
         Ticket(n)
     }
 
@@ -619,7 +619,7 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     });
     home_relative(&mut s, left.origin.as_deref());
     install(e, s, left.origin.clone());
-    let (plan, takes) = unfinished.unwrap_or_else(|| (Recording::new(0), Vec::new()));
+    let (mut plan, takes) = unfinished.unwrap_or_else(|| (Recording::new(0), Vec::new()));
     let pass = match journal_pass(left) {
         // A punch that expected MIDI and left no journal (the press to the first host frame after
         // the latch, open row (iv)): whether it latched, or anything was played, cannot be told,
@@ -660,6 +660,11 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
             return Ok(Recovery { missing, midi, refused: Some(status) });
         }
     };
+    // A followed pass left without its end is kept, not placed; one that had captured nothing yet has
+    // nothing to keep, and nothing is said of it.
+    if plan.lacks_its_end() && takes.is_empty() && pass.is_none() {
+        plan.unplaced = None;
+    }
     let before = e.session_arc();
     let said = e.message_pushes();
     let noticed = e.notices().mark();
@@ -1196,6 +1201,9 @@ mod tests;
 #[path = "tests_autosave_journal.rs"]
 mod tests_journal;
 
+#[cfg(test)]
+#[path = "tests_followed_recovery.rs"]
+mod tests_followed_recovery;
 #[cfg(test)]
 #[path = "tests_orphan_takes.rs"]
 mod tests_orphan_takes;
