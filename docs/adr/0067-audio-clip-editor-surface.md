@@ -356,13 +356,9 @@ The maintainer reviewed the revised mockup and the decisions below and approved 
 
 > The widest zoom accommodates the greater of the whole source, the whole arrangement region with its opening margins, and the editable span with its opening margins. The finest zoom is 8 physical pixels per sample, subject to the disk-backed source limit of decision 14.
 
-**Evidence.** `clip_editor/loop_tests.rs` and `keys/follow_tests.rs` cover representative repeated playback, lead-ins, negative loop starts after trimming or splitting, close zoom, secondary playheads and revealing clips. The audio tests also cover Zoom to Clip. `follow.rs` tests the shared paging calculation. `playing_elsewhere_leaves_the_audio_editor_on_its_clip` covers playback outside the clip. These tests do not establish the complete amended contract. Separate regression evidence is required for manual-navigation suspension and resumption, muted and inactive MIDI clips, keyboard zoom about the standing cursor during playback, composite-span boundaries, and ADR 0019's exceptional MIDI loop frames. Until that evidence lands, the editors do not yet do what decisions 9 and 7.3 say in these five places; each is a follow-up task of #966:
+**Evidence.** `clip_editor/loop_tests.rs` and `keys/follow_tests.rs` cover representative repeated playback, lead-ins, negative loop starts after trimming or splitting, close zoom, secondary playheads and revealing clips. The audio tests also cover Zoom to Clip. `follow.rs` tests the shared paging calculation. `playing_elsewhere_leaves_the_audio_editor_on_its_clip` covers playback outside the clip. `keys/follow_rule_tests.rs` covers muted and inactive MIDI clips, the span followed with several clips open, and a view moved by hand in the piano roll. `clip_editor/hand_tests.rs` covers the same for the audio editor, and the keyboard zoom about the standing cursor. `midi_sync/app_follow_view_tests.rs` covers starts and locates from transit and from a followed clock. `keys/loop_frame_tests.rs`, and `loop_content_tests.rs` in `transit-mix`, check the drawn playhead and repeats against the note-ons playback sends, ADR 0019's two exceptional frames included.
 
-- the piano roll draws a moving playhead and follows for a muted clip and a clip on an inactive track;
-- a scroll or zoom by hand during playback is paged back at once in both editors;
-- the audio editor's keyboard zoom keeps the transport position in place, not the standing edit cursor, while a muted clip or an inactive track draws no moving playhead;
-- the piano roll takes a loop whose end snaps to the clip's first tick, or before it, as unlooped, and folds a cycle too short for the tick grid by ticks where playback repeats it by samples;
-- the audio editor caps the left margin of a revealed clip only when the clip has a loop, so an unlooped clip can come back off screen at a close zoom.
+On the bar ruler, a drag of 6 points or more sideways counts as a scroll by hand, and a straighter one as a zoom.
 
 ## Related
 
