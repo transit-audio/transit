@@ -189,6 +189,60 @@ fn meter_snapshots_say_a_failed_insert_was_handed_audio_out_of_range() {
     control.retire(audio);
 }
 
+/// The snapshot says which plug-in silenced a strip and why for as long as the strip is silenced,
+/// in one word a reader cannot tear, and stops saying it with the first block after the reset. The
+/// callback publishes it without heap work.
+#[test]
+fn meter_snapshots_say_which_plugin_silenced_a_strip_until_the_reset() {
+    use transit_mix::{Contained, ContainedCause, INSTRUMENT_SLOT};
+    let (mut control, mut audio) = plan_bridge::pair(target(), PlanLimits::default());
+    let mut s = Session::default();
+    s.pool.insert(SourceId(7), Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![vec![f32::MAX; 4096]; 2] })));
+    let mut tracks = Vec::new();
+    for _ in 0..2 {
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+        let clip = s.new_clip_id();
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(clip, "loud", SourceId(7), 0, 0, 4096));
+        tracks.push(track);
+    }
+    // Two tracks at the float limit sum to infinity on the main mix, which the master's Gain passes on.
+    let master = s.add_track(TrackKind::Master, ChannelFormat::Stereo, None);
+    s.track_mut(master).unwrap().mixer.inserts[0] = Some(Insert::new("gain"));
+    control.request(Arc::new(s), None);
+    control.prepare(&mut make).unwrap();
+    adopt(&mut audio);
+    control.poll();
+    let mut meters = MeterSnapshot::default();
+    control.copy_meters(&mut meters);
+    assert_eq!(meters.tracks[&master].contained, None, "before a block is rendered");
+    let ((), stats) = measure(|| audio.render(0, 128));
+    assert!(stats.is_zero(), "{stats:?}");
+    control.copy_meters(&mut meters);
+    assert_eq!(meters.tracks[&master].contained, Some(Contained { slot: 0, cause: ContainedCause::Input }));
+    assert_eq!(meters.tracks[&tracks[0]].contained, None, "the tracks are not silenced");
+    // Past the clips nothing is out of range, and the master is still silenced.
+    audio.render(8192, 128);
+    control.copy_meters(&mut meters);
+    assert_eq!(meters.tracks[&master].contained, Some(Contained { slot: 0, cause: ContainedCause::Input }));
+    let ((), stats) = measure(|| {
+        audio.reset();
+        audio.render(8192, 128);
+    });
+    assert!(stats.is_zero(), "{stats:?}");
+    control.copy_meters(&mut meters);
+    assert_eq!(meters.tracks[&master].contained, None, "the reset brought the master back");
+    // Every value survives the word it is published in.
+    for contained in [
+        None,
+        Some(Contained { slot: 0, cause: ContainedCause::Invalid }),
+        Some(Contained { slot: 9, cause: ContainedCause::Input }),
+        Some(Contained { slot: INSTRUMENT_SLOT, cause: ContainedCause::Error }),
+    ] {
+        assert_eq!(super::contained_of(super::contained_word(contained)), contained);
+    }
+    control.retire(audio);
+}
+
 /// #395: the per-channel RMS rides the same publication as the peaks: the control side's snapshot
 /// carries it per channel (and the stereo pair), the callback publishes it without heap work, and
 /// clearing zeroes it.

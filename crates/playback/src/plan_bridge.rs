@@ -11,8 +11,8 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use transit_mix::{
-    Adoption, CompileError, CompileMode, EnvelopeState, InstanceSpec, MAX_CHANNELS, MixEngine, NewInstance, PlanCompiler, PlanEnvelope,
-    PlanGeneration, PlanLimits, PlanStatus, RenderTarget, SlotBinding, SlotGen, StripMeter, main_channels,
+    Adoption, CompileError, CompileMode, Contained, ContainedCause, EnvelopeState, INSTRUMENT_SLOT, InstanceSpec, MAX_CHANNELS, MixEngine,
+    NewInstance, PlanCompiler, PlanEnvelope, PlanGeneration, PlanLimits, PlanStatus, RenderTarget, SlotBinding, SlotGen, StripMeter, main_channels,
 };
 use transit_model::{IoMap, MAX_DEVICE_CHANNELS, Session, TrackId, TrackKind};
 use transit_time::{Range, Samples};
@@ -37,6 +37,33 @@ struct AtomicMeter {
     last_failure_input: AtomicBool,
     errors: AtomicU32,
     error_slot: AtomicUsize,
+    /// The strip's silenced state in one word ([`contained_word`]), so a reader never pairs one
+    /// failure's slot with another's cause.
+    contained: AtomicU64,
+}
+
+/// `None` is 0; else the cause (1 to 3) above the slot's low 32 bits (the instrument slot is all ones).
+fn contained_word(contained: Option<Contained>) -> u64 {
+    contained.map_or(0, |c| {
+        let cause = match c.cause {
+            ContainedCause::Invalid => 1u64,
+            ContainedCause::Input => 2,
+            ContainedCause::Error => 3,
+        };
+        let slot = if c.slot == INSTRUMENT_SLOT { u64::from(u32::MAX) } else { (c.slot as u64).min(u64::from(u32::MAX) - 1) };
+        cause << 32 | slot
+    })
+}
+
+fn contained_of(word: u64) -> Option<Contained> {
+    let cause = match word >> 32 {
+        1 => ContainedCause::Invalid,
+        2 => ContainedCause::Input,
+        3 => ContainedCause::Error,
+        _ => return None,
+    };
+    let slot = word & u64::from(u32::MAX);
+    Some(Contained { slot: if slot == u64::from(u32::MAX) { INSTRUMENT_SLOT } else { slot as usize }, cause })
 }
 
 impl AtomicMeter {
@@ -52,6 +79,7 @@ impl AtomicMeter {
             last_failure_input: AtomicBool::new(false),
             errors: AtomicU32::new(0),
             error_slot: AtomicUsize::new(0),
+            contained: AtomicU64::new(0),
         }
     }
 
@@ -72,6 +100,7 @@ impl AtomicMeter {
         self.last_failure_input.store(source.plugin_failures.last_input, Ordering::Relaxed);
         self.errors.store(source.plugin_failures.errors, Ordering::Relaxed);
         self.error_slot.store(source.plugin_failures.error_slot, Ordering::Relaxed);
+        self.contained.store(contained_word(source.contained), Ordering::Relaxed);
     }
 
     fn clear(&self) {
@@ -101,6 +130,7 @@ impl AtomicMeter {
         out.plugin_failures.last_input = self.last_failure_input.load(Ordering::Relaxed);
         out.plugin_failures.errors = self.errors.load(Ordering::Relaxed);
         out.plugin_failures.error_slot = self.error_slot.load(Ordering::Relaxed);
+        out.contained = contained_of(self.contained.load(Ordering::Relaxed));
     }
 }
 
