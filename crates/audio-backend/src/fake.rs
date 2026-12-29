@@ -33,6 +33,11 @@ struct State {
     loopback_started: bool,
     loopback_opens: Vec<Option<String>>,
     fail_loopback: Option<OpenError>,
+    /// The render endpoint a loopback open without a name records ([`FakeBackend::set_default_output`]);
+    /// `None`: this device.
+    default_output: Option<CaptureEndpoint>,
+    /// Loopback streams do not say which endpoint they record ([`FakeBackend::hide_loopback_endpoint`]).
+    loopback_unnamed: bool,
     /// The endpoint name of every capture open, in order.
     capture_endpoints: Vec<String>,
     /// The capture endpoint a capture open on this device reports it opened, as native WASAPI
@@ -186,6 +191,16 @@ impl FakeBackend {
     /// The next loopback open fails with `error`.
     pub fn fail_next_loopback(&self, error: OpenError) {
         self.lock().fail_loopback = Some(error);
+    }
+    /// The system's default output from now on: the render endpoint a loopback open without a
+    /// name records ([`Stream::opened_capture`] of its stream). Streams already open stay on the
+    /// endpoint they resolved, as a real loopback client does.
+    pub fn set_default_output(&self, id: &str, name: &str) {
+        self.lock().default_output = Some(CaptureEndpoint { id: id.into(), name: name.into() });
+    }
+    /// Loopback streams opened from now on do not say which endpoint they record.
+    pub fn hide_loopback_endpoint(&self) {
+        self.lock().loopback_unnamed = true;
     }
     /// The endpoint every loopback open asked for, in order.
     pub fn loopback_opens(&self) -> Vec<Option<String>> {
@@ -490,12 +505,18 @@ impl Backend for FakeBackend {
         }
         let format = self.loopback_format.ok_or_else(|| OpenError::Other("the fake device has no loopback".into()))?;
         state.loopback = Some(capture);
+        // A named output is that endpoint (the fake's ids are its names); none is the default
+        // output of this moment, this device unless a test moved the default.
+        let resolved = match endpoint {
+            Some(name) => CaptureEndpoint { id: name.into(), name: name.into() },
+            None => state.default_output.clone().unwrap_or_else(|| CaptureEndpoint { id: self.name.clone(), name: self.name.clone() }),
+        };
         let stream = FakeStream {
             state: Arc::clone(&self.state),
             direction: Direction::Input,
             latency: self.latency,
             loopback: true,
-            opened: None,
+            opened: (!state.loopback_unnamed).then_some(resolved),
             latched: false,
         };
         Ok((Box::new(stream), Achieved { latency: self.latency, ..Achieved::requested(format, Period::Default) }))
