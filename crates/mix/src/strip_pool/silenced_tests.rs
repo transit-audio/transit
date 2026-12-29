@@ -3,7 +3,8 @@
 //! every block waits for all of them), and each plug-in records the thread it ran on, so the
 //! tests prove where the failing block ran: the strip is silenced there as on the callback, at 1,
 //! 2, 4 and 8 workers, and the reset brings it back, also when a worker still holds the strip at
-//! the reset.
+//! the reset. The same session through the task graph that also mixes the bus tail, where the
+//! callback renders strips beside the workers, is silenced, named and reset the same way.
 //!
 //! Deterministic: the workers are waited for by the deterministic deadline
 //! (`MixEngine::hold_until_alone`), the held strip is released by the test, and the only clock is
@@ -12,6 +13,7 @@
 
 use super::graph_tests::{Hold, STALL, as_callback};
 use super::*;
+use crate::render_path::{PATH_TAIL, PATH_WORKERS};
 use crate::tests::PlanRig;
 use std::sync::Mutex;
 use std::thread::ThreadId;
@@ -21,15 +23,19 @@ use transit_model::{Insert, SourceAudio, SourceId};
 const BLOCK: usize = 256;
 const LEN: usize = 48_000;
 const STRIPS: usize = 6;
+/// What the insert behind strip 4's failing insert adds to every sample, whatever it is handed.
+const HUM: f32 = 0.125;
 
 /// The thread each call of a strip's plug-in ran on: `(strip, call, thread)`.
 type Seen = Arc<Mutex<Vec<(usize, u64, ThreadId)>>>;
 
-/// Passes its input, records where each call ran, and writes NaN on the calls in `fail`.
+/// Passes its input with `hum` added, records where each call ran, and writes NaN on the calls in
+/// `fail`.
 struct Marked {
     inner: Box<dyn Plugin>,
     strip: usize,
     fail: &'static [u64],
+    hum: f32,
     call: u64,
     seen: Seen,
 }
@@ -50,8 +56,9 @@ impl Plugin for Marked {
     fn param(&self, id: &str) -> Option<f32> {
         self.inner.param(id)
     }
-    fn process(&mut self, io: &mut [Vec<f32>], _: usize) {
+    fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
         self.seen.lock().unwrap().push((self.strip, self.call, std::thread::current().id()));
+        io[0][..frames].iter_mut().for_each(|x| *x += self.hum);
         if self.fail.contains(&self.call) {
             io[0][3] = f32::NAN;
         }
@@ -91,32 +98,38 @@ fn contained(rig: &PlanRig, t: TrackId) -> Option<(usize, ContainedCause)> {
 }
 
 /// Six strips, each with its own level; strips 1 and 4 put out NaN in their fourth block and again
-/// in the third block after the reset. Every plug-in call runs on a render worker. From the
-/// failing block on Main carries the other four strips exactly; the reset brings both back in
-/// its first block; the second failure silences them again.
-fn a_failure_on_a_render_worker(workers: usize) {
+/// in the third block after the reset, and strip 4 has a second insert behind the failing one
+/// that adds a hum to whatever it is handed. Every plug-in call runs on a render worker. From
+/// the failing block on Main carries the other four strips exactly, with nothing of the hum; the
+/// reset brings both back in its first block; the second failure silences them again.
+fn a_failure_on_a_render_worker(workers: usize, tail: bool) {
     let _switch = crate::strip_pool::switches();
-    MixEngine::force_tail(false);
+    MixEngine::force_tail(tail);
     const FAILING: [usize; 2] = [1, 4];
-    let level = |k: usize| 0.5 / (1u32 << k) as f32;
+    let level = |k: usize| 0.5 / (1u32 << k) as f32 + if k == 4 { HUM } else { 0.0 };
     let mut s = Session::default();
     s.edit.click = false;
     let seen: Seen = Arc::default();
     let mut rig = PlanRig::new(BLOCK);
     let mut tracks = Vec::new();
     for k in 0..STRIPS {
-        let t = dc_track(&mut s, k, level(k));
+        let t = dc_track(&mut s, k, 0.5 / (1u32 << k) as f32);
         let fail: &'static [u64] = if FAILING.contains(&k) { &[3, 6] } else { &[] };
-        rig = rig.fake(t, 0, Marked { inner: gain(), strip: k, fail, call: 0, seen: Arc::clone(&seen) });
+        rig = rig.fake(t, 0, Marked { inner: gain(), strip: k, fail, hum: 0.0, call: 0, seen: Arc::clone(&seen) });
+        if k == 4 {
+            s.track_mut(t).unwrap().mixer.inserts[1] = Some(Insert::new("gain"));
+            rig = rig.fake(t, 1, Marked { inner: gain(), strip: k, fail: &[], hum: HUM, call: 0, seen: Arc::clone(&seen) });
+        }
         tracks.push(t);
     }
     rig.publish(&s);
     assert_eq!(rig.eng.start_render_workers_with(16, workers), workers);
     let ids = tracks.clone();
-    let (blocks, named, callback) = as_callback(move || {
+    let (blocks, named, paths, callback) = as_callback(move || {
         rig.eng.set_block_deadline(None);
         rig.eng.set_strip_deadline(Some(STALL));
         let mut blocks = Vec::new();
+        let mut paths = Vec::new();
         let mut named = Vec::new();
         let mut names = |rig: &PlanRig| named.push(ids.iter().map(|t| contained(rig, *t)).collect::<Vec<_>>());
         for b in 0..14 {
@@ -127,6 +140,7 @@ fn a_failure_on_a_render_worker(workers: usize) {
             // No strip is held: every block waits for every strip, whichever thread renders it.
             rig.eng.hold_until_alone(&[]);
             blocks.push(block(&mut rig, b));
+            paths.push(rig.eng.strip_faults().unwrap().snapshot().render_path & 0xff);
             if matches!(b, 2 | 3 | 7 | 8 | 13) {
                 names(&rig);
             }
@@ -134,17 +148,27 @@ fn a_failure_on_a_render_worker(workers: usize) {
         rig.eng.clock_deadline();
         let PlanRig { eng, .. } = rig;
         drop(eng.into_retired());
-        (blocks, named, std::thread::current().id())
+        (blocks, named, paths, std::thread::current().id())
     });
     MixEngine::force_tail(crate::graph::TAIL_DEFAULT);
+    let path = if tail { PATH_TAIL } else { PATH_WORKERS };
+    assert!(paths.iter().all(|p| *p == path), "{workers} workers: every block on path {path}: {paths:?}");
 
     // Where the plug-ins ran: never on the callback, on no more threads than there are workers.
+    // (In the task graph the callback takes strips beside the workers, so there the path alone
+    // is checked.)
     let seen = seen.lock().unwrap().clone();
     let threads: std::collections::HashSet<ThreadId> = seen.iter().map(|(_, _, t)| *t).collect();
-    assert!(!seen.is_empty() && !threads.contains(&callback), "{workers} workers: a plug-in ran on the callback");
-    assert!(threads.len() <= workers, "{workers} workers: {} threads rendered", threads.len());
-    for k in FAILING {
-        assert!(seen.iter().any(|(strip, call, t)| (*strip, *call) == (k, 3) && *t != callback), "{workers} workers: strip {k} failed on a worker");
+    assert!(!seen.is_empty());
+    if !tail {
+        assert!(!threads.contains(&callback), "{workers} workers: a plug-in ran on the callback");
+        assert!(threads.len() <= workers, "{workers} workers: {} threads rendered", threads.len());
+        for k in FAILING {
+            assert!(
+                seen.iter().any(|(strip, call, t)| (*strip, *call) == (k, 3) && *t != callback),
+                "{workers} workers: strip {k} failed on a worker"
+            );
+        }
     }
 
     // A mono strip reaches Main's left through the pan law: the first block gives the factor.
@@ -164,21 +188,23 @@ fn a_failure_on_a_render_worker(workers: usize) {
 }
 
 macro_rules! counts {
-    ($($name:ident: $workers:expr;)*) => {
+    ($($name:ident: $workers:expr, $tail:expr;)*) => {
         $(
             #[test]
             fn $name() {
-                a_failure_on_a_render_worker($workers);
+                a_failure_on_a_render_worker($workers, $tail);
             }
         )*
     };
 }
 
 counts! {
-    a_failure_on_a_render_worker_is_silenced_there_and_reset_with_1_worker: 1;
-    a_failure_on_a_render_worker_is_silenced_there_and_reset_with_2_workers: 2;
-    a_failure_on_a_render_worker_is_silenced_there_and_reset_with_4_workers: 4;
-    a_failure_on_a_render_worker_is_silenced_there_and_reset_with_8_workers: 8;
+    a_failure_on_a_render_worker_is_silenced_there_and_reset_with_1_worker: 1, false;
+    a_failure_on_a_render_worker_is_silenced_there_and_reset_with_2_workers: 2, false;
+    a_failure_on_a_render_worker_is_silenced_there_and_reset_with_4_workers: 4, false;
+    a_failure_on_a_render_worker_is_silenced_there_and_reset_with_8_workers: 8, false;
+    a_failure_in_the_tail_graph_is_silenced_and_reset_with_2_workers: 2, true;
+    a_failure_in_the_tail_graph_is_silenced_and_reset_with_8_workers: 8, true;
 }
 
 /// A reset while a render worker still holds a silenced strip. Strip 0's first insert fails in its
@@ -203,7 +229,7 @@ fn a_reset_reaches_a_silenced_strip_a_render_worker_still_holds() {
         t.mixer.mute = true;
     }
     let hold = Arc::new(AtomicBool::new(false));
-    let mut rig = PlanRig::new(BLOCK).fake(bed, 0, Marked { inner: gain(), strip: 0, fail: &[2], call: 0, seen: Arc::clone(&seen) }).fake(
+    let mut rig = PlanRig::new(BLOCK).fake(bed, 0, Marked { inner: gain(), strip: 0, fail: &[2], hum: 0.0, call: 0, seen: Arc::clone(&seen) }).fake(
         bed,
         1,
         Hold { inner: gain(), latency: 0, hold: Arc::clone(&hold), entered: Arc::default() },
