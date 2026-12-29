@@ -284,7 +284,7 @@ impl StudioApp {
             // journal cannot be read (the coordinator's R1, 2026-12-16).
             midi_tracks: if self.midi_journal.is_some() { self.midi_armed() } else { Vec::new() },
             unplaced: None,
-            followed: None,
+            followed: self.follows_with_a_player().then(Default::default),
         });
     }
 
@@ -539,18 +539,6 @@ impl StudioApp {
         self.recorder.as_ref().and_then(transit_playback::record::Recorder::applied_start).or_else(|| p.midi_recording_latch())
     }
 
-    /// The record-off that ended a pass while playback continued was applied at output frame
-    /// `frame` (its receipt, ADR 0069 section 1.5): the pass's end, latch-relative in session
-    /// samples by the conversion the pass clock uses. Only for the pass under way, whose record
-    /// start is `ticket`: a receipt naming another pass's ticket never sets this pass's end.
-    pub(crate) fn note_record_off_applied(&mut self, ticket: transit_playback::record::start::Ticket, frame: u64) {
-        if self.admission.pass_reader.as_ref().map(transit_playback::record::start::Reader::ticket) != Some(ticket) {
-            return;
-        }
-        let (Some(p), Some(latch)) = (&self.player, self.pass_latch()) else { return };
-        self.admission.pass_end = p.samples_to(latch, frame, self.engine.session().sample_rate.hz()).map(|end| end.max(1));
-    }
-
     /// Where the pass under way latched and how far it has run, laps included, as of now: the
     /// frame's [`StudioApp::observe_recording`] ran before the transport moved this frame, so a
     /// drawing reads the clock again, never behind what it has already seen (#634).
@@ -654,6 +642,7 @@ impl StudioApp {
                 plan.midi_journal = Some(j.path().to_path_buf());
             }
         }
+        self.save_followed_end(&mut plan);
         #[cfg(test)]
         if let Some(hook) = self.test_at_writer_join.take() {
             hook(self);
@@ -729,6 +718,7 @@ impl StudioApp {
         let tracked = self.record_clock.take();
         // A pass punched out while playback continued ends at its record-off's applied frame
         // (ADR 0069 section 1.5), whatever the clock, the take files or the MIDI captured since.
+        self.settle_followed_end(&mut plan, latch);
         let applied = self.admission.pass_end.take();
         let end = applied.map_or_else(|| tracked.map_or(self.engine.transport.position, |c| c.reach), |e| plan.start.saturating_add(e));
         // The pass's end, once for every track, audio and MIDI, so they all decide from it whether
@@ -765,6 +755,8 @@ impl StudioApp {
             Some(m) => plan.start.saturating_add(m),
             None => tracked.map_or_else(|| self.position().max(plan.start), |c| c.reach.max(plan.start)),
         };
+        let midi_to = midi_applied.unwrap_or_else(|| (midi_end - plan.start).max(played.unwrap_or(0)));
+        self.save_end(&mut plan, midi_to);
         let (takes, problem) = finished.unwrap_or((Vec::new(), None));
         let new_take = self.takes_over(&plan, &takes, end);
         // The audio and the MIDI are numbered as one pass, from the session before either is

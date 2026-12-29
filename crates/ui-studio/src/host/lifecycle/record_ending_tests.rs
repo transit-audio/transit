@@ -27,7 +27,7 @@ fn ending() -> TransportPhase {
 /// the rows it says so of), in `grid_tests.rs`'s notation. R7 and R8 are pinned with the receipt
 /// of the record-off that ends the pass.
 #[rustfmt::skip]
-const RE: [(Row, &str); 49] = [
+const RE: [(Row, &str); 50] = [
     (Row::C1, "RE: def"),
     (Row::C2, "RE: def"),
     (Row::C3, "RE: def"),
@@ -61,6 +61,7 @@ const RE: [(Row, &str); 49] = [
     (Row::O5, "—"),
     (Row::O6, "S: retained:pos, !, deferred released"),
     (Row::O7, "—"),
+    (Row::O8, "S: !, \"Stopped\", deferred released"),
     (Row::E1, "Tx"),
     (Row::E2, "—"),
     (Row::E3a, "—"),

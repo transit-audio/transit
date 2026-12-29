@@ -183,6 +183,11 @@ impl Player {
         self.restarts(Restarts::give_back);
     }
 
+    /// Whether recordings are kept over their master's restarts here. None in a musician's transit is yet.
+    pub fn keeps_recordings_over_restarts(&self) -> bool {
+        self.restarts(|_| ()).is_some()
+    }
+
     /// The recording goes on over a followed clock, whether its master plays or stands.
     pub fn recording_kept(&self) -> bool {
         self.restarts(|restarts| restarts.pass.as_ref().is_some_and(|pass| pass.reader.engaged())).unwrap_or(false)

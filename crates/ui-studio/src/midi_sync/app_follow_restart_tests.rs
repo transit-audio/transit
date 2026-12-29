@@ -227,6 +227,8 @@ fn a_restart_gives_a_second_take_and_the_recording_ends_two_seconds_after_the_la
     let pitches: Vec<u8> = drawn.built.iter().flat_map(|b| &b.sequence.notes).map(|n| n.pitch).collect();
     assert_eq!(pitches, [62], "of the take under way");
     let journal = b.r.app.take_plan.as_ref().and_then(|p| p.midi_journal.clone()).expect("the pass has a journal");
+    // Recovery waits for no end of the whole recording: its parts say where they end.
+    assert!(b.r.app.take_plan.as_ref().is_some_and(|p| p.followed.is_none()));
     b.play(360, &script);
     b.showed((244, 330), false, true);
     b.showed((345, 360), false, false);

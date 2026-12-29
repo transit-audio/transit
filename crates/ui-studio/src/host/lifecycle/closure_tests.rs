@@ -192,6 +192,7 @@ fn events(a: &Abs, t: Ticket, older: Ticket) -> Vec<(Event, Abs)> {
         Event::PlayerFaulted,
         Event::StoppedByItself,
         Event::PlaybackObserved,
+        Event::PassEndedByCallback,
         Event::RenderStart,
         Event::RenderCancel(CancelReason::Dialog),
         Event::RenderPoll,

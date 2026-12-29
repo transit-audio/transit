@@ -5,11 +5,90 @@
 //! the captured MIDI's stamp use); the audio keeps what was captured from the latch to the
 //! record-off at its real length, unstretched (the receipt's frame, ADR 0069 section 1.5, as
 //! before). With following off, and in default builds, the one end is untouched.
+//!
+//! And a pass that the master ends (#940): the audio thread takes followed playback away from under it, and
+//! says where. The recording is over there, in the same two units, whatever playback does
+//! next and however late the host looks; the take is placed up to there and the musician is told.
 
 use crate::StudioApp;
+use transit_playback::record::start::{PassEnd, Point, Reader};
 use transit_time::Samples;
 
 impl StudioApp {
+    /// The record-off that ended a pass while playback continued was applied at output frame
+    /// `frame` (its receipt, ADR 0069 section 1.5): the pass's end, latch-relative in session
+    /// samples by the conversion the pass clock uses. Only for the pass under way, whose record
+    /// start is `ticket`: a receipt naming another pass's ticket never sets this pass's end.
+    pub(crate) fn note_record_off_applied(&mut self, ticket: transit_playback::record::start::Ticket, frame: u64) {
+        if self.admission.pass_reader.as_ref().map(transit_playback::record::start::Reader::ticket) != Some(ticket) {
+            return;
+        }
+        let (Some(p), Some(latch)) = (&self.player, self.pass_latch()) else { return };
+        self.admission.pass_end = p.samples_to(latch, frame, self.engine.session().sample_rate.hz()).map(|end| end.max(1));
+    }
+
+    /// A pass recorded now is on a followed clock, on a Player: its end is the audio thread's to say, and the
+    /// plan says so for crash recovery. Not so where recordings are kept over their master's restarts: their
+    /// journal and files say where each part lies.
+    pub(crate) fn follows_with_a_player(&self) -> bool {
+        self.player.as_ref().is_some_and(|player| !player.keeps_recordings_over_restarts()) && self.following_clock()
+    }
+
+    /// Each host step: a pass the audio thread ended is finished here, with its playback stopped or running on.
+    pub(crate) fn watch_followed_pass(&mut self) {
+        use crate::host::lifecycle::{Event, TransportPhase};
+        if matches!(self.lifecycle.phase, TransportPhase::Recording { .. } | TransportPhase::RecordEnding { .. }) && self.followed_end().is_some() {
+            self.lifecycle_admit(Event::PassEndedByCallback, None);
+        }
+    }
+
+    /// Where the audio thread ended the pass under way, when it has.
+    fn followed_end(&self) -> Option<PassEnd> {
+        self.admission.pass_reader.as_ref().and_then(Reader::ended)
+    }
+
+    /// `end` in session samples since `latch`: the audio's, counted in the output frames recorded, and the
+    /// MIDI's, on the followed clock. The MIDI's is at least one sample: a key played there is the take's.
+    fn ends_since(&self, latch: Point, end: PassEnd) -> Option<(Samples, Samples)> {
+        let audio = self.player.as_ref()?.samples_to(latch, end.output_frame, self.engine.session().sample_rate.hz())?;
+        Some((audio.max(0), end.sample.saturating_sub(latch.position.sample).max(1)))
+    }
+
+    /// The end the audio thread already gave the pass, written in its plan before the take's files are waited
+    /// for: the disk may be stuck, and a crash there still finds where the take ends.
+    pub(crate) fn save_followed_end(&mut self, plan: &mut transit_engine::io::Recording) {
+        let Some((audio, midi)) = self.followed_end().zip(self.pass_latch()).and_then(|(end, latch)| self.ends_since(latch, end)) else { return };
+        plan.followed.get_or_insert_default();
+        plan.end = Some(audio);
+        self.save_end(plan, midi);
+    }
+
+    /// The plan of a followed pass with its end and its MIDI's, `midi`, given to the autosave: until that is
+    /// written, recovery keeps the take without placing it.
+    pub(crate) fn save_end(&mut self, plan: &mut transit_engine::io::Recording, midi: Samples) {
+        let Some(followed) = plan.followed.as_mut() else { return };
+        followed.midi_end = Some(midi);
+        let Some(root) = self.autosave_dir.clone() else { return };
+        self.take_plan = Some(plan.clone());
+        self.queue_autosave(root);
+        self.take_plan = None;
+        // The placement that follows is owed a write of its own, which no longer names the plan.
+        self.autosaved_rev = 0;
+    }
+
+    /// The take's files are closed, and its start, `latch`, is final: the pass's end is read for good, as a
+    /// record-off's receipt would have set it. An end that cannot be told from there keeps `plan` from being
+    /// placed: its files run on past it.
+    pub(crate) fn settle_followed_end(&mut self, plan: &mut transit_engine::io::Recording, latch: Option<Point>) {
+        let Some(end) = self.admission.pass_reader.as_ref().and_then(Reader::settle_end) else { return };
+        log::info!("recording: ended by the followed clock ({:?}) at output frame {}, sample {}", end.cause, end.output_frame, end.sample);
+        if let Some((audio, midi)) = latch.and_then(|latch| self.ends_since(latch, end)) {
+            (self.admission.pass_end, self.admission.follow_midi_end) = (Some(audio), Some(midi));
+        } else {
+            plan.unplaced.get_or_insert_with(|| "the followed clock ended it, and where it began is not known".to_string());
+        }
+    }
+
     /// The record-off of the pass `ticket` was applied while playback continued (after
     /// [`StudioApp::note_record_off_applied`] took its frame for the audio): its followed position,
     /// latch-relative, when that pass latched at a followed position and following played then.
@@ -49,10 +128,7 @@ impl StudioApp {
 pub(crate) fn cut_midi(events: &mut Vec<transit_engine::midi_take::RecEvent>, applied: Option<Samples>, following: bool) {
     match applied {
         Some(end) if following => {
-            let last = end.saturating_sub(1).max(0);
-            for e in events {
-                e.offset = e.offset.min(last);
-            }
+            transit_engine::io::hold_before(events, end);
         }
         Some(applied) => events.retain(|e| e.offset < applied),
         None => {}

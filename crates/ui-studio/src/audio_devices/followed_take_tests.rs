@@ -513,8 +513,8 @@ pub(super) fn replace(r: &mut Rig, command: &str) {
 /// The master's Continue is applied by a callback after the reset's Stop has settled and just before the
 /// host hands the new session over; then the master stops and continues within one host step while
 /// transit records. Nothing told to the callback that late may end the new session's own place: the
-/// playback would go back to the start under a take that runs on (#928). The notes played after the jump
-/// are lost in every session (#940), so only those before it are asserted here.
+/// playback would go back to the start under a take that runs on (#928). The take ends at the
+/// Stop (#940), so only what was played before it is asserted here.
 #[test]
 fn a_take_in_a_session_continued_just_before_its_handover_lies_where_it_was_played() {
     for command in REPLACED_BY {
@@ -568,36 +568,36 @@ fn right_after_a_restart(take: &Take, stretches: usize) {
 
 /// The master sends Start while it plays and transit records, with no Stop before it.
 #[test]
-#[ignore = "#940: after the master's Start during a take, the audio lies seconds away from where it was played and the notes are lost"]
+#[ignore = "#940: the take ends at the master's Start, and what was played after it is in none"]
 fn a_take_over_a_start_without_a_stop_lies_where_it_was_played() {
     right_after_a_restart(&record_over("followed-take-start", &[(1_000_000, START)]), 2);
 }
 
 /// The master stops and starts again while transit records, and the host looks once.
 #[test]
-#[ignore = "#940: after the master's Stop and Start during a take, the audio lies seconds away from where it was played and the notes are lost"]
+#[ignore = "#940: the take ends at the master's Stop, and what was played after its Start is in none"]
 fn a_take_over_a_stop_and_start_within_one_frame_lies_where_it_was_played() {
     right_after_a_restart(&record_over("followed-take-restart", &[(9_000_000, STOP), (1_000_000, START)]), 2);
 }
 
 /// The master stops and continues while transit records, and the host looks once: playback goes on where
-/// it stopped and the audio lies right, but the notes end at the Stop.
+/// it stopped.
 #[test]
-#[ignore = "#940: after the master's Stop and Continue during a take, within one frame of the host, the notes are lost"]
+#[ignore = "#940: the take ends at the master's Stop, and what was played after its Continue is in none"]
 fn the_notes_of_a_take_go_on_as_long_as_its_audio_over_a_stop_and_continue() {
     record_over("followed-take-notes", &[(9_000_000, STOP), (1_000_000, CONTINUE)]).right_after(2);
 }
 
 /// The same with a pause of 112 ms between the two, many blocks long.
 #[test]
-#[ignore = "#940: after the master's Stop, a pause and its Continue during a take, the audio lies the pause's length late and the notes are lost"]
+#[ignore = "#940: the take ends at the master's Stop, and what was played after the pause is in none"]
 fn a_take_over_a_pause_and_a_continue_lies_where_it_was_played() {
     record_over_messages("followed-take-pause", &[(150, 9_000_000, STOP), (155, 1_000_000, CONTINUE)], 40, &[]).right_after(2);
 }
 
 /// And with a Start after the pause.
 #[test]
-#[ignore = "#940: after the master's Stop, a pause and its Start during a take, the audio lies seconds away from where it was played and the notes are lost"]
+#[ignore = "#940: the take ends at the master's Stop, and what was played after the pause and the Start is in none"]
 fn a_take_over_a_pause_and_a_start_lies_where_it_was_played() {
     let messages = [(150, 9_000_000, STOP), (155, 1_000_000, START)];
     right_after_a_restart(&record_over_messages("followed-take-pause-start", &messages, 40, &[]), 2);
@@ -606,7 +606,7 @@ fn a_take_over_a_pause_and_a_start_lies_where_it_was_played() {
 /// A Start, then a Stop, a Continue and a Start again: four stretches of playback under one take, the two in
 /// the middle a few blocks long, and each of them kept.
 #[test]
-#[ignore = "#940: after several of the master's restarts during a take, the audio lies away from where it was played and the notes are lost"]
+#[ignore = "#940: the take ends at the first of the master's restarts, and what was played after it is in none"]
 fn a_take_over_three_restarts_lies_where_it_was_played() {
     let messages = [(150, 1_000_000, START), (154, 9_000_000, STOP), (157, 1_000_000, CONTINUE), (160, 1_000_000, START)];
     right_after_a_restart(&record_over_messages("followed-take-four", &messages, 60, &[]), 4);
@@ -615,7 +615,6 @@ fn a_take_over_three_restarts_lies_where_it_was_played() {
 /// The master stops for good while the host is busy: the take ends where the playback did. All that was heard
 /// until then is in it, also what arrived after the stop, and nothing after.
 #[test]
-#[ignore = "#940: after the master's Stop during a take, the audio goes on until the host looks"]
 fn a_take_ends_where_the_master_stopped_it_though_the_host_looks_later() {
     let take = record_over_messages("followed-take-stop", &[(150, 9_000_000, STOP)], 120, &[]);
     take.whole();
@@ -625,7 +624,7 @@ fn a_take_ends_where_the_master_stopped_it_though_the_host_looks_later() {
 /// A key held from before the master's Start until after it: the note is in the first take and ends where that
 /// take's playback did. The second one does not take it up again.
 #[test]
-#[ignore = "#940: after the master's Start during a take, a note held over it is not ended where its part ended, and the rest of the take is misplaced"]
+#[ignore = "#940: the take ends at the master's Start with the note held over it, and what was played after it is in none"]
 fn a_note_held_over_a_restart_ends_with_its_part() {
     let take = record_over_messages("followed-take-held", &[(JUMP, 1_000_000, START)], 13, &[(HELD, 147, 165)]);
     right_after_a_restart(&take, 2);
@@ -635,7 +634,7 @@ fn a_note_held_over_a_restart_ends_with_its_part() {
 /// A key played while the master stands still and released after it plays again: transit stood still, so there is
 /// no place for the note and no take has it. The notes after it are whole.
 #[test]
-#[ignore = "#940: after a pause of the master's during a take, the notes after it are lost and the audio is misplaced"]
+#[ignore = "#940: the take ends at the master's Stop, and the notes after the pause are in none"]
 fn a_note_played_in_a_pause_is_in_no_take() {
     let messages = [(150, 9_000_000, STOP), (155, 1_000_000, START)];
     let take = record_over_messages("followed-take-paused-note", &messages, 40, &[(PAUSED, 152, 158)]);
@@ -690,24 +689,37 @@ fn received_later(sources: &mut Vec<transit_model::Source>, last: &transit_model
     clip
 }
 
+/// `s` with its takes gone on to the end of their files, as if nothing had ended them at the master's Start.
+fn gone_on(s: &transit_model::Session) -> transit_model::Session {
+    let mut s = s.clone();
+    for clip in s.tracks.iter_mut().flat_map(|t| &mut t.playlists).flat_map(|p| &mut p.clips) {
+        let transit_model::ClipContent::Audio { source, offset, .. } = &clip.content else { continue };
+        let path = &s.sources.iter().find(|x| x.id == *source).unwrap().path;
+        let (_, file) = transit_audio_io::decode(&std::fs::read(path).unwrap(), Some("wav")).unwrap();
+        clip.length = file.channels[0].len() as i64 - offset;
+    }
+    s
+}
+
 /// The judge accepts takes that are right: of what a take over a Start kept, two clips made by hand, on two
 /// playlists, each from where its stretch of the playback was first heard, with the notes that belong there.
 /// Also with the second cut in two, so that a clip begins more than 255 blocks into the file. It rejects the
-/// one clip there is, and each way of being wrong. (What arrived in the 2,800 frames after the Start was
-/// played to what sounded before it, and is in the first clip.)
+/// one clip of a take that went on over the Start, and each way of being wrong. (What arrived in the 2,800
+/// frames after the Start was played to what sounded before it, and is in the first clip.)
 #[test]
 fn the_judge_of_a_followed_take_accepts_two_takes_cut_where_the_playback_was_heard_to_jump() {
     let mut f = Followed::new("followed-take-judge");
     f.devices.borrow_mut().notes.push((HELD, 147, 165));
     f.devices.borrow_mut().master.push((88, 1_000_000, CONTINUE));
     f.until_clock(90);
-    let (f, pass) = f.record_over_messages(&[(JUMP, 1_000_000, START)], 13);
-    let recorded = f.r.t.app.engine.session_arc();
+    // The host does not look again before what is recorded over the second stretch is in the file.
+    let (f, pass) = f.record_over_messages(&[(JUMP, 1_000_000, START)], 200);
+    let recorded = gone_on(&f.r.t.app.engine.session_arc());
     let one = f.judge(&pass, &recorded);
     one.right_before("one clip");
     assert!(!one.audio_right(), "the one clip is wrong after the Start: {}", one.says());
     let by_hand = |wrong: Wrong| {
-        let mut s = (*recorded).clone();
+        let mut s = recorded.clone();
         let d = f.devices.borrow();
         let jumped = d.played.windows(2).find(|w| w[0].0 > pass.start && w[1].0 > w[0].0 + 1).unwrap()[1].0;
         let stopped = d.played.iter().rev().find(|p| p.0 < jumped).unwrap().0;
