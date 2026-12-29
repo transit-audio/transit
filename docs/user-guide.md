@@ -1273,6 +1273,13 @@ To sample a browser video or another app, record it as you would a microphone. I
 plays. Dragging the recording into a sampler comes in a later release; until then the take is a
 file in the project's Audio Files folder.
 
+When System Audio captures the output the session itself plays to, or transit cannot tell the two
+outputs apart (a session on an ASIO driver, for example), the input is recorded but not monitored,
+because playing it back would feed that output into itself. The track records and shows its input
+level as usual, its **I** button carries a small struck badge whose hover says why, and Audio
+Devices says the same under the System Audio status; you already hear what you are sampling on
+that output.
+
 On Windows transit captures the output itself (WASAPI loopback), whatever driver the session uses,
 at that output's own rate, converted to the session's. The capture follows that output's clock, not
 your interface's: Audio Devices shows the latency it adds and the small drift transit measures and
