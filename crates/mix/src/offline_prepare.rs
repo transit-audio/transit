@@ -71,6 +71,26 @@ impl RangeRender {
     pub fn failed_hosted_slots(&self) -> Vec<(TrackId, usize)> {
         self.eng.failed_hosted_slots()
     }
+
+    /// The plug-ins of the render's plan, built-in or hosted, that put out NaN or infinity and were
+    /// taken out: each silenced its strip from its slot to the end of the render (an offline render
+    /// never resets the engine). Read after the last block.
+    #[must_use]
+    pub fn taken_out(&self) -> Vec<TakenOut> {
+        self.eng.taken_out()
+    }
+}
+
+/// A plug-in an offline render took out for putting out NaN or infinity ([`RangeRender::taken_out`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TakenOut {
+    pub track: TrackId,
+    /// The insert slot, or [`INSTRUMENT_SLOT`].
+    pub slot: usize,
+    /// The render position of the first such sample (before the render's latency is taken off).
+    pub at: Samples,
+    /// The signal it was handed was already out of range ([`INPUT_RANGE`]): it is not the cause.
+    pub input: bool,
 }
 
 /// [`render_track_pre_fader_timed`] in two steps (see [`RangeRender::prepare`]). The render's
@@ -166,11 +186,27 @@ impl MixEngine {
         p.tables.strips.iter().any(|st| st.plugins.iter().any(pending) || pending(&st.instrument) || st.midi_fx.iter().any(pending))
     }
 
+    /// See [`RangeRender::taken_out`].
+    pub(crate) fn taken_out(&self) -> Vec<TakenOut> {
+        let mut out = Vec::new();
+        let Some(p) = self.plan.as_deref() else { return out };
+        for st in &p.tables.strips {
+            let slots = st.plugins.iter().enumerate().chain(std::iter::once((INSTRUMENT_SLOT, &st.instrument)));
+            for (slot, cell) in slots {
+                if let Some(x) = cell.as_ref().and_then(|s| s.invalid) {
+                    out.push(TakenOut { track: st.id, slot, at: x.at, input: x.input });
+                }
+            }
+        }
+        out
+    }
+
     /// See [`RangeRender::failed_hosted_slots`].
     pub(crate) fn failed_hosted_slots(&self) -> Vec<(TrackId, usize)> {
         let mut out = Vec::new();
         let Some(p) = self.plan.as_deref() else { return out };
-        let failed = |s: &Option<crate::PluginSlot>| s.as_ref().is_some_and(|s| s.failed || s.plugin.process_errors() > 0);
+        // A plug-in out for NaN or infinity is reported by `taken_out`, with where it happened.
+        let failed = |s: &Option<crate::PluginSlot>| s.as_ref().is_some_and(|s| (s.failed && s.invalid.is_none()) || s.plugin.process_errors() > 0);
         for st in &p.tables.strips {
             let Some(t) = p.session.track(st.id) else { continue };
             for (i, slot) in st.plugins.iter().enumerate() {

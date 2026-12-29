@@ -234,6 +234,8 @@ fn slot_state(s: &PluginSlot, w: &mut Writer<'_>) {
         plugin: _,
         applied,
         failed,
+        // A report of where it failed: `failed` is the state.
+        invalid: _,
         errors_seen,
         fresh,
         quiet,

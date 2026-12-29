@@ -652,3 +652,68 @@ fn an_insert_that_fails_on_a_signal_in_range_is_named_and_so_is_a_tracks_own_ins
     assert!(silent(&out));
     assert_eq!(failures_of(&rig, t), PluginFailures { count: 1, last: 0, last_input: false, ..PluginFailures::default() });
 }
+
+/// An offline render follows the same rule and never resets the engine: the track is silent from
+/// the failing block to the end of the file, and the render says which plug-in was taken out, on
+/// which track and where.
+#[test]
+fn an_offline_render_is_silent_from_the_failure_on_and_reports_it() {
+    let mut s = quiet_session();
+    let t = tone_track(&mut s, 0.5);
+    s.track_mut(t).unwrap().mixer.inserts[1] = Some(Insert::new(TEST_ID));
+    // The pad fails once, inside a block, half a second into the clip.
+    let fails_at = 24_007usize;
+    let range = Range::new(0, 48_000);
+    let mut fakes: Vec<(TrackId, usize, Box<dyn Plugin>)> = Vec::new();
+    let mut at = 0usize;
+    let mut started = false;
+    fakes.push((
+        t,
+        1,
+        Box::new(scripted(move |io, frames, _| {
+            // The run-in before the range is silence: the count starts with the clip.
+            started |= io[0][..frames].iter().any(|x| *x != 0.0);
+            for ch in io.iter_mut() {
+                for (i, x) in ch.iter_mut().take(frames).enumerate() {
+                    *x = if started && at + i == fails_at { f32::NAN } else { *x * PAD };
+                }
+            }
+            if started {
+                at += frames;
+            }
+        })),
+    ));
+    let mut make = |spec: &InstanceSpec, _: SlotGen| {
+        fakes
+            .iter()
+            .position(|(track, slot, _)| (*track, *slot) == (spec.track, spec.slot))
+            .map(|i| NewInstance { plugin: fakes.swap_remove(i).2, refused_state: false })
+    };
+    let mut render = RangeRender::build_with(&s, None, range, BLOCK, None, &mut make).unwrap();
+    let mut all = vec![Vec::new(); 2];
+    while let Some((block, n)) = render.next_block() {
+        for (a, c) in all.iter_mut().zip(block) {
+            a.extend_from_slice(&c[..n]);
+        }
+    }
+    assert_eq!(all[0].len(), 48_000);
+    assert_eq!(all[0][fails_at - BLOCK - 1], 0.5 * PAD, "the pad at work before it fails");
+    let failing_block = fails_at / BLOCK * BLOCK;
+    assert!(all.iter().all(|c| c[failing_block..].iter().all(|x| *x == 0.0)), "silent to the end of the range, never the pad's input");
+    assert_eq!(render.taken_out(), vec![TakenOut { track: t, slot: 1, at: fails_at as Samples, input: false }]);
+    assert!(render.failed_hosted_slots().is_empty(), "reported once, as taken out");
+}
+
+/// The slot keeps where its plug-in failed only while the plug-in is out: a reset forgets it.
+#[test]
+fn a_reset_forgets_where_a_plugin_failed() {
+    let mut s = quiet_session();
+    let t = tone_track(&mut s, 0.5);
+    s.track_mut(t).unwrap().mixer.inserts[0] = Some(Insert::new(TEST_ID));
+    let mut rig = PlanRig::new(BLOCK).fake(t, 0, pad(4, f32::NAN, Some(1)));
+    rig.publish(&s);
+    let _ = run(&mut rig, 0, 6);
+    assert_eq!(rig.eng.taken_out(), vec![TakenOut { track: t, slot: 0, at: (4 * BLOCK + 7) as Samples, input: false }]);
+    rig.eng.reset();
+    assert!(rig.eng.taken_out().is_empty());
+}

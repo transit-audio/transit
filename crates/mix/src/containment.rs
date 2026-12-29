@@ -23,17 +23,37 @@ use super::*;
 /// for the wording of the failure only: no audio depends on it.
 pub const INPUT_RANGE: f32 = 1.0e6;
 
+/// Where and how a plug-in put out NaN or infinity, kept on its slot while it is out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Invalid {
+    /// The position of the first such sample.
+    pub(crate) at: Samples,
+    /// The signal it was handed was already out of range ([`out_of_range`]), so it is not the cause.
+    pub(crate) input: bool,
+}
+
 /// Silences a block the plugin filled with NaN or infinity and takes the plugin out until the
 /// next [`MixEngine::reset`]. `None` when the block is finite; else whether the signal the plug-in
 /// was handed was already out of range, which `input` answers (it is asked only on a failure).
-pub(crate) fn contain_failure(slot: &mut PluginSlot, buf: &mut [Vec<f32>], frames: usize, input: impl FnOnce() -> bool) -> Option<bool> {
+/// `pos` is the block's position: the slot keeps where the first such sample was.
+pub(crate) fn contain_failure(
+    slot: &mut PluginSlot,
+    buf: &mut [Vec<f32>],
+    frames: usize,
+    pos: Samples,
+    input: impl FnOnce() -> bool,
+) -> Option<bool> {
     // A branch-free fold vectorizes; `all` runs about 8 times slower here.
     if buf.iter().all(|c| c.get(..frames).unwrap_or(c).iter().fold(true, |ok, x| ok & x.is_finite())) {
         return None;
     }
+    // Only on a failure: one more pass over the block for the first bad frame.
+    let first = buf.iter().filter_map(|c| c.get(..frames).unwrap_or(c).iter().position(|x| !x.is_finite())).min().unwrap_or(0);
+    let input = input();
+    slot.invalid = Some(Invalid { at: pos.saturating_add(Samples::try_from(first).unwrap_or(0)), input });
     silence(buf, frames);
     slot.failed = true;
-    Some(input())
+    Some(input)
 }
 
 /// Whether the first `frames` of any channel hold a sample that is NaN, infinite or beyond

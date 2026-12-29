@@ -307,8 +307,8 @@ pub use midi_fx::{
 pub use midi_own::{ExternalOwnership, MidiOwnership};
 pub use mute_causes::{MutedBy, muted_throughout_by};
 pub use offline::{
-    MAX_RENDER_SAMPLES, RUN_IN_SECONDS, RangeRender, RenderBuilder, prepare_track_pre_fader, render_bus, render_range, render_track_pre_fader,
-    render_track_pre_fader_timed, source_channels,
+    MAX_RENDER_SAMPLES, RUN_IN_SECONDS, RangeRender, RenderBuilder, TakenOut, prepare_track_pre_fader, render_bus, render_range,
+    render_track_pre_fader, render_track_pre_fader_timed, source_channels,
 };
 pub use plan::{
     Adoption, DeviceGeneration, EnvelopeState, PlanEnvelope, PlanGeneration, PlanIdentity, PlanStatus, PreparedPlan, RejectReason, Rejected,
@@ -638,6 +638,9 @@ struct PluginSlot {
     /// Last values pushed to the plugin, in the insert's parameter-map order.
     applied: Applied,
     failed: bool,
+    /// Where the plug-in put out NaN or infinity, when that is why it is `failed` (an offline
+    /// render reports it). Cleared with `failed`.
+    invalid: Option<containment::Invalid>,
     /// [`Plugin::process_errors`] when the strip last looked (see [`PluginFailures::note_errors`]).
     errors_seen: u64,
     /// A hosted plugin that has not had its first parameter pass yet (see `apply_values`).
@@ -695,6 +698,7 @@ impl PluginSlot {
             plugin,
             applied: Applied::new(),
             failed: false,
+            invalid: None,
             errors_seen: 0,
             fresh: third,
             // A hosted MIDI effect stage is never suspended (ADR 0064, 4.5): a generator writes notes

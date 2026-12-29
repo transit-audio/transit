@@ -329,11 +329,12 @@ fn process_strip_source(t: &Track, strip: &mut Strip, block: &StripRender<'_>, t
                         tap.push_positions(at.get(..n).unwrap_or(&[]));
                     }
                 }
-                let mut invalid = contain_failure(inst, &mut strip.buf, frames, || false).is_some();
+                let mut invalid = contain_failure(inst, &mut strip.buf, frames, pos, || false).is_some();
                 // A non-finite taken output contains the instrument as its main output would.
                 if !invalid && strip.outs.iter().any(|o| !finite(&o.buf, frames)) {
                     silence(&mut strip.buf, frames);
                     inst.failed = true;
+                    inst.invalid = Some(crate::containment::Invalid { at: pos, input: false });
                     invalid = true;
                 }
                 if invalid {
@@ -459,7 +460,7 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
             }
             _ => false,
         };
-        if ran && let Some(input) = contain_failure(slot, &mut strip.buf, frames, handed) {
+        if ran && let Some(input) = contain_failure(slot, &mut strip.buf, frames, pos, handed) {
             strip.failures.record(i, input);
             slot.counted.see(0, &mut strip.heard);
             contained = true;
@@ -668,7 +669,7 @@ pub(crate) fn process_master(
             strip.failures.note_errors(slot, i);
             // The mix the master received is still in `main`: an insert handed a mix that was
             // already out of range is not the cause.
-            if ran && let Some(input) = contain_failure(slot, &mut strip.buf, frames, || out_of_range(main, frames)) {
+            if ran && let Some(input) = contain_failure(slot, &mut strip.buf, frames, pos, || out_of_range(main, frames)) {
                 strip.failures.record(i, input);
                 contained = true;
             } else if let Some(tap) = &slot.tap {
