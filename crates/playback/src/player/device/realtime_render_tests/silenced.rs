@@ -93,7 +93,9 @@ fn overflowing(bad: Option<usize>) -> (Rig, TrackId) {
 /// A plug-in that overflows inside the range: the file has the track up to there and nothing of
 /// it after, reverb included, and the report names the track, the slot and the sample. A render
 /// in which nothing fails reports nothing. A plug-in that overflows in the pre-roll leaves the
-/// track out of the whole file, and is reported with its position before the range.
+/// track out of the whole file, and is reported with its position before the range. One that
+/// overflows after the range's end, while the device still runs toward the Stop, is not in the
+/// file and not in the report.
 #[test]
 fn a_render_reports_the_track_a_plugin_silenced_and_where() {
     let grid = AT - START as usize;
@@ -124,4 +126,11 @@ fn a_render_reports_the_track_a_plugin_silenced_and_where() {
     let done = render_with(&rig, 0.0, Box::new(sink));
     assert_eq!(done.silenced, [SilencedTrack { track, by: by(early) }], "taken out in the pre-roll");
     assert!(read(&mix)[0].iter().all(|x| *x == 0.0), "the track is missing from the whole file");
+
+    let late = START as usize + LEN as usize + 100;
+    let (rig, _) = overflowing(Some(late));
+    let (sink, mix, _) = file_sink(&rig, LEN);
+    let done = render_with(&rig, 0.0, Box::new(sink));
+    assert!(matches!(done.result, Some(Ok(_))) && done.silenced.is_empty(), "taken out after the range: {done:?}");
+    assert!(read(&mix)[0][LEN as usize - 1] > 0.1, "the track plays to the end of the file");
 }
