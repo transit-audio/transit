@@ -11,6 +11,8 @@
 //! ordinal can place it) is refused. The rig therefore stops after every [`LANE_SLACK`] input
 //! blocks until the worker has taken every block pumped so far: at most that many observations
 //! are ever waiting, fewer than the lane holds, so none is dropped whatever the scheduling.
+//! [`hold_the_worker_between_waits`] is the scheduler at its worst, for a test of a rig's own
+//! pumps: a worker that runs only while the rig waits for it.
 //!
 //! **A refused start is said.** A start the product refused (or any pass it kept but did not
 //! place) ends the pass with its take kept unplaced; a test reading a shift or a clip would then
@@ -31,9 +33,62 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
+use std::cell::RefCell;
+use std::sync::MutexGuard;
+use transit_playback::device_clock::held::WorkerGate;
 
 #[path = "clock_lane_overflow_tests.rs"]
 mod clock_lane_overflow_tests;
+
+thread_local! {
+    /// The gate of [`hold_the_worker_between_waits`], and its hold while the rig is not waiting.
+    static HELD: RefCell<Option<(&'static WorkerGate, Option<MutexGuard<'static, ()>>)>> = const { RefCell::new(None) };
+}
+
+/// Until it drops, the clock workers behind a gate run only while this thread's rig waits for
+/// them ([`keep_up_with_the_input_clock`], [`wait_for_a_thread`]).
+pub(super) struct HeldBetweenWaits(());
+
+/// Holds the clock workers that pass `gate` (installed before the rig opened its devices) from
+/// now on, except while this thread's rig waits for them: the scheduling in which a rig that
+/// pumps more input blocks than the lane holds between two of its waits always loses
+/// observations, with no sleep and no load. The gate is leaked (one small allocation), so that
+/// the hold can outlive this call.
+pub(super) fn hold_the_worker_between_waits(gate: &WorkerGate) -> HeldBetweenWaits {
+    let gate: &'static WorkerGate = Box::leak(Box::new(gate.clone()));
+    HELD.with(|held| *held.borrow_mut() = Some((gate, Some(gate.hold()))));
+    HeldBetweenWaits(())
+}
+
+impl Drop for HeldBetweenWaits {
+    fn drop(&mut self) {
+        HELD.with(|held| *held.borrow_mut() = None);
+    }
+}
+
+/// A wait of the rig for a thread: workers held between waits run until it drops.
+struct Waiting(());
+
+impl Waiting {
+    fn begin() -> Self {
+        HELD.with(|held| {
+            if let Some((_, hold)) = held.borrow_mut().as_mut() {
+                *hold = None;
+            }
+        });
+        Self(())
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        HELD.with(|held| {
+            if let Some((gate, hold)) = held.borrow_mut().as_mut() {
+                *hold = Some(gate.hold());
+            }
+        });
+    }
+}
 
 /// Input blocks the rig pumps between two waits for the clock worker: well under the lane's 128.
 pub(super) const LANE_SLACK: u64 = 32;
@@ -49,6 +104,7 @@ pub(super) fn keep_up_with_the_input_clock(t: &mut T, pumped: u64) {
     }
     let recorder = &mut t.app.recorder;
     let mut dropped = 0;
+    let _waiting = Waiting::begin();
     transit_rt::testing::stall::until("the input clock worker took every input block pumped", || {
         let Some(report) = recorder.as_mut().and_then(transit_playback::record::Recorder::clock_report) else { return false };
         dropped = report.publication.dropped;
@@ -68,6 +124,7 @@ pub(super) fn wait_for_a_thread(t: &mut T, what: &str, mut done: impl FnMut(&mut
             clock.stand(stands);
         }
     };
+    let _waiting = Waiting::begin();
     transit_rt::testing::stall::until(what, || {
         stand(t, true);
         t.frames(1);

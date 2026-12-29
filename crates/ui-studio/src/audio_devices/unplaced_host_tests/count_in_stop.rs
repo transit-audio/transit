@@ -149,17 +149,45 @@ fn a_learned_stop_button_cancels_the_count_in_and_keeps_nothing() {
 #[test]
 fn a_long_count_in_on_a_healthy_output_outlives_the_watchdog() {
     let mut r = rig(Reference::Heard, false, Clock::Degraded, "count-in-long");
+    a_long_count_in_begins_its_recording(&mut r);
+    stop_places_the_take(&mut r);
+}
+
+/// The same with the input clock's worker at the scheduler's worst until the recording has begun: it
+/// runs only while the rig waits for it. The recording starts about 760 blocks after the input opened,
+/// and the worker's lane holds 128 observations: a rig that pumped on without waiting would lose the
+/// observation of the start's own block, and the product would refuse to place that start (no usable
+/// timing) and keep the take unplaced. The rig's pumps wait for the worker every few blocks, so
+/// nothing is dropped, and the take is placed however the worker is scheduled.
+#[test]
+fn a_long_count_in_is_placed_when_the_clock_worker_runs_only_while_the_rig_waits() {
+    use transit_playback::device_clock::held;
+    let gate = held::WorkerGate::default();
+    let _installed = held::install(&gate);
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "count-in-long-held");
+    let held = crate::audio_devices_tests::placement_rig::hold_the_worker_between_waits(&gate);
+    a_long_count_in_begins_its_recording(&mut r);
+    drop(held);
+    stop_places_the_take(&mut r);
+    let report = r.t.app.recorder.as_mut().and_then(transit_playback::record::Recorder::clock_report).expect("the input's clock");
+    assert_eq!(report.publication.dropped, 0, "no observation was dropped");
+}
+
+fn a_long_count_in_begins_its_recording(r: &mut Rig) {
     r.t.app.ui.count_in = true;
     r.t.app.ui.count_in_bars = 2;
-    pump(&mut r, 10);
+    pump(r, 10);
     r.cmd("transport.record", json!({}));
-    pump(&mut r, WATCHDOG);
+    pump(r, WATCHDOG);
     assert!(r.t.app.player.as_ref().unwrap().count_in().is_some(), "still counting in after more than 2 s");
     assert!(r.t.app.take_plan.is_some(), "{}", r.t.app.status.last_text());
-    pump(&mut r, WATCHDOG);
+    pump(r, WATCHDOG);
     assert!(matches!(r.t.app.lifecycle.phase, TransportPhase::Recording { .. }), "{:?}", r.t.app.lifecycle.phase);
+}
+
+fn stop_places_the_take(r: &mut Rig) {
     r.cmd("transport.stop", json!({}));
-    pump(&mut r, 10);
+    pump(r, 10);
     assert_eq!(r.t.app.engine.session().unplaced_takes, Vec::new(), "placed");
 }
 
