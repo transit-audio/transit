@@ -1,6 +1,6 @@
 //! The harness of Multiband Dynamics' panel tests: the app driven the way a user drives it,
 //! synthetic input one frame at a time (no player, no sleeps, no wall clock: each frame advances a
-//! fixed 1/60 s).
+//! fixed step, 1/60 s unless a test sets another).
 
 use super::MultibandLayout;
 use crate::builtin_editor::{EditorLayout, RowLayout};
@@ -14,6 +14,8 @@ pub struct T {
     pub app: StudioApp,
     pub ctx: egui::Context,
     pub time: f64,
+    /// The seconds from one frame to the next (1/60 unless a test sets another rate).
+    pub dt: f64,
     pub shapes: Vec<egui::epaint::ClippedShape>,
     /// The screen the frames run on (1400 by 900 unless a test sets another).
     pub screen: egui::Vec2,
@@ -47,6 +49,7 @@ impl T {
             app,
             ctx,
             time: 0.0,
+            dt: 1.0 / 60.0,
             shapes: Vec::new(),
             screen: egui::vec2(1400.0, 900.0),
             low_latency: Vec::new(),
@@ -58,7 +61,7 @@ impl T {
 
     pub fn frames(&mut self, n: usize) {
         for _ in 0..n {
-            self.time += 1.0 / 60.0;
+            self.time += self.dt;
             let mut raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen)),
                 time: Some(self.time),

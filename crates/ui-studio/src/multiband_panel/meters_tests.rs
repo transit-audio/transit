@@ -1,7 +1,7 @@
 //! What each meter draws for what the device publishes (#448, ADR 0053 slice 4), with known values
 //! pushed into the insert's scope tap: the fills against the tokens' scales at 1 and 1.5 pixels per
 //! point, the holds, the readouts, the band and device states, the fall to empty when nothing plays,
-//! and when the next frame is asked for. Each frame is a fixed 1/60 s.
+//! and when the next frame is asked for. Each frame is a fixed step, 1/60 s where no rate is named.
 
 use super::test_rig::{SLOT, T, mid};
 use crate::theme::TOKENS;
@@ -615,6 +615,46 @@ fn the_meters_ask_for_the_next_frame_while_they_move_and_come_to_rest_when_nothi
     assert_eq!(frames, 60, "the holds stand their second");
     t.frames(2);
     assert!(t.repaint > Duration::ZERO, "at rest again: {:?}", t.repaint);
+}
+
+/// The seconds after a block of +20 dB until its fill is at half its height, until the fill is gone,
+/// and until its hold line is, at `rate` frames per second.
+fn fall_times(rate: f64) -> [f64; 3] {
+    let (mut t, tr) = T::open();
+    let tap = t.tap(tr);
+    // A meter at rest asks for nothing, and egui then predicts the next frame's time: one frame
+    // moving first, so every measured frame has its own time.
+    t.dt = 1.0 / rate;
+    tap.push_band_meters(&bands([1.0, 0.0, 0.0, 0.0]));
+    t.frames(1);
+    tap.push_band_meters(&bands([20.0, 0.0, 0.0, 0.0]));
+    t.frames(1);
+    let gain = |t: &T| t.panel(tr).bands[0].gain.clone();
+    let height = |t: &T| gain(t).fills[0].map_or(0.0, |r| r[3] - r[1]);
+    let (full, start) = (height(&t), t.time);
+    let mut at = [None; 3];
+    while at[2].is_none() {
+        t.frames(1);
+        let now = t.time - start;
+        for (mark, passed) in at.iter_mut().zip([height(&t) <= full / 2.0, height(&t) == 0.0, gain(&t).holds[0].is_none()]) {
+            if passed && mark.is_none() {
+                *mark = Some(now);
+            }
+        }
+        assert!(now < 3.0, "at {rate} Hz the meter comes to rest: {at:?}");
+    }
+    at.map(Option::unwrap)
+}
+
+#[test]
+fn a_fill_falls_and_a_hold_stands_as_long_at_30_hz_as_at_144_hz() {
+    let slow = fall_times(30.0);
+    let frame = 1.0 / 30.0 + 1e-6;
+    for rate in [60.0, 144.0] {
+        let fast = fall_times(rate);
+        assert!(slow.iter().zip(fast).all(|(s, f)| (s - f).abs() <= frame), "within one frame at 30 Hz: {slow:?}, at {rate}: {fast:?}");
+        assert!((fast[2] - 1.0).abs() <= 1.0 / rate + 1e-6, "the hold stands a second at {rate} Hz: {fast:?}");
+    }
 }
 
 #[test]
