@@ -124,6 +124,9 @@ pub struct Report {
     pub discarded_frames: u64,
     /// The peak of each side since the previous report (the level meter).
     pub peak: [f32; 2],
+    /// Whether the pair is heard, as the output it is the live input of judged it (see
+    /// [`monitoring`]); recording and the level meter do not depend on it.
+    pub monitoring: Monitoring,
 }
 
 /// System Audio as the recorder holds it, on the control side.
@@ -144,6 +147,9 @@ pub struct Running {
     stream: Box<dyn ab::Stream>,
     status: Arc<Status>,
     pub endpoint: String,
+    /// The render endpoint the stream records, as its open resolved it; `None` when the stream
+    /// did not say (it is then never taken for another endpoint than the session's own).
+    pub captured: Option<RenderEndpoint>,
     pub rate: u32,
     pub latency: Option<Duration>,
 }
@@ -242,7 +248,8 @@ fn try_open(backend: &dyn ab::Backend, endpoint: Option<&str>) -> Result<(Runnin
     let name = endpoint.map_or_else(|| "the default output".to_owned(), str::to_owned);
     log::info!("System Audio: capturing {name} at {:?}", achieved.format);
     let rate = achieved.format.rate.max(1);
-    let running = Running { stream, status: Arc::clone(&status), endpoint: name, rate, latency: achieved.latency };
+    let captured = stream.opened_capture().map(|opened| RenderEndpoint::new(backend.system(), &opened.id));
+    let running = Running { stream, status: Arc::clone(&status), endpoint: name, captured, rate, latency: achieved.latency };
     Ok((running, Source { queue, stamps, status, rate }))
 }
 
@@ -292,6 +299,7 @@ impl SystemAudio {
                     overflow_frames: s.overflow.load(Ordering::Relaxed),
                     discarded_frames: s.discarded.load(Ordering::Relaxed),
                     peak,
+                    monitoring: Monitoring::default(),
                 }
             }
         }
@@ -299,6 +307,14 @@ impl SystemAudio {
 
     pub fn running(&self) -> bool {
         matches!(self, SystemAudio::Running(_))
+    }
+
+    /// The render endpoint the running capture records, when its stream said which.
+    pub fn captured(&self) -> Option<&RenderEndpoint> {
+        match self {
+            SystemAudio::Running(r) => r.captured.as_ref(),
+            _ => None,
+        }
     }
 
     /// Control thread, once, after the session's output started: hand the opened loopback to the
@@ -834,6 +850,10 @@ pub fn monitor_label(device: &str, channels: &[String]) -> Option<String> {
 
 #[path = "system_audio_rate.rs"]
 pub(crate) mod rate;
+
+#[path = "system_audio_heard.rs"]
+mod heard;
+pub use heard::{Monitoring, RenderEndpoint, monitoring};
 
 #[cfg(test)]
 #[path = "system_audio_tests.rs"]
