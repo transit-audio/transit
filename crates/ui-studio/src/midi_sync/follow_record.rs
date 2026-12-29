@@ -7,12 +7,26 @@
 //! before). With following off, and in default builds, the one end is untouched.
 //!
 //! And a pass that the master ends (#940): the audio thread takes followed playback away from under it, and
-//! says where. The recording is over there, in the same two units, whatever playback does
+//! says where ([`EndCause`]). The recording is over there, in the same two units, whatever playback does
 //! next and however late the host looks; the take is placed up to there and the musician is told.
 
 use crate::StudioApp;
-use transit_playback::record::start::{PassEnd, Point, Reader};
+use transit_playback::record::start::{EndCause, PassEnd, Point, Reader};
 use transit_time::Samples;
+
+/// What is said of a recording the master ended, before what became of its take.
+const MASTER_RESTARTED: &str = "Recording stopped: the device you follow restarted.";
+const MASTER_STOPPED: &str = "Recording stopped: the device you follow stopped.";
+
+/// A master that starts again this soon after the Stop that ended a recording restarted: hardware jumps to
+/// another place with a Stop and a Continue moments apart, and the host may look in between.
+const RESTART_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A recording that a master's Stop ended: when that was said, and what was said of its take.
+pub(crate) struct MasterStopped {
+    at: std::time::Duration,
+    take: String,
+}
 
 impl StudioApp {
     /// The record-off that ended a pass while playback continued was applied at output frame
@@ -40,6 +54,7 @@ impl StudioApp {
         if matches!(self.lifecycle.phase, TransportPhase::Recording { .. } | TransportPhase::RecordEnding { .. }) && self.followed_end().is_some() {
             self.lifecycle_admit(Event::PassEndedByCallback, None);
         }
+        self.watch_for_a_restart();
     }
 
     /// Where the audio thread ended the pass under way, when it has.
@@ -78,15 +93,64 @@ impl StudioApp {
 
     /// The take's files are closed, and its start, `latch`, is final: the pass's end is read for good, as a
     /// record-off's receipt would have set it. An end that cannot be told from there keeps `plan` from being
-    /// placed: its files run on past it.
-    pub(crate) fn settle_followed_end(&mut self, plan: &mut transit_engine::io::Recording, latch: Option<Point>) {
-        let Some(end) = self.admission.pass_reader.as_ref().and_then(Reader::settle_end) else { return };
+    /// placed: its files run on past it. Returns why the audio thread ended the pass, when it did.
+    pub(crate) fn settle_followed_end(&mut self, plan: &mut transit_engine::io::Recording, latch: Option<Point>) -> Option<EndCause> {
+        let end = self.admission.pass_reader.as_ref()?.settle_end()?;
         log::info!("recording: ended by the followed clock ({:?}) at output frame {}, sample {}", end.cause, end.output_frame, end.sample);
         if let Some((audio, midi)) = latch.and_then(|latch| self.ends_since(latch, end)) {
             (self.admission.pass_end, self.admission.follow_midi_end) = (Some(audio), Some(midi));
         } else {
             plan.unplaced.get_or_insert_with(|| "the followed clock ended it, and where it began is not known".to_string());
         }
+        Some(end.cause)
+    }
+
+    /// Say that the master ended the recording, and what became of the take: kept only when `whole`, all of
+    /// it on the timeline, and the placement's own `report` otherwise. A lost clock keeps its own line, and
+    /// a source that went away has one.
+    pub(crate) fn say_followed_end(&mut self, cause: Option<EndCause>, whole: bool, report: &str) {
+        let take = match self.pass_not_placed.as_deref().or((!whole).then_some(report)) {
+            Some(said) => format!("{}.", said.trim_end_matches('.')),
+            None => "The take is kept up to there.".to_string(),
+        };
+        self.admission.master_stopped = None;
+        match cause {
+            Some(EndCause::Restarted) => self.status.keep_until_used(format!("{MASTER_RESTARTED} {take}")),
+            Some(EndCause::Stopped) => {
+                self.status.set(format!("{MASTER_STOPPED} {take}"));
+                self.admission.master_stopped = Some(MasterStopped { at: self.host_now, take });
+            }
+            Some(EndCause::ClockLost) => self.status.set(format!("{} {take}", super::follow::CLOCK_LOST_NOTE)),
+            Some(EndCause::SourceGone) | None => {}
+        }
+    }
+
+    /// The master that stopped the last recording runs again: it was a restart, and the line says so.
+    fn watch_for_a_restart(&mut self) {
+        let Some(stopped) = self.admission.master_stopped.take() else { return };
+        if self.host_now.saturating_sub(stopped.at) > RESTART_WITHIN {
+            return;
+        }
+        if self.follows_with_a_player() && self.player.as_ref().is_some_and(transit_playback::Player::is_playing) {
+            self.status.keep_until_used(format!("{MASTER_RESTARTED} {}", stopped.take));
+        } else {
+            self.admission.master_stopped = Some(stopped);
+        }
+    }
+
+    /// The musician's own Stop or Record: the restart that ended the recording before has been seen. A Stop a
+    /// device sent is not the musician's.
+    pub(crate) fn followed_end_seen(&mut self, request: &transit_engine::TransportRequest) {
+        use transit_engine::TransportRequest as R;
+        if !self.midi_transport.from_device && matches!(request, R::Stop | R::Pause | R::TogglePlay | R::Record) {
+            self.forget_followed_end();
+        }
+    }
+
+    /// Nothing more is said of the recording the master ended.
+    pub(crate) fn forget_followed_end(&mut self) {
+        self.admission.master_stopped = None;
+        self.status.used();
     }
 
     /// The record-off of the pass `ticket` was applied while playback continued (after

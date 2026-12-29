@@ -128,6 +128,10 @@ impl StudioApp {
             Some(ended) => (format!("{ended} {line}"), Some(before.map_or(ended, |before| before.recording))),
             None => (line, recording.then_some(what)),
         };
+        if recording.is_some() {
+            // The device is what ended this recording, or what the musician has to see to now.
+            self.forget_followed_end();
+        }
         self.status.set(line.as_str());
         self.player_requests.ended = recording.map(|recording| super::Ended { line, recording });
     }

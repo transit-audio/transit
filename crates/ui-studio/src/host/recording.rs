@@ -718,7 +718,7 @@ impl StudioApp {
         let tracked = self.record_clock.take();
         // A pass punched out while playback continued ends at its record-off's applied frame
         // (ADR 0069 section 1.5), whatever the clock, the take files or the MIDI captured since.
-        self.settle_followed_end(&mut plan, latch);
+        let ended_by_master = self.settle_followed_end(&mut plan, latch);
         let applied = self.admission.pass_end.take();
         let end = applied.map_or_else(|| tracked.map_or(self.engine.transport.position, |c| c.reach), |e| plan.start.saturating_add(e));
         // The pass's end, once for every track, audio and MIDI, so they all decide from it whether
@@ -996,6 +996,8 @@ impl StudioApp {
         } else {
             placed.is_empty().then(|| NOTHING_RECORDED.to_string())
         };
+        let whole = plan.takes.iter().all(|take| on_timeline.contains(&take.track));
+        self.say_followed_end(ended_by_master, whole, &report);
         self.pass_report = Some(report);
     }
 

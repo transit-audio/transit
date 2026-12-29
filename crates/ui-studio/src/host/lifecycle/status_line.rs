@@ -84,6 +84,8 @@ pub struct StatusLine {
     said_again: bool,
     /// What is said of the recording under way for as long as it runs ([`Self::line`]).
     kept: Option<String>,
+    /// What ended the last recording, until the musician uses the transport ([`Self::keep_until_used`]).
+    until_used: Option<String>,
 }
 
 impl StatusLine {
@@ -96,10 +98,27 @@ impl StatusLine {
     /// line shows (once, when that is the kept sentence itself).
     pub fn line(&self) -> Cow<'_, str> {
         let shown = self.shown();
-        match &self.kept {
-            Some(kept) if !shown.contains(kept.as_str()) => Cow::Owned(crate::status::together([kept.clone(), shown.to_string()])),
-            _ => Cow::Borrowed(shown),
-        }
+        let kept = [&self.kept, &self.until_used].into_iter().flatten().filter(|kept| !shown.contains(kept.as_str())).cloned();
+        let kept: Vec<String> = kept.collect();
+        if kept.is_empty() { Cow::Borrowed(shown) } else { Cow::Owned(crate::status::together(kept.into_iter().chain([shown.to_string()]))) }
+    }
+
+    /// Say `text` (as [`Self::set`]) of the recording that just ended, and keep it on the line, whatever
+    /// else is said, until the musician presses Stop or Record ([`Self::used`]): nobody asked for that
+    /// end, and playback may go on without recording.
+    pub fn keep_until_used(&mut self, text: String) {
+        self.set(text.as_str());
+        self.until_used = Some(text);
+    }
+
+    /// The musician used the transport: what ended the recording before has been seen.
+    pub fn used(&mut self) {
+        self.until_used = None;
+    }
+
+    /// What is kept on the line until the transport is used, which the warning beside Record says too.
+    pub fn until_used(&self) -> Option<&str> {
+        self.until_used.as_deref()
     }
 
     /// Say `text` (as [`Self::set`]) and keep it on the line until the recording ends

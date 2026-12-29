@@ -52,11 +52,13 @@ struct Devices {
     drum: PortKey,
     keys: PortKey,
     block: u32,
+    /// The master's tempo in BPM.
+    tempo: f64,
     /// The next Clock and when it is due.
     clock: u64,
     next: f64,
     /// What the master sends beside its Clocks: (the Clock, how many ns before it, the message).
-    master: Vec<(u64, u64, u8)>,
+    master: Vec<Sent>,
     /// The position playback had after each block that played.
     played: Vec<(u32, i64)>,
     /// The block each note arrived for.
@@ -64,6 +66,9 @@ struct Devices {
     /// The notes: (key, the Clock it is played at, the Clock it is released at).
     notes: Vec<(u8, u64, u64)>,
 }
+
+/// The Clock a message of the master precedes, by how many ns, and the message.
+type Sent = (u64, u64, Vec<u8>);
 
 impl Devices {
     fn now(&self) -> u64 {
@@ -76,8 +81,8 @@ impl Devices {
         while self.next <= self.now() as f64 {
             let (n, due) = (self.clock, self.next as u64);
             let drum = self.fake.input_port(&self.drum).unwrap();
-            for (_, before, byte) in self.master.iter().filter(|m| m.0 == n) {
-                assert!(drum.deliver_at(0, due - before, &[*byte]));
+            for (_, before, message) in self.master.iter().filter(|m| m.0 == n) {
+                assert!(drum.deliver_at(0, due - before, message));
             }
             assert!(drum.deliver_at(0, due, &[CLOCK]));
             for &(key, on, off) in &self.notes {
@@ -90,7 +95,7 @@ impl Devices {
                 }
             }
             self.clock += 1;
-            self.next += 60e9 / (24.0 * 120.0);
+            self.next += 60e9 / (24.0 * self.tempo);
         }
         // The ingress worker is a thread: a whole pass of it, so what was delivered is in this block.
         if self.clock > first {
@@ -137,13 +142,21 @@ impl Devices {
 struct Followed {
     r: Rig,
     devices: Rc<RefCell<Devices>>,
+    /// A take is being recorded, and the block the host finished the last one at.
+    recording: bool,
+    finished: u32,
 }
 
 impl Followed {
     /// The master `Drum` followed, `Keys` open, both tracks armed; the master has started, played two
     /// beats and stopped.
     fn new(tag: &str) -> Self {
-        let mut r = rig(Reference::Heard, true, Clock::Validated, tag);
+        Self::at(tag, Reference::Heard, 120.0)
+    }
+
+    /// The same with the take placed by `reference` and the master at `tempo`.
+    fn at(tag: &str, reference: Reference, tempo: f64) -> Self {
+        let mut r = rig(reference, true, Clock::Validated, tag);
         r.run(30);
         let fake = Fake::default();
         let (drum, keys) = (fake.add_input("Drum"), fake.add_input("Keys"));
@@ -158,14 +171,15 @@ impl Followed {
             drum,
             keys,
             block: r.block,
+            tempo,
             clock: 0,
             next: f64::INFINITY,
-            master: vec![(24, 1_000_000, START), (72, 1_000_000, STOP)],
+            master: vec![(24, 1_000_000, vec![START]), (72, 1_000_000, vec![STOP])],
             played: Vec::new(),
             noted: Vec::new(),
             notes: (FIRST_KEY..).zip(NOTES).map(|(key, on)| (key, on, on + 6)).collect(),
         };
-        let mut f = Self { r, devices: Rc::new(RefCell::new(devices)) };
+        let mut f = Self { r, devices: Rc::new(RefCell::new(devices)), recording: false, finished: 0 };
         f.until("both inputs are listed", |app| app.sync_world().inputs.len() == 2);
         f.r.cmd("midi.sync_input", json!({"port": port, "mode": "transport_and_clock"}));
         f.until("following", |app| app.follow_view(&app.sync_world()).state == "following");
@@ -191,6 +205,11 @@ impl Followed {
         self.r.block = self.devices.borrow().block;
         self.r.wait_for_the_clocks();
         self.r.t.frames(1);
+        let recording = self.r.t.app.take_plan.is_some();
+        if self.recording && !recording {
+            self.finished = self.r.block;
+        }
+        self.recording = recording;
     }
 
     fn until(&mut self, what: &str, ready: impl Fn(&crate::StudioApp) -> bool) {
@@ -223,7 +242,7 @@ impl Followed {
         self.r.cmd("transport.record", json!({}));
         let pressed = self.r.block;
         self.until_clock(JUMP - 2);
-        self.devices.borrow_mut().master.extend_from_slice(messages);
+        self.devices.borrow_mut().master.extend(messages.iter().map(|&(clock, before, byte)| (clock, before, vec![byte])));
         while self.devices.borrow().clock < JUMP {
             self.frame(1);
         }
@@ -491,6 +510,9 @@ fn together(off: &[i64], allowed: i64) -> bool {
     off.iter().max().zip(off.iter().min()).is_none_or(|(max, min)| max - min <= allowed)
 }
 
+#[path = "followed_end_tests.rs"]
+mod followed_end_tests;
+
 pub(super) const REPLACED_BY: [&str; 2] = ["session.new", "session.open"];
 
 /// The session replaced by `command`, with both tracks armed in the new one.
@@ -524,7 +546,7 @@ fn a_take_in_a_session_continued_just_before_its_handover_lies_where_it_was_play
         f.r.t.app.player.as_ref().unwrap().run_before_next_replacement_for_test(move |player| {
             let mut d = devices.borrow_mut();
             let next = d.clock + 1;
-            d.master.push((next, 1_000_000, CONTINUE));
+            d.master.push((next, 1_000_000, vec![CONTINUE]));
             for _ in 0..40 {
                 d.block(player);
             }
@@ -551,7 +573,7 @@ fn record_over(tag: &str, at_the_jump: &[(u64, u8)]) -> Take {
 fn record_over_messages(tag: &str, messages: &[(u64, u64, u8)], blocks: usize, others: &[(u8, u64, u64)]) -> Take {
     let mut f = Followed::new(tag);
     f.devices.borrow_mut().notes.extend_from_slice(others);
-    f.devices.borrow_mut().master.push((88, 1_000_000, CONTINUE));
+    f.devices.borrow_mut().master.push((88, 1_000_000, vec![CONTINUE]));
     f.until_clock(90);
     let (f, pass) = f.record_over_messages(messages, blocks);
     let take = f.judge(&pass, &f.r.t.app.engine.session_arc());
@@ -710,7 +732,7 @@ fn gone_on(s: &transit_model::Session) -> transit_model::Session {
 fn the_judge_of_a_followed_take_accepts_two_takes_cut_where_the_playback_was_heard_to_jump() {
     let mut f = Followed::new("followed-take-judge");
     f.devices.borrow_mut().notes.push((HELD, 147, 165));
-    f.devices.borrow_mut().master.push((88, 1_000_000, CONTINUE));
+    f.devices.borrow_mut().master.push((88, 1_000_000, vec![CONTINUE]));
     f.until_clock(90);
     // The host does not look again before what is recorded over the second stretch is in the file.
     let (f, pass) = f.record_over_messages(&[(JUMP, 1_000_000, START)], 200);

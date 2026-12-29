@@ -91,6 +91,8 @@ pub(crate) struct Admission {
     /// MIDI's end and cut (the audio's stays `pass_end`). Rewritten at every receipt that sets
     /// `pass_end`; the placement takes it only with `pass_end`.
     pub(crate) follow_midi_end: Option<Samples>,
+    /// The last recording was ended by the master's Stop, moments ago: it may be starting again (#940).
+    pub(crate) master_stopped: Option<crate::midi_sync::follow_record::MasterStopped>,
     /// The application evidence reader (ADR 0043 section 5): the runtime it reads and the newest
     /// publication it applied to the ledger.
     pub(crate) evidence: lifecycle::EvidenceIntake,
@@ -508,6 +510,7 @@ impl StudioApp {
             self.push_follow_intent();
         }
         while let Some(r) = reqs.pop_front() {
+            self.followed_end_seen(&r);
             if self.player.is_none() {
                 self.apply_sim_request(r, &mut reqs);
                 continue;

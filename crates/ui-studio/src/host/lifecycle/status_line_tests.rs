@@ -133,3 +133,21 @@ fn what_is_kept_for_the_recording_is_read_before_the_line_and_is_no_part_of_it()
     line.transition(None, Some(Outcome::Stopped));
     assert_eq!(line.line(), "Stopped", "the next line is the transport's own");
 }
+
+/// What ended the last recording is read first until the transport is used: neither another message, nor
+/// a new recording's own end, nor a transition takes it away.
+#[test]
+fn what_is_kept_until_the_transport_is_used_outlives_every_other_line() {
+    let mut line = StatusLine::default();
+    line.keep_until_used("It restarted.".to_string());
+    assert_eq!((line.line().as_ref(), line.until_used()), ("It restarted.", Some("It restarted.")), "said once");
+    line.recording_ended();
+    line.transition(PLAY, None);
+    line.set("F");
+    assert_eq!(line.line(), "It restarted. F");
+    line.say_for_the_recording("G.".to_string());
+    assert_eq!(line.line(), "It restarted. G.");
+    line.used();
+    line.set("F");
+    assert_eq!((line.line().as_ref(), line.until_used()), ("G. F", None), "only its own sentence is dropped");
+}
