@@ -464,17 +464,17 @@ fn empty(t: &T, tr: transit_model::TrackId) -> bool {
 /// Values that draw in every meter, every hold and every cap.
 const LOUD: BandMeters = BandMeters { bands: [[30.0, 30.0, 1.5, 1.5]; 3], io: [[1.5; 2]; 2] };
 
-/// Whether band `b`'s output bar is painted dimmed.
-fn dimmed(t: &T, tr: transit_model::TrackId, b: usize) -> bool {
+/// Whether band `b`'s output bar is painted dimmed, and whether its Gain is.
+fn dimmed(t: &T, tr: transit_model::TrackId, b: usize) -> (bool, bool) {
     let p = t.panel(tr);
     let faded = TOKENS.meter_ok.gamma_multiply(crate::tokens::alpha::DISABLED_SECTION);
     let [full, low] = [TOKENS.meter_ok, faded].map(|c| painted(t, p.bands[b].threshold, c).len());
     assert_eq!(full + low, 1, "{}: the level is painted once", p.bands[b].name);
-    low == 1
+    (low == 1, p.bands[b].gain_opacity < 1.0)
 }
 
 #[test]
-fn a_solo_dims_the_bands_it_leaves_out() {
+fn a_solo_dims_the_bands_it_leaves_out_and_a_band_off_dims_its_gain_alone() {
     let (mut t, tr) = T::open();
     let tap = t.tap(tr);
     let run = |t: &mut T| {
@@ -482,15 +482,17 @@ fn a_solo_dims_the_bands_it_leaves_out() {
         t.frames(1);
         [0, 1, 2].map(|b| dimmed(t, tr, b))
     };
-    assert_eq!(run(&mut t), [false; 3]);
+    assert_eq!(run(&mut t), [(false, false); 3]);
     t.set(tr, "mid_solo", 1.0);
-    assert_eq!(run(&mut t), [true, false, true], "Mid soloed: the others dim, their meters running");
+    assert_eq!(run(&mut t), [(true, false), (false, false), (true, false)], "Mid soloed: the others dim, their meters running");
     t.set(tr, "high_solo", 1.0);
-    assert_eq!(run(&mut t), [true, false, false], "two bands soloed");
+    assert_eq!(run(&mut t), [(true, false), (false, false), (false, false)], "two bands soloed");
     t.set(tr, "mid_solo", 0.0);
     t.set(tr, "high_solo", 0.0);
+    t.set(tr, "low_on", 0.0);
+    assert_eq!(run(&mut t), [(false, true), (false, false), (false, false)], "Low off: its levels at full strength, its Gain dimmed");
     t.set(tr, "high_solo", 1.0);
-    assert!(run(&mut t)[0]);
+    assert_eq!(run(&mut t)[0], (true, false), "off and left out: dimmed once");
     // A dimmed control still takes a click.
     let at = mid(t.panel(tr).button("low_solo").unwrap().rect);
     t.click(at, 1);
@@ -507,7 +509,7 @@ fn a_bypassed_device_dims_its_panel_once_and_stays_editable() {
     t.frames(1);
     let p = t.panel(tr);
     assert_eq!(p.opacity, crate::tokens::alpha::DISABLED_SECTION);
-    assert!(p.bands.iter().all(|b| b.opacity == 1.0), "never dimmed twice");
+    assert!(p.bands.iter().all(|b| b.opacity == 1.0 && b.gain_opacity == 1.0), "never dimmed twice");
     let at = mid(p.button("mid_solo").unwrap().rect);
     t.click(at, 1);
     assert_eq!(t.param(tr, "mid_solo"), 0.0);

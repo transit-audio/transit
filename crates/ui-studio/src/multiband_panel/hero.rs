@@ -24,8 +24,10 @@ pub struct BandRecord {
     /// `Low`, `Mid`, `High`.
     pub name: String,
     pub column: [f32; 4],
-    /// The column's opacity: `alpha.disabledSection` while a solo leaves the band out.
+    /// The column's opacity (dimmed while a solo leaves the band out) and, inside it, the Gain
+    /// knob's (dimmed while the band is off); each step is `alpha.disabledSection`, never two at once.
     pub opacity: f32,
+    pub gain_opacity: f32,
     pub header: [f32; 4],
     pub name_rect: [f32; 4],
     /// The range between the band's used crossovers as printed (`20–90 Hz`) and where it sits
@@ -159,13 +161,14 @@ fn hline(ui: &Ui, x0: f32, x1: f32, y: f32, color: Color32) {
     ui.painter().line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(1.0, color));
 }
 
-/// The opacity of band `b`'s column (README, States): it dims while a solo leaves the band out, and
-/// not while the bypassed device dims the whole panel.
-fn dims(app: &StudioApp, dev: Dev, bypassed: bool, b: usize) -> f32 {
+/// The opacities of band `b`'s column and of its Gain in it (README, States): the column dims while
+/// a solo leaves the band out, the Gain of a band that is off dims where the column does not, and
+/// neither does while the bypassed device dims the whole panel.
+fn dims(app: &StudioApp, dev: Dev, bypassed: bool, b: usize) -> (f32, f32) {
     let on = |b: usize, what: &str| dev.on(app, &format!("{}_{what}", BANDS[b].0));
     let dim = |yes: bool| if yes { tokens::alpha::DISABLED_SECTION } else { 1.0 };
     let left_out = !on(b, "solo") && (0..BANDS.len()).any(|other| on(other, "solo"));
-    dim(left_out && !bypassed)
+    (dim(left_out && !bypassed), dim(!on(b, "on") && !left_out && !bypassed))
 }
 
 /// One band column at `col` (`band_top` is its header's top, `knob_top` the shared knob row's).
@@ -184,8 +187,8 @@ fn band(
 ) {
     let t = &TOKENS;
     let (id, name) = BANDS[b];
-    let opacity = dims(app, dev, st.bypassed, b);
-    let mut rec = BandRecord { name: name.to_string(), column: r4(col), opacity, ..Default::default() };
+    let (opacity, gain_opacity) = dims(app, dev, st.bypassed, b);
+    let mut rec = BandRecord { name: name.to_string(), column: r4(col), opacity, gain_opacity, ..Default::default() };
     let ui = &mut child(ui, col);
     ui.multiply_opacity(opacity);
     // The header: name, range, then solo and power right-aligned.
@@ -247,6 +250,7 @@ fn band(
     let ry = gy + mb::GROUP_H + mb::RATIO_GAP;
     rec.ratio_row = [col.min.x, ry, col.max.x, ry + mb::RATIO_HEIGHT];
     // The band's Gain on the knob row.
+    ui.multiply_opacity(gain_opacity);
     knob_at(app, ui, dev, &format!("{id}_gain"), "Gain", knob::Size::M, col.center().x, knob_top, lay, out);
     out.bands.push(rec);
 }
