@@ -79,6 +79,14 @@ fn with_no_first_pass_the_first_repeat_begins_at_the_clip_start() {
     assert_eq!(frame.cycle_ticks(&s), (-4 * Q, 0));
     assert_eq!(frame.content_at(&s, c.start), (1, -4 * Q));
     assert!(agrees(&s, t, &c, &ticks, "no first pass") >= 23);
+    // A start up to half a tick before its tick: still the first repeat, never a first pass there is
+    // none of.
+    for early in 1..=3 {
+        let start = start - early;
+        let frame = loop_frame(&s, start, looping);
+        assert_eq!(frame.cycle_ticks(&s), (-4 * Q, 0));
+        assert_eq!(frame.content_at(&s, start), (1, -4 * Q), "{early} samples before the tick");
+    }
 }
 
 /// Cycles whose edges round to under 64 samples repeat by samples: a tick count of cycles drifts
