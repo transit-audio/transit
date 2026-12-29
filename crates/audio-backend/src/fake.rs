@@ -30,6 +30,7 @@ struct State {
     /// The loopback capture (System Audio): its callback, whether it runs, the endpoint each open
     /// asked for, and the failure the next open meets.
     loopback: Option<CaptureCallback>,
+    loopback_error: Option<ErrorCallback>,
     loopback_started: bool,
     loopback_opens: Vec<Option<String>>,
     fail_loopback: Option<OpenError>,
@@ -208,6 +209,11 @@ impl FakeBackend {
     /// The endpoint every loopback open asked for, in order.
     pub fn loopback_opens(&self) -> Vec<Option<String>> {
         self.lock().loopback_opens.clone()
+    }
+    /// Deliver a stream fault to the loopback stream's error callback (the captured output went
+    /// away). False when no loopback was opened.
+    pub fn inject_loopback_error(&self, error: StreamError) -> bool {
+        self.lock().loopback_error.as_mut().map(|callback| callback(error)).is_some()
     }
     /// Run one loopback callback. False when no started loopback stream exists.
     pub fn pump_loopback(&self, frames: usize, source: &mut dyn CaptureSource) -> bool {
@@ -509,7 +515,7 @@ impl Backend for FakeBackend {
         &self,
         endpoint: Option<&str>,
         capture: CaptureCallback,
-        _error: ErrorCallback,
+        error: ErrorCallback,
     ) -> Result<(Box<dyn Stream>, Achieved), OpenError> {
         let mut state = self.lock();
         state.loopback_opens.push(endpoint.map(str::to_owned));
@@ -518,6 +524,7 @@ impl Backend for FakeBackend {
         }
         let format = self.loopback_format.ok_or_else(|| OpenError::Other("the fake device has no loopback".into()))?;
         state.loopback = Some(capture);
+        state.loopback_error = Some(error);
         // A named output is that endpoint (this device by its name, with its identifier; any
         // other name is its own identifier); none is the default output of this moment, this
         // device unless a test moved the default.

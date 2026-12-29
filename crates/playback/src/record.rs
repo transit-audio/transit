@@ -720,9 +720,10 @@ impl Recorder {
     }
 
     /// Whether the System Audio pair of this input is heard, and why not; `None` when the input
-    /// carries no running capture. Reads no meter (unlike [`Self::system_audio_report`]).
+    /// carries no capture that runs and still delivers (a capture whose output went away records
+    /// nothing any more). Reads no meter (unlike [`Self::system_audio_report`]).
     pub fn system_audio_monitoring(&self) -> Option<crate::system_audio::Monitoring> {
-        self.system_audio.running().then(|| self.monitor.system_monitoring())
+        self.system_audio.capturing().then(|| self.monitor.system_monitoring())
     }
 
     /// Start the input stream.

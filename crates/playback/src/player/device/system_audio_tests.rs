@@ -306,3 +306,21 @@ fn no_setting_is_changed_to_keep_the_pair_out() {
     let m = &s.track(t).unwrap().mixer;
     assert!(m.record_arm && m.input == Route::Hardware(SYSTEM_AUDIO_PATH.into()) && m.output == Route::Main);
 }
+
+/// A capture whose output went away records nothing any more: it says nothing of monitoring
+/// (so no track is told its input "is recorded"), and its silent pair stays out of the mix.
+#[test]
+fn a_capture_that_has_stopped_says_nothing_of_monitoring() {
+    let speakers = endpoint("WASAPI", "Speakers");
+    let (s, _) = session(0.0);
+    let player = player_on(&speakers, &s, NativeKind::Wasapi);
+    let recorder = input_of(&speakers, None);
+    player.set_input(Arc::clone(&recorder.monitor)).unwrap();
+    assert_eq!(recorder.system_audio_monitoring(), Some(Monitoring::OwnOutput));
+    assert_eq!(recorder.system_audio_report().state, "running");
+    assert!(speakers.inject_loopback_error(ab::StreamError::DeviceNotAvailable));
+    assert_eq!(recorder.system_audio_report().state, "stopped");
+    assert_eq!(recorder.system_audio_monitoring(), None);
+    assert_eq!(recorder.monitor.withheld_system_channels(), Some((2, 2)));
+    assert_eq!(loudest(&speakers, &speakers, &player, 10), 0.0);
+}
