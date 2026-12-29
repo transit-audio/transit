@@ -64,6 +64,8 @@ fn a_track_listening_to_a_capture_that_is_not_monitored_carries_the_badge_and_sa
     let sampled = r.track("Sampled");
     let mic = r.track("Mic");
     r.app.engine.execute("track.input", &json!({"tracks": [sampled.0], "input": "system audio"})).unwrap();
+    // The control track records an ordinary hardware input.
+    r.app.engine.session_mut().track_mut(mic).unwrap().mixer.input = transit_model::Route::Hardware("In 1-2".into());
     r.app.run("mix.record_arm", json!({"tracks": [sampled.0, mic.0], "value": true})).unwrap();
     // The capture records the session's own output.
     r.capture(Some(Monitoring::OwnOutput));
