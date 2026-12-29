@@ -683,6 +683,9 @@ pub struct JournalPass {
     pub unlatched: Vec<TrackId>,
     /// Of a pass over a followed clock: its parts and their events, in place of `events`.
     pub parts: Option<crate::take_parts::PassParts>,
+    /// The copy kept of a journal with events past the point an interrupted pass is placed up to: they are
+    /// not in `events`, and recovery deletes the journal.
+    pub left_out: Option<PathBuf>,
 }
 
 impl JournalPass {
@@ -760,7 +763,18 @@ pub fn read_pass(path: &Path, takes: Vec<crate::io::Take>) -> Result<JournalPass
     };
     let held = journal.snapshot.clone();
     let parts = journal.parts.of_pass(h.session_rate);
-    Ok(JournalPass { plan, events, stop, loop_range: h.loop_range, cut_off, held, shifts: h.shifts.clone(), unlatched: h.pending.clone(), parts })
+    Ok(JournalPass {
+        plan,
+        events,
+        stop,
+        loop_range: h.loop_range,
+        cut_off,
+        held,
+        shifts: h.shifts.clone(),
+        unlatched: h.pending.clone(),
+        parts,
+        left_out: None,
+    })
 }
 
 /// After a recovered pass placed `ids` (`before`: the session before it was placed): the new clips

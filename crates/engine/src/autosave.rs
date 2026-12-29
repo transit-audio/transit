@@ -47,6 +47,8 @@ pub struct Ticket(u64);
 
 enum Job {
     Write(Arc<Session>, Option<String>, Option<Box<Recording>>, u64),
+    /// How far the pass being recorded has come, for the plan in the folder.
+    Reached(crate::io::Reached),
     /// Done with the session's folder: keep it for the next launch, or delete it.
     Close(bool),
     Flush(Sender<std::result::Result<(), String>>),
@@ -99,6 +101,12 @@ impl Autosaver {
         let n = self.queued.fetch_add(1, Ordering::Relaxed) + 1;
         self.send(Job::Write(session, origin, recording.map(|plan| Box::new(plan.into_written())), n));
         Ticket(n)
+    }
+
+    /// Save how far a pass over a followed clock has come ([`crate::io::Reached`]), beside the plan that
+    /// was written; nothing without one. Apart from the writes and their tickets, and not synced.
+    pub fn reached(&self, reached: crate::io::Reached) {
+        self.send(Job::Reached(reached));
     }
 
     /// Has the write of `ticket`, or a newer one, reached the disk? Writes handed over while an
@@ -215,6 +223,11 @@ impl Writer {
                 #[cfg(any(test, feature = "test-hooks"))]
                 Ok(Job::Gate(gate)) => self.gate = gate,
                 Ok(Job::Write(session, origin, recording, n)) => self.pending = Some((session, origin, recording.map(|r| *r), n)),
+                Ok(Job::Reached(reached)) => {
+                    if let Some(a) = &self.folder {
+                        reached.append_to(&a.dir);
+                    }
+                }
                 Ok(Job::Flush(reply)) => {
                     self.write_pending();
                     let _ = reply.send(self.written.clone());
@@ -422,6 +435,7 @@ impl Autosave {
             write_atomically(&self.dir.join(RECORDING), plan.as_bytes())?;
         } else if self.recording {
             let _ = std::fs::remove_file(self.dir.join(RECORDING));
+            let _ = std::fs::remove_file(self.dir.join(crate::io::REACHED));
         }
         self.recording = recording.is_some();
         Ok(())
@@ -680,6 +694,9 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
         None => crate::io::place_recovered_pass(e, &plan, takes, midi),
     };
     crate::orphan_takes::keep(e, orphans, pass_id);
+    if placed.refused.is_none() && plan.followed.is_some_and(|f| f.interrupted) {
+        crate::io::say_placed_as_far_as_seen(e, pass.as_ref().and_then(|p| p.left_out.clone()));
+    }
     if midi_unread {
         // Once for the pass, placed or refused (a refusal never swallows a loss already known,
         // review delta2 D: retrying the kept pass cannot recover this MIDI); a notice on each armed
@@ -885,6 +902,7 @@ pub use crate::orphan_takes::{JOURNAL as DISCOVERED_JOURNAL, UNACCOUNTED as DISC
 /// gives ([`crate::take_placement::PRESS_ORIGIN_NOTES`]) reach it through the lap notes, as at Stop.
 pub fn reported_at_recovery(m: &str) -> bool {
     m == PUNCH_MIDI_NOT_RECOVERED
+        || m == crate::io::PLACED_AS_FAR_AS_SEEN
         || m == MIDI_NOT_RECOVERED
         || crate::take_placement::is_recovered_lead_note(m)
         || m.starts_with(crate::take_origin::UNPLACED_LEAD)
@@ -1075,7 +1093,8 @@ fn is_take_header(head: &[u8], expected: &[u8]) -> bool {
 
 /// The recording plan in `dir`.
 pub(crate) fn plan_of(dir: &Path) -> Option<Recording> {
-    serde_json::from_str(&std::fs::read_to_string(dir.join(RECORDING)).ok()?).ok()
+    let plan: Recording = serde_json::from_str(&std::fs::read_to_string(dir.join(RECORDING)).ok()?).ok()?;
+    Some(plan.ended_where_seen(dir))
 }
 
 /// Keep a refused pass recoverable on its own (ADR 0039 amendment, A.4): a new folder under `root`
@@ -1154,7 +1173,7 @@ pub fn discard(left: &Leftover) {
 
 /// Copy the file `from` into the folder `dir` as `name`, byte for byte and synced, through a
 /// temporary name beside it, so the copy is there whole or not at all. Nothing is decoded.
-fn copy_bytes(from: &Path, dir: &Path, name: &str) -> Result<()> {
+pub(crate) fn copy_bytes(from: &Path, dir: &Path, name: &str) -> Result<()> {
     let tmp = dir.join(format!("{name}.copying"));
     let copied = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;

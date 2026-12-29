@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use crate::io::{FollowedPass, Take};
+use crate::io::{FollowedPass, PLACED_AS_FAR_AS_SEEN, Reached, Take};
 use crate::midi_journal::{Header, Latch, Record, Writer};
 use crate::midi_take::Msg;
 use crate::take_placement::{LeadPiece, Shifts};
@@ -55,6 +55,10 @@ fn scene(tag: &str) -> Scene {
     Scene { _dir: dir, root, e, audio, keys, takes, journal }
 }
 
+fn ended(midi: Samples) -> FollowedPass {
+    FollowedPass { midi_end: Some(midi), ..FollowedPass::default() }
+}
+
 fn plan_at() -> Recording {
     Recording { rate: 48_000, count_in: Some(0), ..Recording::new(AT) }
 }
@@ -73,9 +77,21 @@ impl Scene {
 
     /// The crash: the plan as the autosave wrote it, and what the next launch recovers.
     fn recovered(&self, plan: Recording) -> (Engine, Recovery) {
+        self.recovered_after(plan, &[], b"")
+    }
+
+    /// The same with how far the host saved the pass had come, and `torn` at the end of those lines.
+    fn recovered_after(&self, plan: Recording, reached: &[Reached], torn: &[u8]) -> (Engine, Recovery) {
         let w = Autosaver::new(self.root.clone());
         w.write(self.e.session_arc(), None, Some(plan));
+        w.flush().unwrap();
+        reached.iter().for_each(|r| w.reached(*r));
         drop(w);
+        let lines = leftovers(&self.root)[0].dir.join(crate::io::REACHED);
+        assert_eq!(lines.is_file(), !reached.is_empty());
+        if !torn.is_empty() {
+            std::fs::OpenOptions::new().append(true).open(lines).unwrap().write_all(torn).unwrap();
+        }
         let mut e = Engine::default();
         let recovery = recover(&mut e, &leftovers(&self.root)[0]).unwrap();
         (e, recovery)
@@ -132,14 +148,14 @@ fn a_followed_recording_interrupted_before_its_end_was_saved_is_kept_and_not_pla
 fn a_followed_recording_whose_end_was_saved_is_placed_up_to_it() {
     let s = scene("ends");
     let plan = s.plan(true, true);
-    let faster = Recording { end: Some(48_000), followed: Some(FollowedPass { midi_end: Some(60_000) }), ..plan.clone() };
+    let faster = Recording { end: Some(48_000), followed: Some(ended(60_000)), ..plan.clone() };
     let (e, recovery) = s.recovered(faster);
     assert_eq!(recovery.refused, None);
     let whole = |len| s.audio.map(|t| (t, AT, len, 0)).to_vec();
     assert_eq!(placed(&e), (whole(48_000), vec![(60, AT + 10_000), (64, AT + 55_000)]));
 
     // A slower master: a key struck with the restart is held at the MIDI's last sample.
-    let slower = Recording { end: Some(66_000), followed: Some(FollowedPass { midi_end: Some(55_000) }), ..plan.clone() };
+    let slower = Recording { end: Some(66_000), followed: Some(ended(55_000)), ..plan.clone() };
     let (e, _) = s.recovered(slower);
     let (clips, notes) = placed(&e);
     assert_eq!((clips, notes[0]), (whole(66_000), (60, AT + 10_000)));
@@ -148,6 +164,86 @@ fn a_followed_recording_whose_end_was_saved_is_placed_up_to_it() {
     // Stop worked the end out itself: one end for both.
     let (e, _) = s.recovered(Recording { end: Some(70_000), ..plan });
     assert_eq!(placed(&e), (whole(70_000), vec![(60, AT + 10_000), (64, AT + 55_000)]));
+}
+
+fn reached(audio: Samples, midi: Samples) -> Reached {
+    Reached { pass: transit_model::PassId::from_bits(7), audio, midi }
+}
+
+/// Interrupted before its end was saved, a pass is placed up to where it was last seen to go on, at the
+/// place and with the notes it has when nothing was followed (the control, what every recovery did
+/// before), and it is said. A line the crash cut off, or another pass's, does not count.
+#[test]
+fn an_interrupted_followed_recording_is_placed_as_far_as_it_was_seen_to_go_on() {
+    for (audio, midi) in [(true, true), (true, false), (false, true)] {
+        let s = scene(&format!("seen-{audio}-{midi}"));
+        let (e, _) = s.recovered(Recording { followed: None, ..s.plan(audio, midi) });
+        let control = placed(&e);
+
+        let s = scene(&format!("seen-{audio}-{midi}"));
+        let other = Reached { pass: transit_model::PassId::from_bits(8), ..reached(80_000, 80_000) };
+        let (e, recovery) = s.recovered_after(s.plan(audio, midi), &[reached(20_000, 25_000), reached(48_000, 60_000), other], b"{\"pass\":\"0000");
+        assert_eq!(recovery.refused, None);
+        let up_to: Vec<_> = control.0.iter().map(|&(t, start, _, offset)| (t, start, 48_000, offset)).collect();
+        assert_eq!(placed(&e), (up_to, control.1), "audio {audio}, MIDI {midi}");
+        assert_eq!(e.messages.iter().filter(|m| *m == PLACED_AS_FAR_AS_SEEN).count(), 1, "{:?}", e.messages);
+        assert!(reported_at_recovery(PLACED_AS_FAR_AS_SEEN), "on the status line too");
+        assert!(s.takes.iter().all(|t| std::fs::read(t).unwrap() == wav(90_000)), "the files hold all they held");
+    }
+}
+
+/// A note past the point the pass is placed up to is not moved to it: it is left out, and its journal
+/// outlives the recovery, which deletes the one it placed, as a copy listed with the session.
+#[test]
+fn a_note_past_the_point_a_recording_is_placed_up_to_stays_in_a_kept_journal() {
+    let s = scene("rest");
+    let bytes = std::fs::read(&s.journal).unwrap();
+    let (e, _) = s.recovered_after(s.plan(true, true), &[reached(40_000, 50_000)], b"");
+    let at = |t| (t, AT, 40_000, 0);
+    assert_eq!(placed(&e), (s.audio.map(at).to_vec(), vec![(60, AT + 10_000)]));
+    discard(&leftovers(&s.root)[0]);
+    assert!(!s.journal.exists());
+    let rest = s.journal.with_file_name("Song_1_not-placed.midijournal");
+    assert_eq!(std::fs::read(&rest).unwrap(), bytes);
+    let listed: Vec<String> = e.session().unplaced_takes.iter().map(|u| format!("{u:?}")).collect();
+    assert!(listed.len() == 1 && listed[0].contains("Song_1_not-placed"), "{listed:?}");
+}
+
+/// What was seen lies past what reached the disk: each take is placed with the audio its file has.
+#[test]
+fn a_recording_seen_to_go_on_past_its_files_is_placed_with_what_they_hold() {
+    let s = scene("short");
+    std::fs::write(&s.takes[1], wav(30_000)).unwrap();
+    let (e, recovery) = s.recovered_after(s.plan(true, true), &[reached(200_000, 250_000)], b"");
+    let expected = vec![(s.audio[0], AT, 90_000, 0), (s.audio[1], AT, 30_000, 0)];
+    assert_eq!((placed(&e).0, recovery.refused), (expected, None));
+}
+
+/// An end that was written is the end, whatever was saved before it. The plan on the disk of a pass
+/// without one stays marked as not to be placed, which is all an older build goes by; and with the plan
+/// goes what was saved for it.
+#[test]
+fn a_written_end_stands_and_an_older_build_places_nothing() {
+    let s = scene("written");
+    let plan = s.plan(true, false);
+    let (e, _) = s.recovered_after(Recording { end: Some(30_000), followed: Some(ended(30_000)), ..plan.clone() }, &[reached(48_000, 48_000)], b"");
+    assert_eq!(placed(&e).0, s.audio.map(|t| (t, AT, 30_000, 0)).to_vec());
+    assert!(!e.messages.iter().any(|m| m == PLACED_AS_FAR_AS_SEEN));
+
+    let s = scene("older");
+    let w = Autosaver::new(s.root.clone());
+    w.write(s.e.session_arc(), None, Some(plan));
+    w.flush().unwrap();
+    w.reached(reached(48_000, 48_000));
+    w.flush().unwrap();
+    let dir = std::fs::read_dir(&s.root).unwrap().map(|d| d.unwrap().path()).find(|d| d.join(RECORDING).is_file()).unwrap();
+    let written: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(RECORDING)).unwrap()).unwrap();
+    assert_eq!((written["unplaced"].as_str(), written.get("end")), (Some(crate::io::END_NOT_WRITTEN), None));
+    assert_eq!(written["followed"], json!({}));
+    assert!(dir.join(crate::io::REACHED).is_file());
+    w.write(s.e.session_arc(), None, None);
+    w.flush().unwrap();
+    assert!(!dir.join(crate::io::REACHED).exists());
 }
 
 /// Record waited for the master's Start and nothing was captured: there is nothing to keep and nothing
@@ -171,7 +267,7 @@ fn a_recording_that_ended_at_its_start_keeps_only_what_came_before_and_what_was_
     for (audio, led, played) in
         [(true, [false, false], false), (true, [true, true], false), (false, [false, false], true), (true, [false, true], true)]
     {
-        let mut plan = Recording { end: Some(0), followed: Some(FollowedPass { midi_end: Some(1) }), ..s.plan(audio, played) };
+        let mut plan = Recording { end: Some(0), followed: Some(ended(1)), ..s.plan(audio, played) };
         for (take, led) in plan.takes.iter_mut().zip(led) {
             take.press_lead = if led { vec![LeadPiece { at: AT - lead, len: lead }] } else { Vec::new() };
         }

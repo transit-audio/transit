@@ -149,7 +149,10 @@ pub(super) fn journal_pass(left: &Leftover) -> Midi {
                 let why = format!("its MIDI journal identifies a different {what}. The journal was kept at {}", at.display());
                 Midi::Conflict { why, journal: journal.to_path_buf() }
             }
-            None => Midi::Pass(Box::new(pass.ended_by(plan.as_ref()))),
+            None => match pass.ended_by(plan.as_ref()) {
+                Ok(pass) => Midi::Pass(Box::new(pass)),
+                Err(err) => unavailable(format!("what it holds past the end of its recording could not be kept ({err})"), true),
+            },
         },
         Err(err) => unavailable(format!("its MIDI journal could not be read ({err})"), true),
     }
@@ -175,7 +178,7 @@ fn expected_journal(left: &Leftover) -> Expected {
     for folder in known_take_folders(left) {
         let Ok(entries) = std::fs::read_dir(&folder) else { continue };
         for path in entries.flatten().take(crate::orphan_takes::MOST_ENTRIES).map(|e| e.path()) {
-            if trusted_journal(left, &path).is_err() || found.contains(&path) {
+            if trusted_journal(left, &path).is_err() || crate::io::is_left_out_copy(&path) || found.contains(&path) {
                 continue;
             }
             if crate::midi_journal::read(&path).is_ok_and(|j| j.header.pass_id == Some(pass)) {
