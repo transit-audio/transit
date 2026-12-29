@@ -12,6 +12,7 @@ use super::meters::{self, GainRecord, LevelRecord, MeterState};
 use super::{BANDS, Dev, MultibandLayout, WellRecord, knob_at, panel, power_button, section_label, solo_button};
 use crate::StudioApp;
 use crate::builtin_editor::EditorLayout;
+use crate::device_editor::child;
 use crate::theme::TOKENS;
 use crate::tokens::{self, multiband as mb};
 use crate::widgets::{self, knob, r4};
@@ -23,6 +24,8 @@ pub struct BandRecord {
     /// `Low`, `Mid`, `High`.
     pub name: String,
     pub column: [f32; 4],
+    /// The column's opacity: `alpha.disabledSection` while a solo leaves the band out.
+    pub opacity: f32,
     pub header: [f32; 4],
     pub name_rect: [f32; 4],
     /// The range between the band's used crossovers as printed (`20–90 Hz`) and where it sits
@@ -156,6 +159,15 @@ fn hline(ui: &Ui, x0: f32, x1: f32, y: f32, color: Color32) {
     ui.painter().line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(1.0, color));
 }
 
+/// The opacity of band `b`'s column (README, States): it dims while a solo leaves the band out, and
+/// not while the bypassed device dims the whole panel.
+fn dims(app: &StudioApp, dev: Dev, bypassed: bool, b: usize) -> f32 {
+    let on = |b: usize, what: &str| dev.on(app, &format!("{}_{what}", BANDS[b].0));
+    let dim = |yes: bool| if yes { tokens::alpha::DISABLED_SECTION } else { 1.0 };
+    let left_out = !on(b, "solo") && (0..BANDS.len()).any(|other| on(other, "solo"));
+    dim(left_out && !bypassed)
+}
+
 /// One band column at `col` (`band_top` is its header's top, `knob_top` the shared knob row's).
 #[allow(clippy::too_many_arguments)]
 fn band(
@@ -172,7 +184,10 @@ fn band(
 ) {
     let t = &TOKENS;
     let (id, name) = BANDS[b];
-    let mut rec = BandRecord { name: name.to_string(), column: r4(col), ..Default::default() };
+    let opacity = dims(app, dev, st.bypassed, b);
+    let mut rec = BandRecord { name: name.to_string(), column: r4(col), opacity, ..Default::default() };
+    let ui = &mut child(ui, col);
+    ui.multiply_opacity(opacity);
     // The header: name, range, then solo and power right-aligned.
     let header = Rect::from_min_size(col.min, egui::vec2(col.width(), mb::HEADER));
     rec.header = r4(header);
