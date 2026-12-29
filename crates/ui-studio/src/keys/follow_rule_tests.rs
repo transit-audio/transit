@@ -528,6 +528,25 @@ fn a_ruler_zoom_is_judged_when_it_is_let_go() {
     }
 }
 
+/// A ruler zoom that comes back to where it was pressed leaves the view as it was: with the playhead
+/// out of view too, following goes on.
+#[test]
+fn a_ruler_zoom_there_and_back_does_not_stop_following() {
+    for (way, stops) in [(&[(0.0, 30.0)][..], true), (&[(0.0, 30.0), (0.0, 0.0)], false), (&[(0.0, -30.0), (0.0, 10.0), (0.0, 0.0)], false)] {
+        // Bar 1 plays, before the open clip.
+        let (mut t, _, bar) = report_in_view();
+        t.play();
+        t.playhead_at(bar);
+        let held = t.view();
+        let at = t.hold_ruler(way);
+        assert!(!t.app.keys.hand.stopped(), "{way:?}, held");
+        t.button(at, false);
+        t.frames(1);
+        assert_eq!(t.view() == held, !stops, "{way:?}: {held:?}, {:?}", t.view());
+        assert_eq!(t.app.keys.hand.stopped(), stops, "{way:?}, let go");
+    }
+}
+
 /// Clicking a note of another open clip brings that clip to the front in the view as it is, still not
 /// followed; the same clip selected in the arrangement is not news. Another one selected there is
 /// followed.

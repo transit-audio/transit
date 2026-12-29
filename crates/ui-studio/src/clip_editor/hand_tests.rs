@@ -291,6 +291,32 @@ fn a_bar_ruler_drag_is_a_scroll_from_six_points_sideways() {
     }
 }
 
+/// A bar ruler zoom that comes back to where it was pressed leaves the view as it was: with the
+/// playhead out of view too, following goes on.
+#[test]
+fn a_bar_ruler_zoom_there_and_back_does_not_stop_following() {
+    for (way, stops) in [(&[30.0][..], true), (&[30.0, 0.0], false), (&[-30.0, 10.0, 0.0], false)] {
+        let mut r = R::playing_close();
+        // Before the clip.
+        r.at(-2 * BAR);
+        let held = r.l().view;
+        let from = super::rig::mid(r.l().ruler);
+        let from = egui::pos2(from.0.round(), from.1.round());
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let mut events = vec![egui::Event::PointerMoved(from), button(from, true)];
+        events.extend(way.iter().map(|dy| egui::Event::PointerMoved(from + egui::vec2(0.0, *dy))));
+        for event in events {
+            r.app.synthetic.push(event);
+            r.frames(1);
+        }
+        assert!(!r.app.clip_editor.hand.stopped(), "{way:?}, held");
+        r.app.synthetic.push(button(from + egui::vec2(0.0, way[way.len() - 1]), false));
+        r.frames(2);
+        assert_eq!(r.l().view == held, !stops, "{way:?}: {held:?}, {:?}", r.l().view);
+        assert_eq!(r.app.clip_editor.hand.stopped(), stops, "{way:?}, let go");
+    }
+}
+
 /// X brings back the view from before Zoom to Clip, not that it was moved by hand: it counts as a zoom.
 #[test]
 fn going_back_from_zoom_to_clip_brings_back_only_the_view() {

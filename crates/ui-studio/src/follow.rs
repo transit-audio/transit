@@ -68,13 +68,15 @@ enum Move {
     Zoom,
 }
 
-/// A drag on a bar ruler, which zooms and scrolls at once: what it has done so far, kept when it
-/// comes back to where it was pressed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// A drag on a bar ruler, which zooms and scrolls at once: what it has done so far.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct RulerDrag {
-    /// It went [`DRAG_SCROLLS`] or more sideways.
+    /// It went [`DRAG_SCROLLS`] or more sideways, kept when it comes back.
     sideways: bool,
+    /// It changed the view, kept when it comes back.
     changed: bool,
+    /// The view it was pressed on and the view it has now.
+    views: Option<(TimeView, TimeView)>,
 }
 
 /// One editor's view and the hand on it: whether it may follow. While the transport plays, any
@@ -106,14 +108,16 @@ impl Hand {
     pub(crate) fn dragged(&mut self, drag: &mut RulerDrag, dx: f32, from: TimeView, to: TimeView) {
         drag.sideways |= dx.abs() >= DRAG_SCROLLS;
         drag.changed |= changed(from, to);
+        drag.views = Some((drag.views.map_or(from, |(pressed, _)| pressed), to));
         if drag.sideways && drag.changed {
             self.scrolled();
         }
     }
 
-    /// A ruler drag was let go: a zoom, unless it already counted as a scroll.
+    /// A ruler drag was let go: a zoom, unless it already counted as a scroll or left the view as it
+    /// was pressed.
     pub(crate) fn released(&mut self, drag: RulerDrag) {
-        if drag.changed {
+        if drag.views.is_some_and(|(pressed, now)| changed(pressed, now)) {
             self.zoomed();
         }
     }
