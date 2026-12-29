@@ -35,6 +35,8 @@ mod hero_tests;
 #[cfg(test)]
 mod meters_tests;
 #[cfg(test)]
+mod rendered_tests;
+#[cfg(test)]
 mod test_rig;
 #[cfg(test)]
 mod width_tests;
