@@ -456,3 +456,102 @@ fn a_zoom_at_its_limit_does_not_stop_following() {
         assert!(t.app.keys.hand.stopped(), "away from {ppq}");
     }
 }
+
+/// The pointer over the roll as it is, a frame an event.
+impl T {
+    fn pointer(&mut self, event: egui::Event) {
+        self.app.synthetic.push(event);
+        self.frames(1);
+    }
+
+    fn button(&mut self, pos: egui::Pos2, pressed: bool) {
+        self.pointer(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+    }
+
+    /// Presses the ruler and moves by each of `way` in turn.
+    fn hold_ruler(&mut self, way: &[(f32, f32)]) -> egui::Pos2 {
+        let from = mid(self.app.keys.layout.ruler);
+        let from = egui::pos2(from.0.round(), from.1.round());
+        self.pointer(egui::Event::PointerMoved(from));
+        self.button(from, true);
+        let mut at = from;
+        for (dx, dy) in way {
+            at = from + egui::vec2(*dx, *dy);
+            self.pointer(egui::Event::PointerMoved(at));
+        }
+        at
+    }
+}
+
+/// On the ruler, 6 points sideways of the press make a drag a scroll, at any time of it and to either
+/// side; less is a zoom.
+#[test]
+fn a_ruler_drag_is_a_scroll_from_six_points_sideways() {
+    let ways: [(&[(f32, f32)], bool); 6] = [
+        (&[(5.99, 10.0)], false),
+        (&[(-5.99, 10.0)], false),
+        (&[(6.0, 10.0)], true),
+        (&[(-6.0, 10.0)], true),
+        (&[(8.0, 10.0), (0.0, 10.0)], true),
+        (&[(-3.0, 10.0), (3.0, 10.0), (-3.0, 10.0)], false),
+    ];
+    for (way, scrolls) in ways {
+        let (mut t, bar) = T::playing_close(4);
+        t.app.keys.scroll = (bar / 16) as f64;
+        t.playhead_at(bar / 8);
+        let at = t.hold_ruler(way);
+        assert_eq!(t.app.keys.hand.stopped(), scrolls, "{way:?}, held");
+        t.button(at, false);
+        t.frames(1);
+        assert!(t.on_screen(bar / 8), "{way:?}: {:?}", t.view());
+        assert_eq!(t.app.keys.hand.stopped(), scrolls, "{way:?}, let go");
+    }
+}
+
+/// A straight ruler drag is judged when it is let go, at the view it leaves then.
+#[test]
+fn a_ruler_zoom_is_judged_when_it_is_let_go() {
+    for (way, stops) in [(&[(0.0, 150.0)][..], true), (&[(0.0, 150.0), (0.0, 0.0)], false)] {
+        let (mut t, bar) = T::playing_close(4);
+        t.view_bars(2.0);
+        t.playhead_at(bar / 8);
+        let at = t.hold_ruler(&way[..1]);
+        assert!(!t.on_screen(bar / 8), "zoomed past the playhead: {:?}", t.view());
+        assert!(!t.app.keys.hand.stopped(), "not while it is held");
+        for (dx, dy) in &way[1..] {
+            t.pointer(egui::Event::PointerMoved(at + egui::vec2(*dx, *dy - way[0].1)));
+        }
+        let end = at + egui::vec2(0.0, way[way.len() - 1].1 - way[0].1);
+        t.button(end, false);
+        t.frames(1);
+        assert_eq!(t.app.keys.hand.stopped(), stops, "{way:?}: {:?}", t.view());
+    }
+}
+
+/// Clicking a note of another open clip brings that clip to the front in the view as it is, still not
+/// followed; the same clip selected in the arrangement is not news. Another one selected there is
+/// followed.
+#[test]
+fn a_clip_brought_to_the_front_in_the_roll_keeps_the_view_moved_by_hand() {
+    let mut t = T::open();
+    let ([third, _], bar) = t.three_open();
+    let first = t.clip;
+    t.app.run("midi.note_add", json!({"clip": third.0, "pitch": 60, "start_ticks": bar / 4, "length_ticks": bar / 4})).unwrap();
+    t.view_bars(4.0);
+    t.play();
+    t.scroll_time(true, bar / 8);
+    assert!(t.app.keys.hand.stopped());
+    let held = t.view().0;
+    let note = 2 * bar + bar / 4;
+    t.click(t.at((note + bar / 16) as f64, 60));
+    assert_eq!(t.app.keys.layout.clip, Some(third.0), "in front");
+    assert!((t.view().0 + (2 * bar) as f64 - held).abs() < 1.0, "the view stays: {:?}", t.view());
+    assert!(t.app.keys.hand.stopped());
+    t.app.keys_follow(third);
+    t.frames(1);
+    assert!(t.app.keys.hand.stopped(), "it is in front already");
+    t.app.keys_follow(first);
+    t.frames(1);
+    assert!(!t.app.keys.hand.stopped());
+    assert_eq!((t.app.keys.layout.clip, t.app.keys.layout.clips.len()), (Some(first.0), 3), "the group stays open");
+}

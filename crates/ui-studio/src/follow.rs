@@ -206,6 +206,19 @@ mod tests {
         }
     }
 
+    /// Where a zoom stops following is where the view would page.
+    #[test]
+    fn a_playhead_leaves_the_view_past_97_percent_unless_the_cycle_ends_in_it() {
+        assert!(!leaves(1000.0, 500.0, 1000.0, None) && leaves(1000.0, 500.0, 999.0, None));
+        let edge = 1000.0 + 500.0 * PAGE_AT;
+        assert!(!leaves(1000.0, 500.0, edge, None), "exactly 97 percent");
+        assert!(leaves(1000.0, 500.0, edge + 0.001, None));
+        let cycle = |end: f64| Some(Cycle { at: 1499.0, lo: 0.0, end });
+        assert!(!leaves(1000.0, 500.0, 9000.0, cycle(1500.0)), "the cycle's end is in view");
+        assert!(leaves(1000.0, 500.0, 9000.0, cycle(1500.5)), "it is not");
+        assert!(leaves(1600.0, 500.0, 9000.0, cycle(1700.0)), "before the left edge");
+    }
+
     #[test]
     fn a_view_left_on_the_repeats_comes_back_to_the_cycle() {
         let span = (0.0, 4000.0);

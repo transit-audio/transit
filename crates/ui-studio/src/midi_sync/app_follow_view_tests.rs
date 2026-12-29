@@ -3,7 +3,7 @@
 //! let both editors follow again. A cycle wrap and a stop do not.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use super::app_follow_tests::{CONTINUE, STOP, following, send, start_by_source, stopped};
+use super::app_follow_tests::{CONTINUE, START, STOP, following, send, start_by_source, stopped};
 use crate::StudioApp;
 use crate::host::testing::{DeviceFree, device_free_app};
 use serde_json::json;
@@ -78,4 +78,25 @@ fn the_followed_clocks_continue_and_song_position_let_the_editors_follow_again()
     move_by_hand(&mut r.app);
     send(&r, &drum, &[0xf2, 32, 0]);
     r.until("followed again after the Song Position", |r| paused(&r.app) == [false; 2]);
+}
+
+/// The source's Start starts nothing while transit plays, so the view moved by hand stays. From
+/// stopped it does.
+#[test]
+fn the_followed_clocks_start_lets_the_editors_follow_again_only_from_stopped() {
+    let (mut r, drum) = following("editor-follow-start");
+    start_by_source(&mut r, &drum, "playing from the source's Start");
+    r.steps(4);
+    move_by_hand(&mut r.app);
+    for again in [START, CONTINUE] {
+        send(&r, &drum, &[again]);
+        r.settle_ingress();
+        r.steps(8);
+        assert!(r.app.is_playing());
+        assert_eq!(paused(&r.app), [true; 2], "{again:#x} while playing");
+    }
+    send(&r, &drum, &[STOP]);
+    r.until("stopped by the source's Stop", stopped);
+    send(&r, &drum, &[START]);
+    r.until("followed again after the Start", |r| r.app.is_playing() && paused(&r.app) == [false; 2]);
 }

@@ -265,3 +265,45 @@ fn a_zoom_at_its_limit_does_not_stop_the_audio_editor_following() {
         assert!(r.app.clip_editor.hand.stopped(), "away from the limit, finest {finest}");
     }
 }
+
+/// On the bar ruler, 6 points sideways of the press make a drag a scroll, also when it comes back;
+/// less is a zoom, judged when it is let go.
+#[test]
+fn a_bar_ruler_drag_is_a_scroll_from_six_points_sideways() {
+    let ways: [(&[f32], bool); 5] = [(&[5.99], false), (&[-5.99], false), (&[6.0], true), (&[-6.0], true), (&[8.0, 0.0], true)];
+    for (way, scrolls) in ways {
+        let mut r = R::playing_close();
+        r.at(BAR / 8);
+        let from = super::rig::mid(r.l().ruler);
+        let from = egui::pos2(from.0.round(), from.1.round());
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let mut events = vec![egui::Event::PointerMoved(from), button(from, true)];
+        events.extend(way.iter().map(|dx| egui::Event::PointerMoved(from + egui::vec2(*dx, 10.0))));
+        for event in events {
+            r.app.synthetic.push(event);
+            r.frames(1);
+        }
+        assert_eq!(r.app.clip_editor.hand.stopped(), scrolls, "{way:?}, held");
+        r.app.synthetic.push(button(from + egui::vec2(way[way.len() - 1], 10.0), false));
+        r.frames(2);
+        assert!(r.l().playhead.is_some(), "{way:?}");
+        assert_eq!(r.app.clip_editor.hand.stopped(), scrolls, "{way:?}, let go");
+    }
+}
+
+/// X brings back the view from before Zoom to Clip, not that it was moved by hand: it counts as a zoom.
+#[test]
+fn going_back_from_zoom_to_clip_brings_back_only_the_view() {
+    let mut r = R::playing_close();
+    r.scroll_time(true, BAR / 8);
+    assert!(r.app.clip_editor.hand.stopped());
+    r.half_bar();
+    let before = r.app.clip_editor.view;
+    r.app.clip_editor_zoom_to_clip();
+    r.at(BAR / 8);
+    assert!(!r.app.clip_editor.hand.stopped());
+    r.app.clip_editor_zoom_back();
+    r.at(BAR / 8);
+    assert_eq!(r.l().view, before);
+    assert!(!r.app.clip_editor.hand.stopped(), "the playhead is in view");
+}

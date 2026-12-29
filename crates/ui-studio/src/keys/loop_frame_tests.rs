@@ -139,3 +139,28 @@ fn a_cycle_off_the_tick_grid_is_drawn_where_playback_repeats_it() {
     assert!(want.len() > 100, "{}", want.len());
     assert_eq!(got, want);
 }
+
+/// Behind another open clip, a loop with no first pass counts up to its start: its repeats are not
+/// followed, and nothing before the clip in front is.
+#[test]
+fn a_loop_with_no_first_pass_behind_the_front_clip_is_followed_up_to_its_start() {
+    let bar = 4 * Q;
+    let (s, track, behind) = session(44_100, 102.5, 2 * bar, 6 * 103_259, ClipLoop { start: -103_258, end: 1 }, &[-bar]);
+    let mut t = open(s, track, behind);
+    let front = t.app.run("track.new", json!({"kind": "instrument"})).unwrap()["tracks"][0].as_u64().unwrap();
+    let end = t.samples(bar);
+    let front = t.app.run("midi.new_clip", json!({"tracks": [front], "start": 0, "end": end})).unwrap()["clip"].as_u64().unwrap();
+    t.app.run("edit.select", json!({"clips": [front, behind.0]})).unwrap();
+    assert!(t.app.open_keys(ClipId(front)));
+    t.frames(3);
+    assert_eq!((t.app.keys.layout.clip, t.app.keys.layout.clips.len()), (Some(front), 2));
+    t.view_bars(0.5);
+    t.play();
+    for (at, followed) in [(bar + bar / 2, true), (2 * bar - bar / 16, true), (2 * bar + bar / 8, false), (4 * bar, false)] {
+        t.app.keys.scroll = 0.0;
+        let rel = t.playhead_at(at);
+        assert!(t.app.keys.layout.playhead.is_some(), "it sounds, so the playhead moves");
+        assert_eq!(t.on_screen(rel), followed, "{rel}: {:?}", t.view());
+        assert!(followed || t.view().0 == 0.0, "{rel}: {:?}", t.view());
+    }
+}
