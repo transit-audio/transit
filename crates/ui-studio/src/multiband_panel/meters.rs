@@ -5,7 +5,7 @@
 //! ([`crate::device_editor::window::State::band_meters`]) while its window is open. [`step`] runs once
 //! per frame before the window is drawn (also while it is collapsed to its bar): it takes the largest
 //! values since the last frame from the insert's scope tap (the read clears them), steps every
-//! displayed value and hold, and asks for the next frame while anything is off its rest. The drawing
+//! displayed value and hold, and asks for the next frame while any meter draws something. The drawing
 //! only reads the state.
 //!
 //! Bypassed, by the user or by Low Latency, the state is reset and the cells are not read, so every
@@ -26,11 +26,11 @@ use transit_dsp::BandMeters;
 /// hundredth of a dB is under a thirtieth of a point on either scale.
 const SETTLED_DB: f32 = 0.01;
 
-/// One displayed value in both ballistics: what it shows at rest, what it shows now as PEAK and as
-/// AVG, and its held extreme (PEAK's).
+/// One displayed value in both ballistics: the bottom of the scale it is drawn on, at or under which
+/// nothing draws, what it shows now as PEAK and as AVG, and its held extreme (PEAK's).
 #[derive(Debug, Clone, Copy)]
 pub struct Reading {
-    rest: f32,
+    bottom: f32,
     pub shown: f32,
     pub average: f32,
     pub held: f32,
@@ -38,8 +38,9 @@ pub struct Reading {
 }
 
 impl Reading {
-    const fn at_rest(rest: f32) -> Reading {
-        Reading { rest, shown: rest, average: rest, held: rest, held_ms: 0.0 }
+    /// Silent: at `silence`, on a scale from `bottom` up.
+    const fn silent(silence: f32, bottom: f32) -> Reading {
+        Reading { bottom, shown: silence, average: silence, held: silence, held_ms: 0.0 }
     }
 
     /// One frame of `dt` seconds toward `target`: the peak fall-off, the average, and the hold at the highest
@@ -59,8 +60,9 @@ impl Reading {
         }
     }
 
-    fn moving(&self) -> bool {
-        self.shown > self.rest || self.average > self.rest || self.held > self.rest
+    /// Whether it draws anything. Under its scale it may still change (a noise floor), unseen.
+    fn drawn(&self) -> bool {
+        self.shown > self.bottom || self.average > self.bottom || self.held > self.bottom
     }
 }
 
@@ -98,10 +100,10 @@ impl Default for MeterState {
             avg: false,
             read: false,
             bypassed: false,
-            gain: [[Reading::at_rest(0.0); 2]; 3],
-            level: [[Reading::at_rest(FLOOR_DB); 2]; 3],
+            gain: [[Reading::silent(0.0, 0.0); 2]; 3],
+            level: [[Reading::silent(FLOOR_DB, mb::TM_RANGE_DB[0]); 2]; 3],
             clip: [false; 3],
-            io: [[Reading::at_rest(FLOOR_DB); 2]; 2],
+            io: [[Reading::silent(FLOOR_DB, mb::TM_RANGE_DB[0]); 2]; 2],
             io_clip: [[false; 2]; 2],
             total: None,
         }
@@ -148,12 +150,12 @@ impl MeterState {
 
     /// `r`'s hold line's value: PEAK's alone, AVG hides the holds.
     fn hold(&self, r: Reading) -> Option<f32> {
-        (!self.avg && r.held > r.rest).then_some(r.held)
+        (!self.avg && r.held > r.bottom).then_some(r.held)
     }
 
     /// Whether any meter shows something.
     fn moving(&self) -> bool {
-        self.gain.iter().chain(&self.level).chain(&self.io).flatten().any(Reading::moving)
+        self.gain.iter().chain(&self.level).chain(&self.io).flatten().any(Reading::drawn)
     }
 }
 

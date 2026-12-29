@@ -658,6 +658,32 @@ fn a_fill_falls_and_a_hold_stands_as_long_at_30_hz_as_at_144_hz() {
 }
 
 #[test]
+fn a_noise_floor_under_the_scales_draws_nothing_and_asks_for_no_frame() {
+    let (mut t, tr) = T::open();
+    let tap = t.tap(tr);
+    let at = |db: f32| {
+        let peak = 10.0f32.powf(db / 20.0);
+        BandMeters { bands: [[0.0, 0.0, peak, peak]; 3], io: [[peak; 2]; 2] }
+    };
+    for avg in [false, true] {
+        let segment = mid(t.panel(tr).choice.unwrap().segments[usize::from(avg)]);
+        t.click(segment, 1);
+        for _ in 0..90 {
+            tap.push_band_meters(&at(-80.0));
+            t.frames(1);
+        }
+        assert!(empty(&t, tr), "20 dB under the scale's bottom nothing draws");
+        assert!(t.repaint > Duration::ZERO, "and the window asks for no frame (AVG: {avg})");
+        for _ in 0..90 {
+            tap.push_band_meters(&at(-55.0));
+            t.frames(1);
+        }
+        assert!(!empty(&t, tr) && t.repaint == Duration::ZERO, "negative control: a level on the scale does (AVG: {avg})");
+        t.frames(90);
+    }
+}
+
+#[test]
 fn a_collapsed_window_keeps_its_meters_running_and_a_reopened_one_starts_empty() {
     let (mut t, tr) = T::open();
     let tap = t.tap(tr);
