@@ -438,6 +438,14 @@ impl Writer {
         self.file.as_mut().map_or(Ok(()), Write::flush)
     }
 
+    /// Test seam (feature `test-hooks`): the periodic flush is not due again until something else flushes, so
+    /// a test sees what is handed to the file without it.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn hold_periodic_flush_for_test(&mut self) {
+        // An instant to come has not elapsed.
+        self.flushed = Instant::now() + Duration::from_secs(86_400);
+    }
+
     /// The pass ended cleanly: delete the journal.
     pub fn discard(mut self) {
         drop(self.file.take());

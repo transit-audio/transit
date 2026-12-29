@@ -484,6 +484,30 @@ fn a_crash_while_recording_over_a_followed_clock_places_the_take_up_to_the_last_
     assert!(notes(&recovered).len() >= 4, "{:?}", notes(&recovered));
 }
 
+/// What is saved of how far the take has come never lies past a note the journal's file does not have: each
+/// look that saves it hands the file every note played before it. The journal's own periodic flush is held.
+#[test]
+fn a_look_that_saves_how_far_the_take_has_come_hands_the_notes_before_it_to_the_file() {
+    let mut f = Followed::new("followed-end-journal");
+    f.devices.borrow_mut().master.push((88, MS, vec![CONTINUE]));
+    f.until_clock(108);
+    f.r.cmd("transport.record", json!({}));
+    while f.r.t.app.midi_journal.as_ref().is_none_or(|journal| !journal.started()) {
+        f.frame(1);
+    }
+    let before = f.devices.borrow().noted.len();
+    assert_eq!(before, 0, "no note is played before the journal begins");
+    while f.devices.borrow().clock < 196 {
+        f.r.t.app.midi_journal.as_mut().unwrap().hold_periodic_flush_for_test();
+        look(&mut f);
+        let journal = std::fs::read_to_string(f.r.t.app.midi_journal.as_ref().unwrap().path()).unwrap();
+        for (key, block) in &f.devices.borrow().noted {
+            assert!(journal.contains(&format!("\"pitch\":{key}")), "key {key} of block {block} is in the file at block {}", f.r.block);
+        }
+    }
+    assert_eq!(f.devices.borrow().noted.len(), NOTES.len(), "every note was played");
+}
+
 /// The master restarts and transit dies before the host has looked: nothing from after the restart is
 /// placed. Control: main's recovery places the audio past it.
 #[test]
