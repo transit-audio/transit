@@ -601,17 +601,20 @@ fn a_restart_at_the_latch_keeps_only_what_came_before_it() {
     }
 }
 
-/// A master that starts again later than a restart takes has stopped: that, and no more, is said.
+/// A master that starts again up to a second after its stop restarted; one that starts later had stopped, and
+/// that, and no more, is said. The host's clock stands, but for the step between the two.
 #[test]
-fn a_start_long_after_the_stop_is_not_said_to_be_a_restart() {
-    let mut p = Pass::over(Followed::new("followed-end-later"), &[(JUMP, MS, &[STOP]), (JUMP + 60, MS, &[START])], PROMPT);
-    p.f.until_clock(JUMP + 20);
-    assert!(p.app().take_plan.is_none(), "stopped");
-    // The host's clock goes on by more than a second.
-    let epoch = p.app().mono_epoch;
-    p.app().mono_epoch = epoch.checked_sub(std::time::Duration::from_millis(1_001)).unwrap();
-    p.f.until_clock(JUMP + 80);
-    assert!(p.app().is_playing(), "the master plays on");
-    let status = &p.app().status;
-    assert_eq!((status.line().as_ref(), status.until_used()), (STOPPED, None));
+fn a_start_more_than_a_second_after_the_stop_is_not_said_to_be_a_restart() {
+    for (later, said) in [(1_000, (RESTARTED, Some(RESTARTED))), (1_001, (STOPPED, None))] {
+        let mut p = Pass::over(Followed::new("followed-end-later"), &[(JUMP, MS, &[STOP]), (JUMP + 60, MS, &[START])], (1, 0));
+        let stopped = p.app().host_now;
+        p.app().test_host_now = Some(stopped);
+        p.f.until_clock(JUMP + 20);
+        assert!(p.app().take_plan.is_none(), "stopped");
+        p.app().test_host_now = Some(stopped + std::time::Duration::from_millis(later));
+        p.f.until_clock(JUMP + 80);
+        assert!(p.app().is_playing(), "the master plays on");
+        let status = &p.app().status;
+        assert_eq!((status.line().as_ref(), status.until_used()), said, "{later} ms later");
+    }
 }

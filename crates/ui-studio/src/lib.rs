@@ -253,6 +253,9 @@ pub struct StudioApp {
     pub(crate) host_now: std::time::Duration,
     /// Where `host_now` counts from in `logic`.
     mono_epoch: std::time::Instant,
+    /// Tests: what `host_now` is in `logic` in place of the monotonic clock.
+    #[cfg(test)]
+    test_host_now: Option<std::time::Duration>,
     /// Editor edits a test hands to the next drain as if `Player::idle` returned them.
     #[cfg(test)]
     test_editor_edits: Vec<transit_playback::EditorEdit>,
@@ -559,6 +562,8 @@ impl StudioApp {
             lifecycle: host::HostLifecycle::default(),
             host_now: std::time::Duration::ZERO,
             mono_epoch: std::time::Instant::now(),
+            #[cfg(test)]
+            test_host_now: None,
             #[cfg(test)]
             test_editor_edits: Vec::new(),
             #[cfg(test)]
