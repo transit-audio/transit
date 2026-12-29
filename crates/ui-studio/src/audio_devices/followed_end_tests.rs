@@ -396,15 +396,18 @@ fn a_restart_ends_only_what_records() {
 fn a_take_that_is_not_all_placed_is_not_said_to_be_kept() {
     let mut app = crate::StudioApp::new(transit_engine::Engine::default(), None, crate::Services::default());
     let restarted = RESTARTED.strip_suffix(" The take is kept up to there.").unwrap();
-    app.say_followed_end(Some(EndCause::Restarted), false, "No audio clips placed; recorded 1 MIDI clip");
+    app.say_followed_end(Some(EndCause::Restarted), false, None, "No audio clips placed; recorded 1 MIDI clip");
     assert_eq!(app.status.line(), format!("{restarted} No audio clips placed; recorded 1 MIDI clip."));
     app.pass_not_placed = Some("Recording kept but not placed: its track was deleted".to_string());
-    app.say_followed_end(Some(EndCause::Restarted), true, "");
+    app.say_followed_end(Some(EndCause::Restarted), true, None, "");
     assert_eq!(app.status.line(), format!("{restarted} Recording kept but not placed: its track was deleted."));
     assert!(app.pass_not_placed.is_some(), "a device that failed with it still says so");
     app.forget_followed_end();
     app.pass_not_placed = None;
-    app.say_followed_end(Some(EndCause::Stopped), true, "");
+    app.say_followed_end(Some(EndCause::Restarted), true, Some("29 ms of input lost"), "Recorded 1 clip (29 ms of input lost)");
+    assert_eq!(app.status.until_used(), Some(format!("{RESTARTED} 29 ms of input lost.").as_str()), "on the line and under the sign");
+    app.forget_followed_end();
+    app.say_followed_end(Some(EndCause::Stopped), true, None, "");
     assert_eq!((app.status.line().as_ref(), app.status.until_used()), (STOPPED, None));
 }
 
@@ -501,4 +504,90 @@ fn a_crash_after_a_restart_the_host_had_not_seen_places_nothing_from_after_it() 
     assert_eq!(ends(&recovered), audio);
     let notes: Vec<u8> = recovered.iter().flat_map(|c| c.3.iter().map(|n| n.0)).collect();
     assert_eq!(notes, [FIRST_KEY, FIRST_KEY + 1, FIRST_KEY + 2], "those played before it");
+}
+
+/// One armed track's file goes missing under the recording: the other's take is on the timeline, and the
+/// line does not say the take was kept.
+#[test]
+fn a_restart_with_a_track_that_gets_no_clip_does_not_say_the_take_is_kept() {
+    let mut f = Followed::new("followed-end-one-of-two");
+    let second = new_track(&mut f.r.t, "audio", "Second", Some("stereo"));
+    f.r.cmd("mix.record_arm", json!({"tracks": [second.0], "value": true}));
+    f.r.t.app.test_at_writer_join = Some(Box::new(move |app| {
+        let take = app.checkpoints.last().unwrap().1.as_ref().unwrap().takes.iter().find(|t| t.track == second).unwrap().path.clone();
+        std::fs::remove_file(take).unwrap();
+    }));
+    let mut p = Pass::over(f, &[(JUMP, MS, &[START])], BUSY);
+    p.settle();
+    let audio = p.f.r.take;
+    let placed: Vec<TrackId> = clips(p.app().engine.session()).iter().map(|c| c.0).filter(|t| *t == audio || *t == second).collect();
+    assert_eq!(placed, [audio]);
+    let line = p.app().status.line().into_owned();
+    assert!(line.starts_with("Recording stopped: the device you follow restarted. ") && !line.contains("The take is kept"), "{line}");
+    assert!(p.app().status.until_used().is_some());
+}
+
+/// The input delivered a block of the take that is no audio, before the restart ended it: both are said, on the line and under the sign.
+#[test]
+fn a_restart_after_the_input_failed_for_a_block_says_both() {
+    let mut f = Followed::new("followed-end-loss");
+    f.devices.borrow_mut().master.extend([(88, MS, vec![CONTINUE]), (JUMP, MS, vec![START])]);
+    f.until_clock(108);
+    f.r.cmd("transport.record", json!({}));
+    f.until_clock(130);
+    f.devices.borrow_mut().invalid = true;
+    f.until_clock(JUMP + 20);
+    let said = f.r.t.app.status.until_used().expect("the restart is said").to_string();
+    assert!(said.starts_with(RESTARTED) && said.contains("512 invalid input samples (not a number or infinite) recorded as silence"), "{said}");
+    assert!(f.r.t.app.status.line().contains(&said), "{}", f.r.t.app.status.line());
+}
+
+/// The master starts again in the very block the recording latched in: what was captured from the press up
+/// to the latch is the take, and nothing after it; with only MIDI armed and no key played, there is no
+/// take, and none is said to be kept.
+#[test]
+fn a_restart_at_the_latch_keeps_only_what_came_before_it() {
+    for audio in [true, false] {
+        let mut f = Followed::new("followed-end-at-the-latch");
+        f.devices.borrow_mut().master.extend([(88, MS, vec![CONTINUE]), (112, MS, vec![START])]);
+        let take = f.r.take;
+        f.r.cmd("mix.record_arm", json!({"tracks": [take.0], "value": audio}));
+        f.until_clock(108);
+        for _ in 0..18 {
+            f.frame(1);
+        }
+        f.r.cmd("transport.record", json!({}));
+        for _ in 0..40 {
+            f.devices.borrow_mut().block(f.r.t.app.player.as_ref().unwrap());
+        }
+        let latch = f.r.t.app.pass_latch().expect("latched");
+        let end = f.r.t.app.admission.pass_reader.as_ref().unwrap().ended().expect("ended");
+        assert_eq!(end.output_frame, latch.output_frame, "in one block");
+        f.frame(1);
+        f.frame(1);
+        let placed = clips(f.r.t.app.engine.session());
+        let line = f.r.t.app.status.line().into_owned();
+        if audio {
+            assert_eq!(placed.iter().map(|c| (c.0, c.1 + c.2)).collect::<Vec<_>>(), [(take, latch.position.sample)], "up to the latch");
+            assert_eq!(line, RESTARTED);
+        } else {
+            assert_eq!(placed, Vec::new());
+            assert_eq!(line, "Recording stopped: the device you follow restarted. Nothing was recorded.");
+        }
+    }
+}
+
+/// A master that starts again later than a restart takes has stopped: that, and no more, is said.
+#[test]
+fn a_start_long_after_the_stop_is_not_said_to_be_a_restart() {
+    let mut p = Pass::over(Followed::new("followed-end-later"), &[(JUMP, MS, &[STOP]), (JUMP + 60, MS, &[START])], PROMPT);
+    p.f.until_clock(JUMP + 20);
+    assert!(p.app().take_plan.is_none(), "stopped");
+    // The host's clock goes on by more than a second.
+    let epoch = p.app().mono_epoch;
+    p.app().mono_epoch = epoch.checked_sub(std::time::Duration::from_millis(1_001)).unwrap();
+    p.f.until_clock(JUMP + 80);
+    assert!(p.app().is_playing(), "the master plays on");
+    let status = &p.app().status;
+    assert_eq!((status.line().as_ref(), status.until_used()), (STOPPED, None));
 }

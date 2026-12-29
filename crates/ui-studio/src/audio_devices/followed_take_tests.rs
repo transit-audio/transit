@@ -65,6 +65,8 @@ struct Devices {
     noted: Vec<(u8, u32)>,
     /// The notes: (key, the Clock it is played at, the Clock it is released at).
     notes: Vec<(u8, u64, u64)>,
+    /// The next input block has samples in it that are no numbers.
+    invalid: bool,
 }
 
 /// The Clock a message of the master precedes, by how many ns, and the message.
@@ -104,6 +106,7 @@ impl Devices {
             stall::until_every(std::time::Duration::ZERO, "the MIDI ingress worker passes", passed);
         }
         let (value, block, driver) = (signal(self.block), self.block, &self.driver);
+        let value = if std::mem::take(&mut self.invalid) { f32::NAN } else { value };
         self.host.set(self.now() + 1_000_000);
         std::thread::scope(|s| {
             s.spawn(|| {
@@ -178,6 +181,7 @@ impl Followed {
             played: Vec::new(),
             noted: Vec::new(),
             notes: (FIRST_KEY..).zip(NOTES).map(|(key, on)| (key, on, on + 6)).collect(),
+            invalid: false,
         };
         let mut f = Self { r, devices: Rc::new(RefCell::new(devices)), recording: false, finished: 0 };
         f.until("both inputs are listed", |app| app.sync_world().inputs.len() == 2);

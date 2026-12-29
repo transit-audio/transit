@@ -135,12 +135,13 @@ impl StudioApp {
     }
 
     /// Say that the master ended the recording, and what became of the take: kept only when `whole`, all of
-    /// it on the timeline, and the placement's own `report` otherwise. A lost clock keeps its own line, and
-    /// a source that went away has one.
-    pub(crate) fn say_followed_end(&mut self, cause: Option<EndCause>, whole: bool, report: &str) {
-        let take = match self.pass_not_placed.as_deref().or((!whole).then_some(report)) {
-            Some(said) => format!("{}.", said.trim_end_matches('.')),
-            None => "The take is kept up to there.".to_string(),
+    /// it on the timeline, with the `problem` its audio had, and the placement's own `report`, which has
+    /// that problem in it, otherwise. A lost clock keeps its own line, and a source that went away has one.
+    pub(crate) fn say_followed_end(&mut self, cause: Option<EndCause>, whole: bool, problem: Option<&str>, report: &str) {
+        let take = match (self.pass_not_placed.as_deref().or((!whole).then_some(report)), problem) {
+            (Some(said), _) => format!("{}.", said.trim_end_matches('.')),
+            (None, Some(problem)) => format!("The take is kept up to there. {}.", problem.trim_end_matches('.')),
+            (None, None) => "The take is kept up to there.".to_string(),
         };
         self.admission.master_stopped = None;
         match cause {

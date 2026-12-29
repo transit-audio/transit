@@ -1000,7 +1000,7 @@ impl StudioApp {
             placed.is_empty().then(|| NOTHING_RECORDED.to_string())
         };
         let whole = plan.takes.iter().all(|take| on_timeline.contains(&take.track));
-        self.say_followed_end(ended_by_master, whole, &report);
+        self.say_followed_end(ended_by_master, whole, problem.as_deref(), &report);
         self.pass_report = Some(report);
     }
 
