@@ -1075,8 +1075,9 @@ server lists them, and its input paths ("In 1", "In 1-2"...) are its own. The ch
 what the list shows: ticking it reopens nothing, and an input you chose stays chosen and shown when
 you untick it. With no input chosen, transit still opens a hardware input, never a virtual one.
 A sink's monitor is listed as **System Audio (monitor of ...)**; when it is the monitor of the
-output transit plays to, the entry adds ", transit's output", because monitoring it plays the
-output back into itself.
+output transit plays to, the entry adds ", transit's output": it is recorded but not monitored,
+because monitoring it would play the output back into itself. Any other virtual device or monitor is
+monitored once you turn on **Monitor this input** (see "Hearing an input the sound server feeds").
 
 Choosing a virtual device can make the server change its buffer size or rate; transit then stops,
 keeps the take and reopens, as for any buffer size change. Another program's processing delay is
@@ -1100,6 +1101,28 @@ An input you chose that is not on the server, hardware or virtual, opens no inpu
 running, and Audio Devices and the status line say "The chosen input "..." is not present; no input
 opened. Use Reconnect when it is back." The Input list shows it as "... (not present: no input
 opens)". transit never records from another device instead. When it is back, press **Reconnect**.
+
+#### Hearing an input the sound server feeds
+
+On Linux an input can carry whatever the sound server connects to it, the computer's own playback
+included. transit monitors an input as your tracks ask when it is a sound card chosen by its own
+name (ALSA) or a hardware device in the JACK list. Every other input (**default**, **pipewire**,
+**pulse** and the like on ALSA, a virtual device on Native JACK) is recorded and metered but not
+monitored until you say so: an armed or monitoring track shows a small struck badge on its **I**
+button, and Audio Devices shows **Monitor this input** under the Input list while the input is open
+(arm a track to open it). To hear such an input:
+
+1. Turn your speakers down.
+2. Arm the track, open **Audio > Audio Devices** and tick **Monitor this input**.
+
+It takes effect at once and holds for the input as it is open now. It is not saved: when the input
+or the output closes or reopens (a device change, **Apply**, **Reconnect**) or you open a session, it
+is off again. To hear a microphone without it, choose the sound card by its name in the Input list.
+
+The monitor of the output the session plays to is never monitored where transit can tell (on
+Native JACK). transit does not see routing made outside it: a link made in a patchbay, or a stream
+the sound server moves after you ticked the box, can bring the output back into an input that is
+monitored. The same goes for a loopback channel of an interface.
 
 ### The playhead and output latency
 
@@ -1292,7 +1315,9 @@ device to ride on. On Linux the PipeWire or PulseAudio monitor of an output arri
 already and is listed as **System Audio (monitor of ...)** where transit can tell; on Native JACK,
 tick **Show virtual devices** to list monitors and applications (see "Recording an application or a
 virtual device"); otherwise route the monitor to transit's input in pavucontrol's Recording tab or
-in qpwgraph. macOS needs a virtual audio device for now.
+in qpwgraph, with your speakers turned down first. Leave **Monitor this input** off while you
+record the output the session plays to: you already hear it there. macOS needs a virtual audio
+device for now.
 
 System Audio records what the computer plays, as a loopback cable would. You are responsible for
 the rights to what you record.
