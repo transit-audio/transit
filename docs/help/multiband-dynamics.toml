@@ -70,6 +70,31 @@ name = "Up Threshold"
 text = "The handle whose tab points up, on the band's level meter: what is quieter than it is lifted, by the band's Up Ratio, never by more than 36 dB. -60 to 0 dB. Drag it (Shift for fine steps), double-click it for the default, double-click its number to type one. At an Up Ratio of 1:1, the default, it lifts nothing."
 
 [[entry]]
+id = "multiband_dynamics.ratios"
+name = "Ratios"
+text = "The band's Down Ratio and Up Ratio. Click to open Band detail, where their knobs are."
+
+[[entry]]
+id = "multiband_dynamics.down_ratio"
+name = "Down Ratio"
+text = "How firmly the band is pulled down above its Down Threshold: at 4:1, a level 4 dB over it comes out 1 dB over. 1:1 pulls nothing down."
+
+[[entry]]
+id = "multiband_dynamics.up_ratio"
+name = "Up Ratio"
+text = "How firmly the band is lifted below its Up Threshold: at 3:1, a level 3 dB under it comes out 1 dB under. Never lifted by more than 36 dB. 1:1, the default, lifts nothing."
+
+[[entry]]
+id = "multiband_dynamics.attack"
+name = "Attack"
+text = "How fast the band reacts when its level rises, as a base time that Time scales. While Time is not x1.00, the time in use is shown under the label."
+
+[[entry]]
+id = "multiband_dynamics.release"
+name = "Release"
+text = "How fast the band lets go when its level falls, as a base time that Time scales. While Time is not x1.00, the time in use is shown under the label."
+
+[[entry]]
 id = "multiband_dynamics.gain_change"
 name = "Gain change"
 text = "What the band's compression is doing right now, in dB about the center line: up for the boost of quiet detail, down for the reduction of loud peaks, both at once when a band does both. The numbers are the largest of the last second; past 24 dB the bar stops under a cap and the number goes on. It does not include the band's Gain. A band switched off reads off."

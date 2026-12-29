@@ -61,7 +61,7 @@ pub fn label_text(db: f32) -> String {
 }
 
 /// A `size` chevron at `c`, pointing down or up.
-fn chevron(ui: &Ui, c: Pos2, size: [f32; 2], down: bool, stroke: f32, color: Color32) {
+pub(crate) fn chevron(ui: &Ui, c: Pos2, size: [f32; 2], down: bool, stroke: f32, color: Color32) {
     let (w, h) = (size[0] / 2.0, size[1] / 2.0 * if down { 1.0 } else { -1.0 });
     ui.painter().add(egui::Shape::line(vec![c + vec2(-w, -h), c + vec2(0.0, h), c + vec2(w, -h)], Stroke::new(stroke, color)));
 }

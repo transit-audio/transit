@@ -111,8 +111,8 @@ fn the_layout_follows_the_tokens_at_both_scales() {
             assert_eq!(gc, ["+24", "+12", "0", "\u{2212}12", "\u{2212}24"]);
             let tm: Vec<&str> = b.tm_labels.iter().map(|(s, _)| s.as_str()).collect();
             assert_eq!(tm, ["0", "\u{2212}12", "\u{2212}24", "\u{2212}36", "\u{2212}48", "\u{2212}60"]);
-            // The ratio line's row is reserved under the group.
-            assert!(close(b.ratio_row[1], b.group[3] + mb::RATIO_GAP) && close(h(b.ratio_row), mb::RATIO_HEIGHT));
+            // The ratio line under the group.
+            assert!(close(b.ratios.1[1], b.group[3] + mb::RATIO_GAP) && close(h(b.ratios.1), mb::RATIO_HEIGHT));
         }
         // The knob row: every M knob on it at the same top, 12 under the ratio line.
         let row_top = band_top + 244.0;
@@ -173,7 +173,7 @@ fn the_band_headers_print_the_ranges_of_the_used_crossovers() {
 }
 
 #[test]
-fn the_band_detail_bar_summarizes_ratios_and_base_times_and_takes_no_input_until_it_can_open() {
+fn the_band_detail_bar_summarizes_ratios_and_base_times() {
     let (mut t, tr) = T::open();
     // A fresh insert's ratios are 2:1 down and 1:1 up since #816 (the maintainer, 2026-12-13: "A freshly
     // inserted instance should produce no audible change until the musician adjusts a control or
@@ -184,44 +184,6 @@ fn the_band_detail_bar_summarizes_ratios_and_base_times_and_takes_no_input_until
     );
     t.set(tr, "mid_ratio_down", 4.0);
     assert!(t.panel(tr).summary.contains("Mid 4.0:1 / 1.0:1"), "{}", t.panel(tr).summary);
-    // Nothing about the row suggests it opens until slice 5: no chevron is drawn (no line shape in
-    // the room the kit's chevron takes), a click on its title changes nothing and takes no focus,
-    // and it is not in the keyboard focus order.
-    let d = t.panel(tr).detail;
-    let chevron_room = egui::Rect::from_min_max(egui::pos2(d.bar[0], d.bar[1]), egui::pos2(d.title[0], d.bar[3]));
-    let lines_in_room = |t: &T| {
-        fn walk(s: &egui::Shape, room: egui::Rect, n: &mut usize) {
-            match s {
-                egui::Shape::Path(p) if p.points.iter().all(|q| room.contains(*q)) => *n += 1,
-                egui::Shape::LineSegment { points, .. } if points.iter().all(|q| room.contains(*q)) => *n += 1,
-                egui::Shape::Vec(v) => v.iter().for_each(|x| walk(x, room, n)),
-                _ => {}
-            }
-        }
-        let mut n = 0;
-        t.shapes.iter().for_each(|c| walk(&c.shape, chevron_room, &mut n));
-        n
-    };
-    assert_eq!(lines_in_room(&t), 0, "no chevron");
-    let before = (t.panel(tr).window, t.undo_len());
-    t.click(mid(d.title), 1);
-    assert_eq!((t.panel(tr).window, t.undo_len()), before, "a click changes nothing");
-    assert_eq!(t.ctx.memory(|m| m.focused()), None, "and takes no focus");
-    // Tab through every focus stop of the window: the kit's collapse button id never takes focus.
-    let kit_button = egui::Id::new(("multiband_detail", t.window(tr).uid)).with("collapse");
-    let mut seen = Vec::new();
-    for _ in 0..40 {
-        t.key("Tab");
-        if let Some(f) = t.ctx.memory(|m| m.focused()) {
-            let rect = t.ctx.read_response(f).map(|r| r.rect);
-            seen.push(f);
-            let row = egui::Rect::from_min_max(egui::pos2(d.bar[0], d.bar[1]), egui::pos2(d.bar[2], d.bar[3]));
-            // A stop inside the row would be the row's own (an area spanning the screen is not).
-            assert!(rect.is_none_or(|r| !row.expand(0.5).contains_rect(r)), "a focus stop in the Band detail row: {rect:?}");
-        }
-    }
-    assert!(!seen.is_empty(), "negative control: Tab does move focus through the window's controls");
-    assert!(!seen.contains(&kit_button), "the Band detail row is not a focus stop");
 }
 
 /// Every meter reads the device (#448): silence draws nothing in any well, a loud block draws in all

@@ -132,6 +132,17 @@ pub const STOP_LABEL: &str = "1 oct min";
 pub const STOP_KNOCKOUT: [f32; 2] = [56.0, 12.0];
 /// The crossovers' defaults (the frequency strip's handles).
 pub const CROSSOVER_DEFAULTS: [f32; 2] = [90.0, 2500.0];
+/// Band detail's panel: its padding (top, sides, bottom), its distance under the bar, the legend's
+/// column under the main column, a knob's slot, and the cards with their radius, padding (top,
+/// bottom), the name's inset and the gap under it.
+pub const DETAIL_PADDING: [f32; 3] = [12.0, 16.0, 14.0];
+pub const DETAIL_GAP: f32 = 12.0;
+pub const DETAIL_LEGEND: f32 = 196.0;
+pub const DETAIL_SLOT: f32 = 56.0;
+pub const DETAIL_CARD_RADIUS: f32 = 6.0;
+pub const DETAIL_CARD_PADDING: [f32; 2] = [8.0, 4.0];
+pub const DETAIL_NAME_INSET: f32 = 10.0;
+pub const DETAIL_NAME_GAP: f32 = 4.0;
 /// The note row a refused edit opens under the hero.
 pub const NOTE_ROW: f32 = 24.0;
 
@@ -282,20 +293,20 @@ pub const METRICS: &[(&str, f32)] = &[
     ("crossover/dividerBottomInset", DIVIDER_BOTTOM_INSET),
     ("crossover/defaults/0", CROSSOVER_DEFAULTS[0]),
     ("crossover/defaults/1", CROSSOVER_DEFAULTS[1]),
-    ("detail/knobSlot", 56.0),
-    ("detail/legendColumn", 196.0),
-    ("detail/gap", 12.0),
-    ("detail/padding/0", 12.0),
-    ("detail/padding/1", 16.0),
-    ("detail/padding/2", 14.0),
-    ("detail/padding/3", 16.0),
-    ("detail/card/radius", 6.0),
-    ("detail/card/padding/0", 8.0),
+    ("detail/knobSlot", DETAIL_SLOT),
+    ("detail/legendColumn", DETAIL_LEGEND),
+    ("detail/gap", DETAIL_GAP),
+    ("detail/padding/0", DETAIL_PADDING[0]),
+    ("detail/padding/1", DETAIL_PADDING[1]),
+    ("detail/padding/2", DETAIL_PADDING[2]),
+    ("detail/padding/3", DETAIL_PADDING[1]),
+    ("detail/card/radius", DETAIL_CARD_RADIUS),
+    ("detail/card/padding/0", DETAIL_CARD_PADDING[0]),
     ("detail/card/padding/1", 0.0),
-    ("detail/card/padding/2", 4.0),
+    ("detail/card/padding/2", DETAIL_CARD_PADDING[1]),
     ("detail/card/padding/3", 0.0),
-    ("detail/card/nameInset", 10.0),
-    ("detail/card/nameGap", 4.0),
+    ("detail/card/nameInset", DETAIL_NAME_INSET),
+    ("detail/card/nameGap", DETAIL_NAME_GAP),
     ("noteRow", NOTE_ROW),
     ("neutralHint/gap", NEUTRAL_HINT_GAP),
     ("card/width", 268.0),

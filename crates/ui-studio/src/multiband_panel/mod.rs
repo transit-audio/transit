@@ -22,7 +22,7 @@
 //! so a drag is one undo step), takes MIDI Learn and its help entry, and records a
 //! [`RowLayout`] in the window's [`EditorLayout`]. The panel's own record is [`MultibandLayout`].
 
-mod detail;
+pub(crate) mod detail;
 mod handle;
 mod hero;
 pub(crate) mod meters;
@@ -33,6 +33,8 @@ pub mod window;
 
 #[cfg(test)]
 mod controls_tests;
+#[cfg(test)]
+mod detail_tests;
 #[cfg(test)]
 mod hero_tests;
 #[cfg(test)]
@@ -59,7 +61,7 @@ use crate::widgets::{self, knob, r4};
 use egui::{Align2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use transit_model::TrackId;
 
-pub use detail::DetailRecord;
+pub use detail::{CardRecord, DetailRecord};
 pub use hero::{BandRecord, IoRecord};
 pub use meters::{GainRecord, LevelRecord};
 pub use strip::{CrossoverRecord, StripRecord};
@@ -74,8 +76,8 @@ pub const DESIGN_WIDTH: f32 = tokens::multiband::DESIGN_WIDTH;
 /// The narrowest the window's content lays out (`width_tests`, the 326-X method): the narrowest
 /// multiple of 8 at which, at 1 and 1.5 pixels per point and every knob at the widest value it
 /// prints, no label, readout, header text or button meets its neighbor or leaves its column.
-/// Measured: at 1,032 the meter groups (199) no longer fit the band columns at either scale.
-pub const MIN_WIDTH: f32 = 1040.0;
+/// Measured: at 1,104 Band detail's four knobs no longer fit their cards at either scale.
+pub const MIN_WIDTH: f32 = 1112.0;
 /// The footer under the content.
 pub const FOOTER_H: f32 = 32.0;
 
@@ -103,6 +105,10 @@ pub fn help(param: &str) -> Option<Id> {
             ("low" | "mid" | "high", "on") => Id::MultibandBandOn,
             ("low" | "mid" | "high", "thr_down") => Id::MultibandDownThreshold,
             ("low" | "mid" | "high", "thr_up") => Id::MultibandUpThreshold,
+            ("low" | "mid" | "high", "ratio_down") => Id::MultibandDownRatio,
+            ("low" | "mid" | "high", "ratio_up") => Id::MultibandUpRatio,
+            ("low" | "mid" | "high", "attack") => Id::MultibandAttack,
+            ("low" | "mid" | "high", "release") => Id::MultibandRelease,
             _ => return None,
         },
     })
@@ -177,7 +183,7 @@ pub struct MultibandLayout {
     pub meters_read: bool,
     /// The handle whose value field is open (it keeps Escape).
     pub typing: Option<egui::Id>,
-    /// The Band detail row (collapsed, paint only until slice 5).
+    /// Band detail: its bar and, while open, its panel.
     pub detail: DetailRecord,
     pub summary: String,
     pub load: String,
@@ -265,10 +271,28 @@ pub(crate) fn knob_at(
     top: f32,
     lay: &mut EditorLayout,
     out: &mut MultibandLayout,
-) -> Rect {
-    let c = knob::cell(size);
+) {
+    knob_with(app, ui, dev, id, label, size, cx, top, None, lay, out);
+}
+
+/// [`knob_at`] with a sub-label's row between the label and the value (blank for an empty `sub`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn knob_with(
+    app: &mut StudioApp,
+    ui: &mut Ui,
+    dev: Dev,
+    id: &str,
+    label: &str,
+    size: knob::Size,
+    cx: f32,
+    top: f32,
+    sub: Option<&str>,
+    lay: &mut EditorLayout,
+    out: &mut MultibandLayout,
+) {
+    let c = knob::cell_with(size, sub.is_some());
     let cell = Rect::from_min_size(pos2(cx - c.x / 2.0, top), c);
-    let Some(p) = dev.param(id) else { return cell };
+    let Some(p) = dev.param(id) else { return };
     let v = dev.value(app, id);
     let text = value_text(app, p, v);
     let entry = crate::device_editor::entry_text(p, v, app.ui.middle_c);
@@ -284,7 +308,7 @@ pub(crate) fn knob_at(
         bipolar: bipolar(p) || p.id == "time",
         modulation: None,
         disabled: false,
-        sub: None,
+        sub,
         live: None,
     };
     let mut ch = child(ui, cell);
@@ -298,7 +322,12 @@ pub(crate) fn knob_at(
     }
     finish(app, &ch, dev, p.id, &shown.response, shown.response.rect, new, lay);
     out.knobs.push(KnobRecord { param: p.id.to_string(), label: label.to_string(), knob: shown.layout });
-    cell
+}
+
+/// The accessible name and state of a band's solo or power button: the parameter's (`Low Solo`).
+fn name_toggle(resp: &egui::Response, dev: Dev, param: &str, on: bool) {
+    let name = dev.param(param).map_or("", |p| p.name);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, name));
 }
 
 /// A band's power button (24 square, `surface.panel` with a 1 px `line`, the power glyph 12 in
@@ -307,6 +336,7 @@ pub(crate) fn power_button(app: &mut StudioApp, ui: &mut Ui, dev: Dev, param: &s
     let t = &TOKENS;
     let on = dev.on(app, param);
     let resp = ui.interact(rect, egui::Id::new(("multiband_power", dev.uid(), param)), Sense::click());
+    name_toggle(&resp, dev, param, on);
     let fill = if resp.hovered() { t.button_hover } else { t.surface_panel };
     ui.painter().rect(rect, radius::SEGMENT, fill, Stroke::new(1.0, t.line), StrokeKind::Inside);
     let ink = if on { t.signal } else { t.text_faint };
@@ -329,6 +359,7 @@ pub(crate) fn solo_button(app: &mut StudioApp, ui: &mut Ui, dev: Dev, param: &st
         true,
         Some(rect.width()),
     );
+    name_toggle(&tg.response, dev, param, on);
     finish(app, ui, dev, param, &tg.response, rect, tg.toggled.then_some(if on { 0.0 } else { 1.0 }), lay);
     let (_, ink, _) = widgets::toggle::colors(widgets::toggle::Role::Solo, on, true);
     out.buttons.push(ButtonRecord { param: param.to_string(), rect: r4(rect), on, ink });
@@ -349,12 +380,12 @@ pub(crate) fn section_label(ui: &Ui, at: egui::Pos2, align: Align2, text: &str) 
 
 /// The panel's content height at `width` (the window's inside), for the window's size (every
 /// frame). It does not depend on the width: the band columns shrink sideways only.
-pub fn content_height(app: &StudioApp, _ctx: &egui::Context, key: (TrackId, usize), _width: f32) -> f32 {
-    app.builtin_at(key).map_or(0.0, |ins| body_height() + note::height(app, &ins))
+pub fn content_height(app: &StudioApp, ctx: &egui::Context, key: (TrackId, usize), _width: f32) -> f32 {
+    app.builtin_at(key).map_or(0.0, |ins| body_height() + note::height(app, &ins) + detail::height(app, ctx))
 }
 
-/// The body's height without a note: the paddings, the hero, the gap and the Band detail bar
-/// (collapsed).
+/// The body's height without a note and with Band detail collapsed: the paddings, the hero, the gap
+/// and the section bar.
 pub fn body_height() -> f32 {
     2.0 * space::WINDOW_PADDING + hero::height() + space::PANEL_GAP + widgets::section_bar::HEIGHT
 }
@@ -376,8 +407,8 @@ pub(crate) fn body(app: &mut StudioApp, ui: &mut Ui, dev: Dev, lay: &mut EditorL
         out.note = Some(note::show(ui, Rect::from_min_size(pos2(x, y), vec2(w, tokens::multiband::NOTE_ROW)), &text));
         y += tokens::multiband::NOTE_ROW + space::PANEL_GAP;
     }
-    detail::bar(app, ui, dev, Rect::from_min_size(pos2(x, y), vec2(w, widgets::section_bar::HEIGHT)), out);
-    y += widgets::section_bar::HEIGHT + space::WINDOW_PADDING;
+    let bar = Rect::from_min_size(pos2(x, y), vec2(w, widgets::section_bar::HEIGHT));
+    y += widgets::section_bar::HEIGHT + detail::show(app, ui, dev, bar, lay, out) + space::WINDOW_PADDING;
     ui.allocate_rect(Rect::from_min_max(origin, pos2(origin.x + width, y)), Sense::hover());
 }
 

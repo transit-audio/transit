@@ -24,6 +24,8 @@ pub struct T {
     pub low_latency: Vec<u64>,
     /// How soon the last frame asked for the next one.
     pub repaint: std::time::Duration,
+    /// The accessible names of the widgets the keyboard focus moved to.
+    pub focused: Vec<String>,
 }
 
 pub fn mid(r: [f32; 4]) -> (f32, f32) {
@@ -54,6 +56,7 @@ impl T {
             screen: egui::vec2(1400.0, 900.0),
             low_latency: Vec::new(),
             repaint: std::time::Duration::MAX,
+            focused: Vec::new(),
         };
         t.frames(3);
         t
@@ -76,6 +79,10 @@ impl T {
                 app.ui(ui);
             });
             self.shapes = out.shapes;
+            self.focused.extend(out.platform_output.events.iter().filter_map(|e| match e {
+                egui::output::OutputEvent::FocusGained(info) => info.label.clone(),
+                _ => None,
+            }));
             self.repaint = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
             out.textures_delta.clear();
         }

@@ -5,7 +5,7 @@
 //!
 //! Top to bottom in the bands area: the frequency strip ([`strip`]) with its label row, its gap, then the band columns: the header row, the
 //! meter group (the gain change meter beside the threshold meter; [`meters`] draws in both), the
-//! ratio line's row (reserved, empty until installment 3) and the shared knob row.
+//! ratio line and the shared knob row.
 
 use super::meters::{self, GainRecord, LevelRecord, MeterState};
 use super::strip;
@@ -38,8 +38,8 @@ pub struct BandRecord {
     pub range_rect: [f32; 4],
     pub solo: [f32; 4],
     pub power: [f32; 4],
-    /// The meter group, the gain change well and the threshold well, the threshold meter's clip
-    /// cell, and the ratio line's reserved row.
+    /// The meter group, the gain change well and the threshold well, and the threshold meter's clip
+    /// cell.
     pub group: [f32; 4],
     pub gain_change: [f32; 4],
     /// What the gain change meter drew in its well, and its readouts.
@@ -50,7 +50,8 @@ pub struct BandRecord {
     /// The levels the threshold meter drew in its well.
     pub level: LevelRecord,
     pub clip: [f32; 4],
-    pub ratio_row: [f32; 4],
+    /// The ratio line as printed, its box and its ink.
+    pub ratios: (String, [f32; 4], Color32),
     /// The scale labels as printed and where they sit: the gain change meter's, the threshold
     /// meter's.
     pub gc_labels: Vec<(String, [f32; 4])>,
@@ -258,13 +259,30 @@ fn band(
     for db in mb::TM_LABELS {
         rec.tm_labels.push(scale_label(ui, db, Align2::LEFT_CENTER, pos2(sx, tm_y(tm, db))));
     }
-    // The ratio line's row: reserved until installment 3 draws it.
-    let ry = gy + mb::GROUP_H + mb::RATIO_GAP;
-    rec.ratio_row = [col.min.x, ry, col.max.x, ry + mb::RATIO_HEIGHT];
+    rec.ratios = ratio_line(app, faded, dev, b, pos2(col.center().x, gy + mb::GROUP_H + mb::RATIO_GAP));
     // The band's Gain on the knob row.
     ui.multiply_opacity(gain_opacity);
     knob_at(app, ui, dev, &format!("{id}_gain"), "Gain", knob::Size::M, col.center().x, knob_top, lay, out);
     out.bands.push(rec);
+}
+
+/// Band `b`'s ratios as their knobs print them, centered on `top`: a button that opens Band detail,
+/// where the knobs are, or keeps it open.
+fn ratio_line(app: &mut StudioApp, ui: &Ui, dev: Dev, b: usize, top: egui::Pos2) -> (String, [f32; 4], Color32) {
+    let (id, name) = BANDS[b];
+    let [down, up] = ["ratio_down", "ratio_up"].map(|f| dev.text(app, &format!("{id}_{f}")));
+    let text = format!("\u{2193} {down} \u{b7} \u{2191} {up}");
+    let w = widgets::role_size(ui.painter(), &tokens::READOUT_DISPLAY, &text).x;
+    let r = Rect::from_min_size(pos2(top.x - w / 2.0, top.y), egui::vec2(w, mb::RATIO_HEIGHT));
+    let resp = ui.interact(r, egui::Id::new(("multiband_ratios", dev.uid(), id)), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{name} ratios: down {down}, up {up}. Open Band detail")));
+    crate::help::hover(ui, &resp, Id::MultibandRatios);
+    if resp.clicked() {
+        super::detail::set_open(app, true);
+    }
+    let ink = if resp.hovered() { TOKENS.text_muted } else { TOKENS.text_faint };
+    widgets::role_text(ui.painter(), &tokens::READOUT_DISPLAY, &text, ink, Align2::CENTER_CENTER, r.center());
+    (text, r4(r), ink)
 }
 
 /// In (`left` true) or Out at `col`: the header, the stereo pair of wells with their clip cells and
