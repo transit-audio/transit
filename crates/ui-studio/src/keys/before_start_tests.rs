@@ -177,3 +177,57 @@ fn the_quantize_preview_stops_at_the_cycle_as_the_edit_does() {
     t.click(mid(t.app.keys.layout.quantize_apply));
     assert_eq!(spots(&t), preview, "Apply leaves what the preview showed");
 }
+
+/// A double-click on the part of the cycle before the clip's start draws a note there, as it does
+/// after the start: with one clip open, and with another open beside it (#992).
+#[test]
+fn a_double_click_draws_a_note_anywhere_in_the_cycle() {
+    for several in [false, true] {
+        let mut t = split_loop();
+        if several {
+            let s = t.app.engine.session();
+            let (a, b) = (s.tempo.tick_to_samples(12 * Q, s.sample_rate), s.tempo.tick_to_samples(16 * Q, s.sample_rate));
+            let track = t.app.run("track.new", json!({"kind": "instrument"})).unwrap()["tracks"][0].as_u64().unwrap();
+            let other = t.app.run("midi.new_clip", json!({"tracks": [track], "start": a, "end": b})).unwrap()["clip"].as_u64().unwrap();
+            t.app.run("edit.select", json!({"clips": [t.clip.0, other]})).unwrap();
+            assert!(t.app.open_keys(t.clip));
+            t.frames(3);
+            assert_eq!(t.app.keys.layout.clips.len(), 2);
+        }
+        let step = t.app.keys_step();
+        let undo = t.undo_len();
+        t.frames(40);
+        t.click_n(t.at((-2 * Q + step / 3) as f64, 66), 2, json!({}));
+        assert_eq!(spots(&t), [LOW, (66, -2 * Q, step), MID, HIGH], "several open {several}: {}", t.app.status);
+        assert_eq!(t.undo_len(), undo + 1);
+        let sounds = {
+            let s = t.app.engine.session();
+            let c = s.find_clip(t.clip).unwrap().1;
+            transit_mix::clip_note_ons(s, t.track, c.start, c.length as usize).iter().filter(|(_, key)| *key == 66).count()
+        };
+        assert_eq!(sounds, 2, "it plays in every repeat");
+        // Before the cycle nothing plays, and nothing is drawn.
+        let first = spots(&t);
+        t.app.keys.scroll = (-4 * Q) as f64;
+        t.frames(41);
+        t.click_n(t.at((-3 * Q - step) as f64, 66), 2, json!({}));
+        assert_eq!(spots(&t), first, "several open {several}: before the cycle");
+    }
+}
+
+/// Off the grid, a double-click on the cycle's first part of a cell draws at the cycle's start.
+#[test]
+fn a_note_drawn_in_the_cell_the_cycle_starts_in_starts_with_the_cycle() {
+    let mut t = T::open();
+    let bar = t.loop_to_bars(0, 4);
+    let s = t.app.engine.session();
+    let cut = s.tempo.tick_to_samples(bar + bar * 7 / 16 + 10, s.sample_rate);
+    t.app.run("edit.trim_clip", json!({"clip": t.clip.0, "start": cut})).unwrap();
+    assert!(t.app.open_keys(t.clip));
+    t.frames(3);
+    let lo = t.app.keys.layout.loop_cycle.unwrap().0;
+    let step = t.app.keys_step();
+    assert_ne!(lo % step, 0, "the cycle starts between grid lines");
+    t.click_n(t.at((lo + 4) as f64, 66), 2, json!({}));
+    assert_eq!(spots(&t), [(66, lo, step)]);
+}

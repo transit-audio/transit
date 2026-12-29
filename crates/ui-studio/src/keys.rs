@@ -875,13 +875,15 @@ fn grid_input(app: &mut StudioApp, ui: &mut Ui, map: &Map, grid: Rect, vel: Rect
             None => {
                 let pitch = map.pitch(pos.y);
                 let start = map.floor(map.tick(pos.x));
+                // The cell a cycle starts in can begin before it: the note starts with the cycle.
+                let start = if start < cv.first && map.tick(pos.x) >= cv.first as f64 { cv.first } else { start };
                 if app.keys.focus && all.target(start).is_none_or(|part| part.clip != all.parts[0].clip) {
                     app.status.set("Outside the focused clip: draw inside it");
                 } else if !all.several() && start >= cv.len {
                     app.status.set("Outside the clip: drag the clip end to extend");
                 } else if all.several() && all.target(start).is_none() {
                     app.status.set("Outside the open clips: draw inside one of them");
-                } else if (0..=127).contains(&pitch) && (start >= 0 || all.several()) {
+                } else if (0..=127).contains(&pitch) && (start >= cv.first || all.several()) {
                     let n = Note {
                         pitch: rows::entry_pitch(map, pitch as u8),
                         velocity: app.ui.keys.velocity.clamp(1, 127),

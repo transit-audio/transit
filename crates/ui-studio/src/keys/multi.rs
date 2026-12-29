@@ -159,12 +159,14 @@ impl Composite {
     }
 
     /// The clip a new note at `start` goes to: the foreground when it is the only one, else the
-    /// foreground or the first other clip whose span holds `start`; none outside every clip.
+    /// foreground or the first other clip whose span holds `start`, then one whose loop's cycle does
+    /// from before the clip's start (#992); none outside every clip.
     pub(super) fn target(&self, start: i64) -> Option<&Part> {
         if !self.several() {
             return self.parts.first();
         }
-        self.parts.iter().find(|p| start >= p.off && start < p.off + p.len)
+        let from = |lead: bool| self.parts.iter().find(move |p| start >= p.off + if lead { p.first } else { 0 } && start < p.off + p.len);
+        from(false).or_else(|| from(true))
     }
 }
 
