@@ -565,6 +565,7 @@ impl MixEngine {
         let live_in = LiveInput {
             input: &self.input,
             input_offset: offset,
+            withheld: &self.withheld,
             monitor_only: self.monitor_only,
             follow_span,
             recording: self.recording,

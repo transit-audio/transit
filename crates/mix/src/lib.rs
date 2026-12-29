@@ -239,6 +239,9 @@ mod tests;
 mod touch;
 #[cfg(test)]
 mod touch_tests;
+mod withheld_input;
+#[cfg(test)]
+mod withheld_input_tests;
 mod write_observe;
 #[cfg(test)]
 mod write_observe_tests;
@@ -337,6 +340,7 @@ use strip::{LiveInput, StripRender, head_latency, note_insert_latency, process_m
 pub use strip_pool::{HELD_SECS, StripFaultsReader};
 pub use touch::TOUCH_RETURN_S;
 use touch::TouchRamps;
+pub use withheld_input::WithheldInput;
 pub use write_stamp::{AppId, EvRef, Stage, StampKind, StampLane, WRITE_STAMPS, WriteOmissions, WriteStamp, WriteStamps};
 
 /// Default (stereo) main mix width. The actual width is [`main_channels`].
@@ -980,6 +984,9 @@ pub struct MixEngine {
     main_arrival: usize,
     /// Live input for the next block (planar), set by the audio host for input monitoring.
     pub input: Vec<Vec<f32>>,
+    /// The channels of `input` withheld from the mix this block: metered, never played
+    /// ([`Self::withhold_input`]).
+    withheld: WithheldInput,
     /// The live input of the next block was read aligned from the output converter's coordinates
     /// with the #709 converter term in force (ADR 0015, Amendment 2026-11-16, rules 3 and 5), set by
     /// the audio host with `input`: hardware inserts and External Instruments then report their term
@@ -1072,6 +1079,7 @@ impl MixEngine {
             latency: 0,
             main_arrival: 0,
             input: Vec::new(),
+            withheld: WithheldInput::default(),
             input_aligned: false,
             monitor_only: false,
             follow_span: None,

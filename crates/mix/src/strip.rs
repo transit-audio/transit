@@ -34,6 +34,9 @@ use transit_rt::phase_marker::Phase;
 pub(crate) struct LiveInput<'a> {
     pub(crate) input: &'a [Vec<f32>],
     pub(crate) input_offset: usize,
+    /// The live input channels withheld from `input` this block ([`crate::withheld_input`]): only
+    /// the input meter reads them.
+    pub(crate) withheld: &'a crate::withheld_input::WithheldInput,
     pub(crate) monitor_only: bool,
     /// [`MixEngine::follow_span`] while playing: the session samples the block covers.
     pub(crate) follow_span: Option<i64>,
