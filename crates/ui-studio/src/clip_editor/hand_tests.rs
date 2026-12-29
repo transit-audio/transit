@@ -333,3 +333,24 @@ fn going_back_from_zoom_to_clip_brings_back_only_the_view() {
     assert_eq!(r.l().view, before);
     assert!(!r.app.clip_editor.hand.stopped(), "the playhead is in view");
 }
+
+/// X with the view already back where it was changes nothing, also with the playhead out of view.
+#[test]
+fn going_back_to_the_view_as_it_is_does_not_stop_following() {
+    for back in [true, false] {
+        let mut r = R::playing_close();
+        let before = r.app.clip_editor.view;
+        r.app.clip_editor_zoom_to_clip();
+        // Before the clip.
+        r.at(-2 * BAR);
+        assert_ne!(r.l().view, before);
+        if back {
+            r.app.clip_editor.view = before;
+            r.frames(1);
+        }
+        r.app.clip_editor_zoom_back();
+        r.at(-2 * BAR);
+        assert_eq!(r.l().view, before);
+        assert_eq!(r.app.clip_editor.hand.stopped(), !back, "brought back by hand first: {back}");
+    }
+}

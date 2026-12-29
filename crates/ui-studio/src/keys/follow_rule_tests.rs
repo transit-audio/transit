@@ -434,6 +434,52 @@ fn a_little_sideways_drift_of_a_pitch_scroll_does_not_stop_following() {
     }
 }
 
+/// The wheel's points sideways and down, a frame each, `None` a frame in which it rests: whether they
+/// stopped following. egui passes on steps shorter than 8 points as they come and spreads longer ones.
+fn wheel_stops(way: &[Option<(f32, f32)>]) -> bool {
+    let (mut t, bar) = T::playing_close(4);
+    t.app.keys.scroll = (bar / 16) as f64;
+    t.playhead_at(bar / 8);
+    let p = t.grid_mid();
+    t.pointer(egui::Event::PointerMoved(egui::pos2(p.0, p.1)));
+    for by in way {
+        let held = t.view();
+        let Some((dx, dy)) = by else {
+            t.frames(1);
+            assert_eq!(t.view(), held, "the wheel rests");
+            continue;
+        };
+        let delta = egui::vec2(*dx, *dy);
+        t.pointer(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, phase: egui::TouchPhase::Move, modifiers: Default::default() });
+        assert_ne!(t.view().0, held.0, "{delta} moved the view in time");
+    }
+    assert!(t.on_screen(bar / 8), "the playhead stays in view");
+    t.app.keys.hand.stopped()
+}
+
+/// A wheel scroll straight sideways is a scroll in time however short it is.
+#[test]
+fn a_short_scroll_straight_sideways_stops_following() {
+    assert!(wheel_stops(&[Some((-3.0, 0.0))]));
+    assert!(wheel_stops(&[Some((3.0, 0.0))]));
+}
+
+/// The drift of one scroll adds up while it lasts: the same drift after the wheel rested starts again.
+#[test]
+fn the_drift_of_a_pitch_scroll_starts_again_after_the_wheel_rests() {
+    let drift = Some((-4.0, 6.0));
+    assert!(wheel_stops(&[drift, drift]), "one scroll");
+    assert!(!wheel_stops(&[drift, None, drift, None, drift]), "three scrolls");
+}
+
+/// Drift to one side and back is none.
+#[test]
+fn the_drift_of_a_pitch_scroll_there_and_back_cancels() {
+    let (left, right) = (Some((5.0, 6.0)), Some((-5.0, 6.0)));
+    assert!(!wheel_stops(&[left, right, left, right]));
+    assert!(wheel_stops(&[left, right, right, right]), "it went on to one side");
+}
+
 /// A zoom already at its limit changes nothing, also where the playhead is out of view.
 #[test]
 fn a_zoom_at_its_limit_does_not_stop_following() {
@@ -455,6 +501,21 @@ fn a_zoom_at_its_limit_does_not_stop_following() {
         t.input("ui.zoom", json!({"x": p.0, "y": p.1, "factor": 1.0 / factor, "steps": 1}));
         assert!(t.app.keys.hand.stopped(), "away from {ppq}");
     }
+}
+
+/// Zooming out at the left end changes only the zoom: with the playhead out of view it stops following.
+#[test]
+fn a_zoom_that_keeps_the_left_edge_stops_following() {
+    // The loop has played out.
+    let (mut t, bar) = T::playing_close(4);
+    t.playhead_at(5 * bar);
+    let held = t.view();
+    assert!(!t.app.keys.hand.stopped());
+    let p = t.grid_mid();
+    t.input("ui.zoom", json!({"x": p.0, "y": p.1, "factor": 0.8, "steps": 1}));
+    let v = t.view();
+    assert!(held.0 == 0.0 && v.0 == 0.0 && v.1 > held.1, "{held:?}, {v:?}");
+    assert!(t.app.keys.hand.stopped());
 }
 
 /// The pointer over the roll as it is, a frame an event.
