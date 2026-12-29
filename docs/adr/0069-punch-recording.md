@@ -210,6 +210,7 @@ Written under ADR 0062 section 14's checklist for added states. On acceptance, i
 | O1 to O5 (older tickets only in RE) | unchanged | — |
 | O6 Player stopped by itself | unchanged | S!; retained := the observed position; the pass's end is the record-off's applied frame if its receipt has arrived, else the observed stop position as today; deferred released once, in order, in Stopped (9.5) |
 | O7 | unchanged | — |
+| O8 the audio thread ended the pass itself: following a clock took the playback away from under it (#940) | `!`, the take placed with the end the audio thread gave; then Playing when fresh playback is observed, else Stopped | as the R column; the audio thread's end is the pass's end when it came before the record-off applied; deferred released once, in order, in that phase (9.5) |
 | E1 render start | unchanged | Tx |
 | E2 to E5, W1, H2 | unchanged | — |
 | V1 output trouble, V2 input trouble, V5 MIDI transport lost | unchanged | STp!, deferred discarded, msg (V5: as R; its every-column header discards the deferred commands, as 9.5 says) |

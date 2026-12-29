@@ -2632,3 +2632,36 @@ The judge's note on the Discard-while-storing test lapses with the two-window te
    unavailable ("has changed since") although the origin is still there: a safe refusal, not proof that the
    origin is gone. The routes back are a document that lists the pass whole (O.2.9) and later task O5. Known
    limitation, not a blocker.
+
+## Amendment 2026-12-28: an interrupted recording over a followed clock
+
+**Status:** proposed (#940).
+
+A recording made while following an external clock ends where the clock's master takes the playback away: its
+Stop, a new Start or Continue, or a lost clock. Its take files run on past that place until transit has
+finished them. So the end of an interrupted one cannot be told from how long its files are, as the end of any
+other interrupted recording is.
+
+1. **A recording over a followed clock is placed by recovery only up to an end that was saved.** The recording
+   plan says that a clock was followed, and has the end once it is known: the audio's in samples since the
+   latch, and the MIDI's as the followed clock counted them, which differ at another tempo than the session's.
+   Until then the plan is written marked as one that is not placed.
+2. **While it records, transit saves how far it has come.** At each block the audio thread tells the frame and
+   the session position the recording has reached; it tells them only while the recording goes on, so whatever
+   ends it lies at or past them. The host reads both, hands the MIDI journal's lines to the file, and then
+   gives both to the autosave's thread, which appends one line to `recording-reached.jsonl` beside the plan: at
+   most every 250 ms, about 80 bytes, not synced, as the journal's lines are not.
+3. **Recovery without a written end places the recording up to the newest line,** the audio and the MIDI each
+   by its own figure, as it places one that ended there, and says so. A take whose file holds less is placed
+   with what it holds. Not placed is what came after: at most what was recorded since the last look of the host
+   that saved a line, a quarter of a second and one look. Its audio stays in the take's file, past the clip's
+   edge. Its notes are never moved to the end: when the journal holds any, a copy of it is kept beside it and
+   listed with the session, since recovery deletes the journal it placed.
+4. **With neither, nothing is placed:** the files and the journal are kept and listed, with the reason (A.4).
+   That is a recording interrupted before the first look after its latch. Its audio can be imported by hand;
+   nothing in transit places the MIDI of a kept journal yet.
+
+A line names its pass, so one left by an earlier pass is not used; one a crash cut off is passed over for the
+line before it. An older build does not know the lines and keeps such a recording without placing it, by the
+mark in the plan. The lines are apart from the plan because writing the plan writes the whole session with it,
+synced, and apart from the MIDI journal because a recording of audio alone has none.

@@ -592,9 +592,12 @@ and off as for Transport. In this mode the device owns transit's transport:
   nothing was recorded before the end, or the take could not be placed, the line says that instead.
   A Song Position or a Continue sent while the device is running ends nothing.
 - If transit is interrupted (a crash or a power cut) while it records this way, the next launch
-  places the take only when transit had already saved where it ended. Otherwise the take's files are
-  kept in the session's Audio Files, listed as not placed with the reason, and nothing is put on the
-  timeline at a place transit cannot vouch for. This is also so when the device never restarted.
+  places the take up to its end, when transit had saved it, or else up to where transit last saw it
+  recording, which it saves about four times a second. Anything recorded after that is not put on
+  the timeline, because the device may have moved playback meanwhile, and the recovery message says
+  so: the audio is still in the take's file, past the clip's edge, and notes stay in a copy of the
+  take's MIDI journal in Audio Files, which transit cannot place yet. When transit was interrupted
+  before it had saved anything of the take, its files are kept and listed as not placed.
 - Record with Cycle on is refused while transit follows a clock: nothing is armed or started, and
   the status line says "Cannot record: Cycle is on while following an external clock. Switch Cycle
   off, then press Record." Cycle on means the Cycle button, with or without a cycle region.
