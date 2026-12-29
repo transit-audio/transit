@@ -250,6 +250,7 @@ impl Player {
         self.test_refusal(drain::TestRefusal::UpdateSession)?;
         #[cfg(feature = "test-hooks")]
         self.run_before_replacement();
+        self.end_input_choice();
         self.owner()?.replace_session(session)
     }
     /// Whether the session last requested holds the same tempo events as `tempo` (ADR 0066 section
@@ -292,9 +293,9 @@ impl Player {
     }
     pub fn set_input(&self, input: Arc<record::InputRing>) -> Result<SessionRequestId, PlayerError> {
         let system = input.system_channel().and_then(|c| u16::try_from(c).ok());
-        // Before the plan can read the ring: whether its System Audio pair is heard beside this
-        // output (it is not until this says so).
-        self.judge_system_audio(&input);
+        // Before the plan can read the ring: what of it is heard beside this output (its System
+        // Audio pair, and an input that may carry playback, are not until this says so).
+        self.judge_input(&input);
         let id = self.owner()?.set_input(Some(Arc::clone(&input)))?;
         self.plan_input.set(true);
         if let Ok(mut ring) = self.plan_ring.try_borrow_mut() {
@@ -928,6 +929,7 @@ mod low_latency;
 mod midi_api;
 mod midi_handoff_api;
 pub use midi_handoff_api::MidiInputs;
+mod input_source;
 mod midi_map_api;
 #[cfg(test)]
 mod midi_map_tests;
@@ -958,6 +960,8 @@ fn external_unavailable(session: &Session, status: Option<&super::midi_out::Outp
 mod external_measure_tests;
 #[cfg(test)]
 mod external_tests;
+#[cfg(test)]
+mod input_source_tests;
 #[cfg(test)]
 mod monitor_armed_tests;
 #[cfg(test)]
