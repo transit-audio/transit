@@ -134,8 +134,10 @@ pub struct MultibandLayout {
     pub title: TitleLayout,
     /// The hero panel.
     pub hero: [f32; 4],
-    /// The label row's labels (`MAIN`, `BANDS`) and where they sit.
+    /// The label row's labels (`MAIN`, `BANDS`, `Meters`) and where they sit.
     pub labels: Vec<(String, [f32; 4])>,
+    /// The ballistics choice at the label row's right end (`PEAK · AVG`).
+    pub choice: Option<widgets::segmented::SegmentedLayout>,
     /// The neutral hint in the label row, 12 after `BANDS`, while shown (#816).
     pub neutral_hint: Option<(String, [f32; 4])>,
     /// Every column: `main`, `in`, `low`, `gutter.0`, `mid`, `gutter.1`, `high`, `out`.

@@ -83,7 +83,7 @@ fn the_layout_follows_the_tokens_at_both_scales() {
         let body_top = inner_top + mb::LABEL_ROW + mb::LABEL_ROW_GAP;
         // The label row.
         let labels: Vec<&str> = p.labels.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(labels, ["MAIN", "BANDS"]);
+        assert_eq!(labels, ["MAIN", "BANDS", "Meters"]);
         assert!(close(p.labels[1].1[0], col("in")[0]), "BANDS over In's left edge");
         // The strip's place spans Low's left to High's right, plot and label row.
         assert_eq!((p.strip[0], p.strip[2]), (col("low")[0], col("high")[2]), "@{ppp}");

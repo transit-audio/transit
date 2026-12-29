@@ -374,6 +374,85 @@ fn the_total_gain_change_is_blank_when_in_is_under_60_dbfs_and_restarts_after() 
     assert_eq!(t.panel(tr).total.unwrap().0, "\u{394} +6.6 dB", "restarted from the first value");
 }
 
+#[test]
+fn avg_averages_every_meter_and_hides_the_holds_for_this_panel_alone() {
+    let (mut t, tr) = T::open();
+    let tap = t.tap(tr);
+    let pick = |t: &mut T, i: usize| {
+        let at = mid(t.panel(tr).choice.unwrap().segments[i]);
+        t.click(at, 1);
+        assert_eq!(t.panel(tr).choice.unwrap().selected, i);
+    };
+    assert_eq!(t.panel(tr).choice.unwrap().selected, 0, "PEAK to begin with");
+    let undo = t.undo_len();
+    pick(&mut t, 1);
+    assert_eq!(t.undo_len(), undo, "a view choice, not an edit");
+    let m = BandMeters { bands: [[12.0, 6.0, peak(-10.0), peak(-20.0)]; 3], io: [[peak(-10.0); 2], [peak(-20.0); 2]] };
+    // One frame up: a sixtieth of a second is far from the 300 ms the average takes.
+    tap.push_band_meters(&m);
+    t.frames(1);
+    let g = t.panel(tr).bands[0].gain.clone();
+    let boost = |t: &T| t.panel(tr).bands[0].gain.fills[0].map_or(0.0, |r| (r[3] - r[1]) / (mb::METER_HEIGHT / 2.0) * mb::GC_RANGE_DB);
+    assert!(boost(&t) > 1.0 && boost(&t) < 4.0, "the average has only begun to rise: {}", boost(&t));
+    assert_eq!(g.holds, [None; 2]);
+    // A second of the same: every meter is there, and still no hold.
+    for _ in 0..60 {
+        tap.push_band_meters(&m);
+        t.frames(1);
+    }
+    let p = t.panel(tr);
+    for b in &p.bands {
+        assert!((b.level.input.unwrap()[1] - level_y(b.threshold, -10.0)).abs() < 0.05, "{}", b.name);
+        assert!((b.level.output.unwrap()[1] - level_y(b.threshold, -20.0)).abs() < 0.05, "{}", b.name);
+        assert_eq!((b.gain.holds, b.level.hold), ([None; 2], None), "{}: no holds", b.name);
+        let texts: Vec<&str> = b.gain.readouts.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(texts, ["+12.0", "\u{2212}6.0"], "{}", b.name);
+    }
+    for (io, db) in p.io.iter().zip([-10.0, -20.0]) {
+        assert!(io.levels.iter().zip(io.wells).all(|(l, w)| (l.unwrap()[1] - level_y(w, db)).abs() < 0.05), "{}", io.name);
+    }
+    // Back to PEAK: the holds were kept meanwhile.
+    pick(&mut t, 0);
+    assert!(t.panel(tr).bands[0].gain.holds[0].is_some() && t.panel(tr).bands[0].level.hold.is_some());
+    // The choice outlives a bypass, and a window opened again starts at PEAK.
+    pick(&mut t, 1);
+    t.app.toggle_bypass(tr, SLOT).unwrap();
+    t.frames(2);
+    assert_eq!(t.panel(tr).choice.unwrap().selected, 1);
+    t.open_card(0);
+    t.open_card(0);
+    assert_eq!(t.panel(tr).choice.unwrap().selected, 0);
+}
+
+#[test]
+fn the_ballistics_choice_ends_the_label_row_clear_of_the_hint_down_to_the_minimum_width() {
+    for (width, ppp) in [(1400.0, 1.0), (1400.0, 1.5), (super::MIN_WIDTH, 1.0), (super::MIN_WIDTH, 1.5)] {
+        let (mut t, tr) = T::open();
+        t.screen.x = width;
+        t.ctx.set_pixels_per_point(ppp);
+        t.frames(3);
+        let p = t.panel(tr);
+        let track = p.choice.clone().unwrap().track;
+        let (_, label) = p.labels.iter().find(|l| l.0 == "Meters").unwrap();
+        assert!(close(track[2], p.hero[2] - crate::tokens::layout::PANEL_PADDING[1]), "right-aligned in the hero: {track:?}");
+        assert!(close(track[0] - label[2], mb::METERS_LABEL_GAP));
+        let (_, bands) = p.labels.iter().find(|l| l.0 == "BANDS").unwrap();
+        assert!(close((track[1] + track[3]) / 2.0, p.hero[1] + crate::tokens::layout::PANEL_PADDING[0] + mb::LABEL_ROW / 2.0));
+        assert!(((label[1] + label[3]) - (bands[1] + bands[3])).abs() < 2.0, "on the row's center line");
+        let hint = p.neutral_hint.unwrap().1;
+        assert!(hint[2] + 8.0 < label[0], "clear of the hint at {width}: {hint:?} {label:?}");
+    }
+}
+
+#[test]
+fn the_shipped_fonts_have_every_mark_the_readouts_print() {
+    let t = T::new();
+    for (role, marks) in [(crate::tokens::LABEL_CAPTION, "\u{394}"), (crate::tokens::VALUE, "+\u{2212}\u{2013}0123456789. dBof")] {
+        let font = role.font_id(&t.ctx);
+        assert!(t.ctx.fonts_mut(|f| f.has_glyphs(&font, marks)), "{marks}");
+    }
+}
+
 /// Nothing any meter draws: no fill, hold or cap in any well.
 fn empty(t: &T, tr: transit_model::TrackId) -> bool {
     let p = t.panel(tr);

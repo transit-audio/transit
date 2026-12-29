@@ -343,6 +343,7 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: 
     let bl = section_label(ui, pos2(in_x, label_cy), Align2::LEFT_CENTER, "Bands");
     out.labels.push(("BANDS".to_string(), r4(bl)));
     neutral_hint(app, ui, dev, pos2(bl.max.x + mb::NEUTRAL_HINT_GAP, label_cy), out);
+    meters::choice(app, ui, dev, &st, inner.max.x, label_cy, out);
     // The frequency strip's place: its plot as an empty well, its label row empty.
     let strip = Rect::from_x_y_ranges(bands[0].min.x..=bands[4].max.x, body_top..=body_top + tokens::frequency::strip::PLOT_HEIGHT);
     ui.painter().rect(strip, tokens::frequency::strip::RADIUS, t.surface_inset, Stroke::new(1.0, t.line_inset), StrokeKind::Inside);

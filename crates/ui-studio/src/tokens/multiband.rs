@@ -23,6 +23,8 @@ pub const MAIN_FIRST_ROW_TOP: f32 = 40.0;
 /// The hero's label row and the room under it.
 pub const LABEL_ROW: f32 = 24.0;
 pub const LABEL_ROW_GAP: f32 = 6.0;
+/// `Meters`' gap to the ballistics choice at the label row's right end.
+pub const METERS_LABEL_GAP: f32 = 8.0;
 /// A band's header row, the gap under it, and its solo and power buttons.
 pub const HEADER: f32 = 24.0;
 pub const HEADER_GAP: f32 = 8.0;
@@ -136,7 +138,7 @@ pub const METRICS: &[(&str, f32)] = &[
     ("mainFirstRowTop", MAIN_FIRST_ROW_TOP),
     ("labelRow/height", LABEL_ROW),
     ("labelRow/gap", LABEL_ROW_GAP),
-    ("labelRow/metersLabelGap", 8.0),
+    ("labelRow/metersLabelGap", METERS_LABEL_GAP),
     ("bandHeader/height", HEADER),
     ("bandHeader/gap", HEADER_GAP),
     ("bandHeader/solo", SOLO),

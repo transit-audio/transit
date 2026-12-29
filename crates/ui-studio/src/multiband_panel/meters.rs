@@ -18,33 +18,39 @@ use crate::theme::TOKENS;
 use crate::tokens::{self, multiband as mb};
 use crate::widgets::fader::FLOOR_DB;
 use crate::widgets::level_meter::{Ballistics, meter_step};
-use crate::widgets::{self, r4};
-use egui::{Align2, Color32, Rect, Ui, pos2};
+use crate::widgets::{self, r4, segmented};
+use egui::{Align2, Color32, Rect, Ui, pos2, vec2};
 use transit_dsp::BandMeters;
 
 /// A displayed value this close to its target (dB) lands on it, so a meter comes to rest: a
 /// hundredth of a dB is under a thirtieth of a point on either scale.
 const SETTLED_DB: f32 = 0.01;
 
-/// One displayed value: what it shows at rest, what it shows now, and its held extreme.
+/// One displayed value in both ballistics: what it shows at rest, what it shows now as PEAK and as
+/// AVG, and its held extreme (PEAK's).
 #[derive(Debug, Clone, Copy)]
 pub struct Reading {
     rest: f32,
     pub shown: f32,
+    pub average: f32,
     pub held: f32,
     held_ms: f32,
 }
 
 impl Reading {
     const fn at_rest(rest: f32) -> Reading {
-        Reading { rest, shown: rest, held: rest, held_ms: 0.0 }
+        Reading { rest, shown: rest, average: rest, held: rest, held_ms: 0.0 }
     }
 
-    /// One frame of `dt` seconds toward `target`: the peak fall-off, and the hold at the highest
+    /// One frame of `dt` seconds toward `target`: the peak fall-off, the average, and the hold at the highest
     /// displayed value for `hold_ms`, after which it falls with the value.
     fn step(&mut self, target: f32, dt: f32, hold_ms: f32) {
-        let v = meter_step(self.shown, target, dt, Ballistics::PEAK_FALLOFF);
-        self.shown = if (v - target).abs() < SETTLED_DB { target } else { v };
+        let toward = |from: f32, ballistics: Ballistics| {
+            let v = meter_step(from, target, dt, ballistics);
+            if (v - target).abs() < SETTLED_DB { target } else { v }
+        };
+        self.shown = toward(self.shown, Ballistics::PEAK_FALLOFF);
+        self.average = toward(self.average, Ballistics::VU);
         self.held_ms += dt * 1000.0;
         if self.shown >= self.held {
             (self.held, self.held_ms) = (self.shown, 0.0);
@@ -54,7 +60,7 @@ impl Reading {
     }
 
     fn moving(&self) -> bool {
-        self.shown > self.rest || self.held > self.rest
+        self.shown > self.rest || self.average > self.rest || self.held > self.rest
     }
 }
 
@@ -65,6 +71,8 @@ pub struct MeterState {
     frame: Option<u64>,
     /// The cells have been read since the window opened or the bypass ended.
     primed: bool,
+    /// The window draws AVG (the choice `PEAK · AVG`): the state of the open panel, not saved.
+    pub avg: bool,
     /// The cells were read this frame.
     pub read: bool,
     /// The insert is bypassed, by the user or by Low Latency.
@@ -87,6 +95,7 @@ impl Default for MeterState {
         MeterState {
             frame: None,
             primed: false,
+            avg: false,
             read: false,
             bypassed: false,
             gain: [[Reading::at_rest(0.0); 2]; 3],
@@ -102,7 +111,7 @@ impl Default for MeterState {
 impl MeterState {
     /// Every meter empty (the device is bypassed).
     fn reset(&mut self) {
-        *self = MeterState { frame: self.frame, bypassed: true, ..MeterState::default() };
+        *self = MeterState { frame: self.frame, avg: self.avg, bypassed: true, ..MeterState::default() };
     }
 
     /// One frame of `dt` seconds toward the values `m`.
@@ -125,11 +134,21 @@ impl MeterState {
         }
         // The loudest displayed Out channel against the loudest displayed In channel, whichever
         // sides they are on: how much louder the device made the signal as a whole.
-        let [input, output] = self.io.map(|side| side[0].shown.max(side[1].shown));
+        let [input, output] = self.io.map(|side| self.now(side[0]).max(self.now(side[1])));
         self.total = (input >= mb::TOTAL_HIDE_BELOW_DB).then(|| {
             let now = output - input;
             self.total.map_or(now, |was| now + (was - now) * (-dt * 1000.0 / mb::TOTAL_SMOOTHING_MS).exp())
         });
+    }
+
+    /// What `r` shows in the chosen ballistics.
+    fn now(&self, r: Reading) -> f32 {
+        if self.avg { r.average } else { r.shown }
+    }
+
+    /// `r`'s hold line's value: PEAK's alone, AVG hides the holds.
+    fn hold(&self, r: Reading) -> Option<f32> {
+        (!self.avg && r.held > r.rest).then_some(r.held)
     }
 
     /// Whether any meter shows something.
@@ -231,20 +250,22 @@ pub(crate) fn gain_change(ui: &Ui, st: &MeterState, b: usize, on: bool, well: Re
     let inner = well.shrink(1.0);
     for half in 0..2 {
         let v = st.gain[b][half];
-        match signed(v.held, SIGNS[half]) {
+        let (now, hold) = (st.now(v), st.hold(v));
+        // PEAK prints the held value; AVG has no hold and prints what its bar shows.
+        match signed(hold.unwrap_or(now), SIGNS[half]) {
             _ if st.bypassed => readout("\u{2013}".to_string(), t.text_faint, readout_y[half]),
             Some(text) => readout(text, t.text, readout_y[half]),
             None => readout("0.0".to_string(), t.text_faint, readout_y[half]),
         }
         let y = |db: f32| hero::gc_y(well, if half == 0 { db } else { -db }).clamp(inner.min.y, inner.max.y);
-        if v.shown > 0.0 {
-            rec.fills[half] = fill(ui, Rect::from_two_pos(pos2(inner.min.x, well.center().y), pos2(inner.max.x, y(v.shown))), t.modulation);
+        if now > 0.0 {
+            rec.fills[half] = fill(ui, Rect::from_two_pos(pos2(inner.min.x, well.center().y), pos2(inner.max.x, y(now))), t.modulation);
         }
-        if v.held > 0.0 {
-            rec.holds[half] = hold_line(ui, inner, y(v.held), mb::GC_HOLD_HEIGHT, t.text.gamma_multiply(mb::GC_HOLD_ALPHA));
+        if let Some(held) = hold {
+            rec.holds[half] = hold_line(ui, inner, y(held), mb::GC_HOLD_HEIGHT, t.text.gamma_multiply(mb::GC_HOLD_ALPHA));
         }
-        if v.shown > mb::GC_RANGE_DB {
-            rec.caps[half] = hold_line(ui, inner, y(v.shown), mb::GC_OVER_RANGE_HEIGHT, t.text);
+        if now > mb::GC_RANGE_DB {
+            rec.caps[half] = hold_line(ui, inner, y(now), mb::GC_OVER_RANGE_HEIGHT, t.text);
         }
     }
     count(out, &format!("{}.gain_change", BANDS[b].0), &rec.fills);
@@ -279,9 +300,12 @@ pub(crate) fn band_level(ui: &Ui, st: &MeterState, b: usize, well: Rect, out: &m
     let [input, output] = st.level[b];
     let ghost = t.ink_ghost.gamma_multiply(mb::TM_INPUT_ALPHA);
     let rec = LevelRecord {
-        input: level_span(well, inner.width(), input.shown).and_then(|r| fill(ui, r, ghost)),
-        output: level_span(well, mb::TM_OUTPUT_WIDTH, output.shown).and_then(|r| fill(ui, r, t.meter_ok)),
-        hold: level_span(well, inner.width(), output.held).and_then(|r| hold_line(ui, inner, r.min.y, mb::TM_HOLD_HEIGHT, t.text)),
+        input: level_span(well, inner.width(), st.now(input)).and_then(|r| fill(ui, r, ghost)),
+        output: level_span(well, mb::TM_OUTPUT_WIDTH, st.now(output)).and_then(|r| fill(ui, r, t.meter_ok)),
+        hold: st
+            .hold(output)
+            .and_then(|db| level_span(well, inner.width(), db))
+            .and_then(|r| hold_line(ui, inner, r.min.y, mb::TM_HOLD_HEIGHT, t.text)),
         clip: st.clip[b],
     };
     count(out, &format!("{}.threshold", BANDS[b].0), &[rec.input, rec.output]);
@@ -291,7 +315,7 @@ pub(crate) fn band_level(ui: &Ui, st: &MeterState, b: usize, well: Rect, out: &m
 /// One channel of In (`end` 0) or Out (1) in its `well`: the level as a solid bar across the well
 /// (the meters show peaks only, and no hold: `ioMeter` names none).
 pub(crate) fn io_level(ui: &Ui, st: &MeterState, end: usize, channel: usize, well: Rect, out: &mut MultibandLayout) -> Option<[f32; 4]> {
-    let r = level_span(well, well.width() - 2.0, st.io[end][channel].shown).and_then(|r| fill(ui, r, TOKENS.meter_ok));
+    let r = level_span(well, well.width() - 2.0, st.now(st.io[end][channel])).and_then(|r| fill(ui, r, TOKENS.meter_ok));
     count(out, &format!("{}.{channel}", ["in", "out"][end]), &[r]);
     r
 }
@@ -316,6 +340,26 @@ pub(crate) fn clip_cell(ui: &Ui, dev: Dev, name: &str, r: Rect, latched: bool) -
     ui.painter().rect_filled(r, 1.0, if latched { TOKENS.meter_hot } else { TOKENS.line });
     ui.interact(r, egui::Id::new(("multiband_clip", dev.uid(), name)), egui::Sense::click()).clicked()
 }
+
+/// The ballistics choice of the label row: `Meters` and `PEAK · AVG`, right-aligned at `right` and
+/// centered on `cy`, for every meter of this panel.
+pub(crate) fn choice(app: &mut StudioApp, ui: &mut Ui, dev: Dev, st: &MeterState, right: f32, cy: f32, out: &mut MultibandLayout) {
+    let widths = CHOICES.map(|o| widgets::role_size(ui.painter(), &tokens::VALUE, o).x + 2.0 * segmented::SEGMENT_PAD);
+    let size = vec2(widths.iter().sum::<f32>() + 2.0 * segmented::PADDING, segmented::HEIGHT);
+    let at = Rect::from_min_size(pos2(right - size.x, cy - size.y / 2.0), size);
+    let mut c = crate::device_editor::child(ui, at);
+    let seg = segmented::show(&mut c, egui::Id::new(("multiband_ballistics", dev.uid())), &CHOICES, usize::from(st.avg), None);
+    if let Some(i) = seg.picked {
+        update(app, dev, |st| st.avg = i == 1);
+    }
+    let left = pos2(at.min.x - mb::METERS_LABEL_GAP, cy);
+    let label = widgets::role_text(ui.painter(), &tokens::LABEL_CONTROL, "Meters", TOKENS.text_muted, Align2::RIGHT_CENTER, left);
+    out.labels.push(("Meters".to_string(), r4(label)));
+    out.choice = Some(seg.layout);
+}
+
+/// The ballistics choice's segments.
+pub const CHOICES: [&str; 2] = ["PEAK", "AVG"];
 
 /// Notes in the well named `name` how many fills were drawn in it.
 fn count(out: &mut MultibandLayout, name: &str, fills: &[Option<[f32; 4]>]) {
