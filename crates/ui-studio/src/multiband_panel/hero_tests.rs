@@ -1,8 +1,8 @@
 //! The panel's layout against the `multibandDynamics` tokens at 1 and 1.5 pixels per point (ADR 0053
 //! slice 3a: "panel layout against tokens at 1 and 1.5 pixels per point"): the window, the columns,
 //! the strip's place, the band headers with their ranges from the used crossovers, the meter group
-//! and its empty wells, the knob row, the gutters' dividers, In and Out, the Band detail bar and its
-//! summary; and every meter empty, bypassed or not (ADR 0053 6.5).
+//! and its wells, the knob row, the gutters' dividers, In and Out, the Band detail bar and its
+//! summary.
 
 use super::test_rig::{SLOT, T, mid};
 use crate::tokens::{self, layout as space, multiband as mb};
@@ -219,39 +219,6 @@ fn the_band_detail_bar_summarizes_ratios_and_base_times_and_takes_no_input_until
     }
     assert!(!seen.is_empty(), "negative control: Tab does move focus through the window's controls");
     assert!(!seen.contains(&kit_button), "the Band detail row is not a focus stop");
-}
-
-#[test]
-fn every_meter_is_an_empty_well_and_none_moves_while_bypassed() {
-    let (mut t, tr) = T::open();
-    let wells = |t: &T| t.panel(tr).wells.iter().map(|w| (w.name.clone(), w.fills)).collect::<Vec<_>>();
-    let names: Vec<String> = wells(&t).into_iter().map(|(n, _)| n).collect();
-    assert_eq!(
-        names,
-        [
-            "in.0",
-            "in.1",
-            "low.gain_change",
-            "low.threshold",
-            "mid.gain_change",
-            "mid.threshold",
-            "high.gain_change",
-            "high.threshold",
-            "out.0",
-            "out.1"
-        ]
-    );
-    assert!(wells(&t).iter().all(|(_, f)| *f == 0), "nothing drawn in any well: {:?}", wells(&t));
-    assert!(!t.panel(tr).meters_read, "the panel reads no band meters yet");
-    // Bypassed (the title bar's power): still nothing drawn and nothing read.
-    let b = t.panel(tr).title.bypass;
-    t.click(mid(b), 1);
-    assert!(t.app.builtin_at((tr, SLOT)).unwrap().bypass, "negative control: the click did bypass the device");
-    assert!(wells(&t).iter().all(|(_, f)| *f == 0));
-    assert!(!t.panel(tr).meters_read);
-    // The settings stay drawn: the headers and every knob.
-    assert_eq!(t.panel(tr).knobs.len(), 9);
-    assert_eq!(t.panel(tr).bands.len(), 3);
 }
 
 #[test]

@@ -25,12 +25,15 @@
 
 mod detail;
 mod hero;
+pub(crate) mod meters;
 pub mod window;
 
 #[cfg(test)]
 mod controls_tests;
 #[cfg(test)]
 mod hero_tests;
+#[cfg(test)]
+mod meters_tests;
 #[cfg(test)]
 mod test_rig;
 #[cfg(test)]
@@ -49,6 +52,7 @@ use transit_model::TrackId;
 
 pub use detail::DetailRecord;
 pub use hero::{BandRecord, IoRecord};
+pub use meters::GainRecord;
 
 /// Multiband Dynamics' plug-in id.
 pub const MULTIBAND: &str = "multiband_dynamics";
@@ -114,8 +118,8 @@ pub struct ButtonRecord {
     pub ink: egui::Color32,
 }
 
-/// An empty meter well as last drawn: its name (`low.gain_change`, `low.threshold`, `in.0`, ...),
-/// its rect and the fills drawn in it (none in this installment: the meters read nothing yet).
+/// A meter well as last drawn: its name (`low.gain_change`, `low.threshold`, `in.0`, ...), its rect
+/// and how many fills were drawn in it (none while its meter is at rest or the device bypassed).
 #[derive(Debug, Clone)]
 pub struct WellRecord {
     pub name: String,
@@ -146,7 +150,7 @@ pub struct MultibandLayout {
     pub knobs: Vec<KnobRecord>,
     pub buttons: Vec<ButtonRecord>,
     pub wells: Vec<WellRecord>,
-    /// Whether the panel read the tap's band meters this frame (never in this installment).
+    /// Whether the panel read the tap's band meters this frame (never while bypassed).
     pub meters_read: bool,
     /// The Band detail row (collapsed, paint only until slice 5).
     pub detail: DetailRecord,

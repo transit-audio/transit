@@ -8,6 +8,7 @@
 //! meter group (the gain change meter beside the threshold meter, both empty wells with their
 //! scales), the ratio line's row (reserved, empty until installment 3) and the shared knob row.
 
+use super::meters::{self, GainRecord, MeterState};
 use super::{BANDS, Dev, MultibandLayout, WellRecord, knob_at, panel, power_button, section_label, solo_button};
 use crate::StudioApp;
 use crate::builtin_editor::EditorLayout;
@@ -34,6 +35,8 @@ pub struct BandRecord {
     /// cell, and the ratio line's reserved row.
     pub group: [f32; 4],
     pub gain_change: [f32; 4],
+    /// What the gain change meter drew in its well, and its readouts.
+    pub gain: GainRecord,
     pub threshold: [f32; 4],
     pub clip: [f32; 4],
     pub ratio_row: [f32; 4],
@@ -114,7 +117,7 @@ pub fn band_edges(app: &StudioApp, dev: Dev) -> [(f32, f32); 3] {
     [(lo, f1), (f1, f2), (f2, hi)]
 }
 
-/// An empty meter well: `surface.inset`, 1 px `line.inset`, radius 1.5. Recorded with no fills.
+/// A meter's well, before anything is drawn in it: `surface.inset`, 1 px `line.inset`, radius 1.5.
 fn well(ui: &Ui, name: &str, r: Rect, out: &mut MultibandLayout) -> [f32; 4] {
     let t = &TOKENS;
     ui.painter().rect(r, mb::TM_RADIUS, t.surface_inset, Stroke::new(1.0, t.line_inset), StrokeKind::Inside);
@@ -144,7 +147,7 @@ fn tm_y(well: Rect, db: f32) -> f32 {
 }
 
 /// The y of `db` on the gain change meter's scale (±24 about the center).
-fn gc_y(well: Rect, db: f32) -> f32 {
+pub(super) fn gc_y(well: Rect, db: f32) -> f32 {
     well.center().y - db / mb::GC_RANGE_DB * well.height() / 2.0
 }
 
@@ -160,7 +163,8 @@ fn band(
     app: &mut StudioApp,
     ui: &mut Ui,
     dev: Dev,
-    (id, name): (&str, &str),
+    st: &MeterState,
+    b: usize,
     edges: (f32, f32),
     col: Rect,
     knob_top: f32,
@@ -168,6 +172,7 @@ fn band(
     out: &mut MultibandLayout,
 ) {
     let t = &TOKENS;
+    let (id, name) = BANDS[b];
     let mut rec = BandRecord { name: name.to_string(), column: r4(col), ..Default::default() };
     // The header: name, range, then solo and power right-aligned.
     let header = Rect::from_min_size(col.min, egui::vec2(col.width(), mb::HEADER));
@@ -191,13 +196,15 @@ fn band(
     let gy = col.min.y + mb::METER_TOP;
     rec.group = [gx, gy, gx + mb::GROUP_W, gy + mb::GROUP_H];
     let (wt, wb) = (gy + mb::WELL_TOP, gy + mb::WELL_TOP + mb::METER_HEIGHT);
-    // The gain change meter: the well, the grid at ±12, the center line, the labels.
+    // The gain change meter: the well, the grid at ±12, the gain change, the center line, the labels.
     let gcx = gx + mb::GC_READOUT_COLUMN + mb::GC_LABEL_COLUMN;
     let gc = Rect::from_min_max(pos2(gcx, wt), pos2(gcx + mb::GC_WIDTH, wb));
     rec.gain_change = well(ui, &format!("{id}.gain_change"), gc, out);
     for db in mb::GC_GRID_DB {
         hline(ui, gc.min.x + 1.0, gc.max.x - 1.0, gc_y(gc, db), t.line_inset);
     }
+    let on = dev.on(app, &format!("{id}_on"));
+    rec.gain = meters::gain_change(ui, st, b, on, gc, gx + mb::GC_READOUT_COLUMN - mb::GC_READOUT_GAP, out);
     let ov = mb::GC_CENTER_OVERHANG;
     hline(ui, gc.min.x - ov, gc.max.x + ov, gc.center().y, t.line_strong);
     for db in mb::GC_LABELS {
@@ -275,6 +282,8 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: 
     let t = &TOKENS;
     let inner = panel(ui, rect);
     out.hero = r4(rect);
+    let st = meters::state(app, dev);
+    out.meters_read = st.read;
     let x0 = inner.min.x;
     let label_cy = inner.min.y + mb::LABEL_ROW / 2.0;
     let body_top = inner.min.y + mb::LABEL_ROW + mb::LABEL_ROW_GAP;
@@ -328,9 +337,8 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: 
     knob_at(app, ui, dev, "downward", "Downward", knob::Size::M, slot(0.0), knob_top, lay, out);
     knob_at(app, ui, dev, "upward", "Upward", knob::Size::M, slot(1.0), knob_top, lay, out);
     io(app, ui, dev, true, below(in_col), knob_top, lay, out);
-    let edges = band_edges(app, dev);
-    for (i, b) in BANDS.iter().enumerate() {
-        band(app, ui, dev, *b, edges[i], below(bands[2 * i]), knob_top, lay, out);
+    for (i, edges) in band_edges(app, dev).into_iter().enumerate() {
+        band(app, ui, dev, &st, i, edges, below(bands[2 * i]), knob_top, lay, out);
     }
     io(app, ui, dev, false, below(out_col), knob_top, lay, out);
     // The gutters' dividers: from the band headers' top to 4 above the panel's inner bottom.

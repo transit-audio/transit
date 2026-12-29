@@ -51,6 +51,12 @@ pub const GC_LABEL_COLUMN: f32 = 26.0;
 pub const GC_LABEL_GAP: f32 = 5.0;
 pub const GC_READOUT_COLUMN: f32 = 40.0;
 pub const GC_GAP_TO_THRESHOLD: f32 = 8.0;
+/// Its hold lines (alpha, height, time), the cap of a reading past the range, and its readouts' gap.
+pub const GC_HOLD_ALPHA: f32 = 0.7;
+pub const GC_HOLD_HEIGHT: f32 = 2.0;
+pub const GC_HOLD_MS: f32 = 1000.0;
+pub const GC_OVER_RANGE_HEIGHT: f32 = 2.0;
+pub const GC_READOUT_GAP: f32 = 4.0;
 /// The threshold meter: its value column and gap, the well, the scale column, range, grid and labels.
 pub const TM_VALUE_COLUMN: f32 = 40.0;
 pub const TM_VALUE_GAP: f32 = 4.0;
@@ -150,10 +156,10 @@ pub const METRICS: &[(&str, f32)] = &[
     ("gainChange/gridDb/1", GC_GRID_DB[1]),
     ("gainChange/center/width", GC_CENTER_WIDTH),
     ("gainChange/center/overhang", GC_CENTER_OVERHANG),
-    ("gainChange/hold/alpha", 0.7),
-    ("gainChange/hold/height", 2.0),
-    ("gainChange/hold/holdMs", 1000.0),
-    ("gainChange/overRange/height", 2.0),
+    ("gainChange/hold/alpha", GC_HOLD_ALPHA),
+    ("gainChange/hold/height", GC_HOLD_HEIGHT),
+    ("gainChange/hold/holdMs", GC_HOLD_MS),
+    ("gainChange/overRange/height", GC_OVER_RANGE_HEIGHT),
     ("gainChange/labels/0", GC_LABELS[0]),
     ("gainChange/labels/1", GC_LABELS[1]),
     ("gainChange/labels/2", GC_LABELS[2]),
@@ -162,7 +168,7 @@ pub const METRICS: &[(&str, f32)] = &[
     ("gainChange/labelColumn", GC_LABEL_COLUMN),
     ("gainChange/labelGap", GC_LABEL_GAP),
     ("gainChange/readoutColumn", GC_READOUT_COLUMN),
-    ("gainChange/readoutGap", 4.0),
+    ("gainChange/readoutGap", GC_READOUT_GAP),
     ("gainChange/gapToThreshold", GC_GAP_TO_THRESHOLD),
     ("thresholdMeter/valueColumn", TM_VALUE_COLUMN),
     ("thresholdMeter/valueGap", TM_VALUE_GAP),

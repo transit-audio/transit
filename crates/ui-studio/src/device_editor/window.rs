@@ -88,6 +88,8 @@ pub struct State {
     pub dots: HashMap<u64, f32>,
     /// The Compressor's history rings by insert uid.
     pub history: HashMap<u64, crate::compressor_panel::history::History>,
+    /// Multiband Dynamics' meters by insert uid (#448).
+    pub(crate) band_meters: HashMap<u64, crate::multiband_panel::meters::MeterState>,
     /// Rows Add route revealed, by insert uid (view state for the session; the Macro Oscillator).
     pub pending: HashMap<u64, Vec<usize>>,
     /// The editor Escape closes.
@@ -391,6 +393,7 @@ pub(crate) fn end_frame(app: &mut StudioApp, ctx: &egui::Context) {
     st.meters.retain(|u, _| now.iter().any(|s| s.0 == *u));
     st.gr.retain(|u, _| now.iter().any(|s| s.0 == *u));
     st.dots.retain(|u, _| now.iter().any(|s| s.0 == *u));
+    st.band_meters.retain(|u, _| now.iter().any(|s| s.0 == *u));
     st.history.retain(|u, _| now.iter().any(|s| s.0 == *u));
     st.pending.retain(|u, _| now.iter().any(|s| s.0 == *u));
     st.collapsed.retain(|u| now.iter().any(|s| s.0 == *u));

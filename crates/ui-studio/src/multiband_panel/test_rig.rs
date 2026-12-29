@@ -6,6 +6,8 @@ use super::MultibandLayout;
 use crate::builtin_editor::{EditorLayout, RowLayout};
 use crate::{Services, StudioApp};
 use serde_json::{Value, json};
+use std::sync::Arc;
+use transit_mix::{ScopeHub, ScopeTap};
 use transit_model::TrackId;
 
 pub struct T {
@@ -15,6 +17,11 @@ pub struct T {
     pub shapes: Vec<egui::epaint::ClippedShape>,
     /// The screen the frames run on (1400 by 900 unless a test sets another).
     pub screen: egui::Vec2,
+    /// The inserts Low Latency bypasses in the adopted plan, as the player would report them (the
+    /// headless app has no player, so its poll reports none).
+    pub low_latency: Vec<u64>,
+    /// How soon the last frame asked for the next one.
+    pub repaint: std::time::Duration,
 }
 
 pub fn mid(r: [f32; 4]) -> (f32, f32) {
@@ -36,7 +43,15 @@ impl T {
         let ctx = egui::Context::default();
         // The shipped fonts, as the app installs them (they apply from the next frame).
         ctx.set_fonts(crate::fonts::bundled_for_tests());
-        let mut t = T { app, ctx, time: 0.0, shapes: Vec::new(), screen: egui::vec2(1400.0, 900.0) };
+        let mut t = T {
+            app,
+            ctx,
+            time: 0.0,
+            shapes: Vec::new(),
+            screen: egui::vec2(1400.0, 900.0),
+            low_latency: Vec::new(),
+            repaint: std::time::Duration::MAX,
+        };
         t.frames(3);
         t
     }
@@ -51,13 +66,28 @@ impl T {
             };
             self.app.raw_input_hook(&mut raw);
             let app = &mut self.app;
+            let bypassed = &self.low_latency;
             let mut out = self.ctx.run_ui(raw, |ui| {
                 app.logic(ui.ctx());
+                app.low_latency.bypass.extend(bypassed);
                 app.ui(ui);
             });
             self.shapes = out.shapes;
+            self.repaint = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
             out.textures_delta.clear();
         }
+    }
+
+    /// The device's scope tap in a headless hub, switched on by the open window as the app does;
+    /// what is pushed into it is what the panel meters.
+    pub fn tap(&mut self, t: TrackId) -> Arc<ScopeTap> {
+        let uid = self.window(t).uid;
+        let (hub, tap) = (Arc::new(ScopeHub::default()), Arc::new(ScopeTap::new()));
+        hub.register(t, uid, &tap);
+        self.app.builtin_editor.hub = Some(hub);
+        self.frames(3);
+        assert!(tap.enabled(), "the open window switches the tap on");
+        tap
     }
 
     pub fn send(&mut self, id: &str, p: Value) {

@@ -184,6 +184,7 @@ pub fn windows(app: &mut StudioApp, ctx: &egui::Context) {
             let open = if crate::compressor_panel::handles(&ins.plugin) {
                 crate::device_editor::window::show::<crate::compressor_panel::window::Panel>(app, ctx, key, &ins, info, n, &mut layout)
             } else if crate::multiband_panel::handles(&ins.plugin) {
+                crate::multiband_panel::meters::step(app, ctx, crate::device_editor::Dev { key, ins: &ins, info });
                 crate::device_editor::window::show::<crate::multiband_panel::window::Panel>(app, ctx, key, &ins, info, n, &mut layout)
             } else if crate::sampler_panel::handles(&ins.plugin) {
                 crate::device_editor::window::show::<crate::sampler_panel::window::Panel>(app, ctx, key, &ins, info, n, &mut layout)
