@@ -158,6 +158,8 @@ ids! {
     MultibandBandGain => "multiband_dynamics.band_gain",
     MultibandBandSolo => "multiband_dynamics.band_solo",
     MultibandBandOn => "multiband_dynamics.band_on",
+    MultibandStrip => "multiband_dynamics.strip",
+    MultibandCrossover => "multiband_dynamics.crossover",
     MultibandDownThreshold => "multiband_dynamics.down_threshold",
     MultibandUpThreshold => "multiband_dynamics.up_threshold",
     MultibandGainChange => "multiband_dynamics.gain_change",

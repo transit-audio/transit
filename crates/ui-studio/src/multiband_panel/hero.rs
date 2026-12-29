@@ -3,12 +3,12 @@
 //! Out (the rest). Below the design width the three band columns shrink together; the others keep
 //! their widths.
 //!
-//! Top to bottom in the bands area: the frequency strip's place (an empty plot well and its label
-//! row; installment 2 draws the strip), the strip's gap, then the band columns: the header row, the
+//! Top to bottom in the bands area: the frequency strip ([`strip`]) with its label row, its gap, then the band columns: the header row, the
 //! meter group (the gain change meter beside the threshold meter; [`meters`] draws in both), the
 //! ratio line's row (reserved, empty until installment 3) and the shared knob row.
 
 use super::meters::{self, GainRecord, LevelRecord, MeterState};
+use super::strip;
 use super::thresholds::{self, ThresholdRecord};
 use super::{BANDS, Dev, MultibandLayout, WellRecord, knob_at, panel, power_button, section_label, solo_button};
 use crate::StudioApp;
@@ -124,9 +124,7 @@ pub fn range_text(lo: f32, hi: f32) -> String {
 
 /// Each band's edges from the used crossovers (ADR 0053 2.4, `used_crossovers`): 20 Hz, the used
 /// Low · Mid, the used Mid · High, 20 kHz.
-pub fn band_edges(app: &StudioApp, dev: Dev) -> [(f32, f32); 3] {
-    let rate = app.engine.session().sample_rate.as_f64() as f32;
-    let (f1, f2) = transit_dsp::plugins::multiband::used_crossovers(dev.value(app, "xover_low"), dev.value(app, "xover_high"), rate);
+pub fn band_edges((f1, f2): (f32, f32)) -> [(f32, f32); 3] {
     let (lo, hi) = (tokens::frequency::axis::MIN_HZ, tokens::frequency::axis::MAX_HZ);
     [(lo, f1), (f1, f2), (f2, hi)]
 }
@@ -342,7 +340,6 @@ fn neutral_hint(app: &StudioApp, ui: &Ui, dev: Dev, left: egui::Pos2, out: &mut 
 
 /// Draws the hero panel into `rect`.
 pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: &mut EditorLayout, out: &mut MultibandLayout) {
-    let t = &TOKENS;
     let inner = panel(ui, rect);
     out.hero = r4(rect);
     let st = meters::state(app, dev);
@@ -382,11 +379,6 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: 
     out.labels.push(("BANDS".to_string(), r4(bl)));
     neutral_hint(app, ui, dev, pos2(bl.max.x + mb::NEUTRAL_HINT_GAP, label_cy), out);
     meters::choice(app, ui, dev, &st, inner.max.x, label_cy, out);
-    // The frequency strip's place: its plot as an empty well, its label row empty.
-    let strip = Rect::from_x_y_ranges(bands[0].min.x..=bands[4].max.x, body_top..=body_top + tokens::frequency::strip::PLOT_HEIGHT);
-    ui.painter().rect(strip, tokens::frequency::strip::RADIUS, t.surface_inset, Stroke::new(1.0, t.line_inset), StrokeKind::Inside);
-    out.strip = r4(strip);
-    out.strip_labels = [strip.min.x, strip.max.y, strip.max.x, strip.max.y + tokens::frequency::strip::LABEL_ROW];
     // The band columns start under the strip; In and Out level with them.
     let band_top = body_top + STRIP_H + mb::STRIP_GAP;
     let knob_top = band_top + KNOB_ROW;
@@ -400,8 +392,11 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: 
     knob_at(app, ui, dev, "time", "Time", knob::Size::M, slot(1.0), row1 + l - m, lay, out);
     knob_at(app, ui, dev, "downward", "Downward", knob::Size::M, slot(0.0), knob_top, lay, out);
     knob_at(app, ui, dev, "upward", "Upward", knob::Size::M, slot(1.0), knob_top, lay, out);
+    // The frequency strip: its handles come after the main column in the focus order.
+    let plot = Rect::from_x_y_ranges(bands[0].min.x..=bands[4].max.x, body_top..=body_top + tokens::frequency::strip::PLOT_HEIGHT);
+    let used = strip::show(app, ui, dev, plot, [0, 1, 2].map(|b| dims(app, dev, st.bypassed, b).0), lay, out);
     io(app, ui, dev, &st, true, below(in_col), knob_top, lay, out);
-    for (i, edges) in band_edges(app, dev).into_iter().enumerate() {
+    for (i, edges) in band_edges(used).into_iter().enumerate() {
         band(app, ui, dev, &st, i, edges, below(bands[2 * i]), knob_top, lay, out);
     }
     io(app, ui, dev, &st, false, below(out_col), knob_top, lay, out);
@@ -409,7 +404,7 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: 
     for g in [bands[1], bands[3]] {
         let dx = ui.painter().round_to_pixel_center(g.center().x);
         let (y0, y1) = (band_top, inner.max.y - mb::DIVIDER_BOTTOM_INSET);
-        ui.painter().line_segment([pos2(dx, y0), pos2(dx, y1)], Stroke::new(1.0, t.line));
+        ui.painter().line_segment([pos2(dx, y0), pos2(dx, y1)], Stroke::new(1.0, TOKENS.line));
         out.dividers.push([dx - 0.5, y0, dx + 0.5, y1]);
     }
     lay.level = out.title.readout.clone();

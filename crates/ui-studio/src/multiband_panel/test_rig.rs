@@ -108,6 +108,28 @@ impl T {
         self.send("ui.drag", json!({"x": from.0, "y": from.1, "to_x": to.0, "to_y": to.1, "shift": shift}));
     }
 
+    /// Presses at `at` and holds.
+    pub fn press(&mut self, at: (f32, f32)) {
+        self.button(at, true);
+    }
+
+    pub fn release(&mut self, at: (f32, f32)) {
+        self.button(at, false);
+    }
+
+    fn button(&mut self, at: (f32, f32), pressed: bool) {
+        let (pos, button) = (egui::pos2(at.0, at.1), egui::PointerButton::Primary);
+        self.app.synthetic.push(egui::Event::PointerMoved(pos));
+        self.app.synthetic.push(egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE });
+        self.frames(3);
+    }
+
+    /// Moves the pointer to `at`, a held button with it.
+    pub fn move_to(&mut self, at: (f32, f32)) {
+        self.app.synthetic.push(egui::Event::PointerMoved(egui::pos2(at.0, at.1)));
+        self.frames(2);
+    }
+
     pub fn key(&mut self, key: &str) {
         self.send("ui.key", json!({"key": key}));
     }

@@ -35,7 +35,7 @@ fn every_control_the_panel_draws_reads_its_parameter_and_nothing_else_is_drawn()
     buttons.sort_unstable();
     assert_eq!(buttons, ["high_on", "high_solo", "low_on", "low_solo", "mid_on", "mid_solo"]);
     // Every parameter has its one control, but for those whose part of the panel is not built.
-    let waiting = |id: &str| id.starts_with("xover_") || ["_ratio_down", "_ratio_up", "_attack", "_release"].iter().any(|f| id.ends_with(f));
+    let waiting = |id: &str| ["_ratio_down", "_ratio_up", "_attack", "_release"].iter().any(|f| id.ends_with(f));
     let mut rows: Vec<String> = t.window(tr).rows.iter().map(|r| r.param.clone()).collect();
     rows.sort();
     let mut all: Vec<String> = info().params.iter().map(|p| p.id.to_string()).filter(|id| !waiting(id)).collect();
@@ -223,5 +223,5 @@ fn every_control_the_panel_draws_has_a_help_entry() {
         assert!(crate::help::entry(h).is_some(), "{id}: {} not in the catalog", h.key());
     }
     // Negative control: a parameter the panel does not draw has none yet.
-    assert!(super::help("low_attack").is_none() && super::help("xover_low").is_none());
+    assert!(super::help("low_attack").is_none());
 }

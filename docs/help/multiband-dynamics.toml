@@ -1,5 +1,5 @@
 # Multiband Dynamics' panel (the built-in three-band dynamics insert, ADR 0053, #448): the controls
-# its panel draws and its meters. The frequency strip gets its entry as it is built.
+# its panel draws and its meters.
 area = "multiband-dynamics"
 title = "Multiband Dynamics"
 link = "design/language/README.md#multiband-dynamics"
@@ -48,6 +48,16 @@ text = "Listen to this band alone: while any band is soloed, the bands that are 
 id = "multiband_dynamics.band_on"
 name = "Band On"
 text = "The band's power button: off, the band passes as split, without its compression and its Gain (the band is still heard). A toggle fades over 5 ms, so it never clicks."
+
+[[entry]]
+id = "multiband_dynamics.strip"
+name = "Frequency Strip"
+text = "Where the sound is split into the Low, Mid and High bands: each line is what reaches a band, from 20 Hz to 20 kHz. A soloed band's line is brighter, a band that is off has a dashed one."
+
+[[entry]]
+id = "multiband_dynamics.crossover"
+name = "Crossover"
+text = "Where one band ends and the next begins. Drag it sideways (Shift for fine steps), double-click it for the default, double-click its number to type one. The two stay at least one octave apart: a drag stops there."
 
 [[entry]]
 id = "multiband_dynamics.down_threshold"

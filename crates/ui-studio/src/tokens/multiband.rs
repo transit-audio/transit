@@ -119,7 +119,18 @@ pub const TOTAL_SMOOTHING_MS: f32 = 300.0;
 pub const TOTAL_HIDE_BELOW_DB: f32 = -60.0;
 /// The gutters' dividers end this far above the panel's inner bottom.
 pub const DIVIDER_BOTTOM_INSET: f32 = 4.0;
-/// The crossovers' defaults (the frequency strip's handles, installment 2).
+/// The band names in the frequency strip: Mono 500 10 in `text.muted`, their baseline over the
+/// plot's bottom, and the least distance of a name's center from the plot's left and right edges.
+pub const STRIP_NAME: super::TypeRole =
+    super::TypeRole { family: super::Family::Mono, weight: 500, size: 10.0, tracking: 0.0, uppercase: false, ink: Some(super::Ink::TextMuted) };
+pub const STRIP_NAME_BASELINE: f32 = 6.0;
+pub const STRIP_NAME_EDGES: [f32; 2] = [18.0, 20.0];
+/// A bypassed band's response: its dash.
+pub const STRIP_DASH: [f32; 2] = [3.0, 3.0];
+/// The words at the crossovers' spacing stop and the box knocked out behind them.
+pub const STOP_LABEL: &str = "1 oct min";
+pub const STOP_KNOCKOUT: [f32; 2] = [56.0, 12.0];
+/// The crossovers' defaults (the frequency strip's handles).
 pub const CROSSOVER_DEFAULTS: [f32; 2] = [90.0, 2500.0];
 /// The note row a refused edit opens under the hero.
 pub const NOTE_ROW: f32 = 24.0;
@@ -171,16 +182,16 @@ pub const METRICS: &[(&str, f32)] = &[
     ("bandHeader/powerGlyph", POWER_GLYPH),
     ("strip/gap", STRIP_GAP),
     ("strip/bandName/font/weight", 500.0),
-    ("strip/bandName/font/size", 10.0),
-    ("strip/bandName/baselineFromBottom", 6.0),
-    ("strip/bandName/edgeLeft", 18.0),
-    ("strip/bandName/edgeRight", 20.0),
-    ("strip/bypassedDash/0", 3.0),
-    ("strip/bypassedDash/1", 3.0),
+    ("strip/bandName/font/size", STRIP_NAME.size),
+    ("strip/bandName/baselineFromBottom", STRIP_NAME_BASELINE),
+    ("strip/bandName/edgeLeft", STRIP_NAME_EDGES[0]),
+    ("strip/bandName/edgeRight", STRIP_NAME_EDGES[1]),
+    ("strip/bypassedDash/0", STRIP_DASH[0]),
+    ("strip/bypassedDash/1", STRIP_DASH[1]),
     ("strip/defaults/0", CROSSOVER_DEFAULTS[0]),
     ("strip/defaults/1", CROSSOVER_DEFAULTS[1]),
-    ("strip/stopKnockout/0", 56.0),
-    ("strip/stopKnockout/1", 12.0),
+    ("strip/stopKnockout/0", STOP_KNOCKOUT[0]),
+    ("strip/stopKnockout/1", STOP_KNOCKOUT[1]),
     ("meterTop", METER_TOP),
     ("meterHeight", METER_HEIGHT),
     ("meterGroup/width", GROUP_W),
@@ -316,7 +327,7 @@ pub const STRINGS: &[(&str, &str)] = &[
     ("strip/bandName/font/font", "mono"),
     ("strip/bandName/color", "text.muted"),
     ("strip/soloed", "text"),
-    ("strip/stopLabel", "1 oct min"),
+    ("strip/stopLabel", STOP_LABEL),
     ("gainChange/grid", GC_GRID),
     ("gainChange/well", GC_WELL),
     ("gainChange/wellLine", GC_WELL_LINE),

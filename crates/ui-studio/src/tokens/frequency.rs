@@ -1,10 +1,8 @@
 //! The shared log frequency axis (`frequencyAxis` in tokens.json) and the frequency strip
 //! (`frequencyStrip`): one axis definition for every frequency display (the Multiband Dynamics
 //! strip first, #448; the Parametric EQ's display well, #233), and the strip's well, handles,
-//! value tags, spacing stop and stored-value outline (README, Components > Frequency strip). The
-//! strip itself lands with Multiband Dynamics' second panel installment; the numbers land with the
-//! first, so the drift test holds the file and this mirror in step from the start. Checked both
-//! ways by the drift test.
+//! value tags, spacing stop and stored-value outline (README, Components > Frequency strip).
+//! Checked both ways by the drift test.
 
 /// The axis (`frequencyAxis`): 20 Hz to 20 kHz, three decades.
 pub mod axis {
@@ -87,6 +85,37 @@ pub mod strip {
     pub const LABEL_ROW: f32 = 16.0;
     pub const LABEL_BASELINE: f32 = 12.0;
     pub const RADIUS: f32 = 6.0;
+    /// A response line's width, its dB scale and the scale's distance inside the plot.
+    pub const RESPONSE_WIDTH: f32 = 1.25;
+    pub const RESPONSE_DB: [f32; 2] = [-30.0, 0.0];
+    pub const RESPONSE_INSET: f32 = 6.0;
+    /// A handle: its line at rest and under the pointer, its tab, the hit area each side, Shift's
+    /// share of a drag, and a key's or a wheel notch's step in octaves with its fine one.
+    pub const HANDLE_WIDTH: f32 = 2.0;
+    pub const HANDLE_HOVER_WIDTH: f32 = 3.0;
+    pub const HANDLE_TAB: [f32; 2] = [6.0, 10.0];
+    pub const HANDLE_TAB_RADIUS: f32 = 1.0;
+    pub const HANDLE_HIT: f32 = 8.0;
+    pub const HANDLE_FINE: f32 = 0.1;
+    pub const KEY_OCTAVES: [f32; 2] = [0.083333, 0.0104167];
+    /// A value tag: its height, its top below the plot's, radius and side padding, its distance
+    /// from the line, and what it keeps from the plot's right edge and from the next handle.
+    pub const TAG_HEIGHT: f32 = 14.0;
+    pub const TAG_TOP: f32 = 3.0;
+    pub const TAG_RADIUS: f32 = 3.0;
+    pub const TAG_PADDING: f32 = 3.0;
+    pub const TAG_GAP: f32 = 6.0;
+    pub const TAG_EDGE: f32 = 2.0;
+    pub const TAG_NEIGHBOR: f32 = 3.0;
+    /// The stop between two handles: its line, its dash, its height over the plot's bottom and its
+    /// end ticks.
+    pub const STOP_WIDTH: f32 = 1.0;
+    pub const STOP_DASH: [f32; 2] = [3.0, 3.0];
+    pub const STOP_FROM_BOTTOM: f32 = 17.0;
+    pub const STOP_TICK: f32 = 6.0;
+    /// The outline of a value set but not used: its stroke and its width.
+    pub const GHOST_STROKE: f32 = 1.0;
+    pub const GHOST_WIDTH: f32 = 3.0;
     pub const WELL: &str = "surface.inset";
     pub const WELL_LINE: &str = "line.inset";
 
@@ -96,34 +125,34 @@ pub mod strip {
         ("labelRow", LABEL_ROW),
         ("labelBaseline", LABEL_BASELINE),
         ("radius", RADIUS),
-        ("response/stroke", 1.25),
-        ("response/rangeDb/0", -30.0),
-        ("response/rangeDb/1", 0.0),
-        ("response/inset", 6.0),
-        ("handle/width", 2.0),
-        ("handle/hoverWidth", 3.0),
-        ("handle/tab/0", 6.0),
-        ("handle/tab/1", 10.0),
-        ("handle/tabRadius", 1.0),
-        ("handle/hit", 8.0),
-        ("handle/fine", 0.1),
-        ("handle/keyStepOctaves", 0.083333),
-        ("handle/keyStepFineOctaves", 0.0104167),
-        ("tag/height", 14.0),
-        ("tag/top", 3.0),
-        ("tag/radius", 3.0),
-        ("tag/paddingX", 3.0),
-        ("tag/gap", 6.0),
-        ("tag/edgeMargin", 2.0),
-        ("tag/neighborMargin", 3.0),
-        ("stop/width", 1.0),
-        ("stop/dash/0", 3.0),
-        ("stop/dash/1", 3.0),
-        ("stop/fromBottom", 17.0),
-        ("stop/tick", 6.0),
+        ("response/stroke", RESPONSE_WIDTH),
+        ("response/rangeDb/0", RESPONSE_DB[0]),
+        ("response/rangeDb/1", RESPONSE_DB[1]),
+        ("response/inset", RESPONSE_INSET),
+        ("handle/width", HANDLE_WIDTH),
+        ("handle/hoverWidth", HANDLE_HOVER_WIDTH),
+        ("handle/tab/0", HANDLE_TAB[0]),
+        ("handle/tab/1", HANDLE_TAB[1]),
+        ("handle/tabRadius", HANDLE_TAB_RADIUS),
+        ("handle/hit", HANDLE_HIT),
+        ("handle/fine", HANDLE_FINE),
+        ("handle/keyStepOctaves", KEY_OCTAVES[0]),
+        ("handle/keyStepFineOctaves", KEY_OCTAVES[1]),
+        ("tag/height", TAG_HEIGHT),
+        ("tag/top", TAG_TOP),
+        ("tag/radius", TAG_RADIUS),
+        ("tag/paddingX", TAG_PADDING),
+        ("tag/gap", TAG_GAP),
+        ("tag/edgeMargin", TAG_EDGE),
+        ("tag/neighborMargin", TAG_NEIGHBOR),
+        ("stop/width", STOP_WIDTH),
+        ("stop/dash/0", STOP_DASH[0]),
+        ("stop/dash/1", STOP_DASH[1]),
+        ("stop/fromBottom", STOP_FROM_BOTTOM),
+        ("stop/tick", STOP_TICK),
         ("stop/labelGap", 6.0),
-        ("storedGhost/width", 1.0),
-        ("storedGhost/box", 3.0),
+        ("storedGhost/width", GHOST_STROKE),
+        ("storedGhost/box", GHOST_WIDTH),
     ];
 
     /// Every string, by its path in `frequencyStrip` (color names and type roles).

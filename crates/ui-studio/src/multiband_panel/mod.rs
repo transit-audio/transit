@@ -26,6 +26,8 @@ mod detail;
 mod handle;
 mod hero;
 pub(crate) mod meters;
+pub(crate) mod note;
+mod strip;
 mod thresholds;
 pub mod window;
 
@@ -37,6 +39,8 @@ mod hero_tests;
 mod meters_tests;
 #[cfg(test)]
 mod rendered_tests;
+#[cfg(test)]
+mod strip_tests;
 #[cfg(test)]
 mod test_rig;
 #[cfg(test)]
@@ -58,6 +62,7 @@ use transit_model::TrackId;
 pub use detail::DetailRecord;
 pub use hero::{BandRecord, IoRecord};
 pub use meters::{GainRecord, LevelRecord};
+pub use strip::{CrossoverRecord, StripRecord};
 pub use thresholds::{HandleRecord, ThresholdRecord};
 
 /// Multiband Dynamics' plug-in id.
@@ -91,6 +96,7 @@ pub fn help(param: &str) -> Option<Id> {
         "upward" => Id::MultibandUpward,
         "input" => Id::MultibandInput,
         "output" => Id::MultibandOutput,
+        "xover_low" | "xover_high" => Id::MultibandCrossover,
         _ => match param.split_once('_')? {
             ("low" | "mid" | "high", "gain") => Id::MultibandBandGain,
             ("low" | "mid" | "high", "solo") => Id::MultibandBandSolo,
@@ -152,9 +158,12 @@ pub struct MultibandLayout {
     pub columns: Vec<(String, [f32; 4])>,
     /// The body's opacity: `alpha.disabledSection` while the device is bypassed.
     pub opacity: f32,
-    /// The frequency strip's plot (an empty well in this installment) and its label row.
+    /// The frequency strip's plot and its label row, and what is drawn in them.
     pub strip: [f32; 4],
     pub strip_labels: [f32; 4],
+    pub crossovers: StripRecord,
+    /// The refused edit's note as shown and where it sits.
+    pub note: Option<(String, [f32; 4])>,
     pub bands: Vec<BandRecord>,
     pub io: Vec<IoRecord>,
     /// The total gain change readout under Out as printed and where it sits, while shown.
@@ -341,13 +350,11 @@ pub(crate) fn section_label(ui: &Ui, at: egui::Pos2, align: Align2, text: &str) 
 /// The panel's content height at `width` (the window's inside), for the window's size (every
 /// frame). It does not depend on the width: the band columns shrink sideways only.
 pub fn content_height(app: &StudioApp, _ctx: &egui::Context, key: (TrackId, usize), _width: f32) -> f32 {
-    if app.builtin_at(key).is_none() {
-        return 0.0;
-    }
-    body_height()
+    app.builtin_at(key).map_or(0.0, |ins| body_height() + note::height(app, &ins))
 }
 
-/// The body's height: the paddings, the hero, the gap and the Band detail bar (collapsed).
+/// The body's height without a note: the paddings, the hero, the gap and the Band detail bar
+/// (collapsed).
 pub fn body_height() -> f32 {
     2.0 * space::WINDOW_PADDING + hero::height() + space::PANEL_GAP + widgets::section_bar::HEIGHT
 }
@@ -365,6 +372,10 @@ pub(crate) fn body(app: &mut StudioApp, ui: &mut Ui, dev: Dev, lay: &mut EditorL
     let mut y = origin.y + space::WINDOW_PADDING;
     hero::show(app, ui, dev, Rect::from_min_size(pos2(x, y), vec2(w, hero::height())), lay, out);
     y += hero::height() + space::PANEL_GAP;
+    if let Some(text) = note::text(app, dev.ins) {
+        out.note = Some(note::show(ui, Rect::from_min_size(pos2(x, y), vec2(w, tokens::multiband::NOTE_ROW)), &text));
+        y += tokens::multiband::NOTE_ROW + space::PANEL_GAP;
+    }
     detail::bar(app, ui, dev, Rect::from_min_size(pos2(x, y), vec2(w, widgets::section_bar::HEIGHT)), out);
     y += widgets::section_bar::HEIGHT + space::WINDOW_PADDING;
     ui.allocate_rect(Rect::from_min_max(origin, pos2(origin.x + width, y)), Sense::hover());

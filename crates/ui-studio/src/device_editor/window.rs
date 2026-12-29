@@ -90,6 +90,8 @@ pub struct State {
     pub history: HashMap<u64, crate::compressor_panel::history::History>,
     /// Multiband Dynamics' meters by insert uid (#448).
     pub(crate) band_meters: HashMap<u64, crate::multiband_panel::meters::MeterState>,
+    /// The refused edit Multiband Dynamics' panels show, by insert uid.
+    pub(crate) notes: HashMap<u64, crate::multiband_panel::note::Note>,
     /// The handle last pressed in a device window: the arrow keys move it until a press lands
     /// elsewhere.
     pub(crate) armed: Option<egui::Id>,
@@ -397,6 +399,7 @@ pub(crate) fn end_frame(app: &mut StudioApp, ctx: &egui::Context) {
     st.gr.retain(|u, _| now.iter().any(|s| s.0 == *u));
     st.dots.retain(|u, _| now.iter().any(|s| s.0 == *u));
     st.band_meters.retain(|u, _| now.iter().any(|s| s.0 == *u));
+    st.notes.retain(|u, _| now.iter().any(|s| s.0 == *u));
     st.history.retain(|u, _| now.iter().any(|s| s.0 == *u));
     st.pending.retain(|u, _| now.iter().any(|s| s.0 == *u));
     st.collapsed.retain(|u| now.iter().any(|s| s.0 == *u));

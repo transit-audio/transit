@@ -153,7 +153,9 @@ fn the_band_headers_print_the_ranges_of_the_used_crossovers() {
     let ranges = |t: &T| ["Low", "Mid", "High"].map(|b| t.panel(tr).range_of(b));
     assert_eq!(ranges(&t), ["20\u{2013}90 Hz", "90 Hz\u{2013}2.5 kHz", "2.5\u{2013}20 kHz"]);
     for (name, range) in [("LOW", "20\u{2013}90 Hz"), ("MID", "90 Hz\u{2013}2.5 kHz"), ("HIGH", "2.5\u{2013}20 kHz")] {
-        let painted = |s: &str| t.painted(s).len();
+        // The strip above names the bands too.
+        let under = t.panel(tr).strip[3];
+        let painted = |s: &str| t.painted(s).iter().filter(|r| r.min.y > under).count();
         assert_eq!((painted(name), painted(range)), (1, 1), "{name} and its range painted once");
     }
     t.set(tr, "xover_low", 1250.0);
