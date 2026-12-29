@@ -80,6 +80,8 @@ struct FakeInput {
 pub struct FakeBackend {
     state: Arc<Mutex<State>>,
     name: String,
+    /// The device's endpoint identifier when it is not its name ([`Self::with_endpoint_id`]).
+    endpoint_id: Option<String>,
     system: String,
     attempts: Vec<OpenRequest>,
     capture_channels: u16,
@@ -111,6 +113,7 @@ impl FakeBackend {
         Self {
             state: Arc::default(),
             name: "Fake device".into(),
+            endpoint_id: None,
             system: "Fake".into(),
             attempts: vec![request],
             capture_channels: 0,
@@ -231,6 +234,16 @@ impl FakeBackend {
     pub fn named(mut self, system: &str, device: &str) -> Self {
         (self.system, self.name) = (system.into(), device.into());
         self
+    }
+    /// The device's endpoint identifier is `id`, not its name, as on a system whose endpoints
+    /// carry an opaque identifier beside the name the user reads. Its endpoint reports it, and a
+    /// loopback of this device (by its name, or as the default no test moved) records it.
+    pub fn with_endpoint_id(mut self, id: &str) -> Self {
+        self.endpoint_id = Some(id.into());
+        self
+    }
+    fn own_id(&self) -> String {
+        self.endpoint_id.clone().unwrap_or_else(|| self.name.clone())
     }
     /// Names other than this device's are not installed: [`Backend::missing_device`] says so, as
     /// the native ASIO backend does for a driver that is not in the registry.
@@ -366,7 +379,7 @@ impl FakeBackend {
     fn endpoint(&self, direction: Direction) -> Endpoint {
         let (inputs, outputs) = (self.capture_channels, self.attempts.first().map_or(0, |a| a.format.channels));
         let _ = direction;
-        Endpoint::new(self.name.clone(), self.name.clone(), self.system.clone(), inputs, outputs, Vec::new(), Arc::new(()))
+        Endpoint::new(self.own_id(), self.name.clone(), self.system.clone(), inputs, outputs, Vec::new(), Arc::new(()))
     }
     fn open(&self, direction: Direction, request: &OpenRequest) -> Result<(Box<dyn Stream>, Achieved), OpenError> {
         let mut state = self.lock();
@@ -505,11 +518,14 @@ impl Backend for FakeBackend {
         }
         let format = self.loopback_format.ok_or_else(|| OpenError::Other("the fake device has no loopback".into()))?;
         state.loopback = Some(capture);
-        // A named output is that endpoint (the fake's ids are its names); none is the default
-        // output of this moment, this device unless a test moved the default.
+        // A named output is that endpoint (this device by its name, with its identifier; any
+        // other name is its own identifier); none is the default output of this moment, this
+        // device unless a test moved the default.
+        let own = || CaptureEndpoint { id: self.own_id(), name: self.name.clone() };
         let resolved = match endpoint {
+            Some(name) if name == self.name || Some(name) == self.endpoint_id.as_deref() => own(),
             Some(name) => CaptureEndpoint { id: name.into(), name: name.into() },
-            None => state.default_output.clone().unwrap_or_else(|| CaptureEndpoint { id: self.name.clone(), name: self.name.clone() }),
+            None => state.default_output.clone().unwrap_or_else(own),
         };
         let stream = FakeStream {
             state: Arc::clone(&self.state),
@@ -679,6 +695,21 @@ mod tests {
         assert_eq!(open(&fake).opened_capture().map(|e| e.id), Some("capture-b".into()));
         let render = fake.open_render(&plan.endpoint, &plan.attempts[0], Box::new(|_| {}), Box::new(|_| {})).unwrap().0;
         assert_eq!(render.opened_capture(), None);
+    }
+
+    /// A device whose endpoint identifier is not its name reports that identifier as its
+    /// endpoint's, and a loopback of it records that endpoint whichever way it was asked for.
+    #[test]
+    fn a_device_with_an_endpoint_id_reports_it_and_its_loopback_records_it() {
+        let fake = fake().named("WASAPI", "Speakers").with_endpoint_id("{endpoint-1}").with_loopback(Format::new(48_000, 2, SampleFormat::F32));
+        let plan = fake.plan_render(&OutputWish::default()).unwrap();
+        assert_eq!((plan.endpoint.id.as_str(), plan.endpoint.name.as_str()), ("{endpoint-1}", "Speakers"));
+        let recorded = |asked: Option<&str>| fake.open_loopback(asked, Box::new(|_| {}), Box::new(|_| {})).unwrap().0.opened_capture();
+        let own = Some(CaptureEndpoint { id: "{endpoint-1}".into(), name: "Speakers".into() });
+        assert_eq!([recorded(None), recorded(Some("Speakers")), recorded(Some("{endpoint-1}"))], [own.clone(), own.clone(), own]);
+        assert_eq!(recorded(Some("Headphones")).map(|e| e.id), Some("Headphones".into()), "another output keeps its name as its identifier");
+        fake.set_default_output("{endpoint-2}", "Speakers");
+        assert_eq!(recorded(None).map(|e| e.id), Some("{endpoint-2}".into()), "a moved default");
     }
 
     #[test]
