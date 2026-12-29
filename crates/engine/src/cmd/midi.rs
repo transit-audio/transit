@@ -169,7 +169,7 @@ fn hidden_notes(e: &Engine, id: ClipId) -> Vec<usize> {
 
 /// How early a note command may put a note of the clip ([`transit_mix::first_tick`]): the clip's
 /// start, or its loop's when a trim left that earlier (#988).
-fn first_tick(e: &Engine, id: ClipId) -> i64 {
+pub(super) fn first_tick(e: &Engine, id: ClipId) -> i64 {
     e.session().find_clip(id).map_or(0, |(_, c)| transit_mix::first_tick(e.session(), c))
 }
 

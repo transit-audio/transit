@@ -133,3 +133,24 @@ fn a_move_before_the_clip_start_goes_as_far_as_asked_and_stops_at_the_cycle() {
     let to = t.at((LOW.1 + Q / 4) as f64, 63);
     check(&mut t, "dragged up", &[(63, LOW.1, LOW.2), MID, (67, HIGH.1, HIGH.2)], |t| t.drag(from, to, json!({})));
 }
+
+#[test]
+fn a_copy_of_a_note_before_the_clip_start_lands_where_it_is_put() {
+    // Duplicate: right after the selection, on the grid.
+    let mut t = split_loop();
+    let step = t.app.keys_step();
+    let by = (Q / 2 + step - 1) / step * step;
+    select(&mut t, &[60]);
+    check(&mut t, "duplicate", &[LOW, (60, LOW.1 + by, LOW.2), MID, HIGH], |t| t.key("D", json!({"cmd": true})));
+    // Ctrl-drag, a quarter later and two keys up, and then of notes on both sides of the start.
+    for (pitches, want) in [
+        (&[60][..], vec![LOW, (62, LOW.1 + Q, LOW.2), MID, HIGH]),
+        (&[60, 64][..], vec![LOW, (62, LOW.1 + Q, LOW.2), MID, HIGH, (66, HIGH.1 + Q, HIGH.2)]),
+    ] {
+        let mut t = split_loop();
+        select(&mut t, pitches);
+        let from = t.at((LOW.1 + Q / 4) as f64, 60);
+        let to = t.at((LOW.1 + Q / 4 + Q) as f64, 62);
+        check(&mut t, "copied by a drag", &want, |t| t.drag(from, to, json!({"cmd": true})));
+    }
+}

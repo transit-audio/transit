@@ -129,3 +129,21 @@ fn a_note_before_the_cycle_stays_where_it_is_stored() {
     run(&mut e, "midi.notes_move", json!({"clip": clip, "indices": [0], "ticks": Q / 4}));
     assert_eq!(stored(&e, clip)[0].1, -3 * Q + Q / 4);
 }
+
+/// A note or chord added before the clip's start goes where it is asked for, no earlier than the
+/// cycle; in a clip that plays nothing before its start, to the start.
+#[test]
+fn a_note_added_before_the_clip_start_goes_where_the_cycle_is() {
+    let (mut e, clip) = split_loop();
+    let add = |e: &mut Engine, clip: u64, tick: i64| {
+        run(e, "midi.note_add", json!({"clip": clip, "pitch": 90, "start_ticks": tick}));
+        let start = stored(e, clip).iter().find(|n| n.0 == 90).unwrap().1;
+        run(e, "edit.undo", json!({}));
+        start
+    };
+    assert_eq!([-2 * Q, -5 * Q, Q / 2].map(|tick| add(&mut e, clip, tick)), [-2 * Q, -3 * Q, Q / 2]);
+    let chord = run(&mut e, "midi.chord_add", json!({"clip": clip, "root": 60, "quality": "maj", "start_ticks": -2 * Q}));
+    assert!(chord["notes"].as_array().unwrap().iter().all(|n| n["start"] == -2 * Q), "{chord}");
+    let (mut e, clip) = trimmed(&[(60, 0)], 0, BAR);
+    assert_eq!(add(&mut e, clip, -Q), 0);
+}
