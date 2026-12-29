@@ -469,6 +469,10 @@ fn toggles(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &
                 Some(tip) => resp.on_hover_text(tip),
                 None => resp,
             },
+            (None, "I") => match crate::system_audio_monitor::tip(app, t) {
+                Some(tip) => resp.on_hover_text(tip),
+                None => resp,
+            },
             _ => resp,
         };
         if resp.clicked() && enabled {
@@ -498,6 +502,7 @@ fn toggles(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &
     }
     if !main && group.is_none() {
         sl.placement = crate::placement_surface::paint(app, ui, p, t, a.toggles[2], TOKENS.surface_panel, clip);
+        sl.not_monitored = crate::system_audio_monitor::paint(app, ui, p, t, a.toggles[3], TOKENS.surface_panel, clip);
     }
     if main {
         super::main_bus::monitor_toggles(app, ui, p, clip, [a.toggles[1], a.toggles[2], a.toggles[3]], sl);

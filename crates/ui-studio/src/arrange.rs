@@ -189,6 +189,8 @@ pub struct TrackRow {
     pub monitor: R4,
     /// The recording timing badge beside R while armed (ADR 0073 rule 3.1); None without one.
     pub placement: Option<crate::placement_surface::Badge>,
+    /// The badge on I while the track's System Audio input is recorded but not monitored.
+    pub not_monitored: Option<crate::system_audio_monitor::Badge>,
     /// What R and I show: a track's own state, or a group's over its members (#779).
     pub arm_lit: crate::widgets::toggle::Lit,
     pub monitor_lit: crate::widgets::toggle::Lit,

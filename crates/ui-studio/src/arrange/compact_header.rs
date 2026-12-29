@@ -62,6 +62,10 @@ pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, t: &Track, r: Rect, list: R
                 Some(tip) => response.on_hover_text(tip),
                 None => response,
             },
+            (None, "mix.input_monitor") => match crate::system_audio_monitor::tip(app, t) {
+                Some(tip) => response.on_hover_text(tip),
+                None => response,
+            },
             _ => response,
         };
         // Recording timing (ADR 0073 rule 3.1): the input-monitor control's context menu.
@@ -89,6 +93,7 @@ pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, t: &Track, r: Rect, list: R
     if group.is_none() && t.can_record_arm() {
         let header = if selected { TOKENS.header_selected } else { TOKENS.header };
         row.placement = crate::placement_surface::paint(app, ui, &p, t, crate::placement_surface::rect(row.arm), header, clip);
+        row.not_monitored = crate::system_audio_monitor::paint(app, ui, &p, t, crate::placement_surface::rect(row.monitor), header, clip);
     }
     // A writing automation mode: the letter chip left of the leftmost toggle (#516; no A here).
     right = super::mode_chip::compact(app, ui, &p, t, right, content.center().y, clip, row);

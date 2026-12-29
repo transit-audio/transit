@@ -234,6 +234,8 @@ pub struct StripLayout {
     pub monitor: R4,
     /// The recording timing badge beside R while armed (ADR 0073 rule 3.1); None without one.
     pub placement: Option<crate::placement_surface::Badge>,
+    /// The badge on I while the track's System Audio input is recorded but not monitored.
+    pub not_monitored: Option<crate::system_audio_monitor::Badge>,
     /// The fader's travel (its track: +6 dB at the top, minus infinity at the bottom).
     pub fader: R4,
     /// The y of the cap's center line, and of the meter's 0 dB grid line, as painted last frame.
