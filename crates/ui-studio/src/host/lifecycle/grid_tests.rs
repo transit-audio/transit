@@ -151,7 +151,6 @@ fn phase_name(phase: &TransportPhase) -> &'static str {
         TransportPhase::StopPending { then: AfterStop::Park { end: ParkEnd::AtCursor } } => "STp",
         TransportPhase::StopPending { then: AfterStop::Park { end: ParkEnd::ReturnToZero } } => "STp rtz",
         TransportPhase::StopPending { then: AfterStop::Park { end: ParkEnd::Target(_) } } => "STp target",
-        TransportPhase::StopPending { then: AfterStop::Park { end: ParkEnd::Kept } } => "STp kept",
         TransportPhase::StopPending { then: AfterStop::Resume(_) } => "STr",
         TransportPhase::StopPending { then: AfterStop::Reset } => "STz",
         TransportPhase::Rendering { job: RenderJob::Live } => "RND",

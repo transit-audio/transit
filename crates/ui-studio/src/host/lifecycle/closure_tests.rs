@@ -126,8 +126,6 @@ struct Env {
     playing: bool,
     reopen: bool,
     finalizing: bool,
-    /// A track is silenced by a plug-in the engine took out (read by C6 in Stopped).
-    silenced: bool,
 }
 
 fn facts(a: &Abs, env: Env) -> Facts {
@@ -156,7 +154,6 @@ fn facts(a: &Abs, env: Env) -> Facts {
         finalizing: env.finalizing,
         reopen_pending: env.reopen,
         record_deferred: a.record_deferred,
-        silenced: env.silenced,
     }
 }
 
@@ -551,21 +548,15 @@ fn explore(t: Ticket, older: Ticket) -> Closure {
                         {
                             continue;
                         }
-                        // A silenced track is read by Pause alone.
-                        for silenced in [false, true] {
-                            if silenced && event.row() != Row::C6 {
-                                continue;
-                            }
-                            let env = Env { playing, reopen, finalizing, silenced };
-                            c.transitions += 1;
-                            match step(&phase, &event, &a, env, t, false) {
-                                Err(what) => c.violations.push(format!("{what}\n{}", c.path(key))),
-                                Ok(states) => {
-                                    for (next_phase, b) in states {
-                                        let i = c.intern(next_phase);
-                                        let how = || format!("{event:?}--> with {a:?} playing={playing}");
-                                        c.reach((i, b), Some((key, &how)));
-                                    }
+                        let env = Env { playing, reopen, finalizing };
+                        c.transitions += 1;
+                        match step(&phase, &event, &a, env, t, false) {
+                            Err(what) => c.violations.push(format!("{what}\n{}", c.path(key))),
+                            Ok(states) => {
+                                for (next_phase, b) in states {
+                                    let i = c.intern(next_phase);
+                                    let how = || format!("{event:?}--> with {a:?} playing={playing}");
+                                    c.reach((i, b), Some((key, &how)));
                                 }
                             }
                         }

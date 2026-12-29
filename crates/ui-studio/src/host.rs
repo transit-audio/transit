@@ -284,21 +284,6 @@ pub fn feed_meter(d: &mut MeterDisplay, peak: [f32; 2], gr: f32, dt: f32) {
     d.gr = if gr > d.gr { gr } else { d.gr * fall };
 }
 
-/// The status line naming the plugin in `slot` that the engine took out of the signal path, and
-/// the track it silenced: nothing passes a failed plug-in until playback is stopped. `input`: the
-/// plug-in was handed audio that was already invalid or far out of range
-/// (`transit_mix::PluginFailures::last_input`), so the line does not name it as the cause.
-pub(crate) fn failed_plugin_status(s: &transit_model::Session, track: TrackId, slot: usize, input: bool) -> Option<String> {
-    let t = s.track(track)?;
-    let ins = if slot == transit_mix::INSTRUMENT_SLOT { t.instrument.as_ref() } else { t.mixer.inserts.get(slot)?.as_ref() }?;
-    let (plugin, name) = (&ins.plugin, &t.name);
-    Some(if input {
-        format!("{plugin} on {name} was fed invalid or far too loud audio, so {name} is silenced until playback is stopped.")
-    } else {
-        format!("{plugin} on {name} put out invalid audio, so {name} is silenced until playback is stopped.")
-    })
-}
-
 /// The status line naming the plug-in in `slot` that reported a processing error (#284). An
 /// instrument stays out until Stop (ADR 0059, Decision 2); an effect insert's output returns when
 /// the error ends.

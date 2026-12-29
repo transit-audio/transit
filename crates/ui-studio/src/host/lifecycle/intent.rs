@@ -31,8 +31,6 @@ pub enum PositionTarget {
     AtCursor,
     /// Park's `end` ReturnToZero.
     ReturnToZero,
-    /// Park's `end` Kept: wherever the transport already stands.
-    Kept,
 }
 
 /// The transport epoch an application produced.
@@ -97,7 +95,7 @@ pub struct PendingPosition<S> {
 }
 
 impl<S> PendingPosition<S> {
-    /// The operation leaves the transport at exactly `at`. Park's AtCursor, ReturnToZero and Kept name
+    /// The operation leaves the transport at exactly `at`. Park's AtCursor and ReturnToZero name
     /// no position, so they never equal one.
     pub fn intends(&self, at: Samples) -> bool {
         self.target == PositionTarget::At(at)
@@ -144,7 +142,6 @@ pub fn continuation_of(phase: &TransportPhase) -> Option<(ContinuationKind, Posi
                 ParkEnd::Target(at) => PositionTarget::At(at),
                 ParkEnd::AtCursor => PositionTarget::AtCursor,
                 ParkEnd::ReturnToZero => PositionTarget::ReturnToZero,
-                ParkEnd::Kept => PositionTarget::Kept,
             },
         )),
         TransportPhase::StopPending { then: AfterStop::Resume(at) } => Some((ContinuationKind::Resume, PositionTarget::At(at))),

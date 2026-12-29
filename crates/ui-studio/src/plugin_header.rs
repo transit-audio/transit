@@ -428,7 +428,7 @@ impl StudioApp {
         self.player
             .as_ref()
             .map_or(Ok(false), |p| p.plays_instance_processed(&self.engine.session_arc(), key.0, key.1))
-            .map_err(|_| crate::host::failed_plugin_status(self.engine.session(), key.0, key.1, false).unwrap_or_else(|| SLOT_CHANGED.into()))
+            .map_err(|_| self.silenced_status_known(key.0, key.1, transit_mix::ContainedCause::Invalid).unwrap_or_else(|| SLOT_CHANGED.into()))
     }
 
     /// Begins a waiting op's job on the plug-in host thread.

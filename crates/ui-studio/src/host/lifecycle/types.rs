@@ -347,8 +347,6 @@ pub struct Facts {
     pub reopen_pending: bool,
     /// A Record is among the deferred commands (ADR 0069 section 9.5: a second one cancels both).
     pub record_deferred: bool,
-    /// A track is silenced by a plug-in the engine took out; a Stop brings it back (C6 in Stopped).
-    pub silenced: bool,
 }
 
 impl Facts {

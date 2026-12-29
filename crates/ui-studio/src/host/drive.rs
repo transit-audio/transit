@@ -90,14 +90,7 @@ impl StudioApp {
             }
             None => (self.engine.transport.playing, self.engine.transport.position),
         };
-        Observed {
-            playing,
-            position,
-            cursor: self.cursor(),
-            take_resources: self.take_resources(),
-            reopen_pending: self.reopen_pending(),
-            silenced: self.any_silenced(),
-        }
+        Observed { playing, position, cursor: self.cursor(), take_resources: self.take_resources(), reopen_pending: self.reopen_pending() }
     }
 
     /// The Player's position belongs to the session that a reset replaced: until the Player has taken the

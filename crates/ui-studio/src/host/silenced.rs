@@ -18,7 +18,21 @@ pub(crate) fn notice(plugin: &str, track: &str, cause: ContainedCause) -> String
         ContainedCause::Input => "was fed invalid or far too loud audio",
         ContainedCause::Error => "reported a processing error",
     };
-    format!("{plugin} {what}. {track} is silenced. Press Stop to restore it, or remove the plug-in.")
+    format!("{plugin} {what}. {track} is silenced. {RESTORE}")
+}
+
+/// How a silenced track comes back, as the marks' tooltips and the status line both end.
+const RESTORE: &str = "Press Stop to restore it, or remove the plug-in.";
+
+/// The status line when a plug-in is taken out: the plug-in by its name, the track it silenced,
+/// and the same way back the marks' tooltips give. True while playing and while stopped.
+pub(crate) fn status(plugin: &str, track: &str, cause: ContainedCause) -> String {
+    let what = match cause {
+        ContainedCause::Invalid => "put out invalid audio",
+        ContainedCause::Input => "was fed invalid or far too loud audio",
+        ContainedCause::Error => "reported a processing error",
+    };
+    format!("{plugin} on {track} {what}, so {track} is silenced. {RESTORE}")
 }
 
 /// The plug-in id in `slot` of `t`: an insert index or the instrument slot.
@@ -36,10 +50,23 @@ impl StudioApp {
         plugin_at(t, contained.slot).map(|_| contained)
     }
 
-    /// Whether any track of the session is silenced (the Stop command then reaches the engine
-    /// while the transport is stopped).
-    pub(crate) fn any_silenced(&self) -> bool {
-        self.engine.session().tracks.iter().any(|t| self.silenced(t.id).is_some())
+    /// The status line for the plug-in in `slot` of `track` taken out for `cause`; nothing when
+    /// the session has no plug-in there.
+    pub(crate) fn silenced_status(&mut self, track: TrackId, slot: usize, cause: ContainedCause) -> Option<String> {
+        let t = self.engine.session().track(track)?;
+        let (plugin, name) = (plugin_at(t, slot)?.to_string(), t.name.clone());
+        let plugin = self.plugin_name(&plugin, slot == INSTRUMENT_SLOT);
+        Some(status(&plugin, &name, cause))
+    }
+
+    /// The same without looking a hosted plug-in's name up: a built-in by its name, a hosted one
+    /// by the name the mixer already knows, else by its id.
+    pub(crate) fn silenced_status_known(&self, track: TrackId, slot: usize, cause: ContainedCause) -> Option<String> {
+        let t = self.engine.session().track(track)?;
+        let id = plugin_at(t, slot)?;
+        let plugin =
+            transit_dsp::plugin_info(id).map(|i| i.name.to_string()).or_else(|| self.mixer.names.get(id).cloned()).unwrap_or_else(|| id.to_string());
+        Some(status(&plugin, &t.name, cause))
     }
 
     /// The tooltip for the marks of `track` while it is silenced.

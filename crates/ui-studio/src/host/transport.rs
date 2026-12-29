@@ -286,6 +286,7 @@ impl StudioApp {
                 self.last_meter_poll = now;
             }
             let snap = &self.meter_snapshot;
+            let mut taken_out = None;
             for (id, m) in &snap.tracks {
                 let d = self.meters.entry(*id).or_default();
                 feed_meter(d, m.peak, m.gain_reduction_db, dt);
@@ -293,9 +294,10 @@ impl StudioApp {
                 d.contained = m.contained;
                 if m.plugin_failures.count != d.plugin_failures {
                     d.plugin_failures = m.plugin_failures.count;
-                    if let Some(msg) = failed_plugin_status(self.engine.session(), *id, m.plugin_failures.last, m.plugin_failures.last_input) {
-                        self.status.set(msg);
-                    }
+                    // The plug-in that silenced the track: the first failed one of its chain when
+                    // several failed, else the one the count names.
+                    let last = if m.plugin_failures.last_input { transit_mix::ContainedCause::Input } else { transit_mix::ContainedCause::Invalid };
+                    taken_out = Some((*id, m.contained.map_or((m.plugin_failures.last, last), |c| (c.slot, c.cause))));
                 }
                 if m.plugin_failures.errors != d.plugin_errors {
                     d.plugin_errors = m.plugin_failures.errors;
@@ -307,6 +309,11 @@ impl StudioApp {
             let main = snap.main.peak;
             feed_meter(&mut self.main_meter, main, 0.0, dt);
             self.main_meter.rms = snap.main.rms;
+            if let Some((id, (slot, cause))) = taken_out
+                && let Some(msg) = self.silenced_status(id, slot, cause)
+            {
+                self.status.set(msg);
+            }
             if ended {
                 self.lifecycle_admit(Event::StoppedByItself, None);
             }

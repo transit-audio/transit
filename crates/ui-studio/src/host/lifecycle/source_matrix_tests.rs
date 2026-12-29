@@ -95,7 +95,6 @@ fn every_phase_and_message_has_a_cell() {
         park(ParkEnd::AtCursor),
         park(ParkEnd::Target(500)),
         park(ParkEnd::ReturnToZero),
-        park(ParkEnd::Kept),
         TransportPhase::StopPending { then: AfterStop::Resume(500) },
         TransportPhase::StopPending { then: AfterStop::Reset },
         TransportPhase::Rendering { job: RenderJob::Live },

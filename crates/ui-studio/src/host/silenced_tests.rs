@@ -1,12 +1,11 @@
 //! A track silenced by a plug-in the engine took out says so for as long as it is silenced: on its
-//! mixer strip, on the failed insert's row, on its device card and on its arrange header. A Stop
-//! while the transport is stopped brings the track back and the marks go; with nothing silenced
-//! that Stop still does nothing. A real device-free Player, whose plug-in host makes a plug-in
+//! mixer strip, on the failed insert's row, on its device card and on its arrange header. Stop,
+//! pressed while the transport is stopped, brings the track back and the marks go. A real device-free Player, whose plug-in host makes a plug-in
 //! that puts out NaN while the test's switch is on.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::player_port::stop_attempts_for_test;
-use super::silenced::{SILENCED, notice};
+use super::silenced::{SILENCED, notice, status};
 use crate::host::lifecycle::TransportPhase;
 use crate::{Services, StudioApp};
 use serde_json::json;
@@ -152,6 +151,10 @@ impl T {
         ]
     }
 
+    fn none_silenced(&self) -> bool {
+        self.app.engine.session().tracks.iter().all(|x| self.app.silenced(x.id).is_none())
+    }
+
     fn pause(&mut self) -> String {
         self.app.run("transport.pause", json!({})).unwrap()["transport"].as_str().unwrap().to_string()
     }
@@ -182,19 +185,45 @@ fn the_notice_says_what_happened_that_the_track_is_silenced_and_how_to_restore_i
     );
 }
 
-/// The marks appear with the failure and stay, with no playback and whatever the status line
-/// says by then; a Stop while stopped brings the track back, keeps the cursor, and the marks go;
-/// a second failure brings them back. With nothing silenced that Stop is not sent at all.
+/// The status line names the plug-in as the marks do, says what happened to the track, and ends
+/// with the same way back; it is true whether or not the transport runs.
 #[test]
-fn the_marks_stay_while_the_track_is_silenced_and_a_stop_while_stopped_clears_them() {
+fn the_status_line_names_the_plugin_and_the_way_back() {
+    assert_eq!(
+        status("Tape Hiss", "Keys", ContainedCause::Invalid),
+        "Tape Hiss on Keys put out invalid audio, so Keys is silenced. Press Stop to restore it, or remove the plug-in."
+    );
+    assert_eq!(
+        status("Tape Hiss", "Keys", ContainedCause::Input),
+        "Tape Hiss on Keys was fed invalid or far too loud audio, so Keys is silenced. Press Stop to restore it, or remove the plug-in."
+    );
+    for cause in [ContainedCause::Invalid, ContainedCause::Input, ContainedCause::Error] {
+        let (line, tip) = (status("A", "B", cause), notice("A", "B", cause));
+        assert!(!line.contains("until playback is stopped"));
+        assert_eq!(line.rsplit(". ").next(), tip.rsplit(". ").next(), "both end with the same way back");
+    }
+    // In the app: a built-in by its name, never by its id; nothing for an empty slot.
+    let mut t = T::new(1.0);
+    let track = t.fx_track("Keys");
+    t.app.engine.session_mut().track_mut(track).unwrap().mixer.inserts[1] = Some(Insert::new("plate_reverb"));
+    let name = t.app.plugin_name("plate_reverb", false);
+    assert_ne!(name, "plate_reverb");
+    assert_eq!(t.app.silenced_status(track, 1, ContainedCause::Invalid), Some(status(&name, "Keys", ContainedCause::Invalid)));
+    assert_eq!(t.app.silenced_status_known(track, 1, ContainedCause::Invalid), Some(status(&name, "Keys", ContainedCause::Invalid)));
+    assert_eq!(t.app.silenced_status(track, 2, ContainedCause::Invalid), None);
+}
+
+/// The marks appear with the failure and stay, with no playback and whatever the status line
+/// says by then. Stop, pressed while the transport is stopped, brings the track back and the
+/// marks go; as always when it is pressed while stopped, it also returns to the start. A second
+/// failure brings the marks back. Pause while stopped still does nothing.
+#[test]
+fn the_marks_stay_while_the_track_is_silenced_and_stop_while_stopped_clears_them() {
     let mut t = T::new(1.0);
     let other = t.fx_track("Other");
     let track = t.fx_track("Keys");
     assert_eq!(t.marked(track), [false; 4], "nothing failed yet");
-    assert_eq!((t.app.any_silenced(), t.strip(track).silenced_tip.as_str()), (false, ""));
-    // Nothing silenced: the stopped Stop is the no-op it was, and no Stop is attempted.
-    let stops = stop_attempts_for_test();
-    assert_eq!((t.pause().as_str(), stop_attempts_for_test()), ("no_effect", stops));
+    assert_eq!(t.strip(track).silenced_tip.as_str(), "");
 
     t.app.run("transport.locate", json!({"at": 48_000})).unwrap();
     t.frames(3);
@@ -204,10 +233,9 @@ fn the_marks_stay_while_the_track_is_silenced_and_a_stop_while_stopped_clears_th
     assert_eq!(t.app.silenced(track).map(|c| (c.slot, c.cause)), Some((0, ContainedCause::Invalid)));
     assert_eq!(t.marked(track), [true; 4]);
     assert_eq!((t.strip(track).silenced_tip, t.row(track).unwrap().silenced, t.header(track).silenced), (tip.clone(), tip.clone(), tip));
-    // The status line has room for one of the two tracks.
+    // The status line has room for one of the two tracks; it names the plug-in as the marks do.
     let said = t.app.status.to_string();
-    let line = |n: &str| format!("{HOSTED} on {n} put out invalid audio, so {n} is silenced until playback is stopped.");
-    assert!(said == line("Keys") || said == line("Other"), "{said}");
+    assert!(said == status(&name, "Keys", ContainedCause::Invalid) || said == status(&name, "Other", ContainedCause::Invalid), "{said}");
     // Both plug-ins failed (one switch): each track says so for itself.
     assert!(t.strip(other).silenced != [0.0; 4] && t.strip(other).silenced_tip.contains("Other is silenced"));
     // The status line moves on; the marks do not depend on it.
@@ -216,20 +244,39 @@ fn the_marks_stay_while_the_track_is_silenced_and_a_stop_while_stopped_clears_th
     assert_eq!(t.marked(track), [true; 4], "still silenced, still marked");
     assert_eq!(t.app.lifecycle.phase, TransportPhase::Stopped);
 
-    let before = (t.app.cursor(), t.app.retained());
+    // Pause while stopped is not the way back: it does nothing, as before.
     let stops = stop_attempts_for_test();
-    assert_ne!(t.pause(), "no_effect");
-    assert_eq!(stop_attempts_for_test(), stops + 1, "the Stop is sent");
+    assert_eq!((t.pause().as_str(), stop_attempts_for_test()), ("no_effect", stops));
+    t.frames(12);
+    assert_eq!(t.marked(track), [true; 4]);
+
+    t.app.run("transport.stop", json!({})).unwrap();
+    assert_eq!(stop_attempts_for_test(), stops + 1, "the Stop is sent while stopped");
     t.frames(12);
     assert_eq!(t.app.lifecycle.phase, TransportPhase::Stopped);
-    assert_eq!((t.app.cursor(), t.app.retained()), before, "the cursor stays");
-    assert_eq!((t.marked(track), t.app.silenced(track), t.app.any_silenced()), ([false; 4], None, false), "restored");
+    assert_eq!((t.marked(track), t.app.silenced(track)), ([false; 4], None), "restored");
     assert_eq!(t.strip(other).silenced, [0.0; 4]);
-    let stops = stop_attempts_for_test();
-    assert_eq!((t.pause().as_str(), stop_attempts_for_test()), ("no_effect", stops), "nothing silenced again: no Stop");
+    assert_eq!(t.app.engine.transport.position, 0, "Stop while stopped returns to the start, silenced or not");
 
     t.fail_once();
     assert_eq!(t.marked(track), [true; 4], "a second failure is marked as the first was");
+}
+
+/// Only the row of the plug-in that silenced the track carries the mark: another insert on the
+/// same track keeps its ordinary row.
+#[test]
+fn only_the_failed_inserts_row_is_marked() {
+    let mut t = T::new(1.0);
+    let track = t.fx_track("Keys");
+    t.app.engine.session_mut().track_mut(track).unwrap().mixer.inserts[1] = Some(Insert::new("gain"));
+    t.frames(12);
+    t.fail_once();
+    assert_eq!(t.app.silenced(track).map(|c| (c.slot, c.cause)), Some((0, ContainedCause::Invalid)));
+    let rows = t.strip(track).inserts;
+    let row = |slot: usize| rows.iter().find(|r| r.slot == slot).cloned().expect("a row");
+    assert!(row(0).alert && !row(0).silenced.is_empty());
+    assert!(!row(1).alert && row(1).silenced.is_empty(), "the insert after it did not fail");
+    assert_eq!(t.app.slot_silenced_tip(track, 1), None);
 }
 
 /// A new session starts with nothing silenced, whatever the session it replaced had.
@@ -240,9 +287,9 @@ fn a_new_session_starts_with_no_mark() {
     t.fail_once();
     assert_eq!(t.marked(track), [true; 4]);
     t.app.run("session.new", json!({})).unwrap();
-    assert!(!t.app.any_silenced(), "at once: the marks were the replaced session's");
+    assert!(t.app.meters.is_empty(), "at once: the marks were the replaced session's");
     t.frames(12);
-    assert!(!t.app.any_silenced());
+    assert!(t.none_silenced());
     assert!(t.app.mixer.layout.strips.iter().all(|s| s.silenced == [0.0; 4] && s.silenced_tip.is_empty()));
     // The new session's own tracks start clean and are marked when their own plug-in fails.
     let again = t.fx_track("Keys");
@@ -273,7 +320,7 @@ fn the_marks_follow_the_plugin_through_removal_undo_and_duplication() {
     assert_eq!(t.app.silenced(track), None, "before the engine has adopted the plan");
     t.frames(12);
     assert_eq!((t.strip(track).silenced, t.header(track).silenced.as_str()), ([0.0; 4], ""));
-    assert!(!t.app.any_silenced());
+    assert!(t.none_silenced());
 
     t.app.run("edit.undo", json!({})).unwrap();
     t.frames(12);
@@ -282,8 +329,8 @@ fn the_marks_follow_the_plugin_through_removal_undo_and_duplication() {
 
     // A fact about a slot that holds nothing, or about the instrument of a track without one, marks nothing.
     for slot in [3, INSTRUMENT_SLOT] {
-        t.app.meters.entry(track).or_default().contained = Some(Contained { slot, cause: ContainedCause::Invalid, at: None });
-        assert_eq!((t.app.silenced(track), t.app.silenced_tip(track), t.app.any_silenced()), (None, None, false), "slot {slot}");
+        t.app.meters.entry(track).or_default().contained = Some(Contained { slot, cause: ContainedCause::Invalid, at: Some(0) });
+        assert_eq!((t.app.silenced(track), t.app.silenced_tip(track)), (None, None), "slot {slot}");
     }
 }
 

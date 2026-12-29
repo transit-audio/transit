@@ -69,9 +69,6 @@ pub enum ParkEnd {
     AtCursor,
     Target(Samples),
     ReturnToZero,
-    /// The transport was stopped already: the retained position, the position and the cursor
-    /// stay as they are.
-    Kept,
 }
 
 /// The real-time render's job (ADR 0062 sections 3 and 11). The derivation (slice S1) reads a
