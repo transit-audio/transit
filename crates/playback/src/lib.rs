@@ -25,6 +25,7 @@ pub mod devices;
 pub mod external_probe;
 pub mod hardware_probe;
 pub mod heard;
+pub mod input_source;
 pub mod live_controllers;
 pub mod loop_probe;
 pub mod midi_capture;
