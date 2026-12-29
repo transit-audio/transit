@@ -350,10 +350,10 @@ pub(crate) fn gain_label(band: &str, rec: &GainRecord) -> String {
 }
 
 /// A clip cell: `line` at rest, `meter.hot` while `latched`, radius 1. A click on it clears the
-/// latch: returns whether it was clicked.
+/// latch: returns whether it was clicked. The mouse only: it is no keyboard focus stop.
 pub(crate) fn clip_cell(ui: &Ui, dev: Dev, name: &str, r: Rect, latched: bool) -> bool {
     ui.painter().rect_filled(r, 1.0, if latched { TOKENS.meter_hot } else { TOKENS.line });
-    ui.interact(r, egui::Id::new(("multiband_clip", dev.uid(), name)), egui::Sense::click()).clicked()
+    ui.interact(r, egui::Id::new(("multiband_clip", dev.uid(), name)), egui::Sense::CLICK).clicked()
 }
 
 /// The ballistics choice of the label row: `Meters` and `PEAK · AVG`, right-aligned at `right` and

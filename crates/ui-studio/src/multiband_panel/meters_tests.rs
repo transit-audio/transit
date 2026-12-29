@@ -298,6 +298,17 @@ fn in_and_out_draw_each_channels_level_on_the_60_db_scale() {
     }
 }
 
+/// The cells take a click and no more (README, Multiband Dynamics): none is a stop for the Tab key.
+#[test]
+fn no_clip_cell_is_a_keyboard_focus_stop() {
+    let (t, tr) = T::open();
+    let uid = t.window(tr).uid;
+    for name in ["low", "mid", "high", "In.0", "In.1", "Out.0", "Out.1"] {
+        let r = t.ctx.read_response(egui::Id::new(("multiband_clip", uid, name))).unwrap_or_else(|| panic!("{name}: a cell"));
+        assert!(r.sense.senses_click() && !r.sense.is_focusable(), "{name}: {:?}", r.sense);
+    }
+}
+
 #[test]
 fn in_and_out_latch_each_channels_clip_until_clicked() {
     let (mut t, tr) = T::open();
