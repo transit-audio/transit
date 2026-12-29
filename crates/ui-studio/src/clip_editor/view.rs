@@ -46,6 +46,10 @@ impl View {
         f64::from(width) * self.spp
     }
 
+    pub(crate) fn time(&self) -> crate::follow::TimeView {
+        (self.scroll, self.spp)
+    }
+
     /// Zoomed by `factor` (below 1 zooms in) about `anchor`, which stays at `anchor_x` points from
     /// the left edge; `limits` bound the result.
     pub fn zoomed(&self, factor: f64, anchor: f64, anchor_x: f32, limits: (f64, f64)) -> View {

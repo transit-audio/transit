@@ -15,6 +15,15 @@ const LEAD: f64 = 0.05;
 /// egui takes for a drag rather than a click, it is a scroll by hand.
 pub(crate) const DRAG_SCROLLS: f32 = 6.0;
 
+/// A view in time: its left edge and its units a point.
+pub(crate) type TimeView = (f64, f64);
+
+/// Whether the hand changed the view: another zoom, or a move that can be seen. At the left end and at
+/// a zoom limit a gesture leaves it as it was, but for rounding.
+pub(crate) fn changed(from: TimeView, to: TimeView) -> bool {
+    from.1 != to.1 || ((to.0 - from.0) / from.1).abs() > 0.01
+}
+
 /// The editable cycle of a looped clip with repeats, while the playhead is inside that clip.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Cycle {
@@ -59,8 +68,17 @@ enum Move {
     Zoom,
 }
 
+/// A drag on a bar ruler, which zooms and scrolls at once: what it has done so far, kept when it
+/// comes back to where it was pressed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RulerDrag {
+    /// It went [`DRAG_SCROLLS`] or more sideways.
+    sideways: bool,
+    changed: bool,
+}
+
 /// One editor's view and the hand on it: whether it may follow. While the transport plays, any
-/// scroll in time stops following, wherever the playhead is and whether or not one is drawn, and a
+/// scroll that moves the view in time stops following, wherever the playhead is and whether or not one is drawn, and a
 /// zoom does when it takes the playhead from where following keeps it. Following starts again at
 /// the next playback start and at a locate, whoever asks for them ([`StudioApp::resume_following`]),
 /// and when the editor opens, reveals or fits a clip; not at a wrap, a repeat, an unmute or a scroll
@@ -68,6 +86,8 @@ enum Move {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Hand {
     moved: Option<Move>,
+    /// The sideways way, in points, of a wheel scroll that goes mainly up or down.
+    drift: f32,
     stopped: bool,
 }
 
@@ -80,6 +100,36 @@ impl Hand {
     /// The view was zoomed in time by hand (a scroll in the same frame counts before it).
     pub(crate) fn zoomed(&mut self) {
         self.moved.get_or_insert(Move::Zoom);
+    }
+
+    /// A ruler drag, now `dx` points sideways of its press, took the view from `from` to `to`.
+    pub(crate) fn dragged(&mut self, drag: &mut RulerDrag, dx: f32, from: TimeView, to: TimeView) {
+        drag.sideways |= dx.abs() >= DRAG_SCROLLS;
+        drag.changed |= changed(from, to);
+        if drag.sideways && drag.changed {
+            self.scrolled();
+        }
+    }
+
+    /// A ruler drag was let go: a zoom, unless it already counted as a scroll.
+    pub(crate) fn released(&mut self, drag: RulerDrag) {
+        if drag.changed {
+            self.zoomed();
+        }
+    }
+
+    /// The wheel moved the view in time by `by.x` points while it scrolled the other way by `by.y`.
+    /// The small sideways part of a scroll up or down counts once it adds up to [`DRAG_SCROLLS`].
+    pub(crate) fn wheeled(&mut self, by: egui::Vec2) {
+        self.drift += by.x;
+        if by.x.abs() >= by.y.abs() || self.drift.abs() >= DRAG_SCROLLS {
+            self.scrolled();
+        }
+    }
+
+    /// The wheel rests.
+    pub(crate) fn wheel_rests(&mut self) {
+        self.drift = 0.0;
     }
 
     pub(crate) fn resume(&mut self) {

@@ -393,3 +393,66 @@ fn a_zoom_over_a_silent_foreground_is_judged_where_the_other_clip_plays() {
         assert_eq!(t.app.keys.hand.stopped(), !keeps, "zoomed about bar {along}");
     }
 }
+
+/// At the left end of what the roll shows, the wheel and the ruler toward earlier time move nothing,
+/// and following goes on. A notch that still has some way to go counts.
+#[test]
+fn a_scroll_held_at_the_left_end_does_not_stop_following() {
+    let (mut t, bar) = T::playing_close(4);
+    let p = t.grid_mid();
+    t.app.keys.scroll = 0.0;
+    t.playhead_at(bar / 8);
+    t.notch(p, json!({"dx": 1}));
+    assert_eq!(t.view().0, 0.0);
+    assert!(!t.app.keys.hand.stopped(), "the wheel");
+    let from = mid(t.app.keys.layout.ruler);
+    t.playhead_at(bar / 8);
+    t.drag(from, (from.0 + 60.0, from.1), json!({}));
+    assert_eq!(t.view().0, 0.0);
+    assert!(!t.app.keys.hand.stopped(), "the ruler");
+    assert!(t.follows(bar));
+    t.app.keys.scroll = 40.0;
+    t.playhead_at(bar / 8);
+    t.notch(p, json!({"dx": 1}));
+    assert_eq!(t.view().0, 0.0);
+    assert!(t.app.keys.hand.stopped(), "a notch that moved the view");
+}
+
+/// A pitch scroll on a trackpad drifts sideways a little: that is not a scroll in time. A scroll that
+/// goes sideways as well is.
+#[test]
+fn a_little_sideways_drift_of_a_pitch_scroll_does_not_stop_following() {
+    for (dx, stops) in [(-3.0, false), (3.0, false), (-30.0, true)] {
+        let (mut t, bar) = T::playing_close(4);
+        t.app.keys.scroll = (bar / 16) as f64;
+        t.playhead_at(bar / 8);
+        let p = t.grid_mid();
+        let top = t.app.keys.layout.top_pitch;
+        t.input("ui.scroll", json!({"x": p.0, "y": p.1, "dx": dx, "dy": 60.0}));
+        assert_ne!(t.app.keys.layout.top_pitch, top, "the pitches scrolled");
+        assert_eq!(t.app.keys.hand.stopped(), stops, "{dx} points sideways");
+    }
+}
+
+/// A zoom already at its limit changes nothing, also where the playhead is out of view.
+#[test]
+fn a_zoom_at_its_limit_does_not_stop_following() {
+    for (ppq, factor, dy) in [(800.0, 2.0, 40.0), (8.0, 0.5, -40.0)] {
+        // Bar 1 plays, before the open clip.
+        let (mut t, _, bar) = report_in_view();
+        t.app.ui.keys.px_per_quarter = ppq;
+        t.app.keys.scroll = 0.0;
+        t.play();
+        t.playhead_at(bar);
+        let p = t.grid_mid();
+        t.input("ui.zoom", json!({"x": p.0, "y": p.1, "factor": factor, "steps": 1}));
+        assert_eq!((t.app.ui.keys.px_per_quarter, t.view().0), (ppq, 0.0));
+        assert!(!t.app.keys.hand.stopped(), "a pinch at {ppq}");
+        let from = mid(t.app.keys.layout.ruler);
+        t.drag(from, (from.0, from.1 + dy), json!({}));
+        assert!(!t.app.keys.hand.stopped(), "the ruler at {ppq}");
+        // Back from the limit it is a zoom, and the playhead is out of view.
+        t.input("ui.zoom", json!({"x": p.0, "y": p.1, "factor": 1.0 / factor, "steps": 1}));
+        assert!(t.app.keys.hand.stopped(), "away from {ppq}");
+    }
+}

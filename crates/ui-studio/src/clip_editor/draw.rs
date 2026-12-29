@@ -807,21 +807,21 @@ fn input(app: &mut StudioApp, ui: &mut Ui, s: &Session, ruler: Rect, source_rule
             if resp.drag_started()
                 && let Some(press) = ui.input(|i| i.pointer.press_origin())
             {
-                app.clip_editor.gesture = Some(Gesture::RulerZoom { spp: v.spp, anchor: v.pos(x0, press.x), press });
+                app.clip_editor.gesture = Some(Gesture::RulerZoom { spp: v.spp, anchor: v.pos(x0, press.x), press, done: Default::default() });
             }
             if resp.dragged()
-                && let Some(Gesture::RulerZoom { spp, anchor, press }) = app.clip_editor.gesture
+                && let Some(Gesture::RulerZoom { spp, anchor, press, done }) = &mut app.clip_editor.gesture
                 && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
             {
                 // Down zooms in, up zooms out (the piano roll's ruler).
-                let z = (spp * (-(pos.y - press.y) * 0.01).exp() as f64).clamp(limits.0, limits.1);
-                app.clip_editor.view = View { spp: z, scroll: anchor - f64::from(pos.x - x0) * z };
-                if (pos.x - press.x).abs() >= crate::follow::DRAG_SCROLLS {
-                    app.clip_editor.hand.scrolled();
-                }
+                let z = (*spp * (-(pos.y - press.y) * 0.01).exp() as f64).clamp(limits.0, limits.1);
+                app.clip_editor.view = View { spp: z, scroll: *anchor - f64::from(pos.x - x0) * z };
+                app.clip_editor.hand.dragged(done, pos.x - press.x, v.time(), app.clip_editor.view.time());
             }
             if resp.drag_stopped() {
-                app.clip_editor.hand.zoomed();
+                if let Some(Gesture::RulerZoom { done, .. }) = app.clip_editor.gesture {
+                    app.clip_editor.hand.released(done);
+                }
                 app.clip_editor.gesture = None;
             }
         }
@@ -834,7 +834,9 @@ fn input(app: &mut StudioApp, ui: &mut Ui, s: &Session, ruler: Rect, source_rule
     let (delta, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
     if (zoom - 1.0).abs() > 1e-4 {
         app.clip_editor.view = v.zoomed(1.0 / f64::from(zoom), v.pos(x0, pos.x), pos.x - x0, limits);
-        app.clip_editor.hand.zoomed();
+        if crate::follow::changed(v.time(), app.clip_editor.view.time()) {
+            app.clip_editor.hand.zoomed();
+        }
         return;
     }
     let d = if delta.x.abs() > delta.y.abs() { delta.x } else { delta.y };

@@ -248,6 +248,7 @@ pub enum KeysGesture {
         ppq: f32,
         anchor: f64,
         press: Pos2,
+        done: crate::follow::RulerDrag,
     },
     Keyboard {
         key_h: f32,
@@ -410,6 +411,8 @@ struct Map {
     gy0: f32,
     ppt: f64,
     scroll: f64,
+    /// The earliest left edge.
+    least: f64,
     top: f32,
     kh: f32,
     c0: i64,
@@ -422,6 +425,9 @@ struct Map {
 }
 
 impl Map {
+    fn view(&self) -> crate::follow::TimeView {
+        (self.scroll, 1.0 / self.ppt)
+    }
     fn x(&self, t: i64) -> f32 {
         self.gx0 + ((t as f64 - self.scroll) * self.ppt) as f32
     }
@@ -1214,8 +1220,11 @@ fn wheel(app: &mut StudioApp, ui: &Ui, map: &Map, body: Rect) {
             let anchor = map.tick(pos.x);
             let z = (app.ui.keys.px_per_quarter * zoom).clamp(8.0, 800.0);
             app.ui.keys.px_per_quarter = z;
-            app.keys.scroll = anchor - f64::from(pos.x - map.gx0) / (f64::from(z) / PPQ as f64);
-            app.keys.hand.zoomed();
+            let ppt = f64::from(z) / PPQ as f64;
+            app.keys.scroll = (anchor - f64::from(pos.x - map.gx0) / ppt).max(map.least);
+            if crate::follow::changed(map.view(), (app.keys.scroll, 1.0 / ppt)) {
+                app.keys.hand.zoomed();
+            }
         }
         return;
     }
@@ -1228,8 +1237,13 @@ fn wheel(app: &mut StudioApp, ui: &Ui, map: &Map, body: Rect) {
     }
     // Shift+vertical arrives as a horizontal delta already (see `arrange::wheel_pan`).
     if delta.x.abs() > 0.1 {
-        app.keys.scroll -= crate::arrange::wheel_pan(ui, delta.x) * f64::from(body.max.x - map.gx0) / map.ppt;
-        app.keys.hand.scrolled();
+        let by = crate::arrange::wheel_pan(ui, delta.x) * f64::from(body.max.x - map.gx0) / map.ppt;
+        app.keys.scroll = (map.scroll - by).max(map.least);
+        if crate::follow::changed(map.view(), (app.keys.scroll, 1.0 / map.ppt)) {
+            app.keys.hand.wheeled(delta);
+        }
+    } else if delta.y.abs() <= 0.1 {
+        app.keys.hand.wheel_rests();
     }
     if delta.y.abs() > 0.1 {
         app.keys.top = map.rows.pitch(map.rows.rank(app.keys.top) + delta.y / map.kh);

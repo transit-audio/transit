@@ -34,7 +34,7 @@ pub const EMPTY_TEXT: &str = "Double-click a clip, or select one, to edit it her
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Gesture {
     /// A vertical drag on the bar ruler zooms about the pointer; sideways it scrolls.
-    RulerZoom { spp: f64, anchor: f64, press: egui::Pos2 },
+    RulerZoom { spp: f64, anchor: f64, press: egui::Pos2, done: crate::follow::RulerDrag },
     /// The pane's top edge.
     Height { start: f32, press_y: f32 },
 }

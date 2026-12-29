@@ -125,6 +125,7 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
         gy0: grid.min.y,
         ppt,
         scroll: app.keys.scroll,
+        least,
         top: app.keys.top,
         kh,
         c0: cv.c0,
@@ -233,7 +234,7 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
     let place = cv.place(&s, app.heard_position());
     let rel = place.rel;
     let w = f64::from(grid.width()) / keys_ppt(&app.ui.keys);
-    let left = crate::follow::leaves(app.keys.scroll.max(least), w, rel as f64, cv.follow_cycle(place).filter(|_| folds || follow_span.is_none()));
+    let left = crate::follow::leaves(app.keys.scroll, w, rel as f64, cv.follow_cycle(place).filter(|_| folds || follow_span.is_none()));
     let follows = app.keys.hand.follows(app.is_playing(), left);
     if let Some((span_lo, span_hi)) = follow_span.filter(|_| app.is_playing()) {
         // At the heard position: what Main plays now (ADR 0072 section 3).
@@ -1093,21 +1094,22 @@ fn ruler_input(app: &mut StudioApp, ui: &mut Ui, map: &Map, ruler: Rect, s: &Ses
     if resp.drag_started()
         && let Some(press) = ui.input(|i| i.pointer.press_origin())
     {
-        app.keys.gesture = Some(KeysGesture::Ruler { ppq: app.ui.keys.px_per_quarter, anchor: map.tick(press.x), press });
+        app.keys.gesture = Some(KeysGesture::Ruler { ppq: app.ui.keys.px_per_quarter, anchor: map.tick(press.x), press, done: Default::default() });
     }
     if resp.dragged()
-        && let Some(KeysGesture::Ruler { ppq, anchor, press }) = app.keys.gesture.clone()
+        && let Some(KeysGesture::Ruler { ppq, anchor, press, done }) = &mut app.keys.gesture
         && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
     {
-        let z = (ppq * ((pos.y - press.y) * 0.01).exp()).clamp(8.0, 800.0);
+        let z = (*ppq * ((pos.y - press.y) * 0.01).exp()).clamp(8.0, 800.0);
+        let ppt = f64::from(z) / PPQ as f64;
         app.ui.keys.px_per_quarter = z;
-        app.keys.scroll = anchor - f64::from(pos.x - map.gx0) / (f64::from(z) / PPQ as f64);
-        if (pos.x - press.x).abs() >= crate::follow::DRAG_SCROLLS {
-            app.keys.hand.scrolled();
-        }
+        app.keys.scroll = (*anchor - f64::from(pos.x - map.gx0) / ppt).max(map.least);
+        app.keys.hand.dragged(done, pos.x - press.x, map.view(), (app.keys.scroll, 1.0 / ppt));
     }
     if resp.drag_stopped() {
-        app.keys.hand.zoomed();
+        if let Some(KeysGesture::Ruler { done, .. }) = app.keys.gesture {
+            app.keys.hand.released(done);
+        }
         app.keys.gesture = None;
     }
 }

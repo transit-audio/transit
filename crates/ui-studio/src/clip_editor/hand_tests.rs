@@ -234,3 +234,34 @@ fn the_keyboard_zoom_keeps_the_standing_cursor_when_no_playhead_moves() {
         assert!((z.scroll + z.span(r.l().well[2] - r.l().well[0]) / 2.0 - center).abs() < 1.0, "about the center");
     }
 }
+
+/// A zoom already at its limit changes nothing, also where the playhead is out of view: the pinch, the
+/// keys and the ruler.
+#[test]
+fn a_zoom_at_its_limit_does_not_stop_the_audio_editor_following() {
+    for finest in [true, false] {
+        let mut r = R::playing_close();
+        r.click(r.well_mid());
+        // Before the clip.
+        r.at(-2 * BAR);
+        let limits = r.l().zoom_limits;
+        r.app.clip_editor.view.spp = if finest { limits.0 } else { limits.1 };
+        r.app.clip_editor.view.scroll = START as f64;
+        r.frames(1);
+        assert_eq!(r.l().zoom_limits, limits);
+        let held = r.l().view;
+        let p = r.well_mid();
+        r.input("ui.zoom", json!({"x": p.0, "y": p.1, "factor": if finest { 2.0 } else { 0.5 }, "steps": 1}));
+        assert!(!r.app.clip_editor.hand.stopped(), "a pinch, finest {finest}");
+        r.key(if finest { "+" } else { "-" }, json!({}));
+        assert!(!r.app.clip_editor.hand.stopped(), "a key, finest {finest}");
+        let from = super::rig::mid(r.l().ruler);
+        r.input("ui.drag", json!({"x": from.0, "y": from.1, "to_x": from.0, "to_y": from.1 + if finest { 40.0 } else { -40.0 }}));
+        assert!(!r.app.clip_editor.hand.stopped(), "the ruler, finest {finest}");
+        let v = r.l().view;
+        assert_eq!(v.spp, held.spp);
+        assert!((v.scroll - held.scroll).abs() < 0.01 * v.spp, "the view stays: {v:?}");
+        r.input("ui.zoom", json!({"x": p.0, "y": p.1, "factor": if finest { 0.5 } else { 2.0 }, "steps": 1}));
+        assert!(r.app.clip_editor.hand.stopped(), "away from the limit, finest {finest}");
+    }
+}
