@@ -206,3 +206,31 @@ fn the_editors_stop_following_apart() {
     assert!(r.app.clip_editor.hand.stopped());
     assert!(!r.app.keys.hand.stopped());
 }
+
+/// With no moving playhead drawn, the keys' zoom keeps the standing edit cursor in place, not the
+/// transport's hidden position; with neither in view, the view's center.
+#[test]
+fn the_keyboard_zoom_keeps_the_standing_cursor_when_no_playhead_moves() {
+    for (muted, inactive) in [(true, false), (false, true)] {
+        let mut r = R::playing_close();
+        r.app.set_cursor(START + BAR * 3 / 8, None);
+        r.silence(muted, inactive);
+        r.at(BAR / 8);
+        assert!(!r.l().playhead_moving);
+        let x = r.l().playhead.expect("the standing cursor is in view");
+        r.click(r.well_mid());
+        r.at(BAR / 8);
+        r.key("+", json!({}));
+        let zoomed = r.l().playhead.expect("the cursor is still in view");
+        assert!((zoomed - x).abs() < 0.5, "muted {muted}, inactive {inactive}: the cursor stays at {x}, not {zoomed}");
+        // Out of view: about the center.
+        r.half_bar();
+        r.app.set_cursor(START + 3 * BAR, None);
+        r.at(BAR / 8);
+        let v = r.l().view;
+        let center = v.scroll + v.span(r.l().well[2] - r.l().well[0]) / 2.0;
+        r.app.clip_editor_zoom(0.5);
+        let z = r.app.clip_editor.view;
+        assert!((z.scroll + z.span(r.l().well[2] - r.l().well[0]) / 2.0 - center).abs() < 1.0, "about the center");
+    }
+}

@@ -1,5 +1,5 @@
 //! The audio editor's keys (ADR 0067 decision 7.1), while it has the keyboard and no text field
-//! does: + and − zoom about the playhead (when it is in view, else the view's center), Z zooms to
+//! does: + and − zoom about the playhead or the standing cursor (when it is in view, else the view's center), Z zooms to
 //! the clip (no range exists before slice 5), X returns, Page Up and Page Down scroll a view width,
 //! Alt+Shift+Up and Alt+Shift+Down resize the pane by 20 points, Escape returns the keyboard to the
 //! arrangement. Runs before the arrangement's keys, so + and − are the editor's while it is focused.
@@ -68,16 +68,18 @@ impl StudioApp {
         ((w[2] - w[0]).max(1.0), w[0])
     }
 
-    /// Zoom by `factor` (below 1 zooms in) about the playhead when it is in view, else the view's
-    /// center (decision 7.3).
+    /// Zoom by `factor` (below 1 zooms in) about the line drawn, the moving playhead or the standing
+    /// edit cursor, when it is in view, else about the view's center (decision 7.3).
     pub fn clip_editor_zoom(&mut self, factor: f64) {
         let (width, x0) = self.clip_editor_width();
         let v = self.clip_editor.view;
         // The drawn (heard) playhead, so the anchor does not move under the zoom (ADR 0072 section 3):
-        // while it plays a repeat, the one in the cycle, so a zoom never closes in on the repeat (#966).
-        let heard = self.heard_position();
-        let clip = self.clip_editor.clip.filter(|_| self.clip_editor.layout.playhead_moving).and_then(|c| self.engine.session().find_clip(c));
-        let at = clip.map_or(heard, |(_, c)| c.start.saturating_add(super::draw::folded(c, heard.saturating_sub(c.start)))) as f64;
+        // while it plays a repeat, the one in the cycle, so a zoom never closes in on the repeat. With
+        // none moving, for a muted clip or an inactive track too, the cursor that stands (#966).
+        let moving = self.clip_editor.clip.filter(|_| self.clip_editor.layout.playhead_moving).and_then(|c| self.engine.session().find_clip(c));
+        let at = moving
+            .map_or_else(|| self.cursor(), |(_, c)| c.start.saturating_add(super::draw::folded(c, self.heard_position().saturating_sub(c.start))))
+            as f64;
         let x = v.x(x0, at) - x0;
         let (anchor, ax) = if (0.0..=width).contains(&x) { (at, x) } else { (v.pos(x0, x0 + width / 2.0), width / 2.0) };
         let limits = self.clip_editor.layout.zoom_limits;
