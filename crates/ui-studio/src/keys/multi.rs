@@ -43,6 +43,8 @@ pub(super) struct Part {
     pub(super) off: i64,
     /// The span the roll edits (a looped clip's first pass), from its own start.
     pub(super) len: i64,
+    /// How early its notes may be put, from its own start ([`ClipView::first`]).
+    first: i64,
     pub(super) base: usize,
     pub(super) count: usize,
     src: Vec<usize>,
@@ -73,7 +75,7 @@ impl Composite {
             let off = cv.c0 - f0;
             let (base, count) = (out.notes.len(), cv.notes.len());
             out.notes.extend(cv.notes.iter().map(|n| Note { start: n.start + off, ..*n }));
-            out.parts.push(Part { clip, track: cv.track, off, len: cv.len, base, count, src: cv.note_src, color });
+            out.parts.push(Part { clip, track: cv.track, off, len: cv.len, first: cv.first, base, count, src: cv.note_src, color });
         }
         Some(out)
     }
@@ -121,14 +123,16 @@ impl Composite {
             .collect()
     }
 
-    /// The offset of the clip each note of `want` is in (0 for a note not found).
-    pub(super) fn offsets(&self, want: &[Note]) -> Vec<i64> {
-        self.owners(want).into_iter().map(|p| p.map_or(0, |p| p.off)).collect()
+    /// How early each note of `want` may start, in the roll's ticks: where its own clip's material
+    /// starts, or where the note is when it is stored earlier than that (#988).
+    pub(super) fn earliest(&self, want: &[Note]) -> Vec<i64> {
+        want.iter().zip(self.owners(want)).map(|(n, p)| p.map_or(0, |p| p.off + p.first).min(n.start)).collect()
     }
 
-    /// The earliest of `want`'s starts in its own clip (how far left they may move).
-    pub(super) fn local_min(&self, want: &[Note]) -> i64 {
-        want.iter().zip(self.offsets(want)).map(|(n, off)| n.start - off).min().unwrap_or(0)
+    /// How far left `want` may move together: never negative, so a move that asks for no time
+    /// change gets none.
+    pub(super) fn room(&self, want: &[Note]) -> i64 {
+        want.iter().zip(self.earliest(want)).map(|(n, first)| n.start - first).min().unwrap_or(0)
     }
 
     /// The clip a new note at `start` goes to: the foreground when it is the only one, else the

@@ -388,6 +388,8 @@ struct ClipView {
     full: i64,
     /// The loop cycle `(start, end)` in ticks from the clip start, when the clip has a valid loop.
     cycle: Option<(i64, i64)>,
+    /// How early an event may be put: 0, or the cycle's start before it ([`transit_mix::first_tick`]).
+    first: i64,
     notes: Vec<Note>,
     /// The sequence index of each of `notes`.
     note_src: Vec<usize>,
@@ -421,7 +423,20 @@ fn clip_view(s: &Session, clip: ClipId) -> Option<ClipView> {
     let (note_src, notes): (Vec<usize>, Vec<Note>) = sequence.notes.iter().enumerate().filter(|(_, n)| shown(n.start)).map(|(i, n)| (i, *n)).unzip();
     let (ctrl_src, ctrls) = sequence.ctrls.iter().enumerate().filter(|(_, e)| shown(e.tick)).map(|(i, e)| (i, *e)).unzip();
     let hidden_notes = sequence.notes.len() - note_src.len();
-    Some(ClipView { track, c0, len, full, cycle, notes, note_src, ctrls, ctrl_src, hidden_notes, name: c.name.clone() })
+    Some(ClipView {
+        track,
+        c0,
+        len,
+        full,
+        cycle,
+        first: transit_mix::first_tick(s, c),
+        notes,
+        note_src,
+        ctrls,
+        ctrl_src,
+        hidden_notes,
+        name: c.name.clone(),
+    })
 }
 
 /// Most ghost notes drawn for a clip's repeats (a degenerate cycle could ask for millions).
@@ -764,12 +779,13 @@ fn shifted(n: &Note, dt: i64, ds: i64) -> Note {
     Note { start: n.start + dt, pitch: (i64::from(n.pitch) + ds).clamp(0, 127) as u8, ..*n }
 }
 
-/// Clamp a move so every note stays at or after its clip's start (`min_start` is the earliest
-/// selected start in its own clip, [`Composite::local_min`]) and inside 0..=127.
-fn clamp_move(sel: &[Note], min_start: i64, dt: i64, ds: i64) -> (i64, i64) {
+/// Clamp a move so no note goes further left than its clip allows (`room` ticks,
+/// [`Composite::room`]) and every pitch stays inside 0..=127. A move that asks for no time change
+/// gets none.
+fn clamp_move(sel: &[Note], room: i64, dt: i64, ds: i64) -> (i64, i64) {
     let lo = sel.iter().map(|n| i64::from(n.pitch)).min().unwrap_or(0);
     let hi = sel.iter().map(|n| i64::from(n.pitch)).max().unwrap_or(127);
-    (dt.max(-min_start), ds.clamp(-lo, 127 - hi))
+    (dt.max(-room), ds.clamp(-lo, 127 - hi))
 }
 
 /// The piano roll's keys. Runs before the arrangement's shortcuts, so Delete, Ctrl+A/D, the
@@ -908,7 +924,7 @@ fn preview(app: &StudioApp, ui: &Ui, map: &Map, vel: Rect, all: &Composite) -> O
     let pairs = match kind {
         NoteDrag::Move => {
             let dt = round(anchor.start as f64 + raw) - anchor.start;
-            let (dt, _) = clamp_move(&sel, all.local_min(&sel), dt, 0);
+            let (dt, _) = clamp_move(&sel, all.room(&sel), dt, 0);
             let pitches: Vec<u8> = sel.iter().map(|n| n.pitch).collect();
             let moved = rows::drag_pitches(map, &pitches, anchor.pitch, pos.y);
             sel.iter().zip(moved).map(|(n, pitch)| (*n, Note { pitch, ..shifted(n, dt, 0) })).collect()
@@ -921,11 +937,11 @@ fn preview(app: &StudioApp, ui: &Ui, map: &Map, vel: Rect, all: &Composite) -> O
         NoteDrag::ResizeStart => {
             let min = if free { 1 } else { map.grid.unwrap_or(1).max(1) };
             let dt = round(anchor.start as f64 + raw).saturating_sub(anchor.start);
-            // Each note stops at its own clip's start.
+            // Each note stops where its own clip's material starts.
             sel.iter()
-                .zip(all.offsets(&sel))
-                .map(|(n, off)| {
-                    let start = n.start.saturating_add(dt).clamp(off, n.end().saturating_sub(min).max(off));
+                .zip(all.earliest(&sel))
+                .map(|(n, first)| {
+                    let start = n.start.saturating_add(dt).clamp(first, n.end().saturating_sub(min).max(first));
                     (*n, Note { start, length: n.end().saturating_sub(start).max(min), ..*n })
                 })
                 .collect()
@@ -1405,6 +1421,7 @@ mod ghost_tests {
             len: 4,
             full: 600 * bar,
             cycle: Some((0, 4)),
+            first: 0,
             note_src: (0..notes.len()).collect(),
             notes,
             ctrls: Vec::new(),
