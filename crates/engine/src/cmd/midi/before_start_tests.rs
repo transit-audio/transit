@@ -95,6 +95,20 @@ fn a_move_of_notes_on_both_sides_of_the_clip_start_keeps_their_distances() {
     }
 }
 
+/// Pitches given with a move to an earlier time, as a scale move and a drag send it: each note goes
+/// earlier by what was asked, down to the cycle's first tick.
+#[test]
+fn a_move_earlier_with_its_pitches_given_goes_as_far_as_asked() {
+    let after = |indices: Value, pitches: Value, ticks: i64| {
+        let (mut e, clip) = split_loop();
+        run(&mut e, "midi.notes_move", json!({"clip": clip, "indices": indices, "pitches": pitches, "ticks": ticks}));
+        stored(&e, clip).iter().map(|n| (n.0, n.1)).collect::<Vec<_>>()
+    };
+    assert_eq!(after(json!([1]), json!([65]), -Q), [(60, -3 * Q), (65, -2 * Q), (64, Q / 4)]);
+    assert_eq!(after(json!([1]), json!([65]), -2 * Q), [(60, -3 * Q), (65, -3 * Q), (64, Q / 4)], "to the cycle's first tick");
+    assert_eq!(after(json!([1, 2]), json!([65, 67]), -Q), [(60, -3 * Q), (65, -2 * Q), (67, -3 * Q / 4)], "from both sides of the clip's start");
+}
+
 /// How early a move may go: the start of the cycle, the first thing a repeat plays.
 #[test]
 fn a_move_stops_where_the_cycle_starts() {
