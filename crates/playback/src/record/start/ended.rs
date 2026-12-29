@@ -47,6 +47,9 @@ pub(super) struct End {
     frame: AtomicU64,
     sample: AtomicI64,
     cause: AtomicU8,
+    /// How far the pass had come at the callback's last block ([`Publisher::pass_reached`]).
+    reached_frame: AtomicU64,
+    reached_sample: AtomicI64,
 }
 
 impl End {
@@ -85,7 +88,30 @@ impl Publisher {
     }
 }
 
+impl Publisher {
+    /// The pass of `ticket` goes on at output frame `frame`, where playback is at the session sample
+    /// `sample` on the followed clock: it has not ended before there. Each block; one load, two stores.
+    pub fn pass_reached(&self, ticket: Ticket, frame: u64, sample: Samples) {
+        let cell = &self.shared.end;
+        if ticket.engine == self.shared.engine && cell.word.load(Ordering::Acquire) == ticket.sequence | OPEN {
+            cell.reached_sample.store(sample, Ordering::Relaxed);
+            cell.reached_frame.store(frame, Ordering::Release);
+        }
+    }
+}
+
 impl Reader {
+    /// An output frame and a session sample this ticket's pass, latched at output frame `latch`, had not ended before.
+    /// Each is one the callback told, the sample perhaps of a later block than the frame; whatever ends
+    /// the pass, and whenever that is seen, it is at or past both. `None` before the pass has gone on.
+    pub fn reached(&self, latch: u64) -> Option<(u64, Samples)> {
+        let cell = &self.shared.end;
+        // Frames only grow, so one past the latch is this pass's, and so is the sample stored before it.
+        let frame = cell.reached_frame.load(Ordering::Acquire);
+        let sample = cell.reached_sample.load(Ordering::Relaxed);
+        (frame > latch).then_some((frame, sample))
+    }
+
     /// Where the callback ended this ticket's pass, when it has.
     pub fn ended(&self) -> Option<PassEnd> {
         let cell = &self.shared.end;
@@ -142,6 +168,26 @@ mod tests {
         assert_eq!(second.settle_end(), None);
         let other = pair(EngineEpoch(2)).0.prepare().unwrap();
         assert!(!publisher.end_pass(other.ticket(), at(900)), "another runtime's ticket");
+    }
+
+    /// How far a pass has come is its own, from the latch on, and stops where the pass does.
+    #[test]
+    fn how_far_a_pass_has_come_is_never_another_passes_and_never_past_its_end() {
+        let (mut control, publisher) = pair(EngineEpoch(1));
+        let first = control.prepare().unwrap();
+        assert_eq!(first.reached(0), None);
+        publisher.pass_reached(first.ticket(), 100, 100);
+        assert_eq!(first.reached(100), None, "at its latch");
+        publisher.pass_reached(first.ticket(), 400, 800);
+        assert_eq!(first.reached(100), Some((400, 800)));
+        assert!(publisher.end_pass(first.ticket(), at(500)));
+        publisher.pass_reached(first.ticket(), 600, 1_200);
+        assert_eq!(first.reached(100), Some((400, 800)), "ended at 500");
+
+        let second = control.prepare().unwrap();
+        assert_eq!(second.reached(900), None, "the pass before it");
+        publisher.pass_reached(first.ticket(), 950, 950);
+        assert_eq!(second.reached(900), None, "a late word of the pass before it");
     }
 
     /// The end is whole however the host's look falls beside it: every step of the callback's write

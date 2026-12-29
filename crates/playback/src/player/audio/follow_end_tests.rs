@@ -71,10 +71,20 @@ impl Recorded {
     /// Blocks until the pass has ended: the end the callback told, and the output frame and the shown
     /// position as they were before the block that ended it. That block uses no heap.
     fn ends(&mut self) -> (PassEnd, u64, Samples) {
+        // Where it latched, for a pass on the followed clock: only that says how far it has come.
+        let latch = self.run.audio.transport.follow_pass.map(|(_, latch, _)| latch);
         for _ in 0..400 {
             let before = (self.run.next_frame(), self.run.audio.shared.read_position().0);
             self.run.block(&self.script, true);
+            let reached = self.reader.reached(latch.unwrap_or(0));
+            if self.reader.ended().is_none() {
+                assert_eq!(reached, latch.map(|_| before), "where the block began");
+            }
             if let Some(end) = self.reader.ended() {
+                assert!(
+                    reached.is_none_or(|(frame, sample)| frame < end.output_frame && sample <= end.sample),
+                    "never past the end: {reached:?}, {end:?}"
+                );
                 assert_eq!(self.run.measured().last().map(|h| (h.allocs, h.frees)), Some((0, 0)), "the callback that ends it allocates nothing");
                 return (end, before.0, before.1);
             }

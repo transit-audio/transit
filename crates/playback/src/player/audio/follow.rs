@@ -928,6 +928,9 @@ impl Audio {
             }
             Step::Idle => None,
             Step::Play(span) => {
+                if let (Some(sample), Some(ticket)) = (recorded_to, self.transport.pass) {
+                    self.transport.record_start.pass_reached(ticket, self.transport.timeline.next_output(), sample);
+                }
                 if let Some(to) = self.follow.wrap_to {
                     self.follow_wrap(to)?;
                 }
