@@ -16,6 +16,7 @@ use super::{BANDS, Dev, MultibandLayout, hero};
 use crate::StudioApp;
 use crate::theme::TOKENS;
 use crate::tokens::{self, multiband as mb};
+use crate::widgets::fader::FLOOR_DB;
 use crate::widgets::level_meter::{Ballistics, meter_step};
 use crate::widgets::{self, r4};
 use egui::{Align2, Color32, Rect, Ui, pos2};
@@ -70,11 +71,23 @@ pub struct MeterState {
     pub bypassed: bool,
     /// Per band: the boost and the reduction in dB, each 0 or more.
     pub gain: [[Reading; 2]; 3],
+    /// Per band: the input and the output level in dBFS.
+    pub level: [[Reading; 2]; 3],
+    /// Per band: its output has passed 0 dBFS since its clip cell was last cleared.
+    pub clip: [bool; 3],
 }
 
 impl Default for MeterState {
     fn default() -> MeterState {
-        MeterState { frame: None, primed: false, read: false, bypassed: false, gain: [[Reading::at_rest(0.0); 2]; 3] }
+        MeterState {
+            frame: None,
+            primed: false,
+            read: false,
+            bypassed: false,
+            gain: [[Reading::at_rest(0.0); 2]; 3],
+            level: [[Reading::at_rest(FLOOR_DB); 2]; 3],
+            clip: [false; 3],
+        }
     }
 }
 
@@ -90,12 +103,23 @@ impl MeterState {
             gain[0].step(boost, dt, mb::GC_HOLD_MS);
             gain[1].step(reduction, dt, mb::GC_HOLD_MS);
         }
+        for ((level, clip), [_, _, peaks @ ..]) in self.level.iter_mut().zip(&mut self.clip).zip(m.bands) {
+            for (l, peak) in level.iter_mut().zip(peaks) {
+                l.step(dbfs(peak), dt, mb::TM_HOLD_MS);
+            }
+            *clip |= peaks[1] > 1.0;
+        }
     }
 
     /// Whether any meter shows something.
     fn moving(&self) -> bool {
-        self.gain.iter().flatten().any(Reading::moving)
+        self.gain.iter().chain(&self.level).flatten().any(Reading::moving)
     }
+}
+
+/// A linear peak in dBFS, silence at the meters' floor.
+fn dbfs(peak: f32) -> f32 {
+    if peak > 0.0 { (20.0 * peak.log10()).max(FLOOR_DB) } else { FLOOR_DB }
 }
 
 /// Steps the meters of the device `dev` once for this frame.
@@ -126,6 +150,13 @@ pub(crate) fn step(app: &mut StudioApp, ctx: &egui::Context, dev: Dev) {
 /// The meters of `dev` as this frame shows them.
 pub(crate) fn state(app: &StudioApp, dev: Dev) -> MeterState {
     app.builtin_editor.devices.band_meters.get(&dev.uid()).copied().unwrap_or_default()
+}
+
+/// Changes the kept state of `dev`'s meters.
+pub(crate) fn update(app: &mut StudioApp, dev: Dev, change: impl FnOnce(&mut MeterState)) {
+    if let Some(st) = app.builtin_editor.devices.band_meters.get_mut(&dev.uid()) {
+        change(st);
+    }
 }
 
 /// A gain change meter's drawing: `[boost, reduction]` each, `None` where nothing is drawn.
@@ -197,6 +228,50 @@ pub(crate) fn gain_change(ui: &Ui, st: &MeterState, b: usize, on: bool, well: Re
     }
     count(out, &format!("{}.gain_change", BANDS[b].0), &rec.fills);
     rec
+}
+
+/// A threshold meter's levels as drawn, `None` where nothing is.
+#[derive(Debug, Clone, Default)]
+pub struct LevelRecord {
+    pub input: Option<[f32; 4]>,
+    pub output: Option<[f32; 4]>,
+    /// The output's hold line.
+    pub hold: Option<[f32; 4]>,
+    /// The clip cell is latched.
+    pub clip: bool,
+}
+
+/// The span of `inner`, `width` wide about its center, from its bottom up to `db` on the threshold
+/// meter's scale of `well`; `None` at or under the scale's bottom.
+fn level_span(well: Rect, width: f32, db: f32) -> Option<Rect> {
+    let inner = well.shrink(1.0);
+    let top = hero::tm_y(well, db).max(inner.min.y);
+    (top < inner.max.y).then(|| Rect::from_min_max(pos2(well.center().x - width / 2.0, top), pos2(well.center().x + width / 2.0, inner.max.y)))
+}
+
+/// Band `b`'s levels in its threshold meter's `well`, over the grid: the input as a ghost area
+/// across the well, the output as a bar in it, and the output's hold line. A level at or above
+/// 0 dBFS fills to the top.
+pub(crate) fn band_level(ui: &Ui, st: &MeterState, b: usize, well: Rect, out: &mut MultibandLayout) -> LevelRecord {
+    let t = &TOKENS;
+    let inner = well.shrink(1.0);
+    let [input, output] = st.level[b];
+    let ghost = t.ink_ghost.gamma_multiply(mb::TM_INPUT_ALPHA);
+    let rec = LevelRecord {
+        input: level_span(well, inner.width(), input.shown).and_then(|r| fill(ui, r, ghost)),
+        output: level_span(well, mb::TM_OUTPUT_WIDTH, output.shown).and_then(|r| fill(ui, r, t.meter_ok)),
+        hold: level_span(well, inner.width(), output.held).and_then(|r| hold_line(ui, inner, r.min.y, mb::TM_HOLD_HEIGHT, t.text)),
+        clip: st.clip[b],
+    };
+    count(out, &format!("{}.threshold", BANDS[b].0), &[rec.input, rec.output]);
+    rec
+}
+
+/// A clip cell: `line` at rest, `meter.hot` while `latched`, radius 1. A click on it clears the
+/// latch: returns whether it was clicked.
+pub(crate) fn clip_cell(ui: &Ui, dev: Dev, name: &str, r: Rect, latched: bool) -> bool {
+    ui.painter().rect_filled(r, 1.0, if latched { TOKENS.meter_hot } else { TOKENS.line });
+    ui.interact(r, egui::Id::new(("multiband_clip", dev.uid(), name)), egui::Sense::click()).clicked()
 }
 
 /// Notes in the well named `name` how many fills were drawn in it.

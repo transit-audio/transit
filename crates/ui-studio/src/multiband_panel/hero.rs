@@ -8,7 +8,7 @@
 //! meter group (the gain change meter beside the threshold meter, both empty wells with their
 //! scales), the ratio line's row (reserved, empty until installment 3) and the shared knob row.
 
-use super::meters::{self, GainRecord, MeterState};
+use super::meters::{self, GainRecord, LevelRecord, MeterState};
 use super::{BANDS, Dev, MultibandLayout, WellRecord, knob_at, panel, power_button, section_label, solo_button};
 use crate::StudioApp;
 use crate::builtin_editor::EditorLayout;
@@ -38,6 +38,8 @@ pub struct BandRecord {
     /// What the gain change meter drew in its well, and its readouts.
     pub gain: GainRecord,
     pub threshold: [f32; 4],
+    /// The levels the threshold meter drew in its well.
+    pub level: LevelRecord,
     pub clip: [f32; 4],
     pub ratio_row: [f32; 4],
     /// The scale labels as printed and where they sit: the gain change meter's, the threshold
@@ -141,7 +143,7 @@ fn scale_label(ui: &Ui, db: f32, align: Align2, at: egui::Pos2) -> (String, [f32
 }
 
 /// The y of `db` on the threshold meter's scale (−60 at the well's bottom, 0 at its top).
-fn tm_y(well: Rect, db: f32) -> f32 {
+pub(super) fn tm_y(well: Rect, db: f32) -> f32 {
     let [lo, hi] = mb::TM_RANGE_DB;
     well.max.y - (db - lo) / (hi - lo) * well.height()
 }
@@ -210,7 +212,7 @@ fn band(
     for db in mb::GC_LABELS {
         rec.gc_labels.push(scale_label(ui, db, Align2::RIGHT_CENTER, pos2(gc.min.x - mb::GC_LABEL_GAP, gc_y(gc, db))));
     }
-    // The threshold meter: the well, its grid, the clip cell, the scale.
+    // The threshold meter: the well, its grid, the levels, the clip cell, the scale.
     let tx = gx + mb::GC_READOUT_COLUMN + mb::GC_LABEL_COLUMN + mb::GC_WIDTH + mb::GC_CENTER_OVERHANG + mb::GC_GAP_TO_THRESHOLD;
     let wx = tx + mb::TM_VALUE_COLUMN + mb::TM_VALUE_GAP;
     let tm = Rect::from_min_max(pos2(wx, wt), pos2(wx + mb::TM_WIDTH, wb));
@@ -218,8 +220,13 @@ fn band(
     for db in mb::TM_GRID {
         hline(ui, tm.min.x + 1.0, tm.max.x - 1.0, tm_y(tm, db), t.line_inset);
     }
+    rec.level = meters::band_level(ui, st, b, tm, out);
     let ct = gy + mb::CLIP_TOP;
-    rec.clip = clip_cell(ui, Rect::from_min_max(pos2(tm.min.x, ct), pos2(tm.max.x, ct + mb::TM_CLIP_CELL)));
+    let cell = Rect::from_min_max(pos2(tm.min.x, ct), pos2(tm.max.x, ct + mb::TM_CLIP_CELL));
+    rec.clip = r4(cell);
+    if meters::clip_cell(ui, dev, id, cell, st.clip[b]) {
+        meters::update(app, dev, |st| st.clip[b] = false);
+    }
     let sx = tm.max.x + mb::TM_SCALE_GAP;
     for db in mb::TM_LABELS {
         rec.tm_labels.push(scale_label(ui, db, Align2::LEFT_CENTER, pos2(sx, tm_y(tm, db))));

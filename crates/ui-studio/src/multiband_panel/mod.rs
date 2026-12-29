@@ -52,7 +52,7 @@ use transit_model::TrackId;
 
 pub use detail::DetailRecord;
 pub use hero::{BandRecord, IoRecord};
-pub use meters::GainRecord;
+pub use meters::{GainRecord, LevelRecord};
 
 /// Multiband Dynamics' plug-in id.
 pub const MULTIBAND: &str = "multiband_dynamics";

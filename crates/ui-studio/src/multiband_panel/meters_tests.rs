@@ -160,10 +160,120 @@ fn a_band_switched_off_reads_off_and_draws_no_gain_change() {
     assert!(p.bands[0].gain.fills[0].is_some() && p.bands[2].gain.fills[0].is_some(), "negative control: the others run");
 }
 
+/// The y of `db` on the threshold meter's scale of `well`.
+fn level_y(well: R4, db: f32) -> f32 {
+    well[3] - (db - mb::TM_RANGE_DB[0]) * mb::METER_HEIGHT / (mb::TM_RANGE_DB[1] - mb::TM_RANGE_DB[0])
+}
+
+/// A level in dBFS as a linear peak.
+fn peak(db: f32) -> f32 {
+    10f32.powf(db / 20.0)
+}
+
+#[test]
+fn each_band_draws_its_input_as_a_ghost_and_its_output_as_a_bar_on_the_60_db_scale() {
+    for ppp in [1.0, 1.5] {
+        let (mut t, tr) = T::open();
+        t.ctx.set_pixels_per_point(ppp);
+        let tap = t.tap(tr);
+        for db in [-54.0f32, -36.0, -12.0, -1.0] {
+            // Another pair in each band: pulled down, lifted, unchanged.
+            let pairs = [[db, db - 4.0], [db - 3.0, db], [db, db]];
+            let mut m = bands([0.0; 4]);
+            for (b, [input, output]) in m.bands.iter_mut().zip(pairs) {
+                (b[2], b[3]) = (peak(input), peak(output));
+            }
+            tap.push_band_meters(&m);
+            t.frames(1);
+            for (b, [input, output]) in t.panel(tr).bands.iter().zip(pairs) {
+                let what = format!("{} in {input}, out {output}, @{ppp}", b.name);
+                let (well, mid_x) = (b.threshold, (b.threshold[0] + b.threshold[2]) / 2.0);
+                let near = |got: R4, want: R4| got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.02);
+                let ghost = b.level.input.unwrap_or_else(|| panic!("{what}: the input draws"));
+                assert!(near(ghost, [well[0] + 1.0, level_y(well, input), well[2] - 1.0, well[3] - 1.0]), "{what}: {ghost:?} in {well:?}");
+                let bar = b.level.output.unwrap_or_else(|| panic!("{what}: the output draws"));
+                assert!(near(bar, [mid_x - 5.0, level_y(well, output), mid_x + 5.0, well[3] - 1.0]), "{what}: {bar:?} in {well:?}");
+                let hold = b.level.hold.unwrap_or_else(|| panic!("{what}: the hold draws"));
+                assert!(((hold[1] + hold[3]) / 2.0 - level_y(well, output)).abs() < 0.02, "{what}: the hold at the output");
+                assert!(close(hold[3] - hold[1], mb::TM_HOLD_HEIGHT) && close(hold[2] - hold[0], mb::TM_WIDTH - 2.0), "{what}: {hold:?}");
+                assert_eq!(painted(&t, well, TOKENS.meter_ok).len(), 1, "{what}: the bar in `meter.ok`");
+                assert_eq!(painted(&t, well, TOKENS.ink_ghost.gamma_multiply(mb::TM_INPUT_ALPHA)).len(), 1, "{what}: the ghost under it");
+                assert!(!b.level.clip, "{what}");
+            }
+            t.frames(120);
+        }
+        // Under the scale's bottom nothing draws.
+        tap.push_band_meters(&bands([0.0, 0.0, peak(-61.0), peak(-61.0)]));
+        t.frames(1);
+        assert!(empty(&t, tr), "-61 dBFS is off the scale");
+    }
+}
+
+#[test]
+fn a_band_over_0_dbfs_fills_to_the_top_and_latches_its_clip_cell_until_clicked() {
+    let (mut t, tr) = T::open();
+    let tap = t.tap(tr);
+    let cell_ink = |t: &T, b: usize| {
+        let cell = t.panel(tr).bands[b].clip;
+        [TOKENS.line, TOKENS.meter_hot].map(|c| painted(t, cell, c).len())
+    };
+    // Exactly 0 dBFS fills to the top and latches nothing; the band's input never latches.
+    tap.push_band_meters(&bands([0.0, 0.0, 2.0, 1.0]));
+    t.frames(1);
+    for b in 0..3 {
+        let r = &t.panel(tr).bands[b];
+        assert!(close(r.level.output.unwrap()[1], r.threshold[1] + 1.0) && close(r.level.input.unwrap()[1], r.threshold[1] + 1.0));
+        assert_eq!((r.level.clip, cell_ink(&t, b)), (false, [1, 0]), "{}", r.name);
+    }
+    let mut m = bands([0.0; 4]);
+    m.bands[1][3] = 1.1;
+    tap.push_band_meters(&m);
+    t.frames(1);
+    t.frames(200);
+    assert_eq!([0, 1, 2].map(|b| t.panel(tr).bands[b].level.clip), [false, true, false], "Mid's latch stands after its level is gone");
+    assert_eq!(cell_ink(&t, 1), [0, 1], "drawn in `meter.hot`");
+    let at = mid(t.panel(tr).bands[1].clip);
+    t.click(at, 1);
+    assert!(!t.panel(tr).bands[1].level.clip, "a click clears it");
+    assert_eq!(cell_ink(&t, 1), [1, 0]);
+}
+
+#[test]
+fn a_band_switched_off_keeps_its_levels_running() {
+    let (mut t, tr) = T::open();
+    let tap = t.tap(tr);
+    t.set(tr, "low_on", 0.0);
+    tap.push_band_meters(&bands([0.0, 0.0, 0.5, 0.5]));
+    t.frames(1);
+    let l = &t.panel(tr).bands[0].level;
+    assert!(l.input.is_some() && l.output.is_some() && l.hold.is_some());
+}
+
+#[test]
+fn an_output_hold_stands_for_a_second_then_drops_to_the_bar() {
+    let (mut t, tr) = T::open();
+    let tap = t.tap(tr);
+    tap.push_band_meters(&bands([0.0, 0.0, 0.0, peak(-6.0)]));
+    t.frames(1);
+    let first = t.panel(tr).bands[2].level.hold;
+    // A steady quieter level under the hold.
+    for frame in 1..70 {
+        tap.push_band_meters(&bands([0.0, 0.0, 0.0, peak(-30.0)]));
+        t.frames(1);
+        let b = &t.panel(tr).bands[2];
+        if frame < 59 {
+            assert_eq!(b.level.hold, first, "held at frame {frame}");
+        } else if frame > 62 {
+            let (h, bar) = (b.level.hold.unwrap(), b.level.output.unwrap());
+            assert!(close((h[1] + h[3]) / 2.0, bar[1]) && (bar[1] - level_y(b.threshold, -30.0)).abs() < 0.05, "at the bar at frame {frame}");
+        }
+    }
+}
+
 /// Nothing any meter draws: no fill, hold or cap in any well.
 fn empty(t: &T, tr: transit_model::TrackId) -> bool {
     let p = t.panel(tr);
-    p.wells.iter().all(|w| w.fills == 0) && p.bands.iter().all(|b| b.gain.holds == [None; 2] && b.gain.caps == [None; 2])
+    p.wells.iter().all(|w| w.fills == 0) && p.bands.iter().all(|b| b.gain.holds == [None; 2] && b.gain.caps == [None; 2] && b.level.hold.is_none())
 }
 
 /// Values that draw in every meter, every hold and every cap.
@@ -189,6 +299,7 @@ fn a_bypass_by_the_button_or_by_low_latency_empties_every_meter_at_once() {
             assert!(empty(&t, tr), "bypassed (Low Latency: {by_mode})");
             assert!(!t.panel(tr).meters_read);
             for b in &t.panel(tr).bands {
+                assert!(!b.level.clip, "{}: the latch is cleared", b.name);
                 let texts: Vec<&str> = b.gain.readouts.iter().map(|r| r.0.as_str()).collect();
                 assert_eq!(texts, ["\u{2013}", "\u{2013}"], "{}", b.name);
             }

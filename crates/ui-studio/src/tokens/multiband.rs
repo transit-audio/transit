@@ -70,6 +70,11 @@ pub const TM_LABELS: [f32; 6] = [0.0, -12.0, -24.0, -36.0, -48.0, -60.0];
 pub const TM_RADIUS: f32 = 1.5;
 pub const TM_CLIP_CELL: f32 = 4.0;
 pub const TM_CLIP_GAP: f32 = 6.0;
+/// Its levels: the band's input area (alpha), the output bar's width, the output's hold line.
+pub const TM_INPUT_ALPHA: f32 = 0.35;
+pub const TM_OUTPUT_WIDTH: f32 = 10.0;
+pub const TM_HOLD_HEIGHT: f32 = 2.0;
+pub const TM_HOLD_MS: f32 = 1000.0;
 /// The ratio line's gap under the meter group and its height.
 pub const RATIO_GAP: f32 = 4.0;
 pub const RATIO_HEIGHT: f32 = 14.0;
@@ -189,10 +194,10 @@ pub const METRICS: &[(&str, f32)] = &[
     ("thresholdMeter/labels/4", TM_LABELS[4]),
     ("thresholdMeter/labels/5", TM_LABELS[5]),
     ("thresholdMeter/radius", TM_RADIUS),
-    ("thresholdMeter/input/alpha", 0.35),
-    ("thresholdMeter/output/width", 10.0),
-    ("thresholdMeter/hold/height", 2.0),
-    ("thresholdMeter/hold/holdMs", 1000.0),
+    ("thresholdMeter/input/alpha", TM_INPUT_ALPHA),
+    ("thresholdMeter/output/width", TM_OUTPUT_WIDTH),
+    ("thresholdMeter/hold/height", TM_HOLD_HEIGHT),
+    ("thresholdMeter/hold/holdMs", TM_HOLD_MS),
     ("thresholdMeter/clipCell", TM_CLIP_CELL),
     ("thresholdMeter/clipGap", TM_CLIP_GAP),
     ("thresholdMeter/handle/width", 2.0),
