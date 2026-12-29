@@ -324,3 +324,37 @@ fn a_capture_that_has_stopped_says_nothing_of_monitoring() {
     assert_eq!(recorder.monitor.withheld_system_channels(), Some((2, 2)));
     assert_eq!(loudest(&speakers, &speakers, &player, 10), 0.0);
 }
+
+/// An endpoint's identifier decides, never the name the user reads. One endpoint under two
+/// names (the session's output lists it as "Speakers", the capture's side as "Speakers (USB
+/// Audio)") is the session's own output: comparing either side's name would call it another
+/// output and play it back into itself.
+#[test]
+fn one_endpoint_under_two_names_is_the_sessions_own_output() {
+    let speakers = endpoint("WASAPI", "Speakers").with_endpoint_id("{0.0.0.00000000}.{a1}");
+    speakers.set_default_output("{0.0.0.00000000}.{a1}", "Speakers (USB Audio)");
+    let (s, _) = session(0.0);
+    let player = player_on(&speakers, &s, NativeKind::Wasapi);
+    let output = player.output_endpoint.clone().expect("a native open names its endpoint");
+    assert_eq!((output.system.as_str(), output.id.as_str()), ("WASAPI", "{0.0.0.00000000}.{a1}"), "the output side holds the identifier");
+    let recorder = input_of(&speakers, None);
+    let captured = recorder.monitor.system_capture().expect("the capture says what it records");
+    assert_eq!(captured.id, "{0.0.0.00000000}.{a1}", "the capture side holds the identifier");
+    player.set_input(Arc::clone(&recorder.monitor)).unwrap();
+    assert_eq!(recorder.system_audio_monitoring(), Some(Monitoring::OwnOutput));
+    assert_eq!(loudest(&speakers, &speakers, &player, 40), 0.0, "one identifier, two names: never played back");
+}
+
+/// The other way round: two endpoints the user reads under one name are two outputs, and a
+/// capture of the other one is monitored.
+#[test]
+fn two_endpoints_under_one_name_are_two_outputs() {
+    let speakers = endpoint("WASAPI", "Speakers").with_endpoint_id("{0.0.0.00000000}.{a1}");
+    speakers.set_default_output("{0.0.0.00000000}.{b2}", "Speakers");
+    let (s, _) = session(0.0);
+    let player = player_on(&speakers, &s, NativeKind::Wasapi);
+    let recorder = input_of(&speakers, None);
+    player.set_input(Arc::clone(&recorder.monitor)).unwrap();
+    assert_eq!(recorder.system_audio_monitoring(), Some(Monitoring::Heard));
+    assert!(loudest(&speakers, &speakers, &player, 40) > 0.1, "one name, two identifiers: another output, monitored");
+}
