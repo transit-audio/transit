@@ -265,8 +265,8 @@ fn an_endpoint_that_cannot_be_identified_is_treated_as_the_sessions_own() {
     // The session's output is open through a backend that names devices by display name: its
     // name says nothing about which endpoint it is, even beside a capture of another name.
     let by_name = endpoint("WASAPI", "Speakers (USB Audio)");
-    let player = Player::open_with(Arc::clone(&s), &AudioConfig::default(), &by_name, &MonitorSettings::default(), super::open::SystemMidi::Never)
-        .unwrap();
+    let player =
+        Player::open_with(Arc::clone(&s), &AudioConfig::default(), &by_name, &MonitorSettings::default(), super::open::SystemMidi::Never).unwrap();
     assert_eq!(player.output_endpoint, None);
     let recorder = input_of(&mixer, None);
     player.set_input(Arc::clone(&recorder.monitor)).unwrap();
