@@ -1,0 +1,131 @@
+//! Notes before a clip's start (#988). A looped clip that was split or start-trimmed inside a cycle
+//! keeps the earlier part of the cycle at negative ticks, and every repeat plays it. An edit of such
+//! a note changes what the edit names and nothing else, and a move stops where the cycle starts.
+
+use super::*;
+use transit_model::{ChannelFormat, ClipLoop, EditMode, TrackKind};
+use transit_time::Samples;
+
+const Q: i64 = TICKS_PER_QUARTER;
+/// One bar of 4/4 at 120 BPM and 48 kHz.
+const BAR: Samples = 96_000;
+
+fn run(e: &mut Engine, id: &str, p: Value) -> Value {
+    e.execute_with_mode(id, &p, EditMode::Slip).unwrap_or_else(|err| panic!("{id} {p}: {err}"))
+}
+
+/// A one-bar clip of `notes` (pitch, tick) looping `start..BAR` out to four bars, its start then
+/// trimmed by `cut` samples with the real command.
+fn trimmed(notes: &[(u8, i64)], start: Samples, cut: Samples) -> (Engine, u64) {
+    let mut e = Engine::default();
+    let t = e.session_mut().add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+    let clip = run(&mut e, "midi.new_clip", json!({"track": t.0, "start": 0, "end": BAR}))["clip"].as_u64().unwrap();
+    for (pitch, tick) in notes {
+        run(&mut e, "midi.note_add", json!({"clip": clip, "pitch": pitch, "start_ticks": tick, "length_ticks": Q / 2}));
+    }
+    {
+        let c = e.session_mut().find_clip_mut(ClipId(clip)).unwrap();
+        c.looping = Some(ClipLoop { start, end: BAR });
+        c.length = 4 * BAR;
+    }
+    run(&mut e, "edit.trim_clip", json!({"clip": clip, "start": cut}));
+    (e, clip)
+}
+
+/// Trimmed three quarters into bar 2: the cycle runs from -3 to 1 quarters, with a note at its
+/// start, one on the quarter before the clip and one after the clip's start.
+fn split_loop() -> (Engine, u64) {
+    let (e, clip) = trimmed(&[(60, 0), (62, 2 * Q), (64, 3 * Q + Q / 4)], 0, BAR + BAR * 3 / 4);
+    assert_eq!(stored(&e, clip), [(60, -3 * Q, Q / 2, 100), (62, -Q, Q / 2, 100), (64, Q / 4, Q / 2, 100)]);
+    (e, clip)
+}
+
+/// Every stored note as (pitch, start, length, velocity).
+fn stored(e: &Engine, clip: u64) -> Vec<(u8, i64, i64, u8)> {
+    let ClipContent::Midi { sequence } = &e.session().find_clip(ClipId(clip)).unwrap().1.content else { panic!("a MIDI clip") };
+    sequence.notes.iter().map(|n| (n.pitch, n.start, n.length, n.velocity)).collect()
+}
+
+#[test]
+fn an_edit_of_a_note_before_the_clip_start_changes_only_what_it_names() {
+    for (p, want) in [
+        (json!({"pitch": 61}), (61, -3 * Q, Q / 2, 100)),
+        (json!({"velocity": 30}), (60, -3 * Q, Q / 2, 30)),
+        (json!({"length_ticks": Q}), (60, -3 * Q, Q, 100)),
+        // As the piano roll sends it: every field, one of them changed.
+        (json!({"pitch": 61, "start_ticks": -3 * Q, "length_ticks": Q / 2, "velocity": 100}), (61, -3 * Q, Q / 2, 100)),
+        (json!({"start_ticks": -2 * Q}), (60, -2 * Q, Q / 2, 100)),
+    ] {
+        let (mut e, clip) = split_loop();
+        let before = stored(&e, clip);
+        let mut edit = p.clone();
+        edit["clip"] = json!(clip);
+        edit["index"] = json!(0);
+        run(&mut e, "midi.note_edit", edit);
+        let after = stored(&e, clip);
+        assert_eq!(after, [want, before[1], before[2]], "{p}");
+        run(&mut e, "edit.undo", json!({}));
+        assert_eq!(stored(&e, clip), before, "{p}: undone");
+        run(&mut e, "edit.redo", json!({}));
+        assert_eq!(stored(&e, clip), after, "{p}: redone");
+    }
+}
+
+#[test]
+fn a_move_of_notes_on_both_sides_of_the_clip_start_keeps_their_distances() {
+    for (p, dt, pitches) in [
+        (json!({"semitones": 1}), 0, [61, 63, 65]),
+        (json!({"ticks": Q / 4}), Q / 4, [60, 62, 64]),
+        // Pitches given, as a scale move and a drag send them.
+        (json!({"pitches": [61, 63, 65]}), 0, [61, 63, 65]),
+        (json!({"pitches": [60, 62, 64], "ticks": Q / 4}), Q / 4, [60, 62, 64]),
+    ] {
+        let (mut e, clip) = split_loop();
+        let before = stored(&e, clip);
+        let mut mv = p.clone();
+        mv["clip"] = json!(clip);
+        mv["indices"] = json!([0, 1, 2]);
+        run(&mut e, "midi.notes_move", mv);
+        let want: Vec<_> = before.iter().zip(pitches).map(|(n, pitch)| (pitch, n.1 + dt, n.2, n.3)).collect();
+        assert_eq!(stored(&e, clip), want, "{p}");
+        run(&mut e, "edit.undo", json!({}));
+        assert_eq!(stored(&e, clip), before, "{p}: undone");
+        run(&mut e, "edit.redo", json!({}));
+        assert_eq!(stored(&e, clip), want, "{p}: redone");
+    }
+}
+
+/// How early a move may go: the start of the cycle, the first thing a repeat plays.
+#[test]
+fn a_move_stops_where_the_cycle_starts() {
+    let (mut e, clip) = split_loop();
+    run(&mut e, "midi.notes_move", json!({"clip": clip, "indices": [1], "ticks": -Q}));
+    assert_eq!(stored(&e, clip)[1], (62, -2 * Q, Q / 2, 100), "earlier inside the cycle");
+    run(&mut e, "midi.notes_move", json!({"clip": clip, "indices": [1], "ticks": -4 * Q}));
+    assert_eq!(stored(&e, clip)[1].1, -3 * Q, "no earlier than the cycle");
+    run(&mut e, "midi.note_edit", json!({"clip": clip, "index": 2, "start_ticks": -4 * Q}));
+    assert!(stored(&e, clip).iter().all(|n| n.1 == -3 * Q), "{:?}", stored(&e, clip));
+    assert!(
+        e.execute("midi.notes_move", &json!({"clip": clip, "indices": [0], "pitches": [60], "ticks": -1})).is_err(),
+        "refused, not moved elsewhere"
+    );
+    // A clip whose cycle does not start before it keeps its own start as the limit.
+    let (mut e, clip) = trimmed(&[(60, Q)], 0, BAR);
+    run(&mut e, "midi.notes_move", json!({"clip": clip, "indices": [0], "ticks": -2 * Q}));
+    assert_eq!(stored(&e, clip)[0].1, 0);
+}
+
+/// A lead-in no repeat plays, left before the cycle by a trim into a later cycle: an edit leaves it
+/// where it is stored, and it can move later but not earlier.
+#[test]
+fn a_note_before_the_cycle_stays_where_it_is_stored() {
+    // The second half of the bar loops; the trim lands a quarter into its second pass.
+    let (mut e, clip) = trimmed(&[(60, 0), (64, 3 * Q)], BAR / 2, BAR + BAR / 4);
+    assert_eq!(stored(&e, clip), [(60, -3 * Q, Q / 2, 100), (64, 0, Q / 2, 100)]);
+    run(&mut e, "midi.note_edit", json!({"clip": clip, "index": 0, "pitch": 61, "start_ticks": -3 * Q}));
+    assert_eq!(stored(&e, clip)[0], (61, -3 * Q, Q / 2, 100));
+    run(&mut e, "midi.notes_move", json!({"clip": clip, "indices": [0], "ticks": -Q}));
+    assert_eq!(stored(&e, clip)[0].1, -3 * Q);
+    run(&mut e, "midi.notes_move", json!({"clip": clip, "indices": [0], "ticks": Q / 4}));
+    assert_eq!(stored(&e, clip)[0].1, -3 * Q + Q / 4);
+}

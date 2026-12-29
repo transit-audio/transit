@@ -167,6 +167,18 @@ fn hidden_notes(e: &Engine, id: ClipId) -> Vec<usize> {
     sequence.notes.iter().enumerate().filter(|(_, n)| transit_mix::left_hidden(c, n.start)).map(|(i, _)| i).collect()
 }
 
+/// How early a note command may put a note of the clip ([`transit_mix::first_tick`]): the clip's
+/// start, or its loop's when a trim left that earlier (#988).
+fn first_tick(e: &Engine, id: ClipId) -> i64 {
+    e.session().find_clip(id).map_or(0, |(_, c)| transit_mix::first_tick(e.session(), c))
+}
+
+/// `start` moved to `to`, no earlier than `first`. A note stored earlier than that stays where it is
+/// unless it moves later.
+fn placed(start: i64, to: i64, first: i64) -> i64 {
+    to.max(first.min(start))
+}
+
 /// `midi.notes` lists every stored note, hidden ones included: the list is the index map the
 /// note commands address (ADR 0052 decision 17; a hidden note shows its negative start).
 fn notes(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -225,7 +237,7 @@ fn note_edit(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let original = *seq_mut(e, id, "midi.note_edit")?.notes.get(idx).ok_or_else(|| bad("midi.note_edit", "index out of range"))?;
     let origin = midi_time::origin(e, id, "midi.note_edit")?;
-    let start = midi_time::param(e, p, "start", origin, "midi.note_edit")?.unwrap_or(original.start).max(0);
+    let start = midi_time::param(e, p, "start", origin, "midi.note_edit")?.map_or(original.start, |to| placed(original.start, to, first_tick(e, id)));
     let at = origin.checked_add(start).ok_or_else(|| bad("midi.note_edit", "note start is out of range"))?;
     let length = midi_time::param(e, p, "length", at, "midi.note_edit")?.unwrap_or(original.length).max(1);
     start.checked_add(length).ok_or_else(|| bad("midi.note_edit", "note end is out of range"))?;
@@ -290,11 +302,12 @@ fn notes_move(e: &mut Engine, p: &Value) -> Result<Value> {
     let idx: Vec<usize> = indices(p).into_iter().filter(|i| !hidden.contains(i)).collect();
     let dt = i64_or(p, "ticks", 0);
     let ds = i64_or(p, "semitones", 0);
+    let first = first_tick(e, id);
     let seq = seq_mut(e, id, "midi.notes_move")?;
     transit_midi::ops::edit_notes(seq, |notes| {
         for (i, n) in notes.iter_mut().enumerate() {
             if idx.contains(&i) {
-                n.start = (n.start + dt).max(0);
+                n.start = placed(n.start, n.start.saturating_add(dt), first);
                 n.pitch = (i64::from(n.pitch) + ds).clamp(0, 127) as u8;
             }
         }
@@ -321,6 +334,7 @@ fn notes_move_to(e: &mut Engine, p: &Value) -> Result<Value> {
     };
     let Some((_, clip)) = e.session().find_clip(id) else { return Err(bad(cmd, "no such clip")) };
     let ClipContent::Midi { sequence } = &clip.content else { return Err(bad(cmd, "not a MIDI clip")) };
+    let first = transit_mix::first_tick(e.session(), clip);
     let mut edits = Vec::new();
     for (index, pitch) in raw.iter().zip(pitches) {
         let index = index.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "invalid index"))?;
@@ -332,7 +346,7 @@ fn notes_move_to(e: &mut Engine, p: &Value) -> Result<Value> {
             return Err(bad(cmd, "duplicate index"));
         }
         let pitch = pitch.as_u64().filter(|n| *n < 128).ok_or_else(|| bad(cmd, "pitch must be 0..127"))? as u8;
-        let start = original.start.checked_add(ticks).filter(|s| *s >= 0).ok_or_else(|| bad(cmd, "start out of range"))?;
+        let start = original.start.checked_add(ticks).filter(|s| *s >= first.min(original.start)).ok_or_else(|| bad(cmd, "start out of range"))?;
         start.checked_add(original.length).ok_or_else(|| bad(cmd, "end out of range"))?;
         edits.push((index, Note { pitch, start, ..*original }));
     }
@@ -401,6 +415,9 @@ fn notes_constrain(e: &mut Engine, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod pitch_tests;
+
+#[cfg(test)]
+mod before_start_tests;
 
 #[cfg(test)]
 mod ctrl_follow_tests;
