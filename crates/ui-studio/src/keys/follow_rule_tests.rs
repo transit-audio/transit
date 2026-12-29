@@ -372,3 +372,24 @@ fn another_clip_brought_to_the_front_is_followed_again() {
     let rel = t.playhead_at(2 * bar + bar * 3 / 4);
     assert!(t.on_screen(rel), "{rel}: {:?}", t.view());
 }
+
+/// A zoom is judged where the view follows: with a silent clip in front and another one playing, at
+/// the transport's own position, not at the one folded into the silent clip's cycle.
+#[test]
+fn a_zoom_over_a_silent_foreground_is_judged_where_the_other_clip_plays() {
+    for (keeps, along) in [(true, 2.5), (false, 0.0)] {
+        let mut t = T::open();
+        let (_, bar) = t.three_open();
+        let first = t.clip;
+        t.silence(first, Silence::Muted, true);
+        t.view_bars(4.0);
+        t.play();
+        // Halfway into the bar 3 clip: folded, halfway into bar 1.
+        let rel = t.playhead_at(2 * bar + bar / 2);
+        let at = t.at(along * bar as f64, 60);
+        t.input("ui.zoom", json!({"x": at.0 + 1.0, "y": at.1, "factor": 4.0, "steps": 1}));
+        assert_eq!(t.on_screen(rel), keeps, "{:?}", t.view());
+        assert_eq!(t.on_screen(bar / 2), !keeps, "{:?}", t.view());
+        assert_eq!(t.app.keys.hand.stopped(), !keeps, "zoomed about bar {along}");
+    }
+}

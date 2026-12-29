@@ -224,20 +224,21 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
     }
     layout.step_on = step_cur.is_some();
     layout.playhead = None;
+    // No moving playhead and no following when no open clip sounds, as in the audio editor (#966).
+    let follow_span = all.follow_span(cv.full);
+    // A foreground clip that makes no sound folds nothing: another open clip is what plays.
+    let folds = all.front_sounds();
     // What the hand did to the view this frame, judged at the view it left: the zoom is the new one.
+    // With nothing sounding, where the playhead would be if the foreground did.
     let place = cv.place(&s, app.heard_position());
     let rel = place.rel;
     let w = f64::from(grid.width()) / keys_ppt(&app.ui.keys);
-    let left = crate::follow::leaves(app.keys.scroll.max(least), w, rel as f64, cv.follow_cycle(place));
+    let left = crate::follow::leaves(app.keys.scroll.max(least), w, rel as f64, cv.follow_cycle(place).filter(|_| folds || follow_span.is_none()));
     let follows = app.keys.hand.follows(app.is_playing(), left);
-    // No moving playhead and no following when no open clip sounds, as in the audio editor (#966).
-    let follow_span = all.follow_span(cv.full);
     if let Some((span_lo, span_hi)) = follow_span.filter(|_| app.is_playing()) {
         // At the heard position: what Main plays now (ADR 0072 section 3).
         // In a repeat of the foreground clip the playhead shows where it is in the cycle being
         // edited, and, dimmed as the repeats are, in the repeat itself when that is on screen (#966).
-        // A foreground clip that makes no sound folds nothing: another open clip is what plays.
-        let folds = all.front_sounds();
         let at = if folds { place.at } else { rel };
         let line = |x: f32, stroke: Stroke| p.line_segment([pos2(x, ruler.min.y), pos2(x, vel.max.y)], stroke);
         if folds && place.repeat {
