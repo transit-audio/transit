@@ -1,10 +1,9 @@
 //! Multiband Dynamics (`multibandDynamics` in tokens.json, #448, ADR 0053): the window, its
 //! columns, the band header, the meter group, the gain change and threshold meters, the ratio
 //! line, the In and Out meters, the total gain change readout, Band detail and the Devices pane
-//! card. Named constants are the ones the panel draws today (installment 1: the window, the main
-//! column, the band columns with their headers, solo, power and Gain, the gutters, In and Out,
-//! the Band detail bar, every meter an empty well); the rest of the block is listed by path with
-//! its value, so the drift test holds the whole file to this mirror until a later installment
+//! card. Named constants are the ones the panel draws today (the window, the main column, the band
+//! columns with their headers, solo, power and Gain, the gutters, In and Out, the meters, the total
+//! gain change, the Band detail bar); the rest of the block is listed by path with its value, so the drift test holds the whole file to this mirror until a later installment
 //! names what it draws. Checked both ways by the drift test.
 
 /// The window's design width.

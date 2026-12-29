@@ -5,8 +5,8 @@
 //!
 //! Top to bottom in the bands area: the frequency strip's place (an empty plot well and its label
 //! row; installment 2 draws the strip), the strip's gap, then the band columns: the header row, the
-//! meter group (the gain change meter beside the threshold meter, both empty wells with their
-//! scales), the ratio line's row (reserved, empty until installment 3) and the shared knob row.
+//! meter group (the gain change meter beside the threshold meter; [`meters`] draws in both), the
+//! ratio line's row (reserved, empty until installment 3) and the shared knob row.
 
 use super::meters::{self, GainRecord, LevelRecord, MeterState};
 use super::{BANDS, Dev, MultibandLayout, WellRecord, knob_at, panel, power_button, section_label, solo_button};

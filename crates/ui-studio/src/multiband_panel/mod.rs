@@ -8,16 +8,15 @@
 //! and, while the enabled device applies no dynamics, the neutral hint 12 after `BANDS`), the main
 //! column (Depth, Time, Downward, Upward), then in signal order In, the three band columns with the crossover gutters between them, and Out. Each band column has its header
 //! (name, the range between its used crossovers, solo and power), its meter group and its Gain;
-//! In and Out their meters and the Input and Output knobs. Then the Band detail section bar,
+//! In and Out their meters and the Input and Output knobs, Out the total gain change; the label row
+//! ends with the meters' `PEAK · AVG`. What the meters show and when is [`meters`]. Then the Band
+//! detail section bar,
 //! collapsed with its summary ([`detail`]), and the footer with the load readout.
 //!
-//! What this installment draws and what waits (ADR 0053, Slices 3b to 5): the frequency strip's
-//! place is an empty plot well (its axis, the crossover handles and the band responses are
-//! installment 2); the threshold meters draw no handles (installment 3) and the ratio line's row is
-//! reserved, empty (installment 3); every meter is an empty well that reads nothing from the tap
-//! (the levels, holds, clip latches, PEAK · AVG and the total gain change are slice 4); Band detail
-//! does not open (slice 5). So every meter is empty whether or not the device is bypassed, and a
-//! bypassed device never shows a moving meter (ADR 0053 6.5).
+//! What waits (ADR 0053, Slices 3b, 3c and 5): the frequency strip's place is an empty plot well (its
+//! axis, the crossover handles and the band responses are installment 2); the threshold meters draw
+//! no handles (installment 3) and the ratio line's row is reserved, empty (installment 3); Band
+//! detail does not open (slice 5).
 //!
 //! Every control writes through `StudioApp::set_builtin_param` (merged while the pointer is held,
 //! so a drag is one undo step), takes MIDI Learn and its help entry, and records a
