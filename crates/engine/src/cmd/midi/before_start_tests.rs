@@ -186,3 +186,25 @@ fn controller_points_before_the_clip_start_are_edited_in_place() {
     );
     assert_eq!(points(&e), [(-3 * Q, 50), (-Q, 0), (-Q / 2, 30), (0, 60), (Q / 2, 90)]);
 }
+
+/// A saved session gives back the notes and controller points before the clip's start as they were,
+/// and they sound the same.
+#[test]
+fn notes_before_the_clip_start_are_saved_and_read_back() {
+    let dir = transit_test_support::TestDir::new("notes-before-the-start");
+    let path = dir.join("Song/Song.transit").to_string_lossy().into_owned();
+    let (mut e, clip) = split_loop();
+    run(&mut e, "midi.cc_add", json!({"clip": clip, "controller": 1, "tick": -2 * Q, "value": 40}));
+    let state = |e: &Engine| {
+        let s = e.session();
+        let (track, c) = s.find_clip(ClipId(clip)).unwrap();
+        let ons = transit_mix::clip_note_ons(s, track, c.start - BAR, (c.length + 2 * BAR) as usize);
+        (c.start, c.length, c.looping, c.content.clone(), ons)
+    };
+    let before = state(&e);
+    assert_eq!(before.4.len(), 7, "{:?}", before.4);
+    crate::io::save_session(&mut e, &path).unwrap();
+    let mut back = Engine::default();
+    crate::io::open_session(&mut back, &path).unwrap();
+    assert_eq!(state(&back), before);
+}
