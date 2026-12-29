@@ -136,8 +136,10 @@ impl Pass {
     }
 }
 
-/// Every way the master takes the playback away: (what, its messages, whether it restarts).
-fn jumps() -> [(&'static str, Vec<(u64, u64, &'static [u8])>, bool); 5] {
+/// A way the master takes the playback away: what, its messages, whether it restarts.
+type Jump = (&'static str, Vec<(u64, u64, &'static [u8])>, bool);
+
+fn jumps() -> [Jump; 5] {
     [
         ("start without a stop", vec![(JUMP, MS, &[START])], true),
         ("stop and start", vec![(JUMP, 9 * MS, &[STOP]), (JUMP, MS, &[START])], true),
@@ -148,31 +150,39 @@ fn jumps() -> [(&'static str, Vec<(u64, u64, &'static [u8])>, bool); 5] {
 }
 
 /// The take ends where the master moved the playback, whether the host looks at every block or once in
-/// 70 ms, with the take placed as heard and as monitored; the line says it, and stays for a restart.
-#[test]
-fn a_recording_ends_where_the_master_moves_the_playback_however_late_the_host_looks() {
-    for reference in [Reference::Heard, Reference::Monitored] {
-        for (what, messages, restarts) in jumps() {
-            // The reference changes where the take's audio is read from, not when the pass ends.
-            let hosts = if reference == Reference::Heard { &[BUSY, PROMPT][..] } else { &[PROMPT][..] };
-            if reference == Reference::Monitored && what.starts_with("stop and") {
-                continue;
-            }
-            for &host in hosts {
-                let what = format!("{what}, {reference:?}, host {host:?}");
-                let mut p = Pass::over(Followed::at("followed-end", reference, 120.0), &messages, host);
-                p.f.until_clock(200);
-                assert!(p.app().take_plan.is_none(), "{what}: nothing records");
-                assert_eq!(p.app().is_playing(), restarts, "{what}: playback follows the master");
-                let line = p.app().status.line().into_owned();
-                assert!(line.contains(if restarts { RESTARTED } else { STOPPED }), "{what}: {line}");
-                assert!(!restarts || !line.contains(STOPPED), "{what}: {line}");
-                assert_eq!(p.app().status.until_used().is_some(), restarts, "{what}");
-                p.whole_up_to(p.cut(), &what);
-                p.stop_adds_nothing(&what);
-            }
-        }
+/// 70 ms; the line says it, and stays for a restart.
+fn ends_where_playback_moved(reference: Reference, host: (usize, usize), jumps: &[Jump]) {
+    for &(what, ref messages, restarts) in jumps {
+        let what = format!("{what}, {reference:?}, host {host:?}");
+        let mut p = Pass::over(Followed::at("followed-end", reference, 120.0), messages, host);
+        p.f.until_clock(200);
+        assert!(p.app().take_plan.is_none(), "{what}: nothing records");
+        assert_eq!(p.app().is_playing(), restarts, "{what}: playback follows the master");
+        let line = p.app().status.line().into_owned();
+        assert!(line.contains(if restarts { RESTARTED } else { STOPPED }), "{what}: {line}");
+        assert!(!restarts || !line.contains(STOPPED), "{what}: {line}");
+        assert_eq!(p.app().status.until_used().is_some(), restarts, "{what}");
+        p.whole_up_to(p.cut(), &what);
+        p.stop_adds_nothing(&what);
     }
+}
+
+#[test]
+fn a_recording_ends_where_the_master_moves_the_playback_when_the_host_looks_late() {
+    ends_where_playback_moved(Reference::Heard, BUSY, &jumps());
+}
+
+#[test]
+fn a_recording_ends_where_the_master_moves_the_playback_when_the_host_looks_at_every_block() {
+    ends_where_playback_moved(Reference::Heard, PROMPT, &jumps());
+}
+
+/// A monitored take reads its audio from another place, and ends no differently.
+#[test]
+fn a_monitored_recording_ends_where_the_master_moves_the_playback() {
+    let [start, _, _, _, stop] = jumps();
+    ends_where_playback_moved(Reference::Monitored, PROMPT, &[start]);
+    ends_where_playback_moved(Reference::Monitored, BUSY, &[stop]);
 }
 
 /// A master faster or slower than the session: the audio is as long as it was recorded, the MIDI ends where
@@ -378,4 +388,22 @@ fn a_restart_ends_only_what_records() {
         f.devices.borrow_mut().block(f.r.t.app.player.as_ref().unwrap());
     }
     assert_eq!(f.r.t.app.admission.pass_reader.as_ref().unwrap().ended().map(|end| end.cause), Some(EndCause::Stopped));
+}
+
+/// The take is said to be kept only when all of it is on the timeline: with no audio placed, or with a take
+/// that could not be placed, what the placement says follows instead.
+#[test]
+fn a_take_that_is_not_all_placed_is_not_said_to_be_kept() {
+    let mut app = crate::StudioApp::new(transit_engine::Engine::default(), None, crate::Services::default());
+    let restarted = RESTARTED.strip_suffix(" The take is kept up to there.").unwrap();
+    app.say_followed_end(Some(EndCause::Restarted), false, "No audio clips placed; recorded 1 MIDI clip");
+    assert_eq!(app.status.line(), format!("{restarted} No audio clips placed; recorded 1 MIDI clip."));
+    app.pass_not_placed = Some("Recording kept but not placed: its track was deleted".to_string());
+    app.say_followed_end(Some(EndCause::Restarted), true, "");
+    assert_eq!(app.status.line(), format!("{restarted} Recording kept but not placed: its track was deleted."));
+    assert!(app.pass_not_placed.is_some(), "a device that failed with it still says so");
+    app.forget_followed_end();
+    app.pass_not_placed = None;
+    app.say_followed_end(Some(EndCause::Stopped), true, "");
+    assert_eq!((app.status.line().as_ref(), app.status.until_used()), (STOPPED, None));
 }
