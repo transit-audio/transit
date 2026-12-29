@@ -446,7 +446,8 @@ pub struct StripMeter {
 }
 
 /// How often a strip's plugins were taken out of the signal path for putting out NaN or infinity
-/// (`count`, `last`); each stays out until the engine is next reset (playback starts or stops).
+/// (`count`, `last`); each stays out, and the strip is silent from its slot on, until the engine
+/// is next reset ([`MixEngine::reset`]: playback is stopped or ends).
 /// And how often a hosted plug-in newly reported that it failed processing (`errors`,
 /// `error_slot`, [`Plugin::process_errors`], #284): its host puts the failed audio out as
 /// silence. An effect insert stays in the signal path, so its output returns when the error ends;

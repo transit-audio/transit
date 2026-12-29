@@ -400,6 +400,10 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
     let notes = strip.instrument.as_ref().and_then(|x| x.events.as_deref()).map_or(&[][..], |e| e.fx.notes.events());
     let note_source = strip.instrument.as_ref().map(|x| x.generation);
     let mut notes_lost = 0u64;
+    // A plug-in taken out silences the strip from its slot on until the next reset (see
+    // `crate::containment`): a failed instrument from the head of the chain, a failed insert from
+    // its slot. The later inserts go on running, on silence, so the strip's latency is what it was.
+    let mut contained = strip.instrument.as_ref().is_some_and(|x| x.failed);
     for (i, ins) in t.mixer.inserts.iter().enumerate() {
         if let Some(round_trip) = hardware::run_slot(ins, &mut strip.hw, i, &mut strip.buf, live, frames, Some(&mut strip.heard)) {
             latency = latency.saturating_add(round_trip);
@@ -414,6 +418,11 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
             // Keep block-start values flowing while dry. Hosts retain them until the first
             // active process call; no old timed breakpoint can follow the new value.
             apply_params(Some(block.s), slot, ins, t, &strip.touch, i, pos, 0);
+        }
+        if slot.failed {
+            // Nothing passes a failed insert, whatever its switches say: no dry signal.
+            contained = true;
+            silence(&mut strip.buf, frames);
         }
         if !ins.active || (ins.bypass || strip.mode_bypass.get(i).copied().unwrap_or(false)) || slot.failed {
             // A skipped reader misses releases: let go of its notes and pedals once.
@@ -445,6 +454,7 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
         if ran && contain_failure(slot, &mut strip.buf, frames) {
             strip.failures.record(i);
             slot.counted.see(0, &mut strip.heard);
+            contained = true;
             continue;
         }
         latency = latency.saturating_add(slot.counted.see(slot.plugin.latency(), &mut strip.heard));
@@ -464,6 +474,13 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
     if let Some(e) = strip.instrument.as_mut().and_then(|x| x.events.as_deref_mut()) {
         e.fx.note_view_lost(notes_lost);
         e.fx.notes.clear();
+    }
+    if contained {
+        // Whatever a later insert made of the silence (a tail, a generator, a hardware return)
+        // stays in the chain: the pre-fader copy, the fader, the sends, the keys and the meter
+        // that follow all read silence.
+        silence(&mut strip.buf, frames);
+        gr = 0.0;
     }
     strip.gr = gr;
     strip.latency = latency.saturating_add(midi_latency(strip)).min(MAX_LATENCY);
@@ -616,8 +633,15 @@ pub(crate) fn process_master(
         }
     }
     strip.hw.iter_mut().for_each(hardware::HwSlot::rest);
+    // As on a strip: a failed insert silences the master from its slot on until the next reset.
+    let mut contained = false;
     for (i, ins) in t.mixer.inserts.iter().enumerate() {
         if hardware::run_slot(ins, &mut strip.hw, i, &mut strip.buf, live, frames, None).is_some() {
+            continue;
+        }
+        if strip.plugins.get(i).is_some_and(|slot| slot.as_ref().is_some_and(|slot| slot.failed)) {
+            contained = true;
+            silence(&mut strip.buf, frames);
             continue;
         }
         if let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i))
@@ -636,6 +660,7 @@ pub(crate) fn process_master(
             strip.failures.note_errors(slot, i);
             if ran && contain_failure(slot, &mut strip.buf, frames) {
                 strip.failures.record(i);
+                contained = true;
             } else if let Some(tap) = &slot.tap {
                 tap.push(&strip.buf, frames, slot.plugin.gain_reduction_db(), slot.plugin.detector_level_db());
                 push_band_meters(tap, &*slot.plugin);
@@ -644,6 +669,9 @@ pub(crate) fn process_master(
                 }
             }
         }
+    }
+    if contained {
+        silence(&mut strip.buf, frames);
     }
     // The master's level stage per sample (ADR 0058, decision 12): its Volume term with its +12 dB
     // cap and the in-place rule, written into the main mix, with its hand ramp (decision 7).

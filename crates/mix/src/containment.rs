@@ -1,4 +1,18 @@
 //! What the mix does with a plug-in that puts out NaN or infinity.
+//!
+//! One rule for an instrument, a track's, an aux's or a group's insert and a master's insert. The
+//! block it failed in is silence, the plug-in is out until the next [`MixEngine::reset`], and until
+//! then the path it sits in is silent from its slot on: nothing passes around it dry, because an
+//! insert that lowers the level (a pad, a limiter) would hand its input on at the level it was
+//! there to bring down. The silence starts as the block of zeros and stays; nothing fades and
+//! nothing comes back by itself.
+//!
+//! What is taken before the failed slot still carries audio: an instrument's taken outputs, the
+//! send of a hardware insert in an earlier slot, an earlier insert's scope, an armed track's input
+//! meter. What follows it reads silence: the later inserts, the pre-fader copy (pre-fader sends
+//! and keys), the fader, the post-fader sends and keys, the output and the strip's meter. A master
+//! writes that silence into the main mix. The later inserts still run, on silence, so the strip's
+//! latency and every other strip's alignment stay as they were.
 
 use super::*;
 
