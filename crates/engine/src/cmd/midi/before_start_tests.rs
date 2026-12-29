@@ -147,3 +147,28 @@ fn a_note_added_before_the_clip_start_goes_where_the_cycle_is() {
     let (mut e, clip) = trimmed(&[(60, 0)], 0, BAR);
     assert_eq!(add(&mut e, clip, -Q), 0);
 }
+
+/// Controller points before the clip's start follow the same rule: a value edit keeps the time, a
+/// move and a new point go where they are asked for, no earlier than the cycle.
+#[test]
+fn controller_points_before_the_clip_start_are_edited_in_place() {
+    let (mut e, clip) = split_loop();
+    let points = |e: &Engine| {
+        let ClipContent::Midi { sequence } = &e.session().find_clip(ClipId(clip)).unwrap().1.content else { panic!("a MIDI clip") };
+        sequence.ctrls.iter().map(|c| (c.tick, c.value)).collect::<Vec<_>>()
+    };
+    run(&mut e, "midi.cc_add", json!({"clip": clip, "controller": 1, "tick": -2 * Q, "value": 40}));
+    assert_eq!(points(&e), [(-2 * Q, 40)]);
+    run(&mut e, "midi.cc_edit", json!({"clip": clip, "index": 0, "value": 50}));
+    assert_eq!(points(&e), [(-2 * Q, 50)]);
+    run(&mut e, "midi.cc_edit", json!({"clip": clip, "index": 0, "tick": -3 * Q, "value": 50}));
+    assert_eq!(points(&e), [(-3 * Q, 50)]);
+    let early = json!({"clip": clip, "index": 0, "tick": -3 * Q - 1});
+    assert!(e.execute("midi.cc_edit", &early).unwrap_err().to_string().contains("-2880"), "earlier than the cycle is refused");
+    run(
+        &mut e,
+        "midi.cc_ramp",
+        json!({"clip": clip, "controller": 1, "from_tick": -Q, "to_tick": Q / 2, "from_value": 0, "to_value": 90, "step": Q / 2}),
+    );
+    assert_eq!(points(&e), [(-3 * Q, 50), (-Q, 0), (-Q / 2, 30), (0, 60), (Q / 2, 90)]);
+}

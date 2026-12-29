@@ -1157,3 +1157,39 @@ fn a_point_preview_shows_only_once_the_press_can_no_longer_be_a_click() {
         }
     }
 }
+
+/// In the part of a trimmed loop's cycle before the clip's start (#988) a click draws under the
+/// pointer, a drag up changes a point's value and not its time, and a sideways drag moves it as far
+/// as dragged.
+#[test]
+fn controller_points_before_the_clip_start_are_edited_where_they_are() {
+    const Q: i64 = transit_time::TICKS_PER_QUARTER;
+    let mut h = Harness::new();
+    let clip = h.clip.0;
+    // A one-bar loop trimmed three quarters into bar 2: its cycle runs from -3 to 1 quarters.
+    h.app.run("clip.set_loop", json!({"clip": clip, "start": 0, "end": 96_000})).unwrap();
+    h.app.run("clip.loop_to", json!({"clip": clip, "to": 384_000})).unwrap();
+    h.app.run("edit.trim_clip", json!({"clip": clip, "start": 168_000})).unwrap();
+    assert!(h.app.open_keys(h.clip));
+    h.app.keys.cc.kind = LaneKind::Ctrl(CtrlKind::Cc(1));
+    h.frames();
+    let only = |h: &Harness| {
+        let points = h.points();
+        assert_eq!(points.len(), 1, "{points:?}");
+        (points[0].tick, points[0].value)
+    };
+    h.click(h.pos(-2 * Q, 40));
+    let (tick, value) = only(&h);
+    assert_eq!(tick, -2 * Q, "drawn under the pointer");
+    let (from, to) = (h.pos(-2 * Q, value), h.pos(-2 * Q, 90));
+    h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": to.x, "to_y": to.y}));
+    let (tick, raised) = only(&h);
+    assert_eq!(tick, -2 * Q, "the value alone");
+    assert!(raised > value, "{raised}");
+    let (from, to) = (h.pos(-2 * Q, raised), h.pos(-Q, raised));
+    h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": to.x, "to_y": to.y}));
+    assert_eq!(only(&h), (-Q, raised), "a quarter later");
+    assert!(h.app.engine.undo());
+    h.frames();
+    assert_eq!(only(&h), (-2 * Q, raised));
+}
