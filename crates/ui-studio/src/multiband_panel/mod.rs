@@ -145,6 +145,8 @@ pub struct MultibandLayout {
     pub strip_labels: [f32; 4],
     pub bands: Vec<BandRecord>,
     pub io: Vec<IoRecord>,
+    /// The total gain change readout under Out as printed and where it sits, while shown.
+    pub total: Option<(String, [f32; 4])>,
     /// The gutters' dividers.
     pub dividers: Vec<[f32; 4]>,
     pub knobs: Vec<KnobRecord>,

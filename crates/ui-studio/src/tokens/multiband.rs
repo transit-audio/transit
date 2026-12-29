@@ -84,6 +84,12 @@ pub const IO_WIDTH: f32 = 10.0;
 pub const IO_GAP: f32 = 3.0;
 pub const IO_LABEL_COLUMN: f32 = 24.0;
 pub const IO_TOP: f32 = 12.0;
+/// The total gain change readout under Out: its gap below the meter group, its height, its one-pole's
+/// time constant, and the In level under which it is blank.
+pub const TOTAL_GAP: f32 = 2.0;
+pub const TOTAL_HEIGHT: f32 = 14.0;
+pub const TOTAL_SMOOTHING_MS: f32 = 300.0;
+pub const TOTAL_HIDE_BELOW_DB: f32 = -60.0;
 /// The gutters' dividers end this far above the panel's inner bottom.
 pub const DIVIDER_BOTTOM_INSET: f32 = 4.0;
 /// The crossovers' defaults (the frequency strip's handles, installment 2).
@@ -231,10 +237,10 @@ pub const METRICS: &[(&str, f32)] = &[
     ("ioMeter/gap", IO_GAP),
     ("ioMeter/labelColumn", IO_LABEL_COLUMN),
     ("ioMeter/top", IO_TOP),
-    ("totalGain/gap", 2.0),
-    ("totalGain/height", 14.0),
-    ("totalGain/smoothingMs", 300.0),
-    ("totalGain/hideBelowDb", -60.0),
+    ("totalGain/gap", TOTAL_GAP),
+    ("totalGain/height", TOTAL_HEIGHT),
+    ("totalGain/smoothingMs", TOTAL_SMOOTHING_MS),
+    ("totalGain/hideBelowDb", TOTAL_HIDE_BELOW_DB),
     ("crossover/dividerBottomInset", DIVIDER_BOTTOM_INSET),
     ("crossover/defaults/0", CROSSOVER_DEFAULTS[0]),
     ("crossover/defaults/1", CROSSOVER_DEFAULTS[1]),

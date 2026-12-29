@@ -237,7 +237,8 @@ fn band(
 }
 
 /// In (`left` true) or Out at `col`: the header, the stereo pair of wells with their clip cells and
-/// the scale on the outside, and the Input or Output knob on the knob row.
+/// the scale on the outside, the total gain change under Out's, and the Input or Output knob on the
+/// knob row.
 #[allow(clippy::too_many_arguments)]
 fn io(
     app: &mut StudioApp,
@@ -276,6 +277,10 @@ fn io(
     for db in mb::TM_LABELS {
         let (align, x) = if left { (Align2::RIGHT_CENTER, px - mb::IO_GAP) } else { (Align2::LEFT_CENTER, px + pair + mb::IO_GAP) };
         rec.labels.push(scale_label(ui, db, align, pos2(x, tm_y(probe, db))));
+    }
+    if !left {
+        let y = gy + mb::GROUP_H + mb::TOTAL_GAP;
+        out.total = meters::total_gain(ui, st, Rect::from_x_y_ranges(col.x_range(), y..=y + mb::TOTAL_HEIGHT));
     }
     knob_at(app, ui, dev, param, label, knob::Size::M, col.center().x, knob_top, lay, out);
     out.io.push(rec);

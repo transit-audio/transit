@@ -313,10 +313,73 @@ fn in_and_out_latch_each_channels_clip_until_clicked() {
     assert_eq!(clipped(&t), [[false, true], [false, false]], "a click clears its own cell alone");
 }
 
+/// The device's ends at these levels in dBFS: In left and right, Out left and right.
+fn ends(io: [[f32; 2]; 2]) -> BandMeters {
+    BandMeters { bands: [[0.0; 4]; 3], io: io.map(|ch| ch.map(peak)) }
+}
+
+#[test]
+fn the_total_gain_change_compares_the_loudest_channels_and_smooths_what_follows() {
+    for ppp in [1.0, 1.5] {
+        // Each case is a panel of its own: the first reading after a blank shows as it is.
+        for (io, want) in [
+            ([[-12.0, -12.0], [-9.9, -9.9]], "\u{394} +2.1 dB"),
+            ([[-12.0, -20.0], [-20.0, -15.0]], "\u{394} \u{2212}3.0 dB"),
+            ([[-6.0, -30.0], [-30.0, -6.0]], "\u{394} 0.0 dB"),
+            ([[-59.9, -59.9], [-23.8, -23.8]], "\u{394} +36.1 dB"),
+        ] {
+            let (mut t, tr) = T::open();
+            t.ctx.set_pixels_per_point(ppp);
+            let tap = t.tap(tr);
+            assert_eq!(t.panel(tr).total, None, "silence: nothing to compare");
+            tap.push_band_meters(&ends(io));
+            t.frames(1);
+            let p = t.panel(tr);
+            let (text, r) = p.total.clone().expect("the readout shows");
+            assert_eq!(text, want, "@{ppp}");
+            let (out, col) = (p.io[1].clone(), p.column("out").unwrap());
+            let row = p.bands[0].group[3] + mb::TOTAL_GAP;
+            assert!(((r[1] + r[3]) / 2.0 - (row + mb::TOTAL_HEIGHT / 2.0)).abs() < 0.6, "2 under the meters: {r:?}");
+            assert!((r[0] + r[2] - col[0] - col[2]).abs() < 0.1 && r[0] >= col[0] && r[2] <= col[2], "{want}: {r:?} centered in {col:?}");
+            assert!(out.labels.iter().all(|(_, l)| l[3] <= r[1] + 0.5), "clear of the scale's last label");
+        }
+    }
+    // A change of 10 dB reads 63.2 percent of the way after 300 ms.
+    let (mut t, tr) = T::open();
+    let tap = t.tap(tr);
+    tap.push_band_meters(&ends([[-20.0; 2]; 2]));
+    t.frames(1);
+    for _ in 0..18 {
+        tap.push_band_meters(&ends([[-20.0; 2], [-10.0; 2]]));
+        t.frames(1);
+    }
+    assert_eq!(t.panel(tr).total.unwrap().0, "\u{394} +6.3 dB");
+}
+
+#[test]
+fn the_total_gain_change_is_blank_when_in_is_under_60_dbfs_and_restarts_after() {
+    let (mut t, tr) = T::open();
+    let tap = t.tap(tr);
+    tap.push_band_meters(&ends([[-20.0; 2], [-10.0; 2]]));
+    t.frames(1);
+    assert_eq!(t.panel(tr).total.unwrap().0, "\u{394} +10.0 dB");
+    t.frames(60);
+    tap.push_band_meters(&ends([[-60.5; 2], [-10.0; 2]]));
+    t.frames(1);
+    assert_eq!(t.panel(tr).total, None, "-60.5 dBFS in: blank, whatever Out reads");
+    tap.push_band_meters(&ends([[-20.0; 2], [-25.0; 2]]));
+    t.frames(1);
+    // One frame into its fall, Out shows -13.4: +6.6 as it is, where a reading smoothed on from the
+    // +10.0 before the blank would print +9.8.
+    assert_eq!(t.panel(tr).total.unwrap().0, "\u{394} +6.6 dB", "restarted from the first value");
+}
+
 /// Nothing any meter draws: no fill, hold or cap in any well.
 fn empty(t: &T, tr: transit_model::TrackId) -> bool {
     let p = t.panel(tr);
-    p.wells.iter().all(|w| w.fills == 0) && p.bands.iter().all(|b| b.gain.holds == [None; 2] && b.gain.caps == [None; 2] && b.level.hold.is_none())
+    p.total.is_none()
+        && p.wells.iter().all(|w| w.fills == 0)
+        && p.bands.iter().all(|b| b.gain.holds == [None; 2] && b.gain.caps == [None; 2] && b.level.hold.is_none())
 }
 
 /// Values that draw in every meter, every hold and every cap.

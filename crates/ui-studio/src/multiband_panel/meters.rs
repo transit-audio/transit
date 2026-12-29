@@ -78,6 +78,8 @@ pub struct MeterState {
     /// The device's input and output, each left and right, in dBFS, and their latches.
     pub io: [[Reading; 2]; 2],
     pub io_clip: [[bool; 2]; 2],
+    /// The total gain change in dB, smoothed; `None` while In is too quiet to compare.
+    pub total: Option<f32>,
 }
 
 impl Default for MeterState {
@@ -92,6 +94,7 @@ impl Default for MeterState {
             clip: [false; 3],
             io: [[Reading::at_rest(FLOOR_DB); 2]; 2],
             io_clip: [[false; 2]; 2],
+            total: None,
         }
     }
 }
@@ -120,6 +123,13 @@ impl MeterState {
                 *c |= peak > 1.0;
             }
         }
+        // The loudest displayed Out channel against the loudest displayed In channel, whichever
+        // sides they are on: how much louder the device made the signal as a whole.
+        let [input, output] = self.io.map(|side| side[0].shown.max(side[1].shown));
+        self.total = (input >= mb::TOTAL_HIDE_BELOW_DB).then(|| {
+            let now = output - input;
+            self.total.map_or(now, |was| now + (was - now) * (-dt * 1000.0 / mb::TOTAL_SMOOTHING_MS).exp())
+        });
     }
 
     /// Whether any meter shows something.
@@ -284,6 +294,20 @@ pub(crate) fn io_level(ui: &Ui, st: &MeterState, end: usize, channel: usize, wel
     let r = level_span(well, well.width() - 2.0, st.io[end][channel].shown).and_then(|r| fill(ui, r, TOKENS.meter_ok));
     count(out, &format!("{}.{channel}", ["in", "out"][end]), &[r]);
     r
+}
+
+/// The total gain change readout (`Δ +2.1 dB`, the number signed with one decimal) centered in the
+/// row `r`; nothing while there is none.
+pub(crate) fn total_gain(ui: &Ui, st: &MeterState, r: Rect) -> Option<(String, [f32; 4])> {
+    let (t, p) = (&TOKENS, ui.painter());
+    let total = st.total?;
+    let number = signed(total.abs(), SIGNS[usize::from(total < 0.0)]).unwrap_or_else(|| "0.0".to_string()) + " dB";
+    let delta = "\u{394} ";
+    let w = widgets::role_size(p, &tokens::LABEL_CAPTION, delta).x;
+    let left = r.center().x - (w + widgets::role_size(p, &tokens::VALUE, &number).x) / 2.0;
+    let d = widgets::role_text(p, &tokens::LABEL_CAPTION, delta, t.text_faint, Align2::LEFT_CENTER, pos2(left, r.center().y));
+    let n = widgets::role_text(p, &tokens::VALUE, &number, t.text, Align2::LEFT_CENTER, pos2(left + w, r.center().y));
+    Some((format!("{delta}{number}"), r4(d.union(n))))
 }
 
 /// A clip cell: `line` at rest, `meter.hot` while `latched`, radius 1. A click on it clears the
