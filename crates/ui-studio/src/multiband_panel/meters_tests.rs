@@ -562,6 +562,42 @@ fn a_bypassed_device_dims_its_panel_once_and_stays_editable() {
 }
 
 #[test]
+fn the_title_bars_power_glyph_shows_a_bypass_by_low_latency_and_says_so_on_hover() {
+    const TIP: &str = "bypassed by Low Latency";
+    // The ink of the image painted in the middle of the bypass button.
+    let ink = |t: &T, tr| {
+        let at = mid(t.panel(tr).title.bypass);
+        let inks: Vec<egui::Color32> = t
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Mesh(m) if m.calc_bounds().center().distance(at.into()) < 1.0 => Some(m.vertices[0].color),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(inks.len(), 1, "the power glyph");
+        inks[0]
+    };
+    let (mut t, tr) = T::open();
+    let at = mid(t.panel(tr).title.bypass);
+    t.move_to(at);
+    t.frames(60);
+    assert!(t.panel(tr).title.bypass_on);
+    assert_eq!(ink(&t, tr), crate::theme::TOKENS.signal);
+    assert!(t.painted(TIP).is_empty(), "negative control: no tooltip while the device runs");
+    t.low_latency = vec![t.window(tr).uid];
+    t.frames(60);
+    assert!(!t.panel(tr).title.bypass_on);
+    assert_eq!(ink(&t, tr), crate::theme::TOKENS.text_faint);
+    assert_eq!(t.painted(TIP).len(), 1, "the tooltip says why");
+    // The mode's bypass is not the user's: the click still sets only that one.
+    assert!(!t.app.builtin_at((tr, SLOT)).unwrap().bypass);
+    t.low_latency.clear();
+    t.frames(1);
+    assert!(t.panel(tr).title.bypass_on, "on again when the mode releases it");
+}
+
+#[test]
 fn a_bypass_by_the_button_or_by_low_latency_empties_every_meter_at_once() {
     for by_mode in [false, true] {
         let (mut t, tr) = T::open();
