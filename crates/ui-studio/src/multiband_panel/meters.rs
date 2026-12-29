@@ -3,14 +3,15 @@
 //!
 //! One [`MeterState`] per insert, held with the device windows' memory
 //! ([`crate::device_editor::window::State::band_meters`]) while its window is open. [`step`] runs once
-//! per frame before the window is drawn (also while it is collapsed to its bar): it takes the largest
+//! per frame before the window is drawn: it takes the largest
 //! values since the last frame from the insert's scope tap (the read clears them), steps every
 //! displayed value and hold, and asks for the next frame while any meter draws something. The drawing
 //! only reads the state.
 //!
 //! Bypassed, by the user or by Low Latency, the state is reset and the cells are not read, so every
-//! meter is empty at once (ADR 0053 6.5). The first read after a bypass or after the window opens is
-//! thrown away: the cells may hold maxima from before.
+//! meter is empty at once (ADR 0053 6.5). Collapsed to its bar the window shows no meter: nothing is
+//! read or stepped, and only the clip latches are kept. The first read after a bypass, after the
+//! window opens or after it expands is thrown away: the cells may hold maxima from before.
 
 use super::{BANDS, Dev, MultibandLayout, hero};
 use crate::StudioApp;
@@ -116,6 +117,11 @@ impl MeterState {
         *self = MeterState { frame: self.frame, avg: self.avg, bypassed: true, ..MeterState::default() };
     }
 
+    /// Every meter silent and every latch kept (the window is collapsed).
+    fn rest(&mut self) {
+        *self = MeterState { frame: self.frame, avg: self.avg, clip: self.clip, io_clip: self.io_clip, ..MeterState::default() };
+    }
+
     /// One frame of `dt` seconds toward the values `m`.
     fn advance(&mut self, m: &BandMeters, dt: f32) {
         for (gain, [boost, reduction, ..]) in self.gain.iter_mut().zip(m.bands) {
@@ -172,12 +178,17 @@ pub(crate) fn step(app: &mut StudioApp, ctx: &egui::Context, dev: Dev) {
         return;
     }
     let bypassed = dev.ins.bypass || app.mode_bypassed(uid);
-    let hub = if bypassed { None } else { app.scope_hub() };
+    let collapsed = app.builtin_editor.devices.collapsed.contains(&uid);
+    let hub = if bypassed || collapsed { None } else { app.scope_hub() };
     let taken = hub.and_then(|h| h.band_meters(dev.key.0, crate::scope_strip::hub_uid(dev.key, dev.ins)));
     let st = app.builtin_editor.devices.band_meters.entry(uid).or_default();
     st.frame = Some(frame);
     if bypassed {
         st.reset();
+        return;
+    }
+    if collapsed {
+        st.rest();
         return;
     }
     (st.bypassed, st.read) = (false, taken.is_some());

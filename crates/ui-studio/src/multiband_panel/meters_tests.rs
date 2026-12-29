@@ -684,17 +684,34 @@ fn a_noise_floor_under_the_scales_draws_nothing_and_asks_for_no_frame() {
 }
 
 #[test]
-fn a_collapsed_window_keeps_its_meters_running_and_a_reopened_one_starts_empty() {
+fn a_collapsed_window_reads_no_meter_and_asks_for_no_frame_and_expands_empty() {
     let (mut t, tr) = T::open();
     let tap = t.tap(tr);
     let uid = t.window(tr).uid;
     tap.push_band_meters(&LOUD);
     t.frames(1);
     t.app.builtin_editor.devices.collapsed.insert(uid);
-    t.frames(120);
+    t.frames(1);
+    tap.push_band_meters(&LOUD);
+    for _ in 0..30 {
+        t.frames(1);
+        assert!(t.repaint > Duration::ZERO, "collapsed: no frame is asked for");
+    }
+    assert!(tap.take_band_meters().io[0][0] > 0.0, "nor are the cells read");
+    tap.push_band_meters(&LOUD);
     t.app.builtin_editor.devices.collapsed.remove(&uid);
     t.frames(1);
-    assert!(empty(&t, tr), "two seconds collapsed: the meters fell meanwhile");
+    assert!(empty(&t, tr), "expanded: neither what showed before nor what played meanwhile");
+    assert!(t.panel(tr).bands.iter().all(|b| b.level.clip), "a latch stays until it is clicked");
+    tap.push_band_meters(&bands([6.0, 0.0, 0.0, 0.0]));
+    t.frames(1);
+    assert!(!empty(&t, tr), "and the meters run again");
+}
+
+#[test]
+fn a_reopened_window_starts_with_empty_meters() {
+    let (mut t, tr) = T::open();
+    let tap = t.tap(tr);
     // Closed with the meters up, then opened again: nothing of the old showing.
     tap.push_band_meters(&LOUD);
     t.frames(1);
