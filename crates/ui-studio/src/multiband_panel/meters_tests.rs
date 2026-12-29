@@ -310,11 +310,18 @@ fn no_clip_cell_is_a_keyboard_focus_stop() {
 }
 
 #[test]
-fn in_and_out_latch_each_channels_clip_until_clicked() {
+fn in_and_out_over_0_dbfs_fill_to_the_top_and_latch_each_channels_clip_until_clicked() {
     let (mut t, tr) = T::open();
     let tap = t.tap(tr);
     tap.push_band_meters(&BandMeters { bands: [[0.0; 4]; 3], io: [[1.0, 1.2], [1.3, 0.9]] });
     t.frames(1);
+    let p = t.panel(tr);
+    for (io, full) in p.io.iter().zip([[true, true], [true, false]]) {
+        for ((level, well), full) in io.levels.iter().zip(io.wells).zip(full) {
+            let top = level.unwrap()[1];
+            assert_eq!(close(top, well[1] + 1.0), full, "{}: 0 dBFS and over fill to the top: {top} in {well:?}", io.name);
+        }
+    }
     t.frames(60);
     let clipped = |t: &T| t.panel(tr).io.iter().map(|i| i.clipped).collect::<Vec<_>>();
     assert_eq!(clipped(&t), [[false, true], [true, false]], "past 0 dBFS only");
