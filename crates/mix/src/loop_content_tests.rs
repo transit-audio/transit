@@ -113,3 +113,28 @@ fn a_cycle_off_the_grid_repeats_by_samples() {
     assert_eq!(loop_frame(&s, c.start, looping).cycle_ticks(&s), (1, 1));
     assert!(agrees(&s, t, &c, &[1], "one tick") > 400);
 }
+
+/// The last tick of the cycle is the last one a note-on comes from: on the grid, with no first pass
+/// and in a cycle that repeats by samples. With no loop there is none.
+#[test]
+fn the_last_tick_of_the_cycle_is_the_last_one_that_sounds() {
+    let mut s = Session::default();
+    s.tempo.set_tempo(0, 120.0).unwrap();
+    // 25 samples a tick.
+    for (looping, last) in [
+        (ClipLoop { start: 0, end: 96_000 }, 4 * Q - 1),
+        (ClipLoop { start: -96_000, end: 1 }, -1),
+        (ClipLoop { start: 13, end: 77 }, 3),
+        (ClipLoop { start: 10, end: 75 }, 2),
+    ] {
+        let ticks = [last, last + 1];
+        let (t, c) = clip(&mut s, 192_000, 400_000, looping, &ticks);
+        assert_eq!(last_tick(&s, &c), Some(last), "{looping:?}");
+        let ons = |key: u8| clip_note_ons(&s, t, c.start + 100, 300_000).iter().filter(|(_, k)| *k == key).count();
+        assert!(ons(40) >= 3, "{looping:?}: the last tick sounds in the repeats");
+        assert_eq!(ons(41), 0, "{looping:?}: the next one does not");
+    }
+    let (_, mut c) = clip(&mut s, 0, 96_000, ClipLoop { start: 0, end: 96_000 }, &[0]);
+    c.looping = None;
+    assert_eq!(last_tick(&s, &c), None);
+}

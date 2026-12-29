@@ -231,3 +231,25 @@ fn a_note_drawn_in_the_cell_the_cycle_starts_in_starts_with_the_cycle() {
     t.click_n(t.at((lo + 4) as f64, 66), 2, json!({}));
     assert_eq!(spots(&t), [(66, lo, step)]);
 }
+
+/// The preview of a note near the end of the cycle stops short of it, as the edit does (#991).
+#[test]
+fn the_quantize_preview_stops_before_the_end_of_the_cycle_as_the_edit_does() {
+    let mut t = T::open();
+    let bar = t.clip_ticks();
+    t.add(60, 0, Q / 2);
+    t.add(62, bar - Q / 8, Q / 8);
+    t.loop_to_bars(0, 4);
+    let before = spots(&t);
+    t.click(mid(t.app.keys.layout.quantize));
+    t.app.ui.keys.quantize.grid_ticks = Q;
+    t.frames(2);
+    let preview: Vec<_> = t.app.keys.layout.quantize_preview.iter().map(|n| (n.pitch, n.start, n.length)).collect();
+    assert_eq!(preview, [(60, 0, Q / 2), (62, bar - 1, Q / 8)]);
+    let undo = t.undo_len();
+    t.click(mid(t.app.keys.layout.quantize_apply));
+    assert_eq!(spots(&t), preview, "Apply leaves what the preview showed");
+    assert_eq!(t.undo_len(), undo + 1);
+    t.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(spots(&t), before);
+}

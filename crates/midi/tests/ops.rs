@@ -393,3 +393,24 @@ fn quantize_goes_no_earlier_than_its_limit() {
     }
     assert_eq!(at(-1680, QuantizeOptions { grid_ticks: 960, ..Default::default() }), (-1920, 100), "no limit unless one is given");
 }
+
+/// The latest tick bounds the notes that start no later; one past it is quantized as if there were none.
+#[test]
+fn quantize_goes_no_later_than_its_limit() {
+    let at = |start: i64, opts: QuantizeOptions| {
+        let mut notes = [n(60, start, 100)];
+        quantize(&mut notes, &opts);
+        (notes[0].start, notes[0].length)
+    };
+    let limit = QuantizeOptions { grid_ticks: 960, latest: 3839, ..Default::default() };
+    assert_eq!(at(3839, limit), (3839, 100));
+    assert_eq!(at(3720, limit), (3839, 100));
+    assert_eq!(at(3000, limit), (2880, 100), "a line before the limit");
+    assert_eq!(at(3840, limit), (3840, 100), "past it already");
+    assert_eq!(at(3900, limit), (3840, 100));
+    assert_eq!(at(4700, limit), (4800, 100));
+    assert_eq!(at(3839, QuantizeOptions { quantize_ends: true, ..limit }), (3839, 1), "the end on its own line");
+    for start in 3500..3840 {
+        assert!(at(start, QuantizeOptions { random: 1.0, ..limit }).0 <= 3839);
+    }
+}

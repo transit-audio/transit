@@ -695,6 +695,13 @@ pub fn first_tick(s: &Session, clip: &Clip) -> i64 {
     midi_loop_frame(s, clip).map_or(0, |frame| frame.cycle_ticks(s).0.min(0))
 }
 
+/// The last tick of `clip`'s loop cycle at which an event is still in it, `None` with no loop: an edit
+/// that moves a note for the user, as Quantize does, puts it no later, for from the cycle's end on
+/// nothing plays it (#991).
+pub fn last_tick(s: &Session, clip: &Clip) -> Option<i64> {
+    midi_loop_frame(s, clip).map(|frame| frame.last_tick(s))
+}
+
 /// Pedal controllers the clip-end release covers: 16 channels times sustain, sostenuto, soft, hold
 /// 2. The clip-end release indexes them by destination channel, the chase by controller only.
 const PEDAL_SLOTS: usize = 64;
@@ -952,6 +959,17 @@ impl LoopFrame {
     pub fn cycle_ticks(&self, s: &Session) -> (i64, i64) {
         let edge = |x: Samples| self.tick_from_origin(s, self.origin.saturating_add(x));
         self.grid.map_or_else(|| (edge(self.range.start), edge(self.range.end)), |g| (g.start - g.origin, g.end - g.origin))
+    }
+
+    /// The last tick before the cycle's end: on the grid the one before it, off it the last one that
+    /// falls on an earlier sample.
+    fn last_tick(&self, s: &Session) -> i64 {
+        let (start, end) = self.cycle_ticks(s);
+        if self.grid.is_some() {
+            return end - 1;
+        }
+        // Rounded edges, so the last tick is at most one off.
+        (start..=end.saturating_add(1)).rev().find(|t| self.repeats(s, *t)).unwrap_or(end)
     }
 
     /// The tick of session sample `at`, from the origin's tick.

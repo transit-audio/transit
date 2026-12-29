@@ -271,3 +271,40 @@ fn legato_and_length_changes_keep_every_start() {
         assert_eq!(heard(&e, clip), before, "{p}");
     }
 }
+
+/// A note near the end of a loop's cycle: Quantize takes it no later than the last tick of the cycle,
+/// and it is heard as often as before (#991). The clip's own end is no limit, nor is a note already
+/// stored past the cycle held back.
+#[test]
+fn quantize_never_moves_a_note_onto_the_end_of_the_cycle() {
+    // Looped from the clip's start, and trimmed inside the cycle, which then ends at 1 quarter.
+    for (cut, end) in [(0, 4 * Q), (BAR + BAR * 3 / 4, Q)] {
+        for start in [end - Q / 8, end - 1] {
+            for p in [json!({}), json!({"indices": [1]}), json!({"quantize_ends": true}), json!({"strength": 100, "swing": 50})] {
+                let (mut e, clip) = trimmed(&[(60, 0), (62, start + 4 * Q - end)], 0, cut);
+                let stored_before = stored(&e, clip);
+                assert_eq!(stored_before[1].1, start);
+                let before = heard(&e, clip);
+                assert!(before[&62] >= 3, "{before:?}");
+                let mut edit = p.clone();
+                edit["clip"] = json!(clip);
+                edit["grid"] = json!("1/4");
+                run(&mut e, "event.quantize", edit);
+                let after = stored(&e, clip);
+                assert_eq!(after[1].1, end - 1, "from {start}, {p}");
+                assert_eq!(heard(&e, clip), before, "from {start}, {p}: heard as often as before");
+                run(&mut e, "edit.undo", json!({}));
+                // The note already on the last tick may not have moved: then there is nothing to undo.
+                if after != stored_before {
+                    assert_eq!(stored(&e, clip), stored_before, "from {start}, {p}: undone");
+                }
+            }
+        }
+    }
+    // Stored past the cycle's end, where nothing plays: moved as in any clip, also back into it.
+    for (start, want) in [(4 * Q + Q / 8, 4 * Q), (6 * Q - Q / 8, 6 * Q)] {
+        let (mut e, clip) = trimmed(&[(62, start)], 0, 0);
+        run(&mut e, "event.quantize", json!({"clip": clip, "grid": "1/4"}));
+        assert_eq!(stored(&e, clip)[0].1, want);
+    }
+}

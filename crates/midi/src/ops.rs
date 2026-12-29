@@ -43,6 +43,9 @@ pub struct QuantizeOptions {
     /// The earliest tick a note's start may go to; a note that already starts before it goes no
     /// earlier than it is. A clip gives the first tick its playback reaches.
     pub earliest: i64,
+    /// The latest tick a note's start may go to, for the notes that start no later than it: in a loop,
+    /// the last tick its cycle plays.
+    pub latest: i64,
 }
 
 impl Default for QuantizeOptions {
@@ -57,6 +60,7 @@ impl Default for QuantizeOptions {
             preserve_duration: true,
             random: 0.0,
             earliest: i64::MIN,
+            latest: i64::MAX,
         }
     }
 }
@@ -112,6 +116,9 @@ pub fn quantize_with_seed(notes: &mut [Note], opts: &QuantizeOptions, seed: u64)
         let mut new_start = old_start.saturating_add(round_i64(d as f64 * strength));
         if random > 0.0 {
             new_start = new_start.saturating_add(round_i64(rng.next_signed() * random * half));
+        }
+        if old_start <= opts.latest {
+            new_start = new_start.min(opts.latest);
         }
         new_start = new_start.max(opts.earliest.min(old_start));
         n.start = new_start;

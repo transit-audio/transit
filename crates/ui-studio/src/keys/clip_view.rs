@@ -21,6 +21,8 @@ pub(super) struct ClipView {
     pub(super) frame: Option<transit_mix::LoopFrame>,
     /// How early an event may be put: 0, or the cycle's start before it ([`transit_mix::first_tick`]).
     pub(super) first: i64,
+    /// The last tick the loop's cycle plays ([`transit_mix::last_tick`]).
+    pub(super) last: Option<i64>,
     pub(super) notes: Vec<Note>,
     /// The sequence index of each of `notes`.
     pub(super) note_src: Vec<usize>,
@@ -56,6 +58,7 @@ pub(super) fn clip_view(s: &Session, clip: ClipId) -> Option<ClipView> {
         cycle,
         frame,
         first: transit_mix::first_tick(s, c),
+        last: transit_mix::last_tick(s, c),
         notes,
         note_src,
         ctrls,
@@ -188,6 +191,7 @@ mod ghost_tests {
             full: 600 * bar,
             cycle: Some((0, 4)),
             first: 0,
+            last: Some(3),
             note_src: (0..notes.len()).collect(),
             notes,
             ctrls: Vec::new(),

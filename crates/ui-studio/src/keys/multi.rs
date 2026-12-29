@@ -45,6 +45,8 @@ pub(super) struct Part {
     pub(super) len: i64,
     /// How early its notes may be put, from its own start ([`ClipView::first`]).
     pub(super) first: i64,
+    /// The last tick its loop's cycle plays ([`ClipView::last`]).
+    pub(super) last: Option<i64>,
     /// The clip sounds: unmuted, on an active track (ADR 0067 decision 9).
     sounds: bool,
     pub(super) base: usize,
@@ -83,6 +85,7 @@ impl Composite {
                 off,
                 len: cv.len,
                 first: cv.first,
+                last: cv.last,
                 sounds: cv.sounds,
                 base,
                 count,
