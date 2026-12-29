@@ -218,12 +218,13 @@ fn meter_snapshots_say_which_plugin_silenced_a_strip_until_the_reset() {
     let ((), stats) = measure(|| audio.render(0, 128));
     assert!(stats.is_zero(), "{stats:?}");
     control.copy_meters(&mut meters);
-    assert_eq!(meters.tracks[&master].contained, Some(Contained { slot: 0, cause: ContainedCause::Input }));
+    let fed = Some(Contained { slot: 0, cause: ContainedCause::Input, at: Some(0) });
+    assert_eq!(meters.tracks[&master].contained, fed, "with the position of the first invalid sample");
     assert_eq!(meters.tracks[&tracks[0]].contained, None, "the tracks are not silenced");
     // Past the clips nothing is out of range, and the master is still silenced.
     audio.render(8192, 128);
     control.copy_meters(&mut meters);
-    assert_eq!(meters.tracks[&master].contained, Some(Contained { slot: 0, cause: ContainedCause::Input }));
+    assert_eq!(meters.tracks[&master].contained, fed);
     let ((), stats) = measure(|| {
         audio.reset();
         audio.render(8192, 128);
@@ -234,11 +235,13 @@ fn meter_snapshots_say_which_plugin_silenced_a_strip_until_the_reset() {
     // Every value survives the word it is published in.
     for contained in [
         None,
-        Some(Contained { slot: 0, cause: ContainedCause::Invalid }),
-        Some(Contained { slot: 9, cause: ContainedCause::Input }),
-        Some(Contained { slot: INSTRUMENT_SLOT, cause: ContainedCause::Error }),
+        Some(Contained { slot: 0, cause: ContainedCause::Invalid, at: Some(0) }),
+        Some(Contained { slot: 9, cause: ContainedCause::Input, at: Some(-48_000) }),
+        Some(Contained { slot: 9, cause: ContainedCause::Input, at: Some(i64::MAX) }),
+        Some(Contained { slot: INSTRUMENT_SLOT, cause: ContainedCause::Error, at: None }),
     ] {
-        assert_eq!(super::contained_of(super::contained_word(contained)), contained);
+        let at = contained.and_then(|c| c.at).unwrap_or(super::NO_POSITION);
+        assert_eq!(super::contained_of(super::contained_word(contained), at), contained);
     }
     control.retire(audio);
 }

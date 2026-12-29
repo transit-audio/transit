@@ -201,7 +201,7 @@ fn the_marks_stay_while_the_track_is_silenced_and_a_stop_while_stopped_clears_th
     t.fail_once();
     let name = t.app.plugin_name(HOSTED, false);
     let tip = notice(&name, "Keys", ContainedCause::Invalid);
-    assert_eq!(t.app.silenced(track), Some(Contained { slot: 0, cause: ContainedCause::Invalid }));
+    assert_eq!(t.app.silenced(track).map(|c| (c.slot, c.cause)), Some((0, ContainedCause::Invalid)));
     assert_eq!(t.marked(track), [true; 4]);
     assert_eq!((t.strip(track).silenced_tip, t.row(track).unwrap().silenced, t.header(track).silenced), (tip.clone(), tip.clone(), tip));
     // The status line has room for one of the two tracks.
@@ -282,7 +282,7 @@ fn the_marks_follow_the_plugin_through_removal_undo_and_duplication() {
 
     // A fact about a slot that holds nothing, or about the instrument of a track without one, marks nothing.
     for slot in [3, INSTRUMENT_SLOT] {
-        t.app.meters.entry(track).or_default().contained = Some(Contained { slot, cause: ContainedCause::Invalid });
+        t.app.meters.entry(track).or_default().contained = Some(Contained { slot, cause: ContainedCause::Invalid, at: None });
         assert_eq!((t.app.silenced(track), t.app.silenced_tip(track), t.app.any_silenced()), (None, None, false), "slot {slot}");
     }
 }

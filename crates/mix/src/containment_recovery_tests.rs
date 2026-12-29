@@ -1,7 +1,8 @@
 //! What a silenced strip says about itself, and how it comes back: the strip's meter names the
-//! plug-in that was taken out and why, from the block of the failure until the reset; the reset
-//! brings the signal back with no stale tail from the inserts after the failed one; and a second
-//! failure silences the strip again.
+//! plug-in that was taken out, why and where, from the block of the failure until the reset. The
+//! reset brings back every plug-in of the chain, clears the inserts on both sides of the failed
+//! one and the strip's delay lines, and releases held notes, so nothing from before it is heard
+//! when the strip reopens; and a second failure silences the strip again.
 
 use super::*;
 
@@ -17,11 +18,17 @@ fn failing_pad(at: &'static [u64]) -> Scripted {
     })
 }
 
-fn contained_of(rig: &PlanRig, t: TrackId) -> Option<Contained> {
-    meter_of(rig, t).contained
+/// The slot and the cause the strip's meter names.
+fn contained_of(rig: &PlanRig, t: TrackId) -> Option<(usize, ContainedCause)> {
+    meter_of(rig, t).contained.map(|c| (c.slot, c.cause))
 }
 
-const INVALID: Option<Contained> = Some(Contained { slot: 0, cause: ContainedCause::Invalid });
+/// The position the strip's meter names.
+fn contained_at(rig: &PlanRig, t: TrackId) -> Option<Samples> {
+    meter_of(rig, t).contained.and_then(|c| c.at)
+}
+
+const INVALID: Option<(usize, ContainedCause)> = Some((0, ContainedCause::Invalid));
 
 /// A feedback echo of two blocks: it keeps what it was handed and plays it back, nine tenths as
 /// loud each time, until it is reset.
@@ -74,6 +81,7 @@ fn the_meter_names_the_plugin_that_silenced_the_strip_until_the_reset_and_again_
     assert_eq!(contained_of(&rig, t), None);
     assert!(silent(&run(&mut rig, 4, 1)));
     assert_eq!(contained_of(&rig, t), INVALID, "from the block of the failure");
+    assert_eq!(contained_at(&rig, t), Some((4 * BLOCK + 7) as Samples), "with the position of the first invalid sample");
     assert!(silent(&run(&mut rig, 5, 3)));
     assert_eq!(contained_of(&rig, t), INVALID, "while the strip is silent");
     rig.eng.reset();
@@ -84,6 +92,7 @@ fn the_meter_names_the_plugin_that_silenced_the_strip_until_the_reset_and_again_
     assert!(silent(&run(&mut rig, 12, 4)), "the second failure silences the strip as the first did");
     assert_eq!(contained_of(&rig, t), INVALID);
     assert_eq!(failures_of(&rig, t).count, 2);
+    assert_eq!(contained_at(&rig, t), Some((12 * BLOCK + 7) as Samples), "the second failure's own position");
     rig.eng.reset();
     assert_eq!((contained_of(&rig, t), last(&run(&mut rig, 16, 2))), (None, [0.5 * PAD; 2]));
 }
@@ -101,7 +110,7 @@ fn the_meter_says_which_slot_and_why() {
     let mut rig = PlanRig::new(BLOCK).fake(t, 0, each(|x| x)).fake(t, 1, failing_pad(&[2])).fake(t, 2, each(|x| x));
     rig.publish(&s);
     let _ = run(&mut rig, 0, 4);
-    assert_eq!(contained_of(&rig, t), Some(Contained { slot: 1, cause: ContainedCause::Invalid }));
+    assert_eq!(contained_of(&rig, t), Some((1, ContainedCause::Invalid)));
 
     // A master's insert handed an infinite mix: fed, not the cause. The tracks are not silenced.
     let burst = || {
@@ -119,7 +128,7 @@ fn the_meter_says_which_slot_and_why() {
     let _ = run(&mut rig, 0, 2);
     assert_eq!(contained_of(&rig, m), None);
     let _ = run(&mut rig, 2, 2);
-    assert_eq!(contained_of(&rig, m), Some(Contained { slot: 0, cause: ContainedCause::Input }));
+    assert_eq!(contained_of(&rig, m), Some((0, ContainedCause::Input)));
     assert_eq!((contained_of(&rig, a), contained_of(&rig, b)), (None, None));
     rig.eng.reset();
     assert_eq!(contained_of(&rig, m), None);
@@ -138,7 +147,8 @@ fn the_meter_says_which_slot_and_why() {
         rig.fakes.push((synth, 0, Box::new(failing_pad(&[0]))));
         rig.publish(&s);
         let _ = run(&mut rig, 0, 2);
-        assert_eq!(contained_of(&rig, synth), Some(Contained { slot: INSTRUMENT_SLOT, cause }), "erring: {erring}");
+        assert_eq!(contained_of(&rig, synth), Some((INSTRUMENT_SLOT, cause)), "erring: {erring}");
+        assert_eq!(contained_at(&rig, synth).is_some(), !erring, "a processing error has no sample position");
         rig.eng.reset();
         assert_eq!(contained_of(&rig, synth), None);
     }

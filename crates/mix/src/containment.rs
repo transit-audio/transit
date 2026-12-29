@@ -31,6 +31,8 @@ pub struct Contained {
     /// An insert index or [`INSTRUMENT_SLOT`].
     pub slot: usize,
     pub cause: ContainedCause,
+    /// The timeline position of its first invalid sample; `None` for a processing error.
+    pub at: Option<Samples>,
 }
 
 /// Why a plug-in was taken out.
@@ -48,15 +50,18 @@ pub enum ContainedCause {
 /// The first plug-in of the strip's chain that is taken out, the instrument before the inserts.
 /// A walk over the strip's slots, made only in a block in which the strip is or was silenced.
 pub(crate) fn contained(strip: &Strip) -> Option<Contained> {
-    let cause = |slot: &PluginSlot| match slot.invalid {
-        Some(Invalid { input: true, .. }) => ContainedCause::Input,
-        Some(_) => ContainedCause::Invalid,
-        None => ContainedCause::Error,
+    let of = |slot: usize, x: &PluginSlot| {
+        let cause = match x.invalid {
+            Some(Invalid { input: true, .. }) => ContainedCause::Input,
+            Some(_) => ContainedCause::Invalid,
+            None => ContainedCause::Error,
+        };
+        Contained { slot, cause, at: x.invalid.map(|i| i.at) }
     };
     if let Some(inst) = strip.instrument.as_ref().filter(|x| x.failed) {
-        return Some(Contained { slot: INSTRUMENT_SLOT, cause: cause(inst) });
+        return Some(of(INSTRUMENT_SLOT, inst));
     }
-    strip.plugins.iter().enumerate().find_map(|(i, slot)| slot.as_ref().filter(|x| x.failed).map(|x| Contained { slot: i, cause: cause(x) }))
+    strip.plugins.iter().enumerate().find_map(|(i, slot)| slot.as_ref().filter(|x| x.failed).map(|x| of(i, x)))
 }
 
 /// Where and how a plug-in put out NaN or infinity, kept on its slot while it is out.

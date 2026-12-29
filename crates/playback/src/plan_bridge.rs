@@ -9,7 +9,7 @@ use crate::player::midi_out::Destination;
 use crate::{MeterSnapshot, fold_gains, publication, record::InputRing, session_has_hosted};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use transit_mix::{
     Adoption, CompileError, CompileMode, Contained, ContainedCause, EnvelopeState, INSTRUMENT_SLOT, InstanceSpec, MAX_CHANNELS, MixEngine,
     NewInstance, PlanCompiler, PlanEnvelope, PlanGeneration, PlanLimits, PlanStatus, RenderTarget, SlotBinding, SlotGen, StripMeter, main_channels,
@@ -40,7 +40,12 @@ struct AtomicMeter {
     /// The strip's silenced state in one word ([`contained_word`]), so a reader never pairs one
     /// failure's slot with another's cause.
     contained: AtomicU64,
+    /// The position that goes with it ([`NO_POSITION`] for none), stored before the word.
+    contained_at: AtomicI64,
 }
+
+/// [`AtomicMeter::contained_at`] when the silenced state carries no position.
+const NO_POSITION: i64 = i64::MIN;
 
 /// `None` is 0; else the cause (1 to 3) above the slot's low 32 bits (the instrument slot is all ones).
 fn contained_word(contained: Option<Contained>) -> u64 {
@@ -55,7 +60,7 @@ fn contained_word(contained: Option<Contained>) -> u64 {
     })
 }
 
-fn contained_of(word: u64) -> Option<Contained> {
+fn contained_of(word: u64, at: i64) -> Option<Contained> {
     let cause = match word >> 32 {
         1 => ContainedCause::Invalid,
         2 => ContainedCause::Input,
@@ -63,7 +68,7 @@ fn contained_of(word: u64) -> Option<Contained> {
         _ => return None,
     };
     let slot = word & u64::from(u32::MAX);
-    Some(Contained { slot: if slot == u64::from(u32::MAX) { INSTRUMENT_SLOT } else { slot as usize }, cause })
+    Some(Contained { slot: if slot == u64::from(u32::MAX) { INSTRUMENT_SLOT } else { slot as usize }, cause, at: (at != NO_POSITION).then_some(at) })
 }
 
 impl AtomicMeter {
@@ -80,6 +85,7 @@ impl AtomicMeter {
             errors: AtomicU32::new(0),
             error_slot: AtomicUsize::new(0),
             contained: AtomicU64::new(0),
+            contained_at: AtomicI64::new(NO_POSITION),
         }
     }
 
@@ -100,7 +106,8 @@ impl AtomicMeter {
         self.last_failure_input.store(source.plugin_failures.last_input, Ordering::Relaxed);
         self.errors.store(source.plugin_failures.errors, Ordering::Relaxed);
         self.error_slot.store(source.plugin_failures.error_slot, Ordering::Relaxed);
-        self.contained.store(contained_word(source.contained), Ordering::Relaxed);
+        self.contained_at.store(source.contained.and_then(|c| c.at).unwrap_or(NO_POSITION), Ordering::Relaxed);
+        self.contained.store(contained_word(source.contained), Ordering::Release);
     }
 
     fn clear(&self) {
@@ -130,7 +137,13 @@ impl AtomicMeter {
         out.plugin_failures.last_input = self.last_failure_input.load(Ordering::Relaxed);
         out.plugin_failures.errors = self.errors.load(Ordering::Relaxed);
         out.plugin_failures.error_slot = self.error_slot.load(Ordering::Relaxed);
-        out.contained = contained_of(self.contained.load(Ordering::Relaxed));
+        // The position is read between two reads of the word: when the word changed meanwhile the
+        // newer word is taken with the position read after it.
+        let word = self.contained.load(Ordering::Acquire);
+        let at = self.contained_at.load(Ordering::Relaxed);
+        let again = self.contained.load(Ordering::Acquire);
+        let at = if again == word { at } else { self.contained_at.load(Ordering::Relaxed) };
+        out.contained = contained_of(again, at);
     }
 }
 
