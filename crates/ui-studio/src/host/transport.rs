@@ -292,7 +292,7 @@ impl StudioApp {
                 d.rms = m.rms;
                 if m.plugin_failures.count != d.plugin_failures {
                     d.plugin_failures = m.plugin_failures.count;
-                    if let Some(msg) = failed_plugin_status(self.engine.session(), *id, m.plugin_failures.last) {
+                    if let Some(msg) = failed_plugin_status(self.engine.session(), *id, m.plugin_failures.last, m.plugin_failures.last_input) {
                         self.status.set(msg);
                     }
                 }
