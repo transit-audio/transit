@@ -203,8 +203,14 @@ pub fn readout(level_db: f32) -> String {
     if level_db <= crate::widgets::fader::FLOOR_DB { "-inf dB".to_string() } else { format!("{level_db:.1} dB") }
 }
 
-/// The output meter's displayed level, stepped with peak fall-off from the tap's newest peak.
+/// The output meter's displayed level, stepped with peak fall-off from the tap's newest peak. A
+/// bypassed insert, by the user or by Low Latency, writes nothing more to its tap, which keeps the
+/// last block it played: the meter does not read it and is empty.
 fn meter_level(app: &mut StudioApp, ui: &Ui, dev: Dev) -> f32 {
+    if dev.ins.bypass || app.mode_bypassed(dev.uid()) {
+        app.builtin_editor.devices.meters.remove(&dev.uid());
+        return crate::widgets::fader::FLOOR_DB;
+    }
     let uid = crate::scope_strip::hub_uid(dev.key, dev.ins);
     let hub = app.scope_hub();
     let mut frames = std::mem::take(&mut app.builtin_editor.frames);

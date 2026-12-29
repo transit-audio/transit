@@ -1,6 +1,7 @@
 //! The meters end to end (#448): a tone rendered through a real strip with the device, its scope hub
 //! read by the panel as the running app reads the player's. A stereo and a mono track show each
-//! band's reduction and levels and each channel of In and Out; a bypassed device shows nothing.
+//! band's reduction and levels and each channel of In and Out; a bypassed device shows nothing in
+//! the panel or the title bar.
 
 use super::test_rig::{SLOT, T};
 use std::sync::Arc;
@@ -115,20 +116,24 @@ fn a_rendered_tone_moves_every_meter_it_should_on_a_stereo_and_a_mono_track() {
 }
 
 #[test]
-fn a_bypassed_device_shows_nothing_while_the_tone_plays() {
+fn a_bypassed_device_shows_nothing_in_the_panel_or_the_title_bar_while_the_tone_plays() {
     for by_mode in [false, true] {
         let (mut t, tr, mut r) = compressing(ChannelFormat::Stereo);
-        assert!(t.panel(tr).wells.iter().any(|w| w.fills > 0), "negative control: the meters run");
+        let bar = |t: &T| t.panel(tr).title.meter_fill[2] - t.panel(tr).title.meter_fill[0];
+        assert!(bar(&t) > 20.0 && t.panel(tr).wells.iter().any(|w| w.fills > 0), "negative control: the meters run");
         if by_mode {
             t.low_latency = vec![t.window(tr).uid];
         } else {
             t.app.toggle_bypass(tr, SLOT).unwrap();
             r.adopt(&t, tr, ChannelFormat::Stereo);
         }
+        // A bypassed insert writes nothing more: its tap keeps the last block it played, which the
+        // title bar's meter went on showing.
         for frame in 0..30 {
             t.frames(1);
             let p = t.panel(tr);
             assert!(p.wells.iter().all(|w| w.fills == 0), "Low Latency: {by_mode}, frame {frame}: {:?}", p.wells);
+            assert_eq!((bar(&t), p.title.readout.as_str()), (0.0, "-inf dB"), "Low Latency: {by_mode}, frame {frame}");
         }
     }
 }
