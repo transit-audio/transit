@@ -582,7 +582,19 @@ and off as for Transport. In this mode the device owns transit's transport:
   MIDI notes are placed at the positions transit was following when you played them. An audio
   take starts where you pressed Record and keeps its real length: it is not stretched, so with the
   device at another tempo than the session's its later beats drift off the session's grid by the
-  tempo ratio. The device's Stop, or Clock lost, ends the take where transit stopped.
+  tempo ratio.
+- The recording ends where the device stops or moves playback: at its Stop, at a new Start or
+  Continue after it (also a Start with no Stop before it), or at Clock lost. The take is kept and
+  placed up to there. Recording does not go on after a restart, while playback does, so nothing you
+  play from there on is recorded until you press Record again. The status line says "Recording
+  stopped: the device you follow restarted. The take is kept up to there." (or "stopped"). After a
+  restart a warning sign beside Record says it too; both stay until you press Stop or Record. When
+  nothing was recorded before the end, or the take could not be placed, the line says that instead.
+  A Song Position or a Continue sent while the device is running ends nothing.
+- If transit is interrupted (a crash or a power cut) while it records this way, the next launch
+  places the take only when transit had already saved where it ended. Otherwise the take's files are
+  kept in the session's Audio Files, listed as not placed with the reason, and nothing is put on the
+  timeline at a place transit cannot vouch for. This is also so when the device never restarted.
 - Record with Cycle on is refused while transit follows a clock: nothing is armed or started, and
   the status line says "Cannot record: Cycle is on while following an external clock. Switch Cycle
   off, then press Record." Cycle on means the Cycle button, with or without a cycle region.

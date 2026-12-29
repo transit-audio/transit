@@ -1,0 +1,6 @@
+<!-- transit-index
+status: Open (#940), by design in 0.8.1
+follow-up: Go on recording across a restart of the device, each stretch as a take of its own at the place it was played (#857).
+-->
+
+Recording while following a MIDI clock (Follow: Transport and Clock) ends when the device starts again, with or without a Stop before it: many devices send Stop and Continue, or Start alone, when a pattern or a song position is changed. The take is kept and placed up to the restart. Playback goes on with the device, but recording does not: nothing played after the restart is recorded until you press Record again. The status line says "Recording stopped: the device you follow restarted. The take is kept up to there." and a warning sign stands beside Record, both until you press Stop or Record. Three details: a key struck in the same instant as the restart can be kept as a very short note at the end of the take; the last moments before the end can be missing, as at any Stop, where what you played was still on its way through the interface when the take was finished; and if transit crashes while it records this way, before it has saved where the take ends, the next launch keeps the take's files and lists them as not placed instead of putting them on the timeline. In v0.8.0 the recording went on after a restart, and what it held was placed at the wrong position or lost.
