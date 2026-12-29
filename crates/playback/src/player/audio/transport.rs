@@ -467,6 +467,13 @@ impl Transport {
                     return ActionResult::InvalidPosition;
                 }
                 self.end_count_in();
+                // A real-time render starts as an offline one does, from a reset mix: a plug-in
+                // taken out earlier is tried again, so a track it silenced while the transport was
+                // stopped is not missing from the whole file. The render's Play is the one applied
+                // while its capture is armed (the transport is stopped then).
+                if self.render_tap.as_ref().is_some_and(|tap| tap.state() == crate::realtime_render::TapState::Armed) {
+                    live.reset();
+                }
                 self.change(Some(from), true, looped).map(|()| {
                     self.render_position = from;
                     self.end = end;

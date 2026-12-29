@@ -408,6 +408,7 @@ fn the_bounce_leaves_the_metronome_out_with_click_on() {
     }
 }
 
+mod reset;
 mod silenced;
 /// ADR 0062 section 11: the render's kept Stops, owed Stops and refused-Play disposal.
 mod stops;

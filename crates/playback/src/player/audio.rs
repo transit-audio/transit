@@ -168,6 +168,9 @@ struct Transport {
     loop_engaged: bool,
     /// The revision of the loop held (ADR 0066 section 4, "Loop revisions"): 0 before the first.
     loop_revision: u64,
+    /// The real-time render's tap, when the device has one: a Play applied while it is armed is
+    /// the render's own start.
+    render_tap: Option<Arc<crate::realtime_render::RenderTap>>,
     /// The exact position minus the rounded `render_position` after a re-anchor (under half a
     /// sample), added at the next one (ADR 0066 rule 1.3); cleared by a Start, Locate, Wrap, Stop,
     /// End or count-in.
@@ -499,6 +502,7 @@ impl Audio {
                     looped: None,
                     loop_engaged: false,
                     loop_revision: 0,
+                    render_tap: None,
                     remainder: 0.0,
                     map_fp,
                     discard_pending: false,
@@ -614,6 +618,7 @@ impl Audio {
     }
 
     pub(super) fn set_render_tap(&mut self, tap: Arc<crate::realtime_render::RenderTap>) {
+        self.transport.render_tap = Some(Arc::clone(&tap));
         self.render_tap = Some(tap);
     }
 
