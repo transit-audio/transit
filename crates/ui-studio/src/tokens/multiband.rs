@@ -76,6 +76,32 @@ pub const TM_INPUT_ALPHA: f32 = 0.35;
 pub const TM_OUTPUT_WIDTH: f32 = 10.0;
 pub const TM_HOLD_HEIGHT: f32 = 2.0;
 pub const TM_HOLD_MS: f32 = 1000.0;
+/// The threshold handles: the line's width at rest and under the pointer, its reach past the well,
+/// the tab with its radius, the mark in it, the hit area each side, the value's baseline under the
+/// line and the values' least distance.
+pub const HANDLE_WIDTH: f32 = 2.0;
+pub const HANDLE_HOVER_WIDTH: f32 = 3.0;
+pub const HANDLE_OVERHANG: f32 = 4.0;
+pub const HANDLE_TAB: [f32; 2] = [6.0, 10.0];
+pub const HANDLE_TAB_RADIUS: f32 = 1.0;
+pub const HANDLE_MARK: [f32; 2] = [4.0, 2.4];
+pub const HANDLE_MARK_STROKE: f32 = 1.5;
+pub const HANDLE_HIT: f32 = 8.0;
+pub const HANDLE_VALUE_BASELINE: f32 = 4.0;
+pub const HANDLE_VALUE_MIN_PITCH: f32 = 13.0;
+/// How far they move: dB per point, Shift's share of a drag, a drag's step, an arrow key's step and
+/// a wheel notch's, each with its fine one.
+pub const HANDLE_DB_PER_POINT: f32 = 0.375;
+pub const HANDLE_FINE: f32 = 0.1;
+pub const HANDLE_STEP_DB: f32 = 0.1;
+pub const HANDLE_KEY_DB: [f32; 2] = [1.0, 0.1];
+pub const HANDLE_WHEEL_DB: [f32; 2] = [0.6, 0.06];
+/// A zone's chevron: its size and stroke, its distance inside the zone from the handle, and the
+/// zone's height it needs.
+pub const ZONE_CHEVRON: [f32; 2] = [8.0, 4.8];
+pub const ZONE_CHEVRON_STROKE: f32 = 1.5;
+pub const ZONE_CHEVRON_INSET: f32 = 7.0;
+pub const ZONE_CHEVRON_MIN: f32 = 14.0;
 /// The ratio line's gap under the meter group and its height.
 pub const RATIO_GAP: f32 = 4.0;
 pub const RATIO_HEIGHT: f32 = 14.0;
@@ -207,30 +233,30 @@ pub const METRICS: &[(&str, f32)] = &[
     ("thresholdMeter/hold/holdMs", TM_HOLD_MS),
     ("thresholdMeter/clipCell", TM_CLIP_CELL),
     ("thresholdMeter/clipGap", TM_CLIP_GAP),
-    ("thresholdMeter/handle/width", 2.0),
-    ("thresholdMeter/handle/hoverWidth", 3.0),
-    ("thresholdMeter/handle/overhang", 4.0),
-    ("thresholdMeter/handle/tab/0", 6.0),
-    ("thresholdMeter/handle/tab/1", 10.0),
-    ("thresholdMeter/handle/tabRadius", 1.0),
-    ("thresholdMeter/handle/mark/size/0", 4.0),
-    ("thresholdMeter/handle/mark/size/1", 2.4),
-    ("thresholdMeter/handle/mark/stroke", 1.5),
-    ("thresholdMeter/handle/hit", 8.0),
-    ("thresholdMeter/handle/valueBaseline", 4.0),
-    ("thresholdMeter/handle/valueMinPitch", 13.0),
-    ("thresholdMeter/handle/dragDbPerPoint", 0.375),
-    ("thresholdMeter/handle/fine", 0.1),
-    ("thresholdMeter/handle/step", 0.1),
-    ("thresholdMeter/handle/keyStepDb", 1.0),
-    ("thresholdMeter/handle/keyStepFineDb", 0.1),
-    ("thresholdMeter/handle/wheelDb", 0.6),
-    ("thresholdMeter/handle/wheelFineDb", 0.06),
-    ("thresholdMeter/chevron/size/0", 8.0),
-    ("thresholdMeter/chevron/size/1", 4.8),
-    ("thresholdMeter/chevron/stroke", 1.5),
-    ("thresholdMeter/chevron/inset", 7.0),
-    ("thresholdMeter/chevron/minZone", 14.0),
+    ("thresholdMeter/handle/width", HANDLE_WIDTH),
+    ("thresholdMeter/handle/hoverWidth", HANDLE_HOVER_WIDTH),
+    ("thresholdMeter/handle/overhang", HANDLE_OVERHANG),
+    ("thresholdMeter/handle/tab/0", HANDLE_TAB[0]),
+    ("thresholdMeter/handle/tab/1", HANDLE_TAB[1]),
+    ("thresholdMeter/handle/tabRadius", HANDLE_TAB_RADIUS),
+    ("thresholdMeter/handle/mark/size/0", HANDLE_MARK[0]),
+    ("thresholdMeter/handle/mark/size/1", HANDLE_MARK[1]),
+    ("thresholdMeter/handle/mark/stroke", HANDLE_MARK_STROKE),
+    ("thresholdMeter/handle/hit", HANDLE_HIT),
+    ("thresholdMeter/handle/valueBaseline", HANDLE_VALUE_BASELINE),
+    ("thresholdMeter/handle/valueMinPitch", HANDLE_VALUE_MIN_PITCH),
+    ("thresholdMeter/handle/dragDbPerPoint", HANDLE_DB_PER_POINT),
+    ("thresholdMeter/handle/fine", HANDLE_FINE),
+    ("thresholdMeter/handle/step", HANDLE_STEP_DB),
+    ("thresholdMeter/handle/keyStepDb", HANDLE_KEY_DB[0]),
+    ("thresholdMeter/handle/keyStepFineDb", HANDLE_KEY_DB[1]),
+    ("thresholdMeter/handle/wheelDb", HANDLE_WHEEL_DB[0]),
+    ("thresholdMeter/handle/wheelFineDb", HANDLE_WHEEL_DB[1]),
+    ("thresholdMeter/chevron/size/0", ZONE_CHEVRON[0]),
+    ("thresholdMeter/chevron/size/1", ZONE_CHEVRON[1]),
+    ("thresholdMeter/chevron/stroke", ZONE_CHEVRON_STROKE),
+    ("thresholdMeter/chevron/inset", ZONE_CHEVRON_INSET),
+    ("thresholdMeter/chevron/minZone", ZONE_CHEVRON_MIN),
     ("ratioLine/gap", RATIO_GAP),
     ("ratioLine/height", RATIO_HEIGHT),
     ("ioMeter/channels", IO_CHANNELS),

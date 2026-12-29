@@ -9,6 +9,7 @@
 //! ratio line's row (reserved, empty until installment 3) and the shared knob row.
 
 use super::meters::{self, GainRecord, LevelRecord, MeterState};
+use super::thresholds::{self, ThresholdRecord};
 use super::{BANDS, Dev, MultibandLayout, WellRecord, knob_at, panel, power_button, section_label, solo_button};
 use crate::StudioApp;
 use crate::builtin_editor::EditorLayout;
@@ -25,8 +26,8 @@ pub struct BandRecord {
     /// `Low`, `Mid`, `High`.
     pub name: String,
     pub column: [f32; 4],
-    /// The column's opacity (dimmed while a solo leaves the band out) and, inside it, the Gain
-    /// knob's (dimmed while the band is off); each step is `alpha.disabledSection`, never two at once.
+    /// The column's opacity (dimmed while a solo leaves the band out) and, inside it, that of the
+    /// handles, the ratio line and Gain (dimmed while the band is off); each step is `alpha.disabledSection`, never two at once.
     pub opacity: f32,
     pub gain_opacity: f32,
     pub header: [f32; 4],
@@ -44,6 +45,8 @@ pub struct BandRecord {
     /// What the gain change meter drew in its well, and its readouts.
     pub gain: GainRecord,
     pub threshold: [f32; 4],
+    /// The threshold handles with their values and zones.
+    pub thresholds: ThresholdRecord,
     /// The levels the threshold meter drew in its well.
     pub level: LevelRecord,
     pub clip: [f32; 4],
@@ -162,8 +165,9 @@ fn hline(ui: &Ui, x0: f32, x1: f32, y: f32, color: Color32) {
     ui.painter().line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(1.0, color));
 }
 
-/// The opacities of band `b`'s column and of its Gain in it (README, States): the column dims while
-/// a solo leaves the band out, the Gain of a band that is off dims where the column does not, and
+/// The opacities of band `b`'s column and of its settings in it (README, States): the column dims
+/// while a solo leaves the band out, the settings of a band that is off (its handles, ratio line and
+/// Gain, not its levels) dim where the column does not, and
 /// neither does while the bypassed device dims the whole panel.
 fn dims(app: &StudioApp, dev: Dev, bypassed: bool, b: usize) -> (f32, f32) {
     let on = |b: usize, what: &str| dev.on(app, &format!("{}_{what}", BANDS[b].0));
@@ -229,7 +233,8 @@ fn band(
     for db in mb::GC_LABELS {
         rec.gc_labels.push(scale_label(ui, db, Align2::RIGHT_CENTER, pos2(gc.min.x - mb::GC_LABEL_GAP, gc_y(gc, db))));
     }
-    // The threshold meter: the well, its grid, the levels, the clip cell, the scale.
+    // The threshold meter: the well, its grid, the zones, the levels, the handles, the clip cell, the
+    // scale.
     let tx = gx + mb::GC_READOUT_COLUMN + mb::GC_LABEL_COLUMN + mb::GC_WIDTH + mb::GC_CENTER_OVERHANG + mb::GC_GAP_TO_THRESHOLD;
     let wx = tx + mb::TM_VALUE_COLUMN + mb::TM_VALUE_GAP;
     let tm = Rect::from_min_max(pos2(wx, wt), pos2(wx + mb::TM_WIDTH, wb));
@@ -237,11 +242,17 @@ fn band(
     for db in mb::TM_GRID {
         hline(ui, tm.min.x + 1.0, tm.max.x - 1.0, tm_y(tm, db), t.line_inset);
     }
+    // What a band that is off dims in its column: its settings, not its levels.
+    let faded = &mut child(ui, col);
+    faded.multiply_opacity(gain_opacity);
+    rec.thresholds = thresholds::zones(app, faded, dev, b, tm);
     rec.level = meters::band_level(ui, st, b, tm, out);
     let ct = gy + mb::CLIP_TOP;
     let cell = Rect::from_min_max(pos2(tm.min.x, ct), pos2(tm.max.x, ct + mb::TM_CLIP_CELL));
     rec.clip = r4(cell);
     meters::describe(ui, dev, &format!("{id}.level"), tm.union(cell), Id::MultibandBandLevel, format!("{name} level"));
+    thresholds::handles(app, faded, dev, b, tx, tm, &mut rec.thresholds, lay, out);
+    // After the handles: its own rect wins over a handle's reach.
     if meters::clip_cell(ui, dev, id, cell, st.clip[b]) {
         meters::update(app, dev, |st| st.clip[b] = false);
     }

@@ -90,6 +90,9 @@ pub struct State {
     pub history: HashMap<u64, crate::compressor_panel::history::History>,
     /// Multiband Dynamics' meters by insert uid (#448).
     pub(crate) band_meters: HashMap<u64, crate::multiband_panel::meters::MeterState>,
+    /// The handle last pressed in a device window: the arrow keys move it until a press lands
+    /// elsewhere.
+    pub(crate) armed: Option<egui::Id>,
     /// Rows Add route revealed, by insert uid (view state for the session; the Macro Oscillator).
     pub pending: HashMap<u64, Vec<usize>>,
     /// The editor Escape closes.

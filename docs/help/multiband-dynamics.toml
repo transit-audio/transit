@@ -1,6 +1,5 @@
 # Multiband Dynamics' panel (the built-in three-band dynamics insert, ADR 0053, #448): the controls
-# its panel draws and its meters. The frequency strip and the threshold handles get their entries as
-# they are built.
+# its panel draws and its meters. The frequency strip gets its entry as it is built.
 area = "multiband-dynamics"
 title = "Multiband Dynamics"
 link = "design/language/README.md#multiband-dynamics"
@@ -49,6 +48,16 @@ text = "Listen to this band alone: while any band is soloed, the bands that are 
 id = "multiband_dynamics.band_on"
 name = "Band On"
 text = "The band's power button: off, the band passes as split, without its compression and its Gain (the band is still heard). A toggle fades over 5 ms, so it never clicks."
+
+[[entry]]
+id = "multiband_dynamics.down_threshold"
+name = "Down Threshold"
+text = "The handle whose tab points down, on the band's level meter: what is louder than it is pulled down, by the band's Down Ratio. -60 to 0 dB. Drag it (Shift for fine steps), double-click it for the default, double-click its number to type one. It can sit under the Up Threshold: where the two zones overlap, the band is pulled down and lifted at once."
+
+[[entry]]
+id = "multiband_dynamics.up_threshold"
+name = "Up Threshold"
+text = "The handle whose tab points up, on the band's level meter: what is quieter than it is lifted, by the band's Up Ratio, never by more than 36 dB. -60 to 0 dB. Drag it (Shift for fine steps), double-click it for the default, double-click its number to type one. At an Up Ratio of 1:1, the default, it lifts nothing."
 
 [[entry]]
 id = "multiband_dynamics.gain_change"

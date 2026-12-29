@@ -23,8 +23,10 @@
 //! [`RowLayout`] in the window's [`EditorLayout`]. The panel's own record is [`MultibandLayout`].
 
 mod detail;
+mod handle;
 mod hero;
 pub(crate) mod meters;
+mod thresholds;
 pub mod window;
 
 #[cfg(test)]
@@ -37,6 +39,8 @@ mod meters_tests;
 mod rendered_tests;
 #[cfg(test)]
 mod test_rig;
+#[cfg(test)]
+mod thresholds_tests;
 #[cfg(test)]
 mod width_tests;
 
@@ -54,6 +58,7 @@ use transit_model::TrackId;
 pub use detail::DetailRecord;
 pub use hero::{BandRecord, IoRecord};
 pub use meters::{GainRecord, LevelRecord};
+pub use thresholds::{HandleRecord, ThresholdRecord};
 
 /// Multiband Dynamics' plug-in id.
 pub const MULTIBAND: &str = "multiband_dynamics";
@@ -90,6 +95,8 @@ pub fn help(param: &str) -> Option<Id> {
             ("low" | "mid" | "high", "gain") => Id::MultibandBandGain,
             ("low" | "mid" | "high", "solo") => Id::MultibandBandSolo,
             ("low" | "mid" | "high", "on") => Id::MultibandBandOn,
+            ("low" | "mid" | "high", "thr_down") => Id::MultibandDownThreshold,
+            ("low" | "mid" | "high", "thr_up") => Id::MultibandUpThreshold,
             _ => return None,
         },
     })
@@ -159,6 +166,8 @@ pub struct MultibandLayout {
     pub wells: Vec<WellRecord>,
     /// Whether the panel read the tap's band meters this frame (never while bypassed).
     pub meters_read: bool,
+    /// The handle whose value field is open (it keeps Escape).
+    pub typing: Option<egui::Id>,
     /// The Band detail row (collapsed, paint only until slice 5).
     pub detail: DetailRecord,
     pub summary: String,

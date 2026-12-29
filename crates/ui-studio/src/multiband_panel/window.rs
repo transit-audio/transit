@@ -59,7 +59,7 @@ impl shared::Panel for Panel {
     }
 
     fn typing(rec: &MultibandLayout, uid: u64) -> Option<egui::Id> {
-        rec.knobs.iter().find(|k| k.knob.editing).map(|k| super::knob_id(uid, &k.param))
+        rec.knobs.iter().find(|k| k.knob.editing).map(|k| super::knob_id(uid, &k.param)).or(rec.typing)
     }
 
     fn store(layout: &mut EditorLayout, rec: MultibandLayout) {
