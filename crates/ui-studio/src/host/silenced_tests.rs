@@ -1,0 +1,309 @@
+//! A track silenced by a plug-in the engine took out says so for as long as it is silenced: on its
+//! mixer strip, on the failed insert's row, on its device card and on its arrange header. A Stop
+//! while the transport is stopped brings the track back and the marks go; with nothing silenced
+//! that Stop still does nothing. A real device-free Player, whose plug-in host makes a plug-in
+//! that puts out NaN while the test's switch is on.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use super::player_port::stop_attempts_for_test;
+use super::silenced::{SILENCED, notice};
+use crate::host::lifecycle::TransportPhase;
+use crate::{Services, StudioApp};
+use serde_json::json;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use transit_mix::{Contained, ContainedCause, INSTRUMENT_SLOT};
+use transit_model::{Insert, TrackId};
+use transit_playback::PluginTestHooks;
+use transit_plugin_host::{Config, Host};
+
+const HOSTED: &str = "clap:transit.test.silenced";
+
+/// A gain behind a third-party id that fills its block with NaN while `fail` is set.
+struct Failing(Box<dyn transit_dsp::Plugin>, Arc<AtomicBool>);
+
+impl transit_dsp::Plugin for Failing {
+    fn info(&self) -> &'static transit_dsp::PluginInfo {
+        self.0.info()
+    }
+    fn prepare(&mut self, sr: f32, mb: usize, ch: usize) {
+        self.0.prepare(sr, mb, ch);
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn set_param(&mut self, id: &str, v: f32) -> bool {
+        self.0.set_param(id, v)
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        self.0.param(id)
+    }
+    fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        if self.1.load(Ordering::Relaxed) {
+            io.iter_mut().for_each(|c| c.iter_mut().take(frames).for_each(|x| *x = f32::NAN));
+        }
+    }
+    fn state_reader(&mut self) -> Option<Box<dyn transit_dsp::PluginStateReader>> {
+        Some(Box::new(|| Some(vec![1])))
+    }
+}
+
+struct T {
+    app: StudioApp,
+    ctx: egui::Context,
+    time: f64,
+    fail: Arc<AtomicBool>,
+}
+
+impl T {
+    /// An inline plug-in host on a fixed clock, the mixer and the device chain open.
+    fn new(pixels_per_point: f32) -> T {
+        let now = Instant::now();
+        let fail = Arc::new(AtomicBool::new(false));
+        let engine = transit_engine::Engine::default();
+        let player = transit_playback::Player::prepare_device_free(engine.session_arc()).unwrap();
+        let switch = Arc::clone(&fail);
+        player.set_plugin_test_hooks(PluginTestHooks {
+            host: Host::new(Config { inline: true, ..Config::default() }),
+            factory: Arc::new(move |spec: &transit_mix::InstanceSpec| {
+                let switch = Arc::clone(&switch);
+                transit_mix::create_instance("gain", None, 48_000.0, 512, spec.ch)
+                    .map(|n| transit_mix::NewInstance { plugin: Box::new(Failing(n.plugin, switch)), ..n })
+            }),
+            deferred: Arc::new(|id: &str| id == HOSTED),
+            clock: Arc::new(move || now),
+            slow_after: Duration::from_secs(10),
+        });
+        let mut app = StudioApp::new(engine, Some(player), Services::default());
+        app.ui.show_mixer = true;
+        app.ui.show_devices = true;
+        app.ui.mixer_height = 600.0;
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(pixels_per_point);
+        let mut t = T { app, ctx, time: 0.0, fail };
+        t.frames(3);
+        t
+    }
+
+    /// `n` audio blocks, each followed by a frame of the interface.
+    fn frames(&mut self, n: usize) {
+        for _ in 0..n {
+            self.app.player.as_ref().unwrap().step_device_free();
+            self.time += 1.0 / 60.0;
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1300.0))),
+                time: Some(self.time),
+                ..Default::default()
+            };
+            self.app.raw_input_hook(&mut raw);
+            let app = &mut self.app;
+            let mut out = self.ctx.run_ui(raw, |ui| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    /// An audio track named `name`, focused, with the failing plug-in in insert 0, made and live.
+    fn fx_track(&mut self, name: &str) -> TrackId {
+        let r = self.app.run("track.new", json!({"kind": "audio", "name": name})).unwrap();
+        let t = TrackId(r["tracks"][0].as_u64().unwrap());
+        self.app.focus(t);
+        self.app.engine.session_mut().track_mut(t).unwrap().mixer.inserts[0] = Some(Insert::new(HOSTED));
+        self.frames(12);
+        let player = self.app.player.as_ref().unwrap();
+        assert!(player.slot_load(t, 0).is_none() && player.live_name(t, 0).is_some(), "the plug-in is made and in the plan");
+        t
+    }
+
+    /// The plug-in fails for a few blocks, then behaves again.
+    fn fail_once(&mut self) {
+        self.fail.store(true, Ordering::Relaxed);
+        self.frames(2);
+        self.fail.store(false, Ordering::Relaxed);
+        self.frames(8);
+    }
+
+    fn strip(&self, t: TrackId) -> crate::mixer::StripLayout {
+        self.app.mixer.layout.strips.iter().find(|s| s.track == t.0).cloned().expect("a strip")
+    }
+
+    fn row(&self, t: TrackId) -> Option<crate::mixer::InsertRow> {
+        self.strip(t).inserts.iter().find(|r| r.slot == 0).cloned()
+    }
+
+    fn card(&self) -> Option<crate::mixer::DeviceCard> {
+        self.app.mixer.devices.cards.iter().find(|c| c.slot == Some(0)).cloned()
+    }
+
+    fn header(&self, t: TrackId) -> crate::arrange::TrackRow {
+        self.app.arrange.layout.tracks.iter().find(|r| r.id == t.0).cloned().expect("a track row")
+    }
+
+    /// The strip's mark, the insert row's, the device card's (of the focused track) and the header's.
+    fn marked(&self, t: TrackId) -> [bool; 4] {
+        [
+            self.strip(t).silenced != [0.0; 4],
+            self.row(t).is_some_and(|r| !r.silenced.is_empty() && r.alert),
+            self.card().is_some_and(|c| c.status == SILENCED),
+            !self.header(t).silenced.is_empty(),
+        ]
+    }
+
+    fn pause(&mut self) -> String {
+        self.app.run("transport.pause", json!({})).unwrap()["transport"].as_str().unwrap().to_string()
+    }
+}
+
+fn inside(inner: [f32; 4], outer: [f32; 4]) -> bool {
+    inner[0] >= outer[0] && inner[1] >= outer[1] && inner[2] <= outer[2] && inner[3] <= outer[3] && inner[2] > inner[0] && inner[3] > inner[1]
+}
+
+fn apart(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1]
+}
+
+/// The sentence for each cause.
+#[test]
+fn the_notice_says_what_happened_that_the_track_is_silenced_and_how_to_restore_it() {
+    assert_eq!(
+        notice("Tape Hiss", "Keys", ContainedCause::Invalid),
+        "Tape Hiss put out invalid audio. Keys is silenced. Press Stop to restore it, or remove the plug-in."
+    );
+    assert_eq!(
+        notice("Tape Hiss", "Keys", ContainedCause::Input),
+        "Tape Hiss was fed invalid or far too loud audio. Keys is silenced. Press Stop to restore it, or remove the plug-in."
+    );
+    assert_eq!(
+        notice("Bass Synth", "Keys", ContainedCause::Error),
+        "Bass Synth reported a processing error. Keys is silenced. Press Stop to restore it, or remove the plug-in."
+    );
+}
+
+/// The marks appear with the failure and stay, with no playback and whatever the status line
+/// says by then; a Stop while stopped brings the track back, keeps the cursor, and the marks go;
+/// a second failure brings them back. With nothing silenced that Stop is not sent at all.
+#[test]
+fn the_marks_stay_while_the_track_is_silenced_and_a_stop_while_stopped_clears_them() {
+    let mut t = T::new(1.0);
+    let other = t.fx_track("Other");
+    let track = t.fx_track("Keys");
+    assert_eq!(t.marked(track), [false; 4], "nothing failed yet");
+    assert_eq!((t.app.any_silenced(), t.strip(track).silenced_tip.as_str()), (false, ""));
+    // Nothing silenced: the stopped Stop is the no-op it was, and no Stop is attempted.
+    let stops = stop_attempts_for_test();
+    assert_eq!((t.pause().as_str(), stop_attempts_for_test()), ("no_effect", stops));
+
+    t.app.run("transport.locate", json!({"at": 48_000})).unwrap();
+    t.frames(3);
+    t.fail_once();
+    let name = t.app.plugin_name(HOSTED, false);
+    let tip = notice(&name, "Keys", ContainedCause::Invalid);
+    assert_eq!(t.app.silenced(track), Some(Contained { slot: 0, cause: ContainedCause::Invalid }));
+    assert_eq!(t.marked(track), [true; 4]);
+    assert_eq!((t.strip(track).silenced_tip, t.row(track).unwrap().silenced, t.header(track).silenced), (tip.clone(), tip.clone(), tip));
+    // The status line has room for one of the two tracks.
+    let said = t.app.status.to_string();
+    let line = |n: &str| format!("{HOSTED} on {n} put out invalid audio, so {n} is silenced until playback is stopped.");
+    assert!(said == line("Keys") || said == line("Other"), "{said}");
+    // Both plug-ins failed (one switch): each track says so for itself.
+    assert!(t.strip(other).silenced != [0.0; 4] && t.strip(other).silenced_tip.contains("Other is silenced"));
+    // The status line moves on; the marks do not depend on it.
+    t.app.status.set("something else");
+    t.frames(30);
+    assert_eq!(t.marked(track), [true; 4], "still silenced, still marked");
+    assert_eq!(t.app.lifecycle.phase, TransportPhase::Stopped);
+
+    let before = (t.app.cursor(), t.app.retained());
+    let stops = stop_attempts_for_test();
+    assert_ne!(t.pause(), "no_effect");
+    assert_eq!(stop_attempts_for_test(), stops + 1, "the Stop is sent");
+    t.frames(12);
+    assert_eq!(t.app.lifecycle.phase, TransportPhase::Stopped);
+    assert_eq!((t.app.cursor(), t.app.retained()), before, "the cursor stays");
+    assert_eq!((t.marked(track), t.app.silenced(track), t.app.any_silenced()), ([false; 4], None, false), "restored");
+    assert_eq!(t.strip(other).silenced, [0.0; 4]);
+    let stops = stop_attempts_for_test();
+    assert_eq!((t.pause().as_str(), stop_attempts_for_test()), ("no_effect", stops), "nothing silenced again: no Stop");
+
+    t.fail_once();
+    assert_eq!(t.marked(track), [true; 4], "a second failure is marked as the first was");
+}
+
+/// A new session starts with nothing silenced, whatever the session it replaced had.
+#[test]
+fn a_new_session_starts_with_no_mark() {
+    let mut t = T::new(1.0);
+    let track = t.fx_track("Keys");
+    t.fail_once();
+    assert_eq!(t.marked(track), [true; 4]);
+    t.app.run("session.new", json!({})).unwrap();
+    assert!(!t.app.any_silenced(), "at once: the marks were the replaced session's");
+    t.frames(12);
+    assert!(!t.app.any_silenced());
+    assert!(t.app.mixer.layout.strips.iter().all(|s| s.silenced == [0.0; 4] && s.silenced_tip.is_empty()));
+    // The new session's own tracks start clean and are marked when their own plug-in fails.
+    let again = t.fx_track("Keys");
+    assert_eq!(t.marked(again), [false; 4]);
+    t.fail_once();
+    assert_eq!(t.marked(again), [true; 4]);
+}
+
+/// Removing the plug-in clears the marks; undoing the removal makes a new instance, which has
+/// not failed; a duplicate of a silenced track gets its own instance and is not marked; and a
+/// mark never names a slot the session no longer has a plug-in in.
+#[test]
+fn the_marks_follow_the_plugin_through_removal_undo_and_duplication() {
+    let mut t = T::new(1.0);
+    let track = t.fx_track("Keys");
+    t.fail_once();
+    assert_eq!(t.marked(track), [true; 4]);
+
+    let copy = TrackId(t.app.run("track.duplicate", json!({"tracks": [track.0]})).unwrap()["tracks"][0].as_u64().unwrap());
+    t.app.focus(track);
+    t.frames(12);
+    assert_eq!(t.strip(copy).silenced, [0.0; 4], "the duplicate's own plug-in has not failed");
+    assert!(t.header(copy).silenced.is_empty());
+    assert_eq!(t.marked(track), [true; 4], "the original is still silenced");
+
+    // The session is ahead of the engine for a moment: the mark goes with the plug-in at once.
+    t.app.remove_device(track, 0).unwrap();
+    assert_eq!(t.app.silenced(track), None, "before the engine has adopted the plan");
+    t.frames(12);
+    assert_eq!((t.strip(track).silenced, t.header(track).silenced.as_str()), ([0.0; 4], ""));
+    assert!(!t.app.any_silenced());
+
+    t.app.run("edit.undo", json!({})).unwrap();
+    t.frames(12);
+    assert!(t.row(track).is_some(), "the plug-in is back");
+    assert_eq!(t.marked(track), [false; 4], "a new instance, which has not failed");
+
+    // A fact about a slot that holds nothing, or about the instrument of a track without one, marks nothing.
+    for slot in [3, INSTRUMENT_SLOT] {
+        t.app.meters.entry(track).or_default().contained = Some(Contained { slot, cause: ContainedCause::Invalid });
+        assert_eq!((t.app.silenced(track), t.app.silenced_tip(track), t.app.any_silenced()), (None, None, false), "slot {slot}");
+    }
+}
+
+/// At an interface scale of 1.5 the marks sit inside their rows and over nothing else: the strip's
+/// mark in the name row, left of the number; the header's beside the subtitle, clear of the toggles.
+#[test]
+fn the_marks_fit_their_rows_at_scale_one_and_a_half() {
+    for scale in [1.0, 1.5] {
+        let mut t = T::new(scale);
+        let track = t.fx_track("A long track name that would run under the mark");
+        t.fail_once();
+        let (strip, header) = (t.strip(track), t.header(track));
+        assert!(inside(strip.silenced, strip.name_rect), "scale {scale}: {:?} in {:?}", strip.silenced, strip.name_rect);
+        assert!(inside(strip.silenced, strip.rect), "scale {scale}");
+        let row = t.row(track).unwrap();
+        assert!(inside(row.power, row.rect) && apart(row.name_rect, row.power), "scale {scale}: the glyph takes the power glyph's place");
+        assert!(inside(header.silenced_rect, header.header), "scale {scale}: {:?} in {:?}", header.silenced_rect, header.header);
+        for (what, toggle) in [("mute", header.mute), ("solo", header.solo), ("arm", header.arm)] {
+            assert!(apart(header.silenced_rect, toggle), "scale {scale}: clear of {what}");
+        }
+        assert!(apart(header.silenced_rect, header.name_rect), "scale {scale}: clear of the name");
+    }
+}

@@ -71,6 +71,8 @@ pub(crate) mod press;
 #[cfg(test)]
 mod reopen_controller_state_tests;
 pub(crate) mod silenced;
+#[cfg(test)]
+mod silenced_tests;
 pub use positions::StoppedPosition;
 pub(crate) use positions::{Positions, kept_on_its_beat};
 #[cfg(test)]
