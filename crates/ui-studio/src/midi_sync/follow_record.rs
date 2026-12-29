@@ -22,6 +22,10 @@ const MASTER_STOPPED: &str = "Recording stopped: the device you follow stopped."
 /// another place with a Stop and a Continue moments apart, and the host may look in between.
 const RESTART_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// How often it is saved how far a pass over a followed clock has come: as often as its MIDI journal is
+/// handed to the file.
+const REACH_EVERY: std::time::Duration = transit_engine::midi_journal::FLUSH_EVERY;
+
 /// A recording that a master's Stop ended: when that was said, and what was said of its take.
 pub(crate) struct MasterStopped {
     at: std::time::Duration,
@@ -67,6 +71,31 @@ impl StudioApp {
     fn ends_since(&self, latch: Point, end: PassEnd) -> Option<(Samples, Samples)> {
         let audio = self.player.as_ref()?.samples_to(latch, end.output_frame, self.engine.session().sample_rate.hz())?;
         Some((audio.max(0), end.sample.saturating_sub(latch.position.sample).max(1)))
+    }
+
+    /// How far the pass under way had come at the audio thread's last block: its audio and its MIDI, in session
+    /// samples since its latch. Read before the MIDI played so far is taken for the journal.
+    pub(crate) fn followed_reach(&self) -> Option<(Samples, Samples)> {
+        self.take_plan.as_ref().filter(|plan| plan.followed.is_some())?;
+        let latch = self.pass_latch()?;
+        let (output_frame, sample) = self.admission.pass_reader.as_ref()?.reached(latch.output_frame)?;
+        self.ends_since(latch, PassEnd { output_frame, sample, cause: EndCause::Stopped })
+    }
+
+    /// Save `reach`, from before this look journaled the MIDI, for a recovery that finds no end: at most
+    /// once in [`REACH_EVERY`], the journal's lines handed to the file first, so what is saved never lies
+    /// past MIDI that is not. The autosave's thread writes it.
+    pub(crate) fn save_followed_reach(&mut self, reach: Option<(Samples, Samples)>) {
+        let (Some((audio, midi)), Some(pass)) = (reach, self.take_plan.as_ref().and_then(|plan| plan.pass_id)) else { return };
+        if self.admission.reach_saved.is_some_and(|at| self.host_now.saturating_sub(at) < REACH_EVERY) {
+            return;
+        }
+        let Some(autosaver) = &self.autosaver else { return };
+        if self.midi_journal.as_mut().is_some_and(|journal| journal.flush().is_err()) {
+            return;
+        }
+        autosaver.reached(transit_engine::io::Reached { pass, audio, midi });
+        self.admission.reach_saved = Some(self.host_now);
     }
 
     /// The end the audio thread already gave the pass, written in its plan before the take's files are waited

@@ -446,14 +446,17 @@ impl StudioApp {
     pub(crate) fn update_midi_live(&mut self) {
         self.read_kept_recording();
         self.observe_recording();
+        let reach = self.followed_reach();
         let take = self.player.as_ref().and_then(Player::midi_recording_snapshot);
         #[cfg(test)]
         let take = take.or_else(|| self.finished_test_midi.clone());
         let (Some(take), Some(plan)) = (take, self.take_plan.clone()) else {
             self.midi_live = None;
+            self.save_followed_reach(reach);
             return;
         };
         self.journal_midi(&take, &plan, false);
+        self.save_followed_reach(reach);
         self.midi_live_tick = self.midi_live_tick.wrapping_add(1);
         if take.events.len() > 2_000 && self.midi_live_tick % 2 == 1 && self.midi_live.is_some() {
             return;

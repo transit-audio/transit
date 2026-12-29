@@ -407,3 +407,98 @@ fn a_take_that_is_not_all_placed_is_not_said_to_be_kept() {
     app.say_followed_end(Some(EndCause::Stopped), true, "");
     assert_eq!((app.status.line().as_ref(), app.status.until_used()), (STOPPED, None));
 }
+
+/// What the next launch recovers when transit dies now: from a copy of what is on the disk, with the
+/// plan's paths in it; `as_main`: as a pass that followed nothing. Every take file is waited for up to
+/// `frames` first: its writer is a thread of its own.
+fn after_a_crash(app: &crate::StudioApp, tag: &str, frames: i64, as_main: bool) -> transit_engine::Engine {
+    app.autosaver.as_ref().unwrap().flush().unwrap();
+    let root = app.autosave_dir.clone().unwrap();
+    for take in &app.take_plan.as_ref().unwrap().takes {
+        let bytes = u64::try_from(frames).unwrap() * 8 + 4_096;
+        stall::until("the take is on the disk", || std::fs::metadata(&take.path).is_ok_and(|m| m.len() >= bytes));
+    }
+    let again = transit_test_support::TestDir::new(&format!("followed-end-died-{tag}-{as_main}"));
+    let _ = std::fs::remove_dir_all(&again);
+    let to = |path: &Path| again.join(path.strip_prefix(&root).unwrap());
+    let mut folders = vec![root.clone()];
+    while let Some(folder) = folders.pop() {
+        std::fs::create_dir_all(to(&folder)).unwrap();
+        for path in std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().path()) {
+            let name = path.file_name().unwrap();
+            if path.is_dir() {
+                folders.push(path);
+            } else if name == "lock" {
+                std::fs::write(to(&path), []).unwrap();
+            } else if name == "recording.json" {
+                let mut plan: transit_engine::io::Recording = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                plan.takes.iter_mut().for_each(|take| take.path = to(&take.path));
+                plan.midi_journal = plan.midi_journal.as_deref().map(to);
+                if as_main {
+                    (plan.followed, plan.unplaced) = (None, None);
+                }
+                std::fs::write(to(&path), serde_json::to_vec(&plan).unwrap()).unwrap();
+            } else {
+                std::fs::copy(&path, to(&path)).unwrap();
+            }
+        }
+    }
+    let mut next = transit_engine::Engine::default();
+    recover(&mut next, &leftovers(&again)[0]).unwrap();
+    next
+}
+
+/// A look of the host that saves how far the take has come, however little time the test took since the
+/// last one. Returns the ends it saved, in session samples since the latch.
+fn look(f: &mut Followed) -> (i64, i64) {
+    f.r.t.app.admission.reach_saved = None;
+    f.frame(1);
+    f.r.t.app.followed_reach().expect("it records")
+}
+
+/// transit dies while it records over a master that never restarted: the next launch places the take
+/// where main's recovery did, up to the last look, and the notes played up to there.
+#[test]
+fn a_crash_while_recording_over_a_followed_clock_places_the_take_up_to_the_last_look() {
+    let mut p = Pass::over(Followed::at("followed-end-died", Reference::Heard, 150.0), &[], (4, 4));
+    p.f.until_clock(180);
+    let (audio, midi) = look(&mut p.f);
+    assert!(audio > 50_000 && midi > audio, "the look saved {audio} and {midi}");
+    // Played after the last look, and lost to the timeline with it.
+    for _ in 0..60 {
+        p.f.devices.borrow_mut().block(p.f.r.t.app.player.as_ref().unwrap());
+    }
+    let main = clips(after_a_crash(p.app(), "running", audio, true).session());
+    let recovered = clips(after_a_crash(p.app(), "running", audio, false).session());
+    let (latch, keys) = (p.latch.position.sample, p.f.r.keys.unwrap());
+    let [ours, theirs] = [&recovered, &main].map(|clips| clips.iter().find(|c| c.0 != keys).expect("the audio is placed"));
+    assert_eq!((ours.0, ours.1), (theirs.0, theirs.1), "where main places it");
+    let end = ours.1 + ours.2 - latch;
+    assert!(end <= audio && audio - end <= 1_024, "up to the last look, {audio}: {end}");
+    assert!(ours.2 < theirs.2, "main went on to the end of the file");
+    let notes = |clips: &[Clip]| clips.iter().flat_map(|c| c.3.iter().map(|n| (n.0, n.1))).collect::<Vec<_>>();
+    assert_eq!(notes(&recovered), notes(&main).into_iter().filter(|n| n.1 < latch + midi).collect::<Vec<_>>());
+    assert!(notes(&recovered).len() >= 4, "{:?}", notes(&recovered));
+}
+
+/// The master restarts and transit dies before the host has looked: nothing from after the restart is
+/// placed. Control: main's recovery places the audio past it.
+#[test]
+fn a_crash_after_a_restart_the_host_had_not_seen_places_nothing_from_after_it() {
+    let mut p = Pass::over(Followed::new("followed-end-died-restart"), &[(JUMP + 4, MS, &[START])], (4, 1));
+    let (audio, midi) = look(&mut p.f);
+    for _ in 0..120 {
+        p.f.devices.borrow_mut().block(p.f.r.t.app.player.as_ref().unwrap());
+    }
+    let ended = p.app().admission.pass_reader.as_ref().unwrap().ended().expect("the restart ended it");
+    let boundary = i64::try_from(ended.output_frame - p.latch.output_frame).unwrap();
+    assert!(audio <= boundary && midi <= ended.sample - p.latch.position.sample, "seen at {audio}, ended at {boundary}");
+    let (latch, keys) = (p.latch.position.sample, p.f.r.keys.unwrap());
+    let ends = |clips: &[Clip]| clips.iter().find(|c| c.0 != keys).map(|c| c.1 + c.2 - latch).expect("the audio is placed");
+    let main = clips(after_a_crash(p.app(), "restart", boundary + 5_000, true).session());
+    assert!(ends(&main) > boundary, "main: {} past {boundary}", ends(&main));
+    let recovered = clips(after_a_crash(p.app(), "restart", boundary + 5_000, false).session());
+    assert_eq!(ends(&recovered), audio);
+    let notes: Vec<u8> = recovered.iter().flat_map(|c| c.3.iter().map(|n| n.0)).collect();
+    assert_eq!(notes, [FIRST_KEY, FIRST_KEY + 1, FIRST_KEY + 2], "those played before it");
+}
