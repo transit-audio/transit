@@ -4,7 +4,7 @@ title: Audio clip editor surface: the design hand-off ADR 0056 decision 16.2 wai
 # ADR 0067: Audio clip editor surface
 
 - **Status:** accepted 2026-12-10 (proposed 2026-12-10, issue #515, milestone v0.8.0); revised after judging round 1 (Revision 2, below); design approved by the maintainer 2026-12-10 with the ten decisions at their defaults (Decided, below; Revision 3); judged settled 2026-12-10 after the judging rounds. Amendment 2026-12-28 (#966, following and fitting a looped clip) proposed; see "Amendment 2026-12-28" at the end.
-- **Amends:** [ADR 0056](0056-audio-clip-editor.md) decision 2.5 (when the view follows the playhead), decision 2.4 (channel lane labels may be hidden on short lanes, decision 4.6), decision 16.2 (the design hand-off, settled here), decision 16.3 (the Tab order completed with the stops its own text names, decision 7.3), its slice 3 (split into 3a0, 3a, 3b and 3c), the scheduling of the loop fields (slice 5 to 3b) and of ruler locating (slice 8 to 3a), and its minimum cut accordingly, with every dependency edge that named slice 3 replaced (decision 12); reads ADR 0063 slice 4's dependency on "ADR 0056 slice 3" as 3b; the design language's Hatch rule (narrowed, decision 5.13). Each takes effect when this record is accepted; the maintainer's decisions on them are recorded under Decided (maintainer, 2026-12-10).
+- **Amends:** [ADR 0056](0056-audio-clip-editor.md) decision 2.5 (when the view follows the playhead; which position it follows and the second playhead in a looped clip, with the amendment of 2026-12-28 once accepted), decision 2.3 (the opening fit of a looped clip, with that amendment once accepted), decision 2.4 (channel lane labels may be hidden on short lanes, decision 4.6), decision 16.2 (the design hand-off, settled here), decision 16.3 (the Tab order completed with the stops its own text names, decision 7.3), its slice 3 (split into 3a0, 3a, 3b and 3c), the scheduling of the loop fields (slice 5 to 3b) and of ruler locating (slice 8 to 3a), and its minimum cut accordingly, with every dependency edge that named slice 3 replaced (decision 12); reads ADR 0063 slice 4's dependency on "ADR 0056 slice 3" as 3b; the design language's Hatch rule (narrowed, decision 5.13). Each takes effect when this record is accepted; the maintainer's decisions on them are recorded under Decided (maintainer, 2026-12-10).
 - **Date:** 2026-12-10
 - **Implementation:** in progress. The installments are in decision 12. ADR 0056 slice 2 (the shared waveform well) is built. Step 3a0 is built: `transit_audio_io::probe_format` reads a file's own rate, channels, exact declared bit depth (`AudioInfo::bits`, empty when undeclared or lossy) and codec (`AudioInfo::codec`) header only for WAV, AIFF and FLAC and through `probe` over the file's first 4 MiB for the rest, and `transit_audio_io::FormatProbes` runs it on a worker thread and keeps each answer in memory per key (`crates/audio-io/src/format_probe.rs`). Step 3a is built (`crates/ui-studio/src/clip_editor/`): the Editor tab, double-click and Ctrl+Alt+K opening an audio clip, following a single-clip selection (the piano roll too), the header with the file's own format from 3a0, the waveform on the timeline through the mapping with the lanes of decision 4.6, the brace, bar ruler, region strip and source ruler, ruler locating, zoom, scroll and Zoom to Clip, the follow rule of decision 9, the 3a states and tags, the pane-resize keys and the open mark; the shared well gained lanes, the timeline columns and the sample-zoom polyline; `clipEditor` joined `tokens.json` with 3a's values and the approved mockup joined `docs/design/language/mockups`.
 - **Reopen when:** ADR 0056, ADR 0058 or ADR 0063 changes a control, a state or an order this record restates; the bottom pane height work (#516 step 3) gives each view its own height and the shared Editor height of decision 4.1 no longer fits; the property column cannot hold ADR 0063's Tempo group within the rule of decision 4.4; a test at 1.5 scaling shows a row, label or tag clipped at the minimum height; the incumbent DAWs are found to agree on a behavior this record chose differently.
@@ -306,24 +306,39 @@ The maintainer reviewed the revised mockup and the decisions below and approved 
 
 ## Amendment 2026-12-28: a looped clip stays on its editable cycle (#966)
 
-- **Status:** proposed 2026-12-28.
-- **Changes:** decision 9, Decided 2 and Decided 7. **Decided 7 is the maintainer's decision of 2026-12-10** ("Z with nothing selected zooms to the whole clip"): under this amendment Z and Zoom to Clip fit a looped clip's editable cycle, and an unlooped clip whole.
+- **Status:** proposed 2026-12-28; revised 2026-12-28 after an independent judging round. The text above stays in force until this is accepted; each text below then replaces the one it names.
+- **Changes:** decisions 9, 5.10 and 7.3, Decided 2 and Decided 7; [ADR 0056](0056-audio-clip-editor.md) decision 2.3 (a looped clip opens fitted to its editable cycle, not to the whole region) and decision 2.5 (in a looped clip the view follows the position in the cycle, and a second playhead marks the repeat). **Decided 7 is the maintainer's decision of 2026-12-10** ("Z with nothing selected zooms to the whole clip"), so replacing it needs the maintainer's word.
+- **Not changed:** the clip, its loop, playback and render; the arrangement's playhead and following; ADR 0056 decision 2.5's rule that a muted clip, an inactive track or a stopped transport draws no moving playhead.
 
-**Decision 9**, replace the first sentence with:
+**Decision 9**, replace the whole paragraph with:
 
-> While the transport plays, the editor pages to keep the playhead on screen **only while the playhead is inside the open clip's span**, from its start to its end; outside that span the view stays on the clip. In a looped clip the view stays on the editable cycle (from the clip's start, or the loop's start when that is earlier, to the loop's end) and never moves to the repeats on its own: while a repeat plays, the playhead is drawn at the position in the cycle whose content is playing, the view pages only within the cycle, and a second, dimmer playhead marks the repeat itself while that is on screen (#966).
+> **The editable span** of a clip with repeats (a valid loop that ends before the clip does) is its editable cycle: from the clip's start, or the loop's start when a split or a start trim left that earlier, to the loop's end. It holds any lead-in before the loop, and a partial last repeat does not shorten it. The editable span of any other clip is the whole clip.
+>
+> **The primary playhead.** While the transport plays inside the clip, from its start up to but not including its end, the primary playhead marks the position in the editable span whose content is playing, by the clip's own loop mapping (ADR 0019): the transport position itself until the first repeat, and from the loop's start again in each repeat. In a repeat a second, dimmer playhead marks the transport position itself while that is on screen. Outside the clip there is one playhead, at the transport position when that is on screen.
+>
+> **Following.** While the transport plays inside the clip, the editor pages to keep the primary playhead on screen, whether playback enters the clip, a locate lands in it or a repeat begins, and the zoom stays. In a clip with repeats a page never goes past the end of the cycle, and a view that shows the cycle to its end stays until the playhead is before its left edge. The view never pages to a repeat. Scrolling and zooming by hand may show the repeats; while a repeat plays, a view that starts after the primary playhead pages back to it. Outside the clip playback changes neither scroll nor zoom. The editor never follows while a gesture is held, and never for a muted clip, an inactive track or a stopped transport.
+>
+> **Fitting.** Opening a clip and Zoom to Clip fit its editable span with a margin of 10 percent of that span on each side, within the zoom's limits. A double-click on the clip already open keeps the zoom and scrolls to the start of the editable span with that margin on the left, for a looped clip at most 10 percent of what the view shows.
+>
+> **The piano roll** has the same editable cycle, primary and second playhead and following (#785, #966), in ticks. It differs in four ways: opening a clip, or a double-click on the open one, keeps the zoom and puts the start of the span (or of the earliest open clip) at the left edge with no margin; it has no Zoom to Clip; the rule on muted clips and inactive tracks is the audio editor's alone; and with several clips open the foreground clip's loop decides the cycle and both playheads, while following covers everything from the first open clip's start to the last one's end, the other clips counted to the end of their first pass.
 
-**Decision 9**, replace the double-click sentence with:
+**Decision 5.10**, replace with:
 
-> A double-click on the open clip scrolls it into view at its start, or at the start of a looped clip's editable cycle, with the opening margin (for a looped clip at most a tenth of the view) and keeps the zoom.
+> **Playhead:** the primary playhead of decision 9 is a 1 point `arrangement.cursor` line through the rulers and the well. The second playhead is the same line at 40 percent (`alpha.disabledSection`), drawn only where it differs from the primary one.
 
-**Add to decision 9:**
+**Decision 7.3**, replace the first sentence with:
 
-> Opening a looped clip and Zoom to Clip fit its editable cycle, not its repeats; an unlooped clip is fitted whole.
+> Keyboard zoom keeps the primary playhead's position fixed when it is in view, otherwise the view's center; the second playhead is never the anchor.
 
-**Decided 2**, append: "In a looped clip it stays on the cycle being edited (#966)."
+**Decided 2**, replace with:
 
-**Decided 7**, append: "For a looped clip, to its editable cycle (#966)."
+> **Following.** While playing inside the clip being edited, the editor follows the position in the clip's editable span whose content is playing. It never pages to a loop's repeats (decision 9, #966).
+
+**Decided 7**, replace with:
+
+> **Z with no time range selected** fits a clip with repeats to its editable cycle and any other clip whole (decisions 7.1 and 9, #966).
+
+**Evidence.** `clip_editor/loop_tests.rs` and `keys/follow_tests.rs` hold the looped cases in both editors: every repeat, a lead-in, a loop start before the clip's, a view closer than the cycle, and opening, coming back and (audio) Zoom to Clip; `follow.rs` tests the paging rule itself. `playing_elsewhere_leaves_the_audio_editor_on_its_clip` proves only that playback outside the clip leaves the view alone.
 
 ## Related
 
