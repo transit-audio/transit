@@ -2637,29 +2637,45 @@ The judge's note on the Discard-while-storing test lapses with the two-window te
 
 **Status:** proposed (#940).
 
-A recording made while following an external clock ends where the clock's master takes the playback away: its
-Stop, a new Start or Continue, or a lost clock. Its take files run on past that place until transit has
-finished them. So the end of an interrupted one cannot be told from how long its files are, as the end of any
-other interrupted recording is.
+A recording made while following an external clock ends where following takes the playback away: at the master's
+Stop, at a Start with no Stop before it, or where the clock or its source is lost. A Continue ends nothing by
+itself: after a Stop the recording has ended already, and while the master runs it moves nothing. A recording
+with parts goes on over a Stop or a Start instead (item 5; there are none in shipped builds). The recording's
+take files run on past that place until transit has finished them. So the end of an interrupted one cannot be
+told from how long its files are, as the end of any other interrupted recording is.
 
-1. **A recording over a followed clock is placed by recovery only up to an end that was saved.** The recording
-   plan says that a clock was followed, and has the end once it is known: the audio's in samples since the
-   latch, and the MIDI's as the followed clock counted them, which differ at another tempo than the session's.
-   Until then the plan is written marked as one that is not placed.
+1. **A recording over a followed clock that is not kept over its master's restarts (item 5) is placed by
+   recovery only up to an end that was saved.** Its recording plan says that a clock was followed, and has the
+   end once it is known: the audio's in samples since the latch, and the MIDI's as the followed clock counted
+   them, which differ at another tempo than the session's. Until then the plan is written marked as one that is
+   not placed.
 2. **While it records, transit saves how far it has come.** At each block the audio thread tells the frame and
-   the session position the recording has reached; it tells them only while the recording goes on, so whatever
-   ends it lies at or past them. The host reads both, hands the MIDI journal's lines to the file, and then
-   gives both to the autosave's thread, which appends one line to `recording-reached.jsonl` beside the plan: at
-   most every 250 ms, about 80 bytes, not synced, as the journal's lines are not.
+   the session position the recording has reached (of one with parts only up to its first Stop or Start, and
+   recovery does not read it); it tells them only while the recording goes on, so whatever ends it lies at or
+   past them. The host reads both, hands the MIDI journal's lines to the file, and then gives both to the
+   autosave's thread, which appends one line to `recording-reached.jsonl` beside the plan: at most every 250 ms,
+   about 80 bytes, not synced, as the journal's lines are not.
 3. **Recovery without a written end places the recording up to the newest line,** the audio and the MIDI each
    by its own figure, as it places one that ended there, and says so. A take whose file holds less is placed
    with what it holds. Not placed is what came after: at most what was recorded since the last look of the host
    that saved a line, a quarter of a second and one look. Its audio stays in the take's file, past the clip's
    edge. Its notes are never moved to the end: when the journal holds any, a copy of it is kept beside it and
    listed with the session, since recovery deletes the journal it placed.
-4. **With neither, nothing is placed:** the files and the journal are kept and listed, with the reason (A.4).
-   That is a recording interrupted before the first look after its latch. Its audio can be imported by hand;
-   nothing in transit places the MIDI of a kept journal yet.
+4. **With neither, a recording whose plan says that a clock was followed is not placed:** the files and the
+   journal are kept and listed, with the reason (A.4). That is a recording interrupted before the first look
+   after its latch. Its audio can be imported by hand; nothing in transit places the MIDI of a kept journal yet.
+5. **Exactly one owner ends a recording at its master's Stop or Start, and whether the recording has parts
+   decides which.** A part is one stretch of a recording that is kept over its master's restarts. A recording
+   has parts only where recordings are kept so and it began at a followed position.
+   - *With parts,* the audio thread does not end it. Its records say where each part ends, and the host ends the
+     recording. Where recordings are kept so, the plan does not say that a clock was followed, items 1, 3 and 4
+     do not apply, and recovery places a recording with parts by its parts.
+   - *Without parts,* the audio thread ends it at that Stop or Start and says where, once. No part is recorded.
+
+   **In shipped builds this rule is inert.** Keeping recordings over restarts can be switched on only in test
+   builds. So no recording has parts, the question is always answered "without parts", and the rule reduces to
+   what the rest of this amendment says: the audio thread ends every such recording. Switching it on is a
+   decision of its own.
 
 A line names its pass, so one left by an earlier pass is not used; one a crash cut off is passed over for the
 line before it. An older build does not know the lines and keeps such a recording without placing it, by the
