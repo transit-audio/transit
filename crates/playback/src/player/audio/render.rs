@@ -1,6 +1,15 @@
 //! The device callback's render path: the block loop, the external MIDI block and the fill entry point.
 use super::*;
 
+/// One sample as the device gets it: within full scale, and silence for a value that is not a
+/// number. `f32::clamp` passes NaN through, and one can be made after the mix's own checks (Mono
+/// folding channels at the float limit, then its ramp), so the last step before the device maps
+/// it to zero. An infinite value is a full-scale sample, as it always was.
+#[inline]
+pub(super) fn device_sample(v: f32) -> f32 {
+    if v.is_nan() { 0.0 } else { v.clamp(-1.0, 1.0) }
+}
+
 impl Audio {
     fn render_next(&mut self, quantum: usize, actions: &mut action_lane::Budget) -> Result<(), timeline_map::MapError> {
         self.applied_basis();
@@ -415,7 +424,7 @@ impl Audio {
                 // everything is summed per device channel first and clamped once after.
                 let main_len = self.plans.main_dest().len();
                 let sinks = self.plans.sink_dest();
-                let limit = |v: f32| if sinks.is_empty() { v.clamp(-1.0, 1.0) } else { v };
+                let limit = |v: f32| if sinks.is_empty() { device_sample(v) } else { v };
                 if main_len > 2 && channels < main_len {
                     let (mut left, mut right) = (0.0f32, 0.0f32);
                     for (channel, &(l, r)) in self.plans.fold().iter().enumerate().take(main_len) {
@@ -444,7 +453,7 @@ impl Audio {
                         }
                     }
                     for out in frame.iter_mut() {
-                        *out = out.clamp(-1.0, 1.0);
+                        *out = device_sample(*out);
                     }
                 }
             }
@@ -460,7 +469,7 @@ impl Audio {
                     probe.add_click_at(frame, at);
                 }
                 for out in frame.iter_mut() {
-                    *out = out.clamp(-1.0, 1.0);
+                    *out = device_sample(*out);
                 }
             }
             self.read.advance(step)?;

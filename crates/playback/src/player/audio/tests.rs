@@ -1397,6 +1397,7 @@ mod confirm_paths;
 mod confirm_play;
 mod converter;
 mod count_in;
+mod device_clamp;
 mod dirty_buffer;
 mod external_stamps;
 pub(super) mod fakes;
