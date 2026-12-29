@@ -896,7 +896,7 @@ pub(crate) fn note_chain_latency(s: &Session, t: &Track, strip: &mut Strip, pos:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{PlanRig, add_dc_track, render_block, session_with_dc, synth_session};
+    use crate::tests::{PlanRig, render_block, session_with_dc};
     use transit_model::Insert;
 
     /// An effect that reports a fixed [`ProcessStatus`] and tail, counts its `process` calls and
