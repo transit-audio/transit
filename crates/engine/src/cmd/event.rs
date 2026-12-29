@@ -226,10 +226,17 @@ fn cut_time(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn midi_op(e: &mut Engine, p: &Value, f: impl Fn(&mut [transit_midi::Note])) -> Result<Value> {
+    midi_op_from(e, p, |notes, _| f(notes))
+}
+
+/// [`midi_op`] for an edit that moves notes in time: `f` also gets the earliest tick it may put one
+/// of the clip at ([`transit_mix::first_tick`]).
+fn midi_op_from(e: &mut Engine, p: &Value, f: impl Fn(&mut [transit_midi::Note], i64)) -> Result<Value> {
     let ids = clip_ids_param(e, p);
     let s = e.session_mut();
     let mut n = 0;
     for id in ids {
+        let earliest = s.find_clip(id).map_or(0, |(_, c)| transit_mix::first_tick(s, c));
         if let Some(c) = s.find_clip_mut(id) {
             let hides = transit_mix::left_edge_hides(c);
             let ClipContent::Midi { sequence } = &mut c.content else { continue };
@@ -238,7 +245,7 @@ fn midi_op(e: &mut Engine, p: &Value, f: impl Fn(&mut [transit_midi::Note])) -> 
             n += transit_midi::ops::edit_notes(sequence, |notes| {
                 let shown: Vec<usize> = (0..notes.len()).filter(|&i| !(hides && notes[i].start < 0)).collect();
                 let mut visible: Vec<_> = shown.iter().map(|&i| notes[i]).collect();
-                f(&mut visible);
+                f(&mut visible, earliest);
                 for (&i, v) in shown.iter().zip(&visible) {
                     notes[i] = *v;
                 }
@@ -302,6 +309,7 @@ fn quantize(e: &mut Engine, p: &Value) -> Result<Value> {
             return Err(bad(id, "a note is hidden by the clip's left edge"));
         }
         let mut notes: Vec<_> = indices.iter().map(|i| sequence.notes[*i]).collect();
+        let opts = QuantizeOptions { earliest: transit_mix::first_tick(e.session(), clip), ..opts };
         transit_midi::ops::quantize(&mut notes, &opts);
         if notes.iter().zip(&indices).any(|(n, i)| *n != sequence.notes[*i])
             && let Some(clip) = e.session_mut().find_clip_mut(clips[0])
@@ -315,7 +323,7 @@ fn quantize(e: &mut Engine, p: &Value) -> Result<Value> {
         }
         return Ok(json!({"notes": notes.len(), "selected_notes": notes}));
     }
-    midi_op(e, p, move |n| transit_midi::ops::quantize(n, &opts))
+    midi_op_from(e, p, move |n, earliest| transit_midi::ops::quantize(n, &QuantizeOptions { earliest, ..opts }))
 }
 
 fn velocity(e: &mut Engine, p: &Value) -> Result<Value> {

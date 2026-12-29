@@ -154,3 +154,26 @@ fn a_copy_of_a_note_before_the_clip_start_lands_where_it_is_put() {
         check(&mut t, "copied by a drag", &want, |t| t.drag(from, to, json!({"cmd": true})));
     }
 }
+
+/// Quantize's preview shows where the notes will be: a note on the first tick of a cycle that starts
+/// between grid lines stays there, in the outlines and after Apply (#991).
+#[test]
+fn the_quantize_preview_stops_at_the_cycle_as_the_edit_does() {
+    let mut t = T::open();
+    t.add(60, 0, Q / 2);
+    t.add(62, 2 * Q, Q / 2);
+    let bar = t.loop_to_bars(0, 4);
+    let s = t.app.engine.session();
+    let cut = s.tempo.tick_to_samples(bar + bar * 7 / 16, s.sample_rate);
+    t.app.run("edit.trim_clip", json!({"clip": t.clip.0, "start": cut})).unwrap();
+    assert!(t.app.open_keys(t.clip));
+    t.frames(3);
+    t.click(mid(t.app.keys.layout.quantize));
+    assert!(t.app.keys.quantize_open);
+    t.app.ui.keys.quantize.grid_ticks = Q;
+    t.frames(2);
+    let preview: Vec<_> = t.app.keys.layout.quantize_preview.iter().map(|n| (n.pitch, n.start, n.length)).collect();
+    assert_eq!(preview, [(60, -7 * Q / 4, Q / 2), (62, 0, Q / 2)]);
+    t.click(mid(t.app.keys.layout.quantize_apply));
+    assert_eq!(spots(&t), preview, "Apply leaves what the preview showed");
+}

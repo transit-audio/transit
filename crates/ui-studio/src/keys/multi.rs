@@ -44,7 +44,7 @@ pub(super) struct Part {
     /// The span the roll edits (a looped clip's first pass), from its own start.
     pub(super) len: i64,
     /// How early its notes may be put, from its own start ([`ClipView::first`]).
-    first: i64,
+    pub(super) first: i64,
     /// The clip sounds: unmuted, on an active track (ADR 0067 decision 9).
     sounds: bool,
     pub(super) base: usize,

@@ -208,3 +208,66 @@ fn notes_before_the_clip_start_are_saved_and_read_back() {
     crate::io::open_session(&mut back, &path).unwrap();
     assert_eq!(state(&back), before);
 }
+
+/// How often each key sounds over the whole clip.
+fn heard(e: &Engine, clip: u64) -> std::collections::BTreeMap<u8, usize> {
+    let s = e.session();
+    let (track, c) = s.find_clip(ClipId(clip)).unwrap();
+    let mut out = std::collections::BTreeMap::new();
+    for (_, key) in transit_mix::clip_note_ons(s, track, c.start - BAR, (c.length + 2 * BAR) as usize) {
+        *out.entry(key).or_default() += 1;
+    }
+    out
+}
+
+/// A cycle that starts between grid lines: Quantize takes the note on its first tick no earlier
+/// than that tick, and every note is heard as often as before (#991).
+#[test]
+fn quantize_never_moves_a_note_before_the_cycle() {
+    // Trimmed an eighth and a sixteenth past beat 2 of bar 2: the cycle starts at -1 3/4 quarters.
+    let start = -7 * Q / 4;
+    for (p, want) in [
+        (json!({}), (start, Q / 2)),
+        (json!({"indices": [0]}), (start, Q / 2)),
+        (json!({"strength": 50}), (start, Q / 2)),
+        // The end goes to its own line, the start stays at the limit.
+        (json!({"quantize_ends": true}), (start, 3 * Q / 4)),
+        // A line inside the cycle is taken as before.
+        (json!({"grid": "1/8t"}), (-5 * Q / 3, Q / 2)),
+    ] {
+        let (mut e, clip) = trimmed(&[(60, 0), (62, 2 * Q)], 0, BAR + BAR * 7 / 16);
+        assert_eq!(stored(&e, clip), [(60, start, Q / 2, 100), (62, Q / 4, Q / 2, 100)]);
+        let before = heard(&e, clip);
+        assert!(before[&60] >= 2, "{before:?}");
+        let mut edit = p.clone();
+        edit["clip"] = json!(clip);
+        if edit.get("grid").is_none() {
+            edit["grid"] = json!("1/4");
+        }
+        run(&mut e, "event.quantize", edit);
+        let first = stored(&e, clip)[0];
+        assert_eq!((first.0, first.1, first.2), (60, want.0, want.1), "{p}");
+        assert_eq!(heard(&e, clip), before, "{p}: heard as often as before");
+    }
+    // A lead-in stored before the cycle goes no earlier than it is, and later as before.
+    let (mut e, clip) = trimmed(&[(60, Q / 8), (64, 3 * Q)], BAR / 2, BAR + BAR / 4);
+    let lead = stored(&e, clip)[0].1;
+    run(&mut e, "event.quantize", json!({"clip": clip, "grid": "1/4"}));
+    assert_eq!(stored(&e, clip)[0].1, lead);
+    run(&mut e, "event.quantize", json!({"clip": clip, "grid": "1/8t"}));
+    assert!(stored(&e, clip)[0].1 >= lead);
+}
+
+/// Legato and a change of length keep every note where it starts, before the clip's start too.
+#[test]
+fn legato_and_length_changes_keep_every_start() {
+    for p in [json!({"legato": 0}), json!({"set": Q}), json!({"add": -Q}), json!({"scale": 2.0})] {
+        let (mut e, clip) = split_loop();
+        let before = heard(&e, clip);
+        let mut edit = p.clone();
+        edit["clip"] = json!(clip);
+        run(&mut e, "event.change_duration", edit);
+        assert_eq!(stored(&e, clip).iter().map(|n| n.1).collect::<Vec<_>>(), [-3 * Q, -Q, Q / 4], "{p}");
+        assert_eq!(heard(&e, clip), before, "{p}");
+    }
+}

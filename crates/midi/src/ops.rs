@@ -40,6 +40,9 @@ pub struct QuantizeOptions {
     pub preserve_duration: bool,
     /// Random offset after quantizing, 0..=1 fraction of half a grid step.
     pub random: f32,
+    /// The earliest tick a note's start may go to; a note that already starts before it goes no
+    /// earlier than it is. A clip gives the first tick its playback reaches.
+    pub earliest: i64,
 }
 
 impl Default for QuantizeOptions {
@@ -53,6 +56,7 @@ impl Default for QuantizeOptions {
             quantize_ends: false,
             preserve_duration: true,
             random: 0.0,
+            earliest: i64::MIN,
         }
     }
 }
@@ -109,6 +113,7 @@ pub fn quantize_with_seed(notes: &mut [Note], opts: &QuantizeOptions, seed: u64)
         if random > 0.0 {
             new_start = new_start.saturating_add(round_i64(rng.next_signed() * random * half));
         }
+        new_start = new_start.max(opts.earliest.min(old_start));
         n.start = new_start;
         n.length = if opts.quantize_ends {
             let end_target = nearest_line(old_end, grid, swing);
