@@ -98,6 +98,8 @@ pub fn tip(app: &StudioApp, t: &Track) -> Option<&'static str> {
 
 /// Track `t`'s badge riding its input-monitor control `monitor`'s top-left corner, ringed in
 /// `ring` (the surface under it): a struck square, its hover the reason. None when it has none.
+/// The control shows the same sentence on its own hover, so the badge shows its own only where
+/// the pointer is on the part of it outside the control: one tooltip, never two.
 pub fn paint(app: &StudioApp, ui: &Ui, p: &egui::Painter, t: &Track, monitor: Rect, ring: egui::Color32, clip: Rect) -> Option<Badge> {
     let hover = tip(app, t)?;
     let b = Rect::from_min_size(monitor.min - vec2(SIZE / 2.0 - INSET, SIZE / 2.0 - INSET), vec2(SIZE, SIZE));
@@ -106,7 +108,10 @@ pub fn paint(app: &StudioApp, ui: &Ui, p: &egui::Painter, t: &Track, monitor: Re
     // Struck through: the control's state stands, its input is not played.
     let s = b.shrink(2.5);
     p.line_segment([s.left_bottom(), s.right_top()], Stroke::new(1.5, TOKENS.monitor));
-    let _ = ui.interact(b.intersect(clip), ui.id().with(("system_audio_monitor_badge", t.id.0)), Sense::hover()).on_hover_text(hover);
+    let over = ui.interact(b.intersect(clip), ui.id().with(("system_audio_monitor_badge", t.id.0)), Sense::hover());
+    if !ui.input(|i| i.pointer.hover_pos()).is_some_and(|at| monitor.contains(at)) {
+        let _ = over.on_hover_text(hover);
+    }
     Some(Badge { rect: crate::arrange::r4(b), hover })
 }
 

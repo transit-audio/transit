@@ -12,6 +12,16 @@ struct Rig {
     app: StudioApp,
     ctx: egui::Context,
     time: f64,
+    /// Every text the last frame painted, tooltips included.
+    texts: Vec<String>,
+}
+
+fn texts_of(shape: &egui::Shape, out: &mut Vec<String>) {
+    match shape {
+        egui::Shape::Text(text) => out.push(text.galley.job.text.clone()),
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts_of(s, out)),
+        _ => {}
+    }
 }
 
 impl Rig {
@@ -19,7 +29,7 @@ impl Rig {
         let mut app = crate::tests::app();
         app.ui.show_mixer = true;
         app.ui.show_devices = false;
-        Rig { app, ctx: egui::Context::default(), time: 0.0 }
+        Rig { app, ctx: egui::Context::default(), time: 0.0, texts: Vec::new() }
     }
 
     fn track(&mut self, name: &str) -> TrackId {
@@ -40,6 +50,23 @@ impl Rig {
             app.ui(ui);
         });
         out.textures_delta.clear();
+        self.texts.clear();
+        out.shapes.iter().for_each(|s| texts_of(&s.shape, &mut self.texts));
+    }
+
+    /// How many tooltips holding `sentence` are up once the pointer has rested at `at`: the
+    /// pointer first leaves for an empty place until any tooltip has closed.
+    fn tooltips(&mut self, at: Pos2, sentence: &str) -> usize {
+        self.frame(vec![egui::Event::PointerMoved(Pos2::new(700.0, 10.0))]);
+        (0..30).for_each(|_| self.frame(Vec::new()));
+        assert_eq!(self.texts.iter().filter(|t| t.contains(sentence)).count(), 0, "no tooltip while the pointer is elsewhere");
+        self.frame(vec![egui::Event::PointerMoved(at)]);
+        (0..90).for_each(|_| self.frame(Vec::new()));
+        self.texts.iter().filter(|t| t.contains(sentence)).count()
+    }
+
+    fn strip(&self, id: TrackId) -> crate::mixer::StripLayout {
+        self.app.mixer.layout.strips.iter().find(|s| s.track == id.0).unwrap().clone()
     }
 
     fn capture(&mut self, monitoring: Option<Monitoring>) {
@@ -119,6 +146,46 @@ fn shown(state: Monitoring) -> [Option<&'static str>; 3] {
     let (header, strip) = r.badges(sampled);
     let session = r.app.engine.session_arc();
     [header, strip, tip(&r.app, session.track(sampled).unwrap())]
+}
+
+/// The reason is on the input-monitor control's own hover in the header, the compact header and
+/// the mixer strip, and wherever the pointer rests it shows once: on the control, on the part of
+/// the badge that lies over the control, and on the part of the badge outside it.
+#[test]
+fn the_reason_shows_once_on_the_control_and_on_the_badge() {
+    for scale in [1.0f32, 1.5] {
+        let mut r = Rig::new();
+        r.ctx.set_pixels_per_point(scale);
+        let sampled = r.track("Sampled");
+        r.app.engine.execute("track.input", &json!({"tracks": [sampled.0], "input": "system audio"})).unwrap();
+        r.app.run("mix.record_arm", json!({"tracks": [sampled.0], "value": true})).unwrap();
+        r.capture(Some(Monitoring::OwnOutput));
+        r.frame(Vec::new());
+        let sentence = "System Audio is recorded but not monitored: it captures the output this session plays to.";
+        let inside = |m: [f32; 4]| Pos2::new(m[2] - 3.0, m[3] - 3.0);
+        let over = |b: [f32; 4]| Pos2::new(b[2] - 1.0, b[3] - 1.0);
+        let outside = |b: [f32; 4]| Pos2::new(b[0] + 1.0, b[1] + 1.0);
+        let (m, b) = (r.row(sampled).monitor, r.row(sampled).not_monitored.unwrap().rect);
+        assert!(over(b).x > m[0] && over(b).y > m[1] && outside(b).x < m[0] && outside(b).y < m[1], "the badge straddles I's corner");
+        assert_eq!(r.tooltips(inside(m), sentence), 1, "scale {scale}: the header's I");
+        assert_eq!(r.tooltips(over(b), sentence), 1, "scale {scale}: the header's badge where it lies over I");
+        assert_eq!(r.tooltips(outside(b), sentence), 1, "scale {scale}: the header's badge outside I");
+        let strip = r.strip(sampled);
+        assert_eq!(r.tooltips(inside(strip.monitor), sentence), 1, "scale {scale}: the strip's I");
+        let strip = r.strip(sampled);
+        assert_eq!(r.tooltips(over(strip.not_monitored.unwrap().rect), sentence), 1, "scale {scale}: the strip's badge where it lies over I");
+        // The compact header.
+        r.app.engine.session_mut().track_mut(sampled).unwrap().height = transit_model::TrackHeight::Mini;
+        r.frame(Vec::new());
+        let (m, b) = (r.row(sampled).monitor, r.row(sampled).not_monitored.unwrap().rect);
+        assert_eq!(r.tooltips(inside(m), sentence), 1, "scale {scale}: the compact header's I");
+        assert_eq!(r.tooltips(over(b), sentence), 1, "scale {scale}: the compact header's badge where it lies over I");
+        // A track on an ordinary input says nothing of it.
+        r.app.engine.session_mut().track_mut(sampled).unwrap().mixer.input = transit_model::Route::Hardware("In 1-2".into());
+        r.frame(Vec::new());
+        let m = r.row(sampled).monitor;
+        assert_eq!(r.tooltips(inside(m), "not monitored"), 0, "scale {scale}: an ordinary input");
+    }
 }
 
 #[test]
