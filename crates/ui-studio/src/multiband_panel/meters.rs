@@ -75,6 +75,9 @@ pub struct MeterState {
     pub level: [[Reading; 2]; 3],
     /// Per band: its output has passed 0 dBFS since its clip cell was last cleared.
     pub clip: [bool; 3],
+    /// The device's input and output, each left and right, in dBFS, and their latches.
+    pub io: [[Reading; 2]; 2],
+    pub io_clip: [[bool; 2]; 2],
 }
 
 impl Default for MeterState {
@@ -87,6 +90,8 @@ impl Default for MeterState {
             gain: [[Reading::at_rest(0.0); 2]; 3],
             level: [[Reading::at_rest(FLOOR_DB); 2]; 3],
             clip: [false; 3],
+            io: [[Reading::at_rest(FLOOR_DB); 2]; 2],
+            io_clip: [[false; 2]; 2],
         }
     }
 }
@@ -109,11 +114,17 @@ impl MeterState {
             }
             *clip |= peaks[1] > 1.0;
         }
+        for ((level, clip), peaks) in self.io.iter_mut().zip(&mut self.io_clip).zip(m.io) {
+            for ((l, c), peak) in level.iter_mut().zip(clip).zip(peaks) {
+                l.step(dbfs(peak), dt, mb::TM_HOLD_MS);
+                *c |= peak > 1.0;
+            }
+        }
     }
 
     /// Whether any meter shows something.
     fn moving(&self) -> bool {
-        self.gain.iter().chain(&self.level).flatten().any(Reading::moving)
+        self.gain.iter().chain(&self.level).chain(&self.io).flatten().any(Reading::moving)
     }
 }
 
@@ -265,6 +276,14 @@ pub(crate) fn band_level(ui: &Ui, st: &MeterState, b: usize, well: Rect, out: &m
     };
     count(out, &format!("{}.threshold", BANDS[b].0), &[rec.input, rec.output]);
     rec
+}
+
+/// One channel of In (`end` 0) or Out (1) in its `well`: the level as a solid bar across the well
+/// (the meters show peaks only, and no hold: `ioMeter` names none).
+pub(crate) fn io_level(ui: &Ui, st: &MeterState, end: usize, channel: usize, well: Rect, out: &mut MultibandLayout) -> Option<[f32; 4]> {
+    let r = level_span(well, well.width() - 2.0, st.io[end][channel].shown).and_then(|r| fill(ui, r, TOKENS.meter_ok));
+    count(out, &format!("{}.{channel}", ["in", "out"][end]), &[r]);
+    r
 }
 
 /// A clip cell: `line` at rest, `meter.hot` while `latched`, radius 1. A click on it clears the

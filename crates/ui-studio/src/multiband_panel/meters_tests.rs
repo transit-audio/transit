@@ -270,6 +270,49 @@ fn an_output_hold_stands_for_a_second_then_drops_to_the_bar() {
     }
 }
 
+#[test]
+fn in_and_out_draw_each_channels_level_on_the_60_db_scale() {
+    for ppp in [1.0, 1.5] {
+        let (mut t, tr) = T::open();
+        t.ctx.set_pixels_per_point(ppp);
+        let tap = t.tap(tr);
+        for db in [-48.0f32, -18.0, -3.0] {
+            let want = [[db, db - 2.0], [db - 4.0, db - 6.0]];
+            tap.push_band_meters(&BandMeters { bands: [[0.0; 4]; 3], io: want.map(|ch| ch.map(peak)) });
+            t.frames(1);
+            let p = t.panel(tr);
+            assert_eq!(p.io.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["IN", "OUT"]);
+            for (io, want) in p.io.iter().zip(want) {
+                for (c, want) in want.into_iter().enumerate() {
+                    let what = format!("{} {c} at {want} @{ppp}", io.name);
+                    let (well, bar) = (io.wells[c], io.levels[c].unwrap_or_else(|| panic!("{what}: draws")));
+                    let near = |a: f32, b: f32| (a - b).abs() < 0.02;
+                    assert!(near(bar[1], level_y(well, want)) && near(bar[3], well[3] - 1.0), "{what}: {bar:?} in {well:?}");
+                    assert!(near(bar[0], well[0] + 1.0) && near(bar[2], well[2] - 1.0), "{what}: across the well");
+                    assert_eq!(painted(&t, well, TOKENS.meter_ok).len(), 1, "{what}: in `meter.ok`");
+                }
+            }
+            t.frames(60);
+            assert!(empty(&t, tr), "In and Out hold nothing: a second later they are empty");
+        }
+    }
+}
+
+#[test]
+fn in_and_out_latch_each_channels_clip_until_clicked() {
+    let (mut t, tr) = T::open();
+    let tap = t.tap(tr);
+    tap.push_band_meters(&BandMeters { bands: [[0.0; 4]; 3], io: [[1.0, 1.2], [1.3, 0.9]] });
+    t.frames(1);
+    t.frames(60);
+    let clipped = |t: &T| t.panel(tr).io.iter().map(|i| i.clipped).collect::<Vec<_>>();
+    assert_eq!(clipped(&t), [[false, true], [true, false]], "past 0 dBFS only");
+    let cell = t.panel(tr).io[1].clips[0];
+    assert_eq!(painted(&t, cell, TOKENS.meter_hot).len(), 1);
+    t.click(mid(cell), 1);
+    assert_eq!(clipped(&t), [[false, true], [false, false]], "a click clears its own cell alone");
+}
+
 /// Nothing any meter draws: no fill, hold or cap in any well.
 fn empty(t: &T, tr: transit_model::TrackId) -> bool {
     let p = t.panel(tr);
@@ -303,6 +346,7 @@ fn a_bypass_by_the_button_or_by_low_latency_empties_every_meter_at_once() {
                 let texts: Vec<&str> = b.gain.readouts.iter().map(|r| r.0.as_str()).collect();
                 assert_eq!(texts, ["\u{2013}", "\u{2013}"], "{}", b.name);
             }
+            assert!(t.panel(tr).io.iter().all(|i| i.clipped == [false; 2]), "In's and Out's latches are cleared");
         }
         assert!(t.repaint > Duration::ZERO, "a bypassed panel asks for no frame of its own");
         // Released: what the cells kept from before the bypass is never shown.

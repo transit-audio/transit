@@ -55,6 +55,9 @@ pub struct IoRecord {
     pub name: String,
     pub header: [f32; 4],
     pub wells: [[f32; 4]; 2],
+    /// Each channel's level as drawn, and whether its clip cell is latched.
+    pub levels: [Option<[f32; 4]>; 2],
+    pub clipped: [bool; 2],
     pub clips: [[f32; 4]; 2],
     pub labels: Vec<(String, [f32; 4])>,
 }
@@ -124,12 +127,6 @@ fn well(ui: &Ui, name: &str, r: Rect, out: &mut MultibandLayout) -> [f32; 4] {
     let t = &TOKENS;
     ui.painter().rect(r, mb::TM_RADIUS, t.surface_inset, Stroke::new(1.0, t.line_inset), StrokeKind::Inside);
     out.wells.push(WellRecord { name: name.to_string(), rect: r4(r), fills: 0 });
-    r4(r)
-}
-
-/// A clip cell at rest (`line`, radius 1).
-fn clip_cell(ui: &Ui, r: Rect) -> [f32; 4] {
-    ui.painter().rect_filled(r, 1.0, TOKENS.line);
     r4(r)
 }
 
@@ -242,8 +239,19 @@ fn band(
 /// In (`left` true) or Out at `col`: the header, the stereo pair of wells with their clip cells and
 /// the scale on the outside, and the Input or Output knob on the knob row.
 #[allow(clippy::too_many_arguments)]
-fn io(app: &mut StudioApp, ui: &mut Ui, dev: Dev, left: bool, col: Rect, knob_top: f32, lay: &mut EditorLayout, out: &mut MultibandLayout) {
+fn io(
+    app: &mut StudioApp,
+    ui: &mut Ui,
+    dev: Dev,
+    st: &MeterState,
+    left: bool,
+    col: Rect,
+    knob_top: f32,
+    lay: &mut EditorLayout,
+    out: &mut MultibandLayout,
+) {
     let (name, param, label) = if left { ("In", "input", "Input") } else { ("Out", "output", "Output") };
+    let end = usize::from(!left);
     let mut rec = IoRecord { name: name.to_uppercase(), ..Default::default() };
     let header = Rect::from_min_size(col.min, egui::vec2(col.width(), mb::HEADER));
     rec.header = r4(section_label(ui, header.center(), Align2::CENTER_CENTER, name));
@@ -256,8 +264,13 @@ fn io(app: &mut StudioApp, ui: &mut Ui, dev: Dev, left: bool, col: Rect, knob_to
         let x = px + c as f32 * (mb::IO_WIDTH + mb::IO_GAP);
         let w = Rect::from_min_max(pos2(x, wt), pos2(x + mb::IO_WIDTH, wb));
         rec.wells[c] = well(ui, &format!("{}.{c}", name.to_lowercase()), w, out);
+        rec.levels[c] = meters::io_level(ui, st, end, c, w, out);
         let ct = gy + mb::CLIP_TOP;
-        rec.clips[c] = clip_cell(ui, Rect::from_min_max(pos2(x, ct), pos2(x + mb::IO_WIDTH, ct + mb::TM_CLIP_CELL)));
+        let cell = Rect::from_min_max(pos2(x, ct), pos2(x + mb::IO_WIDTH, ct + mb::TM_CLIP_CELL));
+        (rec.clips[c], rec.clipped[c]) = (r4(cell), st.io_clip[end][c]);
+        if meters::clip_cell(ui, dev, &format!("{name}.{c}"), cell, st.io_clip[end][c]) {
+            meters::update(app, dev, |st| st.io_clip[end][c] = false);
+        }
     }
     let probe = Rect::from_min_max(pos2(px, wt), pos2(px + pair, wb));
     for db in mb::TM_LABELS {
@@ -343,11 +356,11 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: 
     knob_at(app, ui, dev, "time", "Time", knob::Size::M, slot(1.0), row1 + l - m, lay, out);
     knob_at(app, ui, dev, "downward", "Downward", knob::Size::M, slot(0.0), knob_top, lay, out);
     knob_at(app, ui, dev, "upward", "Upward", knob::Size::M, slot(1.0), knob_top, lay, out);
-    io(app, ui, dev, true, below(in_col), knob_top, lay, out);
+    io(app, ui, dev, &st, true, below(in_col), knob_top, lay, out);
     for (i, edges) in band_edges(app, dev).into_iter().enumerate() {
         band(app, ui, dev, &st, i, edges, below(bands[2 * i]), knob_top, lay, out);
     }
-    io(app, ui, dev, false, below(out_col), knob_top, lay, out);
+    io(app, ui, dev, &st, false, below(out_col), knob_top, lay, out);
     // The gutters' dividers: from the band headers' top to 4 above the panel's inner bottom.
     for g in [bands[1], bands[3]] {
         let dx = ui.painter().round_to_pixel_center(g.center().x);

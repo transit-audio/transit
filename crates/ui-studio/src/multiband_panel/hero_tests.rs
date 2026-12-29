@@ -2,7 +2,8 @@
 //! slice 3a: "panel layout against tokens at 1 and 1.5 pixels per point"): the window, the columns,
 //! the strip's place, the band headers with their ranges from the used crossovers, the meter group
 //! and its wells, the knob row, the gutters' dividers, In and Out, the Band detail bar and its
-//! summary.
+//! summary; and every meter drawing what the device publishes, none while bypassed (ADR 0053 6.5;
+//! what each one draws is `meters_tests`').
 
 use super::test_rig::{SLOT, T, mid};
 use crate::tokens::{self, layout as space, multiband as mb};
@@ -219,6 +220,48 @@ fn the_band_detail_bar_summarizes_ratios_and_base_times_and_takes_no_input_until
     }
     assert!(!seen.is_empty(), "negative control: Tab does move focus through the window's controls");
     assert!(!seen.contains(&kit_button), "the Band detail row is not a focus stop");
+}
+
+/// Every meter reads the device (#448): silence draws nothing in any well, a loud block draws in all
+/// ten, and a bypassed device draws nothing and reads nothing (ADR 0053 6.5).
+#[test]
+fn every_meter_draws_what_the_device_publishes_and_none_moves_while_bypassed() {
+    let (mut t, tr) = T::open();
+    let tap = t.tap(tr);
+    let wells = |t: &T| t.panel(tr).wells.iter().map(|w| (w.name.clone(), w.fills)).collect::<Vec<_>>();
+    let names: Vec<String> = wells(&t).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(
+        names,
+        [
+            "in.0",
+            "in.1",
+            "low.gain_change",
+            "low.threshold",
+            "mid.gain_change",
+            "mid.threshold",
+            "high.gain_change",
+            "high.threshold",
+            "out.0",
+            "out.1"
+        ]
+    );
+    let loud = transit_dsp::BandMeters { bands: [[6.0, 3.0, 0.5, 0.25]; 3], io: [[0.5; 2]; 2] };
+    assert!(wells(&t).iter().all(|(_, f)| *f == 0), "silence draws nothing: {:?}", wells(&t));
+    tap.push_band_meters(&loud);
+    t.frames(1);
+    assert!(wells(&t).iter().all(|(_, f)| *f > 0), "every meter draws: {:?}", wells(&t));
+    assert!(t.panel(tr).meters_read, "the panel reads the cells every frame");
+    // Bypassed (the title bar's power): nothing drawn and nothing read, whatever the cells hold.
+    let b = t.panel(tr).title.bypass;
+    t.click(mid(b), 1);
+    assert!(t.app.builtin_at((tr, SLOT)).unwrap().bypass, "negative control: the click did bypass the device");
+    tap.push_band_meters(&loud);
+    t.frames(1);
+    assert!(wells(&t).iter().all(|(_, f)| *f == 0), "bypassed: {:?}", wells(&t));
+    assert!(!t.panel(tr).meters_read);
+    // The settings stay drawn: the headers and every knob.
+    assert_eq!(t.panel(tr).knobs.len(), 9);
+    assert_eq!(t.panel(tr).bands.len(), 3);
 }
 
 #[test]
