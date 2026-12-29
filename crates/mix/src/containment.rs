@@ -23,6 +23,42 @@ use super::*;
 /// for the wording of the failure only: no audio depends on it.
 pub const INPUT_RANGE: f32 = 1.0e6;
 
+/// A strip silenced by a plug-in that was taken out: the first such plug-in in its chain and why.
+/// On the strip's meter ([`StripMeter::contained`]) from the block of the failure until the reset
+/// brings the plug-in back or a plan without the plug-in is adopted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Contained {
+    /// An insert index or [`INSTRUMENT_SLOT`].
+    pub slot: usize,
+    pub cause: ContainedCause,
+}
+
+/// Why a plug-in was taken out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContainedCause {
+    /// It put out NaN or infinity.
+    Invalid,
+    /// It put out NaN or infinity after it was handed a signal that was already out of range
+    /// ([`PluginFailures::last_input`]).
+    Input,
+    /// An instrument that reported a processing error.
+    Error,
+}
+
+/// The first plug-in of the strip's chain that is taken out, the instrument before the inserts.
+/// A walk over the strip's slots, made only in a block in which the strip is or was silenced.
+pub(crate) fn contained(strip: &Strip) -> Option<Contained> {
+    let cause = |slot: &PluginSlot| match slot.invalid {
+        Some(Invalid { input: true, .. }) => ContainedCause::Input,
+        Some(_) => ContainedCause::Invalid,
+        None => ContainedCause::Error,
+    };
+    if let Some(inst) = strip.instrument.as_ref().filter(|x| x.failed) {
+        return Some(Contained { slot: INSTRUMENT_SLOT, cause: cause(inst) });
+    }
+    strip.plugins.iter().enumerate().find_map(|(i, slot)| slot.as_ref().filter(|x| x.failed).map(|x| Contained { slot: i, cause: cause(x) }))
+}
+
 /// Where and how a plug-in put out NaN or infinity, kept on its slot while it is out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Invalid {

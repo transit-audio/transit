@@ -717,3 +717,6 @@ fn a_reset_forgets_where_a_plugin_failed() {
     rig.eng.reset();
     assert!(rig.eng.taken_out().is_empty());
 }
+
+#[path = "containment_recovery_tests.rs"]
+mod recovery;

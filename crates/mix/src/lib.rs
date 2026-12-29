@@ -88,7 +88,7 @@ mod clips;
 mod compile;
 mod containment;
 mod continuation;
-pub use containment::INPUT_RANGE;
+pub use containment::{Contained, ContainedCause, INPUT_RANGE};
 pub use continuation::continuation_overflow_total;
 mod delay_line;
 #[cfg(test)]
@@ -440,6 +440,10 @@ pub struct StripMeter {
     /// Gain reduction of the first dynamics insert, dB.
     pub gain_reduction_db: f32,
     pub plugin_failures: PluginFailures,
+    /// The strip is silent because this plug-in was taken out, until the next reset
+    /// ([`MixEngine::reset`]) or until a plan without the plug-in is adopted. Kept through
+    /// [`StripMeter::zero`].
+    pub contained: Option<Contained>,
     /// Render-clock origin of the host block whose sub-block peaks are being accumulated.
     host_frame: Option<u64>,
     /// Each channel's running mean square, prepared with the plan (empty in a reader's copy).
