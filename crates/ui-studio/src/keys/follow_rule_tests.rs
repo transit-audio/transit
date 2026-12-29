@@ -120,3 +120,255 @@ fn the_open_clips_that_sound_are_followed_when_the_foreground_does_not() {
         assert!(t.on_screen(rel - 2 * bar), "{by:?}: {rel}: {:?}", t.view());
     }
 }
+
+/// The view moved by hand while the transport plays (ADR 0067 decision 9, "Moving the view by hand").
+impl T {
+    /// A bar looped to `bars` bars, half a bar in view, playing near the clip's start.
+    fn playing_close(bars: i64) -> (T, i64) {
+        let mut t = T::open();
+        let bar = t.loop_to_bars(0, bars);
+        t.view_bars(0.5);
+        t.play();
+        t.playhead_at(bar / 8);
+        (t, bar)
+    }
+
+    fn grid_mid(&self) -> (f32, f32) {
+        mid(self.app.keys.layout.grid)
+    }
+
+    /// One wheel notch over the grid, sideways: later in time, or earlier. The transport is held at
+    /// `at` for the frames the notch takes.
+    fn scroll_time(&mut self, later: bool, at: i64) {
+        let p = self.grid_mid();
+        self.playhead_at(at);
+        self.notch(p, json!({"dx": if later { -1 } else { 1 }}));
+    }
+
+    /// Whether the view follows a playhead that goes from the cycle's first half to its second.
+    fn follows(&mut self, bar: i64) -> bool {
+        self.playhead_at(bar / 8);
+        let held = self.view();
+        let mut moved = false;
+        for k in [6, 7, 9, 14] {
+            self.playhead_at(k * bar / 8);
+            moved |= self.view() != held;
+        }
+        moved
+    }
+}
+
+/// Any sideways scroll while the transport plays stops following, wherever the playhead then is: in
+/// view, in the view's last 3 percent, or out of view. Scrolling back to it, a cycle wrap and the
+/// clip's repeats do not start it again.
+#[test]
+fn a_sideways_scroll_while_playing_stops_following() {
+    // Where the playhead is at the notch: early in the view, at its right edge, and out of it.
+    for (what, percent) in [("in view", 25), ("at the edge", 49), ("out of view", 87)] {
+        let (mut t, bar) = T::playing_close(4);
+        assert!(t.follows(bar), "followed before the scroll");
+        t.app.run("transport.stop", json!({})).unwrap();
+        t.app.keys.scroll = 0.0;
+        t.play();
+        // Held on the view it scrolls: the frame that draws the playhead there does not page it.
+        t.playhead_at(bar / 8);
+        let at = t.samples(percent * bar / 100);
+        t.app.sim.as_mut().unwrap().0 = at;
+        let before = t.view().0;
+        let p = t.grid_mid();
+        t.notch(p, json!({"dx": -1}));
+        let held = t.view();
+        assert!(held.0 > before, "{what}: the wheel scrolled");
+        for k in 0..64 {
+            t.playhead_at(k * bar / 16);
+            assert_eq!(t.view(), held, "{what}: the view stays where it was put");
+        }
+        // Back to the start of the cycle by hand, where the playhead is in view again.
+        for _ in 0..12 {
+            if t.view().0 <= (bar / 8) as f64 {
+                break;
+            }
+            t.scroll_time(false, bar / 8);
+        }
+        assert!(t.on_screen(bar / 8), "{what}: {:?}", t.view());
+        assert!(!t.follows(bar), "{what}: scrolling back does not start it again");
+    }
+}
+
+/// A sideways scroll outside the clip or while the clip is silent counts the same: what plays next,
+/// or an unmute, does not take the view away.
+#[test]
+fn a_scroll_before_the_clip_plays_or_while_it_is_muted_stops_following_too() {
+    // The clip at bar 8, scrolled while bar 1 plays.
+    let (mut t, fill, bar) = report_in_view();
+    t.play();
+    t.playhead_at(bar);
+    let p = t.grid_mid();
+    t.notch(p, json!({"dx": -1}));
+    let held = t.view();
+    for k in 0..16 {
+        t.playhead_at(7 * bar + k * bar / 16);
+        assert_eq!(t.view(), held, "the bar 8 clip plays and the view stays");
+    }
+    assert_eq!(t.app.keys.layout.clip, Some(fill.0));
+    // Muted, scrolled, heard again.
+    let (mut t, bar) = T::playing_close(4);
+    let clip = t.clip;
+    t.silence(clip, Silence::Muted, true);
+    t.scroll_time(true, bar / 8);
+    let held = t.view();
+    t.silence(clip, Silence::Muted, false);
+    for k in 0..32 {
+        t.playhead_at(k * bar / 8);
+        assert_eq!(t.view(), held, "an unmute does not move the view");
+    }
+}
+
+/// Bar 8's one-bar clip open at half a bar's width, nothing else.
+fn report_in_view() -> (T, ClipId, i64) {
+    let mut t = T::open();
+    let bar = t.clip_ticks();
+    let (a, b) = (t.samples(7 * bar), t.samples(8 * bar));
+    let r = t.app.run("midi.new_clip", json!({"tracks": [t.track.0], "start": a, "end": b})).unwrap();
+    let clip = ClipId(r["clip"].as_u64().unwrap());
+    assert!(t.app.open_keys(clip));
+    t.view_bars(0.5);
+    (t, clip, bar)
+}
+
+/// A zoom that keeps the playhead where following keeps it changes nothing; one that puts it out of
+/// view, or where the view would page, stops following.
+#[test]
+fn a_zoom_stops_following_only_when_the_playhead_leaves_the_view() {
+    let zoom = |t: &mut T, x: f32, factor: f64, at: i64| {
+        let y = t.grid_mid().1;
+        t.playhead_at(at);
+        // Drawn at the held position in each frame the gesture takes.
+        t.input("ui.zoom", json!({"x": x, "y": y, "factor": factor, "steps": 1}));
+    };
+    // About the playhead: it stays under the pointer.
+    let (mut t, bar) = T::playing_close(4);
+    let x = t.app.keys.layout.playhead.unwrap();
+    zoom(&mut t, x, 1.5, bar / 8);
+    assert!(t.follows(bar), "zoomed about the playhead: still followed");
+    // In at the view's right end, from a bar's width: the playhead near its left leaves it.
+    let (mut t, bar) = T::playing_close(4);
+    t.view_bars(1.0);
+    let right = t.app.keys.layout.grid[2] - 4.0;
+    zoom(&mut t, right, 3.0, bar / 8);
+    let held = t.view();
+    assert!(!t.on_screen(bar / 8), "the zoom left the playhead out of view: {held:?}");
+    assert!(!t.follows(bar), "and following stops");
+    // In at the view's left end: the playhead goes past where the view pages, still on screen.
+    let (mut t, bar) = T::playing_close(4);
+    t.view_bars(1.0);
+    let g = t.app.keys.layout.grid;
+    t.playhead_at(bar / 2);
+    let along = f64::from(t.app.keys.layout.playhead.unwrap() - g[0]) / f64::from(g[2] - g[0]);
+    let at = t.samples(bar / 2);
+    t.app.sim.as_mut().unwrap().0 = at;
+    let y = t.grid_mid().1;
+    t.input("ui.zoom", json!({"x": g[0] + 1.0, "y": y, "factor": 0.98 / along, "steps": 1}));
+    assert!(!t.follows(bar), "past the paging threshold: following stops");
+}
+
+/// Scrolling pitches and zooming the key rows are not a move in time.
+#[test]
+fn a_vertical_scroll_or_zoom_never_stops_following() {
+    let (mut t, bar) = T::playing_close(4);
+    let p = t.grid_mid();
+    let top = t.app.keys.layout.top_pitch;
+    t.playhead_at(bar / 8);
+    t.notch(p, json!({"dy": 1}));
+    assert_ne!(t.app.keys.layout.top_pitch, top, "the pitches scrolled");
+    assert!(t.follows(bar), "after a pitch scroll");
+    let key_h = t.app.ui.keys.key_h;
+    t.playhead_at(bar / 8);
+    t.input("ui.scroll", json!({"x": p.0, "y": p.1, "dy": 60.0, "alt": true}));
+    assert_ne!(t.app.ui.keys.key_h, key_h, "the key rows zoomed");
+    assert!(t.follows(bar), "after a key row zoom");
+}
+
+/// A ruler drag that goes sideways scrolls, and counts as a scroll once it is let go; held, it stops
+/// following as every gesture does. One that only goes down is a zoom.
+#[test]
+fn a_ruler_drag_that_scrolls_stops_following() {
+    let (mut t, bar) = T::playing_close(4);
+    let r = t.app.keys.layout.ruler;
+    let from = mid(r);
+    t.playhead_at(bar / 8);
+    t.drag(from, (from.0 - 60.0, from.1), json!({}));
+    let held = t.view();
+    assert!(held.0 > 0.0, "the drag scrolled: {held:?}");
+    assert!(!t.follows(bar), "following stops");
+    // Straight down from the playhead: a zoom about it.
+    let (mut t, bar) = T::playing_close(4);
+    let x = t.app.keys.layout.playhead.unwrap();
+    let ppq = t.app.ui.keys.px_per_quarter;
+    t.playhead_at(bar / 8);
+    t.drag((x, from.1), (x, from.1 + 20.0), json!({}));
+    assert!(t.app.ui.keys.px_per_quarter > ppq, "the drag zoomed");
+    assert!(t.follows(bar), "a zoom about the playhead changes nothing");
+}
+
+/// What starts following again: playing from stopped, a locate, and opening or revealing a clip. A
+/// stop alone has nothing to follow, and what it left is gone at the next start.
+#[test]
+fn a_start_a_locate_and_opening_a_clip_start_following_again() {
+    type Resume = fn(&mut T);
+    let ways: [(&str, Resume); 5] = [
+        ("stop and play", |t| {
+            t.app.run("transport.stop", json!({})).unwrap();
+            t.frames(1);
+            t.play();
+        }),
+        ("a locate", |t| {
+            t.app.run("transport.locate", json!({"at": 0})).unwrap();
+        }),
+        ("a click on the ruler", |t| {
+            let r = t.app.keys.layout.ruler;
+            t.click((r[0] + 40.0, r[1] + 6.0));
+        }),
+        ("a double-click on the open clip", |t| {
+            let clip = t.clip;
+            t.double_click_clip(clip);
+        }),
+        ("Ctrl+Alt+K twice", |t| {
+            t.app.toggle_clip_editor();
+            t.frames(2);
+            t.app.toggle_clip_editor();
+            t.frames(1);
+        }),
+    ];
+    for (what, resume) in ways {
+        let (mut t, bar) = T::playing_close(2);
+        t.scroll_time(true, bar / 8);
+        assert!(!t.follows(bar), "{what}: stopped by the scroll");
+        resume(&mut t);
+        assert!(t.app.is_playing(), "{what}");
+        assert!(t.follows(bar), "{what}: followed again");
+    }
+    // Scrolled while stopped: nothing to stop.
+    let mut t = T::open();
+    let bar = t.loop_to_bars(0, 4);
+    t.view_bars(0.5);
+    let p = t.grid_mid();
+    t.notch(p, json!({"dx": -1}));
+    t.play();
+    assert!(t.follows(bar), "a scroll while stopped");
+}
+
+/// The other clip of the group brought to the front is a clip revealed.
+#[test]
+fn another_clip_brought_to_the_front_is_followed_again() {
+    let mut t = T::open();
+    let ([third, _], bar) = t.three_open();
+    t.view_bars(0.5);
+    t.play();
+    t.scroll_time(true, bar / 8);
+    assert!(!t.follows(bar));
+    t.app.keys_follow(third);
+    t.frames(1);
+    let rel = t.playhead_at(2 * bar + bar * 3 / 4);
+    assert!(t.on_screen(rel), "{rel}: {:?}", t.view());
+}

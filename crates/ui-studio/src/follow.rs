@@ -1,11 +1,19 @@
 //! Following the playhead in the Editor: the one paging decision of the piano roll (ticks from the
 //! foreground clip's start) and the audio editor (session samples). A pure function of positions
 //! in one unit; the callers decide when it applies (playing, no gesture held).
+//!
+//! Moving the view by hand while the transport plays stops following ([`Hand`], ADR 0067 decision 9).
+
+use crate::StudioApp;
 
 /// The view pages when the playhead passes this part of its width.
 const PAGE_AT: f64 = 0.97;
 /// A page puts the playhead this part of the width in from the left edge.
 const LEAD: f64 = 0.05;
+
+/// A ruler drag zooms by its height and scrolls by its width: from this many points sideways, what
+/// egui takes for a drag rather than a click, it is a scroll by hand.
+pub(crate) const DRAG_SCROLLS: f32 = 6.0;
 
 /// The editable cycle of a looped clip with repeats, while the playhead is inside that clip.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -29,13 +37,79 @@ pub(crate) fn paged(scroll: f64, width: f64, pos: f64, span: (f64, f64), cycle: 
     if !(pos >= span.0 && pos < span.1) {
         return scroll;
     }
-    let at = cycle.map_or(pos, |c| c.at);
-    let end_shown = cycle.is_some_and(|c| scroll + width >= c.end);
-    if at >= scroll && (end_shown || at <= scroll + width * PAGE_AT) {
+    if !leaves(scroll, width, pos, cycle) {
         return scroll;
     }
-    let page = at - width * LEAD;
+    let page = cycle.map_or(pos, |c| c.at) - width * LEAD;
     cycle.map_or(page, |c| page.min((c.end - width).max(c.lo)))
+}
+
+/// Whether the playhead at `pos` (with `cycle`, at its position there) is where a followed view
+/// pages: before the left edge, or off the right 3 percent unless the cycle's end is on screen.
+pub(crate) fn leaves(scroll: f64, width: f64, pos: f64, cycle: Option<Cycle>) -> bool {
+    let at = cycle.map_or(pos, |c| c.at);
+    let end_shown = cycle.is_some_and(|c| scroll + width >= c.end);
+    at < scroll || (!end_shown && at > scroll + width * PAGE_AT)
+}
+
+/// A move of the view in time by hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Move {
+    Scroll,
+    Zoom,
+}
+
+/// One editor's view and the hand on it: whether it may follow. While the transport plays, any
+/// scroll in time stops following, wherever the playhead is and whether or not one is drawn, and a
+/// zoom does when it takes the playhead from where following keeps it. Following starts again at
+/// the next playback start and at a locate, whoever asks for them ([`StudioApp::resume_following`]),
+/// and when the editor opens, reveals or fits a clip; not at a wrap, a repeat, an unmute or a scroll
+/// back to the playhead. View state: never saved.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Hand {
+    moved: Option<Move>,
+    stopped: bool,
+}
+
+impl Hand {
+    /// The view was scrolled in time by hand.
+    pub(crate) fn scrolled(&mut self) {
+        self.moved = Some(Move::Scroll);
+    }
+
+    /// The view was zoomed in time by hand (a scroll in the same frame counts before it).
+    pub(crate) fn zoomed(&mut self) {
+        self.moved.get_or_insert(Move::Zoom);
+    }
+
+    pub(crate) fn resume(&mut self) {
+        *self = Hand::default();
+    }
+
+    /// Once a frame, before following: takes what the hand did, `leaves` saying whether the playhead
+    /// is where a followed view would page, and returns whether the view may follow.
+    pub(crate) fn follows(&mut self, playing: bool, leaves: bool) -> bool {
+        self.stopped |= playing
+            && match self.moved.take() {
+                Some(Move::Scroll) => true,
+                Some(Move::Zoom) => leaves,
+                None => false,
+            };
+        !self.stopped
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stopped(self) -> bool {
+        self.stopped
+    }
+}
+
+impl StudioApp {
+    /// Both editors follow again: playback started, or its position was moved.
+    pub(crate) fn resume_following(&mut self) {
+        self.keys.hand.resume();
+        self.clip_editor.hand.resume();
+    }
 }
 
 #[cfg(test)]

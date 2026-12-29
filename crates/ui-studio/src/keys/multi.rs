@@ -267,6 +267,7 @@ impl StudioApp {
         }
         if self.keys.others.contains(&clip) {
             self.keys_foreground(clip);
+            self.keys.hand.resume();
             self.keys_leave_repeats(clip);
         } else {
             self.open_keys(clip);

@@ -593,6 +593,8 @@ mod app_follow_session_tests;
 #[cfg(test)]
 mod app_follow_tests;
 #[cfg(test)]
+mod app_follow_view_tests;
+#[cfg(test)]
 mod app_idle_tempo_tests;
 #[cfg(test)]
 mod app_record_sweep_tests;

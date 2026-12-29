@@ -175,8 +175,10 @@ fn stack_view(app: &mut StudioApp, ui: &mut Ui, s: &Session, area: Rect, o: &Ope
         if std::mem::take(&mut e.fit) {
             e.view = fitted(c, width);
             e.reveal = false;
+            e.hand.resume();
         }
         if std::mem::take(&mut e.reveal) {
+            e.hand.resume();
             // Back to the start of the clip's editable span with the opening margin, the zoom kept.
             // For a looped clip the margin is at most a tenth of the view, or a long cycle seen
             // close would come back to a view that ends before it (#966).
@@ -345,8 +347,12 @@ fn stack_view(app: &mut StudioApp, ui: &mut Ui, s: &Session, area: Rect, o: &Ope
     // Following (decision 9): only while the playhead is inside the open clip, never while a
     // gesture is held, never for a muted clip, an inactive track or a stopped transport. In a
     // looped clip it stays on the cycle being edited (#966).
-    if moving && app.clip_editor.gesture.is_none() {
-        let v = app.clip_editor.view;
+    // A move of the view by hand stops it, judged at the heard position whether or not the clip sounds.
+    let v = app.clip_editor.view;
+    let heard = app.heard_position();
+    let left = crate::follow::leaves(v.scroll, v.span(width), heard as f64, follow_cycle(c, heard));
+    let follows = app.clip_editor.hand.follows(app.is_playing(), left);
+    if follows && moving && app.clip_editor.gesture.is_none() {
         app.clip_editor.view = v.followed(width, at as f64, (c.start as f64, c.end() as f64), follow_cycle(c, at));
     }
     if app.is_playing() {
@@ -802,17 +808,21 @@ fn input(app: &mut StudioApp, ui: &mut Ui, s: &Session, ruler: Rect, source_rule
             if resp.drag_started()
                 && let Some(press) = ui.input(|i| i.pointer.press_origin())
             {
-                app.clip_editor.gesture = Some(Gesture::RulerZoom { spp: v.spp, anchor: v.pos(x0, press.x), press_y: press.y });
+                app.clip_editor.gesture = Some(Gesture::RulerZoom { spp: v.spp, anchor: v.pos(x0, press.x), press });
             }
             if resp.dragged()
-                && let Some(Gesture::RulerZoom { spp, anchor, press_y }) = app.clip_editor.gesture
+                && let Some(Gesture::RulerZoom { spp, anchor, press }) = app.clip_editor.gesture
                 && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
             {
                 // Down zooms in, up zooms out (the piano roll's ruler).
-                let z = (spp * (-(pos.y - press_y) * 0.01).exp() as f64).clamp(limits.0, limits.1);
+                let z = (spp * (-(pos.y - press.y) * 0.01).exp() as f64).clamp(limits.0, limits.1);
                 app.clip_editor.view = View { spp: z, scroll: anchor - f64::from(pos.x - x0) * z };
+                if (pos.x - press.x).abs() >= crate::follow::DRAG_SCROLLS {
+                    app.clip_editor.hand.scrolled();
+                }
             }
             if resp.drag_stopped() {
+                app.clip_editor.hand.zoomed();
                 app.clip_editor.gesture = None;
             }
         }
@@ -825,11 +835,13 @@ fn input(app: &mut StudioApp, ui: &mut Ui, s: &Session, ruler: Rect, source_rule
     let (delta, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
     if (zoom - 1.0).abs() > 1e-4 {
         app.clip_editor.view = v.zoomed(1.0 / f64::from(zoom), v.pos(x0, pos.x), pos.x - x0, limits);
+        app.clip_editor.hand.zoomed();
         return;
     }
     let d = if delta.x.abs() > delta.y.abs() { delta.x } else { delta.y };
     if d.abs() > 0.1 {
         let by = crate::arrange::wheel_pan(ui, d) * v.span(width);
         app.clip_editor.view.scroll -= by;
+        app.clip_editor.hand.scrolled();
     }
 }

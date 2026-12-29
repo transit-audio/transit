@@ -295,6 +295,8 @@ pub struct KeysState {
     /// Bring the open clips back into view on the next frame, zoom and pitch kept (a double-click
     /// on the clip already open, #785).
     reveal: bool,
+    /// Whether the view follows the playhead: not after a move by hand while playing.
+    pub(crate) hand: crate::follow::Hand,
     pub active: bool,
     /// Auditioned notes still sounding: (track, pitch, earliest release time).
     held: Vec<(TrackId, u8, f64)>,
@@ -348,6 +350,7 @@ impl Default for KeysState {
             top: 0.0,
             fit: false,
             reveal: false,
+            hand: crate::follow::Hand::default(),
             active: false,
             held: Vec::new(),
             auditions: 0,
@@ -1210,6 +1213,7 @@ fn wheel(app: &mut StudioApp, ui: &Ui, map: &Map, body: Rect) {
             let z = (app.ui.keys.px_per_quarter * zoom).clamp(8.0, 800.0);
             app.ui.keys.px_per_quarter = z;
             app.keys.scroll = anchor - f64::from(pos.x - map.gx0) / (f64::from(z) / PPQ as f64);
+            app.keys.hand.zoomed();
         }
         return;
     }
@@ -1223,6 +1227,7 @@ fn wheel(app: &mut StudioApp, ui: &Ui, map: &Map, body: Rect) {
     // Shift+vertical arrives as a horizontal delta already (see `arrange::wheel_pan`).
     if delta.x.abs() > 0.1 {
         app.keys.scroll -= crate::arrange::wheel_pan(ui, delta.x) * f64::from(body.max.x - map.gx0) / map.ppt;
+        app.keys.hand.scrolled();
     }
     if delta.y.abs() > 0.1 {
         app.keys.top = map.rows.pitch(map.rows.rank(app.keys.top) + delta.y / map.kh);

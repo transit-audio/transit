@@ -437,6 +437,11 @@ impl StudioApp {
             report = self.lifecycle.evidence_lane_loss(&mut self.admission.evidence, runtime, publisher, dropped);
         }
         self.note_established(records.iter().filter(|r| Some(r.runtime) == publisher));
+        // A start or a locate the callback applied, from transit or from the followed clock.
+        use transit_playback::player::applied::AppliedKind;
+        if records.iter().any(|r| Some(r.runtime) == publisher && matches!(r.kind, AppliedKind::Start | AppliedKind::Locate)) {
+            self.resume_following();
+        }
         if !records.is_empty() {
             let drained: Vec<lc::Drained<Sequence>> = records
                 .iter()

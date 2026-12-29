@@ -83,6 +83,7 @@ impl StudioApp {
         let limits = self.clip_editor.layout.zoom_limits;
         let limits = if limits.1 > 0.0 { limits } else { (f64::MIN_POSITIVE, f64::MAX) };
         self.clip_editor.view = v.zoomed(factor, anchor, ax, limits);
+        self.clip_editor.hand.zoomed();
     }
 
     /// Zoom to Clip (Z with no range, Decided 7): the clip fitted with the opening margin, a
@@ -100,12 +101,14 @@ impl StudioApp {
             self.clip_editor.before_zoom = Some(before);
         }
         self.clip_editor.view = fitted;
+        self.clip_editor.hand.resume();
     }
 
     /// X: back to the view before the last Zoom to Clip.
     pub fn clip_editor_zoom_back(&mut self) {
         if let Some(v) = self.clip_editor.before_zoom.take() {
             self.clip_editor.view = v;
+            self.clip_editor.hand.zoomed();
         }
     }
 
@@ -113,5 +116,6 @@ impl StudioApp {
     pub fn clip_editor_page(&mut self, later: bool) {
         let (width, _) = self.clip_editor_width();
         self.clip_editor.view = self.clip_editor.view.paged(width, later);
+        self.clip_editor.hand.scrolled();
     }
 }
