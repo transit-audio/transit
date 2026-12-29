@@ -687,6 +687,23 @@ pub fn left_hidden(clip: &Clip, tick: i64) -> bool {
     tick < 0 && left_edge_hides(clip)
 }
 
+/// The earliest tick an edit may put an event of `clip` at: where the material the clip plays
+/// begins (#988). That is the clip's start, or the start of its loop when a split or a start trim
+/// left the loop starting before the clip: the notes there have negative ticks and every later cycle
+/// plays them. An event already earlier than this is where it is stored; editing it does not move it.
+pub fn first_tick(s: &Session, clip: &Clip) -> i64 {
+    midi_loop_frame(s, clip).map_or(0, |frame| {
+        let start = frame.grid.map_or_else(
+            || {
+                s.tempo.samples_to_ticks(frame.origin.saturating_add(frame.range.start), s.sample_rate)
+                    - s.tempo.samples_to_ticks(frame.origin, s.sample_rate)
+            },
+            |g| g.start - g.origin,
+        );
+        start.min(0)
+    })
+}
+
 /// Pedal controllers the clip-end release covers: 16 channels times sustain, sostenuto, soft, hold
 /// 2. The clip-end release indexes them by destination channel, the chase by controller only.
 const PEDAL_SLOTS: usize = 64;
