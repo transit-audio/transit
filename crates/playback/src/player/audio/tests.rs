@@ -1411,4 +1411,5 @@ mod press_copy;
 mod preview;
 mod record_off;
 mod speed;
+mod stopped_reset;
 mod write_play;

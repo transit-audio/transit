@@ -76,6 +76,35 @@ impl transit_dsp::Plugin for Varlat {
     }
 }
 
+/// While set, `clap:test.failswitch` puts out NaN (one test uses it).
+pub(in crate::player::audio) static FAILSWITCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A fake that passes its input, or fills the block with NaN while [`FAILSWITCH`] is set.
+struct FailSwitch(Box<dyn transit_dsp::Plugin>);
+
+impl transit_dsp::Plugin for FailSwitch {
+    fn info(&self) -> &'static transit_dsp::PluginInfo {
+        self.0.info()
+    }
+    fn prepare(&mut self, sr: f32, mb: usize, ch: usize) {
+        self.0.prepare(sr, mb, ch);
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn set_param(&mut self, id: &str, v: f32) -> bool {
+        self.0.set_param(id, v)
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        self.0.param(id)
+    }
+    fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        if FAILSWITCH.load(std::sync::atomic::Ordering::Relaxed) {
+            io.iter_mut().for_each(|c| c.iter_mut().take(frames).for_each(|x| *x = f32::NAN));
+        }
+    }
+}
+
 /// Samples of history a delaying fake keeps.
 const RING: usize = 8_192;
 
@@ -233,6 +262,7 @@ pub(in crate::player::audio) fn make(spec: &InstanceSpec) -> Option<NewInstance>
         id if id.starts_with("clap:test.lat.") => {
             Box::new(Latent { inner: transit_dsp::create("gain")?, figure: id["clap:test.lat.".len()..].parse().ok()? })
         }
+        "clap:test.failswitch" => Box::new(FailSwitch(transit_dsp::create("gain")?)),
         "clap:test.varlat" => Box::new(Varlat { inner: transit_dsp::create("gain")?, figure: &VARLAT }),
         // The factory's instances are not prepared by the plan: the history is made here, on the
         // control thread, for up to eight channels.
