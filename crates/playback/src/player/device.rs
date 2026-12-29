@@ -145,6 +145,12 @@ pub struct Player {
     pub paired_input: Option<String>,
     /// The audio system (cpal host) of the open device: "ASIO", "WASAPI", ...; empty for the silent clock.
     pub device_system: String,
+    /// The render endpoint the output stream opened, as the open resolved it (the default output
+    /// of that moment when none was chosen), by the audio system's own identifier; `None` for the
+    /// silent clock and for an output opened through the cpal backend, which does not report
+    /// that identifier. What System Audio's captured endpoint is compared with
+    /// ([`crate::system_audio::monitoring`]).
+    pub output_endpoint: Option<crate::system_audio::RenderEndpoint>,
     /// The open device is served by a native backend (WASAPI or ASIO, ADR 0016 and its draft ASIO
     /// amendment), not cpal; `device_system` says which.
     pub native_backend: bool,
@@ -286,6 +292,9 @@ impl Player {
     }
     pub fn set_input(&self, input: Arc<record::InputRing>) -> Result<SessionRequestId, PlayerError> {
         let system = input.system_channel().and_then(|c| u16::try_from(c).ok());
+        // Before the plan can read the ring: whether its System Audio pair is heard beside this
+        // output (it is not until this says so).
+        self.judge_system_audio(&input);
         let id = self.owner()?.set_input(Some(Arc::clone(&input)))?;
         self.plan_input.set(true);
         if let Ok(mut ring) = self.plan_ring.try_borrow_mut() {
@@ -927,6 +936,7 @@ mod plugin_api;
 mod plugin_state_api;
 mod realtime_render;
 mod recording_api;
+mod system_audio;
 mod telemetry_api;
 mod transport_api;
 
@@ -952,6 +962,8 @@ mod external_tests;
 mod monitor_armed_tests;
 #[cfg(test)]
 mod realtime_render_tests;
+#[cfg(test)]
+mod system_audio_tests;
 #[cfg(test)]
 mod tests;
 

@@ -28,6 +28,12 @@
 //! drivers), a full one drops and counts. The capture has no timeline relation to the session: its
 //! latency (the loopback stream's plus the ring's target) is reported, not compensated.
 //!
+//! **Monitoring.** A capture of the output the session itself plays to is recorded and metered
+//! but never played: it would return the session's output to itself. [`monitoring`] decides it
+//! from the two endpoints the opens resolved, the output a live input is handed to publishes the
+//! answer to the input's ring, and the plan's render takes a pair that is not heard out of the
+//! mix's input, so no route can carry it.
+//!
 //! Linux delivers monitor sources through the JACK and ALSA paths already; [`monitor_label`]
 //! names them in Audio Devices. macOS needs a virtual device (#24).
 

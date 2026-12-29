@@ -44,6 +44,7 @@ impl Player {
                     }
                 };
                 check_input_rate(recorder.sample_rate, self.device_rate)?;
+                self.judge_system_audio(&recorder.monitor);
                 let system = config.system.as_deref().unwrap_or(&self.device_system);
                 log_input_open(
                     &recorder,
@@ -57,6 +58,7 @@ impl Player {
             HeldInput::Held(slot) => {
                 let recorder = slot.take().ok_or("audio input is already open")?;
                 recorder.monitor.clear_monitor();
+                self.judge_system_audio(&recorder.monitor);
                 Ok(*recorder)
             }
             HeldInput::Failed(error) => Err(error.clone()),

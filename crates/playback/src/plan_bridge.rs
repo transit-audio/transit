@@ -150,6 +150,9 @@ struct Buffers {
     /// The device channel of each sink channel, which follow Main's in `output` (ADR 0015).
     sink_dest: Vec<u16>,
     input_storage: Vec<Vec<f32>>,
+    /// The meter's storage for live input channels withheld from the mix (the System Audio pair
+    /// of an input that carries one); it travels with `input_storage`.
+    withheld_storage: Vec<Vec<f32>>,
     input: Option<Arc<InputRing>>,
     meters: Arc<MeterBank>,
     fold: [(f32, f32); MAX_CHANNELS],
@@ -170,9 +173,13 @@ impl Buffers {
         let sinks = transit_mix::plan_sinks(session, io, target.out_channels);
         let sink_channels = sinks.channels();
         let input_channels = input.as_ref().map_or(0, |r| r.channels.load(Ordering::Relaxed).clamp(1, u16::MAX as usize));
+        // Room to meter the System Audio pair while it is withheld from the mix: whether it is
+        // withheld can change while this plan plays, so the room is there whenever the pair is.
+        let withheld_channels = input.as_ref().and_then(|r| r.system_channel()).map_or(0, |_| crate::record::SYSTEM_PAIR);
         let block = target.max_block.clamp(16, 16_384) as usize;
         let bytes = channels
             .checked_add(input_channels)
+            .and_then(|n| n.checked_add(withheld_channels))
             .and_then(|n| n.checked_add(sink_channels))
             .and_then(|n| {
                 block
@@ -202,6 +209,7 @@ impl Buffers {
             main_dest: main_destination(io, channels, usize::from(target.out_channels)),
             sink_dest: sinks.destinations(),
             input_storage: vec![vec![0.0; block]; input_channels],
+            withheld_storage: vec![vec![0.0; block]; withheld_channels],
             monitoring: session.tracks.iter().any(|t| {
                 (t.mixer.input_monitor || t.mixer.record_arm) && (input.is_some() || matches!(t.kind, TrackKind::Instrument | TrackKind::Midi))
             }),
@@ -575,6 +583,7 @@ pub fn pair(target: RenderTarget, limits: PlanLimits) -> (Control, Audio) {
         main_dest: Vec::new(),
         sink_dest: Vec::new(),
         input_storage: Vec::new(),
+        withheld_storage: Vec::new(),
         input: None,
         meters: Arc::clone(&meters),
         fold: [(0.0, 0.0); MAX_CHANNELS],
@@ -1068,6 +1077,9 @@ impl Audio {
                 std::mem::swap(&mut mix.input, &mut buffers.input_storage);
                 // input_storage belongs to the displaced plan and travels back in the envelope.
                 std::mem::swap(&mut buffers.input_storage, &mut env.buffers.input_storage);
+                // The withheld channels' meter storage, the same way.
+                mix.swap_withheld_storage(&mut buffers.withheld_storage);
+                std::mem::swap(&mut buffers.withheld_storage, &mut env.buffers.withheld_storage);
                 // The envelope now holds the displaced Session; the engine holds the adopted one.
                 let old = Arc::clone(env.plan.plan().session());
                 adopted(Adopted { old: &old, new: &new, looped: env.looped, mix });
@@ -1275,6 +1287,11 @@ impl Audio {
             }
             (None, _) => false,
         };
+        // System Audio that records the output this plan plays to is taken out of the mix's input
+        // here, where the input enters it (recorded and metered, never played): no route, send,
+        // bus or hardware output can then carry it. One answer per block, from the ring.
+        let withheld = self.buffers.input.as_ref().and_then(|input| input.withheld_system_channels());
+        self.mix.withhold_input(withheld, frames);
         self.mix.render_active(position, frames, &mut self.buffers.output);
         self.buffers.meters.publish(&self.mix);
         // Full means an older report still awaits control. The next render tries its current

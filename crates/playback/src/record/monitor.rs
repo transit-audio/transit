@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex};
 
 mod aligned;
 pub use aligned::Coordinates;
+mod system;
+pub(crate) use system::PAIR as SYSTEM_PAIR;
 
 /// Lifetime monitor diagnostics. Independent fields may straddle a callback.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -242,6 +244,10 @@ pub struct InputRing {
     /// The first channel of the System Audio pair (#268) the input carries after the device's
     /// own, `usize::MAX` for none. Set once, before the ring is shared.
     system_channel: AtomicUsize,
+    /// Whether the pair is heard (the codes of `system`): not heard until an output says so.
+    system_monitoring: AtomicU8,
+    /// The render endpoint the pair's capture records, once it is attached and said which.
+    system_capture: std::sync::OnceLock<crate::system_audio::RenderEndpoint>,
     /// Capture losses: pushes that dropped input frames (a full FIFO, contention, a fault, a
     /// partial frame). Each one invalidates the aligned read's anchor (rule 9's capture loss): a
     /// count of accepted frames alone never bridges a loss.
@@ -311,6 +317,8 @@ impl InputRing {
             align_pending: std::sync::atomic::AtomicBool::new(false),
             last_push_frames: AtomicUsize::new(0),
             system_channel: AtomicUsize::new(usize::MAX),
+            system_monitoring: AtomicU8::new(system::UNKNOWN),
+            system_capture: std::sync::OnceLock::new(),
             aligned_backlog_blocks: if paired { ALIGNED_BACKLOG_BLOCKS_PAIRED } else { ALIGNED_BACKLOG_BLOCKS_UNPAIRED },
             counters: MonitorCounters::default(),
             losses: AtomicU64::new(0),
@@ -318,17 +326,6 @@ impl InputRing {
             origin: AtomicU64::new(u64::MAX),
             progress: std::sync::OnceLock::new(),
         })
-    }
-
-    /// The first channel of the System Audio pair this input carries, if it does.
-    pub fn system_channel(&self) -> Option<usize> {
-        let c = self.system_channel.load(Ordering::Relaxed);
-        (c != usize::MAX).then_some(c)
-    }
-
-    /// Control thread, before the ring is shared: the input carries System Audio from `channel`.
-    pub(crate) fn set_system_channel(&self, channel: usize) {
-        self.system_channel.store(channel, Ordering::Relaxed);
     }
 
     /// Control thread, before the ring is shared: publish the reader's position (as an input

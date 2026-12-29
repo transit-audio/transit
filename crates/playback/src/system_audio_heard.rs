@@ -8,6 +8,8 @@
 //! identifiers of two systems cannot be compared). In every other case it is not heard: the same
 //! endpoint, an endpoint either open did not name, or a session on a system whose devices cannot be
 //! matched to a loopback endpoint (an ASIO driver does not say which endpoint it plays through).
+//! An output opened through a backend that names devices by display name, not by the system's
+//! own endpoint identifier, is an endpoint that open did not name.
 //!
 //! **One endpoint per session.** A session opens one output device: Main, every extra hardware
 //! output, hardware send and hardware insert send are channels of that one endpoint. So the answer

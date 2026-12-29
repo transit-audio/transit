@@ -710,11 +710,19 @@ impl Recorder {
     /// session's output started).
     pub fn attach_system_audio(&mut self, opened: crate::system_audio::Opened) {
         self.system_audio.attach(opened);
+        // The pair is not heard until the output this input feeds has compared the endpoints.
+        self.monitor.set_system_capture(self.system_audio.captured().cloned());
     }
 
     /// What Audio Devices shows of System Audio (reading it resets the level meter's peaks).
     pub fn system_audio_report(&self) -> crate::system_audio::Report {
-        self.system_audio.report(self.sample_rate)
+        crate::system_audio::Report { monitoring: self.monitor.system_monitoring(), ..self.system_audio.report(self.sample_rate) }
+    }
+
+    /// Whether the System Audio pair of this input is heard, and why not; `None` when the input
+    /// carries no running capture. Reads no meter (unlike [`Self::system_audio_report`]).
+    pub fn system_audio_monitoring(&self) -> Option<crate::system_audio::Monitoring> {
+        self.system_audio.running().then(|| self.monitor.system_monitoring())
     }
 
     /// Start the input stream.
@@ -1355,4 +1363,5 @@ mod writer_start;
 use writer_start::WriterStart;
 
 mod monitor;
+pub(crate) use monitor::SYSTEM_PAIR;
 pub use monitor::{ALIGNED_BACKLOG_BLOCKS_PAIRED, ALIGNED_BACKLOG_BLOCKS_UNPAIRED, Coordinates, InputRing, MonitorTelemetry};
