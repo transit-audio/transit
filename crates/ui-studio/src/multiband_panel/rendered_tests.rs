@@ -16,6 +16,8 @@ const BLOCK: usize = 256;
 
 /// The app's session with a tone on the device's track, and the engine that renders it.
 struct Rendered {
+    /// The tone is a square wave: every frame peaks alike.
+    square: bool,
     mix: MixEngine,
     plans: PlanCompiler,
     generation: PlanGeneration,
@@ -31,6 +33,7 @@ impl Rendered {
             plans: PlanCompiler::new(target, PlanLimits::default()),
             generation: PlanGeneration::EMPTY,
             pos: 0,
+            square: false,
         };
         t.app.builtin_editor.hub = Some(r.plans.scope_hub());
         r
@@ -42,7 +45,9 @@ impl Rendered {
         let mut s = (*t.app.engine.session_arc()).clone();
         assert_eq!(s.sample_rate.as_f64(), f64::from(SR));
         let len = SR as usize * 10;
-        let tone = |peak: f32| (0..len).map(|n| peak * (std::f32::consts::TAU * 1000.0 * n as f32 / SR as f32).sin()).collect::<Vec<f32>>();
+        let wave = |n: usize| (std::f32::consts::TAU * 1000.0 * n as f32 / SR as f32).sin();
+        let square = |n: usize| if (n / 24).is_multiple_of(2) { 1.0 } else { -1.0 };
+        let tone = |peak: f32| (0..len).map(|n| peak * if self.square { square(n) } else { wave(n) }).collect::<Vec<f32>>();
         let channels = if format == ChannelFormat::Mono { vec![tone(0.5)] } else { vec![tone(0.5), tone(0.25)] };
         s.pool.insert(SourceId(1), Arc::new(SourceAudio::new(AudioBuffer { sample_rate: SR, channels })));
         let id = s.new_clip_id();
@@ -135,5 +140,35 @@ fn a_bypassed_device_shows_nothing_in_the_panel_or_the_title_bar_while_the_tone_
             assert!(p.wells.iter().all(|w| w.fills == 0), "Low Latency: {by_mode}, frame {frame}: {:?}", p.wells);
             assert_eq!((bar(&t), p.title.readout.as_str()), (0.0, "-inf dB"), "Low Latency: {by_mode}, frame {frame}");
         }
+    }
+}
+
+/// A square wave's blocks are all alike, so only the count of frames written tells a new one from
+/// the last one before the bypass.
+#[test]
+fn a_released_bypass_leaves_the_title_bars_meter_empty_until_the_device_plays_again() {
+    for by_mode in [false, true] {
+        let (mut t, tr) = T::open();
+        let mut r = Rendered::new(&mut t);
+        r.square = true;
+        r.adopt(&t, tr, ChannelFormat::Mono);
+        t.frames(2); // the open window switches the tap on
+        r.play(&mut t, 30);
+        let shown = |t: &T| t.panel(tr).title.readout.clone();
+        assert_eq!(shown(&t), "-6.0 dB", "negative control: the meter runs");
+        for _ in 0..2 {
+            if by_mode {
+                t.low_latency = if t.low_latency.is_empty() { vec![t.window(tr).uid] } else { Vec::new() };
+            } else {
+                t.app.toggle_bypass(tr, SLOT).unwrap();
+            }
+            for frame in 0..30 {
+                t.frames(1);
+                assert_eq!(shown(&t), "-inf dB", "Low Latency: {by_mode}, bypassed or released, frame {frame}");
+            }
+        }
+        r.adopt(&t, tr, ChannelFormat::Mono);
+        r.play(&mut t, 1);
+        assert_eq!(shown(&t), "-6.0 dB", "the first new block shows (Low Latency: {by_mode})");
     }
 }

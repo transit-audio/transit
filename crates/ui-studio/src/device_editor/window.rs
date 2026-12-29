@@ -79,8 +79,8 @@ pub fn handles(plugin: &str) -> bool {
 /// The windows' memory between frames.
 #[derive(Debug, Default)]
 pub struct State {
-    /// The title bars' output meters' displayed levels by insert uid.
-    pub meters: HashMap<u64, f32>,
+    /// The title bars' output meters by insert uid.
+    pub(crate) meters: HashMap<u64, super::title_bar::OutputMeter>,
     /// The Compressor's gain-reduction meters' displayed reductions (dB) by insert uid.
     pub gr: HashMap<u64, f32>,
     /// The Compressor's operating points' displayed input levels (dB) by insert uid, once a level
