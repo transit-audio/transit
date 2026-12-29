@@ -5,9 +5,10 @@
 //! a stop is a part of the pass. How often the host looks at the transport changes nothing here.
 //!
 //! **Nothing in transit installs or reads this yet**: without [`Audio::set_pass_boundaries`] every call
-//! below returns at once, and a pass still ends at the followed stop. What ends a pass whose master
-//! stopped, and what a pass of [`PARTS`] parts does at the next start, is decided where the records are first
-//! read: here its records close, and the transport is told nothing.
+//! below returns at once, and a pass ends at the followed stop (`Audio::end_recording`). One that has parts is
+//! never ended so ([`Transport::pass_has_parts`]): what ends one whose master stopped, and what one of
+//! [`PARTS`] parts does at the next start, is decided where the records are first read: here its records close, and
+//! the transport is told nothing.
 //!
 //! Everything is allocated on Main. The audio thread copies records into two rings and entries into the
 //! history of what was played ([`pass_history`]): no allocation, no lock, no wait.
@@ -544,6 +545,13 @@ impl Transport {
         if followed && installed {
             boundaries.begin(Pass { ticket: ticket.sequence(), part: 0, from: point.position.sample, open: true }, begins, &placing(session));
         }
+    }
+
+    /// The transport records a pass that has parts: it goes on over its master's stops and starts, and its records
+    /// alone say where it ends. Any other pass ends at the first of them, records or not.
+    pub(super) fn pass_has_parts(&self) -> bool {
+        let of = |b: &PassBoundaries| b.bounds.is_some() && b.set.as_ref().map(|set| set.ticket) == self.pass.map(|ticket| ticket.sequence());
+        self.pass.is_some() && self.boundaries.as_deref().is_some_and(of)
     }
 
     /// Playback stopped at the next output frame.

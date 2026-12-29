@@ -295,7 +295,7 @@ impl Audio {
             self.transport.boundary_fill_ends(false);
             self.faulted = true;
             self.transport.playing = false;
-            self.shared.playing.store(false, Ordering::Relaxed);
+            self.shared.playing.store(false, Ordering::Release);
             self.plans.fault();
             self.actions.fault();
             self.sources.fault();

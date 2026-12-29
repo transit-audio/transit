@@ -427,7 +427,7 @@ impl Audio {
         if let Some(midi) = &mut self.midi {
             midi.fault();
         }
-        self.shared.playing.store(false, Ordering::Relaxed);
+        self.shared.playing.store(false, Ordering::Release);
         self.publish_count_in();
     }
     /// Construct on main from the owner's exact endpoint bundle, before starting
@@ -677,7 +677,7 @@ impl Audio {
             self.plans.processing().set_transport_epoch(transit_mix::TransportEpoch(self.transport.epoch));
             self.plans.reset();
             self.shared.publish_position(end, self.transport.map_fp);
-            self.shared.playing.store(false, Ordering::Relaxed);
+            self.shared.playing.store(false, Ordering::Release);
         }
         Ok(())
     }
@@ -771,7 +771,7 @@ impl Audio {
             self.service_lanes(budget);
         }
         self.service_midi(budget);
-        self.shared.playing.store(self.transport.playing && !self.faulted, Ordering::Relaxed);
+        self.shared.playing.store(self.transport.playing && !self.faulted, Ordering::Release);
         self.publish_count_in();
     }
 
@@ -1118,6 +1118,8 @@ mod follow_audio_tests;
 mod follow_compensation_tests;
 #[cfg(test)]
 mod follow_cycle_tests;
+#[cfg(test)]
+mod follow_end_tests;
 #[cfg(test)]
 mod follow_external_tests;
 #[cfg(test)]

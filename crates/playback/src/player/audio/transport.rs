@@ -612,7 +612,7 @@ impl Transport {
         };
         shared.publish_position(shown, self.map_fp);
         shared.output_frame.store(self.timeline.next_output(), Ordering::Relaxed);
-        shared.playing.store(self.playing, Ordering::Relaxed);
+        shared.playing.store(self.playing, Ordering::Release);
         Ok(())
     }
 }

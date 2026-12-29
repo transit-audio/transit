@@ -556,8 +556,10 @@ impl Player {
     pub fn preview(&self) -> Option<&crate::preview::Preview> {
         self.preview.as_ref()
     }
+    /// Playback runs, as of the callback's last word. Seen stopped, so is everything the callback said
+    /// before it, where a followed clock ended the recording among it.
     pub fn is_playing(&self) -> bool {
-        self.shared.playing.load(Ordering::Relaxed)
+        self.shared.playing.load(Ordering::Acquire)
     }
     pub fn copy_meters(&self, out: &mut MeterSnapshot) -> Result<(), PlayerError> {
         self.owner()?.copy_meters(out);
@@ -731,7 +733,7 @@ fn render_held(
         fault.failed.store(true, Ordering::Release);
     }
     if fault.failed.load(Ordering::Acquire) || fault.gone.load(Ordering::Acquire) {
-        shared.playing.store(false, Ordering::Relaxed);
+        shared.playing.store(false, Ordering::Release);
         fault.telemetry.fault_silence_frames.fetch_add((out.len() / channels.max(1)) as u64, Ordering::Relaxed);
     }
     true
