@@ -155,7 +155,7 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
     paint_grid(ui, &s, &map, grid, ruler, &cv, &all, &mut layout);
     let preview = preview(app, ui, &map, vel, &all);
     paint_notes(app, ui, &map, grid, vel, &all, preview.as_ref(), &mut layout);
-    paint_loop_ghosts(ui, &map, grid, &cv, &mut layout);
+    paint_loop_ghosts(ui, &s, &map, grid, &cv, &mut layout);
     if app.keys.quantize_open {
         layout.quantize_preview = app.keys_quantize_preview();
         let painter = ui.painter().with_clip_rect(grid);
@@ -225,9 +225,10 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
     layout.step_on = step_cur.is_some();
     layout.playhead = None;
     // What the hand did to the view this frame, judged at the view it left: the zoom is the new one.
-    let rel = to_rel(app.heard_position());
+    let place = cv.place(&s, app.heard_position());
+    let rel = place.rel;
     let w = f64::from(grid.width()) / keys_ppt(&app.ui.keys);
-    let left = crate::follow::leaves(app.keys.scroll.max(least), w, rel as f64, cv.follow_cycle(rel));
+    let left = crate::follow::leaves(app.keys.scroll.max(least), w, rel as f64, cv.follow_cycle(place));
     let follows = app.keys.hand.follows(app.is_playing(), left);
     // No moving playhead and no following when no open clip sounds, as in the audio editor (#966).
     let follow_span = all.follow_span(cv.full);
@@ -237,9 +238,9 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
         // edited, and, dimmed as the repeats are, in the repeat itself when that is on screen (#966).
         // A foreground clip that makes no sound folds nothing: another open clip is what plays.
         let folds = all.front_sounds();
-        let at = if folds { cv.folded(rel) } else { rel };
+        let at = if folds { place.at } else { rel };
         let line = |x: f32, stroke: Stroke| p.line_segment([pos2(x, ruler.min.y), pos2(x, vel.max.y)], stroke);
-        if at != rel {
+        if folds && place.repeat {
             let x = map.x(rel);
             if x >= grid.min.x && x <= grid.max.x {
                 line(x, Stroke::new(1.0, ghost_colors().1));
@@ -253,7 +254,7 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
         // shows of the clips that sound (a looped clip's repeats included); elsewhere the editor
         // stays on its clip (#785). In a clip with repeats it stays on the cycle being edited (#966).
         if follows && app.keys.gesture.is_none() && !app.keys.cc.dragging() {
-            let cycle = cv.follow_cycle(rel).filter(|_| folds);
+            let cycle = cv.follow_cycle(place).filter(|_| folds);
             app.keys.scroll = crate::follow::paged(app.keys.scroll, w, rel as f64, (span_lo as f64, span_hi as f64), cycle);
         }
     }
@@ -886,13 +887,8 @@ fn paint_grid(ui: &Ui, s: &Session, map: &Map, grid: Rect, ruler: Rect, cv: &Cli
             let r = Rect::from_min_max(pos2(map.x(0).max(grid.min.x), grid.min.y), pos2(map.x(start).min(grid.max.x), grid.max.y));
             p.rect_filled(r, 0.0, TOKENS.text_dim.gamma_multiply(0.14));
         }
-        let cycle = end - start;
-        let mut t = end + cycle;
-        let mut n = 0;
-        while t < cv.full && map.x(t) < grid.max.x && n < MAX_GHOSTS {
+        for t in cv.dividers(s).take_while(|t| map.x(*t) < grid.max.x).take(MAX_GHOSTS) {
             p.line_segment([pos2(map.x(t), grid.min.y), pos2(map.x(t), grid.max.y)], Stroke::new(1.0, TOKENS.line.gamma_multiply(0.7)));
-            t += cycle;
-            n += 1;
         }
         let x = map.x(end);
         p.line_segment([pos2(x, grid.min.y), pos2(x, grid.max.y)], Stroke::new(2.0, TOKENS.accent));
@@ -901,8 +897,8 @@ fn paint_grid(ui: &Ui, s: &Session, map: &Map, grid: Rect, ruler: Rect, cv: &Cli
 }
 
 /// A looped clip's repeats: the cycle's notes as dimmed ghosts, as the arranger draws loop-drag cycles.
-fn paint_loop_ghosts(ui: &Ui, map: &Map, grid: Rect, cv: &ClipView, layout: &mut KeysLayout) {
-    layout.loop_ghosts = cv.ghosts((map.tick(grid.min.x).floor() as i64, map.tick(grid.max.x).ceil() as i64)).0;
+fn paint_loop_ghosts(ui: &Ui, s: &Session, map: &Map, grid: Rect, cv: &ClipView, layout: &mut KeysLayout) {
+    layout.loop_ghosts = cv.ghosts(s, (map.tick(grid.min.x).floor() as i64, map.tick(grid.max.x).ceil() as i64)).0;
     let p = ui.painter().with_clip_rect(grid);
     for g in &layout.loop_ghosts {
         let r = map.note_rect(&Note { pitch: g.pitch, velocity: 100, release_velocity: 64, channel: 0, start: g.start, length: g.length });

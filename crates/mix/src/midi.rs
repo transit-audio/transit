@@ -692,16 +692,7 @@ pub fn left_hidden(clip: &Clip, tick: i64) -> bool {
 /// left the loop starting before the clip: the notes there have negative ticks and every later cycle
 /// plays them. An event already earlier than this is where it is stored; editing it does not move it.
 pub fn first_tick(s: &Session, clip: &Clip) -> i64 {
-    midi_loop_frame(s, clip).map_or(0, |frame| {
-        let start = frame.grid.map_or_else(
-            || {
-                s.tempo.samples_to_ticks(frame.origin.saturating_add(frame.range.start), s.sample_rate)
-                    - s.tempo.samples_to_ticks(frame.origin, s.sample_rate)
-            },
-            |g| g.start - g.origin,
-        );
-        start.min(0)
-    })
+    midi_loop_frame(s, clip).map_or(0, |frame| frame.cycle_ticks(s).0.min(0))
 }
 
 /// Pedal controllers the clip-end release covers: 16 channels times sustain, sostenuto, soft, hold
@@ -953,6 +944,65 @@ impl LoopFrame {
                 s.tempo.tick_to_samples(tick.saturating_add(k.saturating_mul(cycle)), sr)
             }
             None => self.origin.saturating_add(rel).saturating_add(k.saturating_mul(self.range.cycle())),
+        }
+    }
+
+    /// The cycle's edges in ticks from the origin's tick, the clip's stored ticks: on the grid the
+    /// frame's own, off it the ticks its sample edges round to (which can be the same tick).
+    pub fn cycle_ticks(&self, s: &Session) -> (i64, i64) {
+        let edge = |x: Samples| self.tick_from_origin(s, self.origin.saturating_add(x));
+        self.grid.map_or_else(|| (edge(self.range.start), edge(self.range.end)), |g| (g.start - g.origin, g.end - g.origin))
+    }
+
+    /// The tick of session sample `at`, from the origin's tick.
+    fn tick_from_origin(&self, s: &Session, at: Samples) -> i64 {
+        s.tempo.samples_to_ticks(at, s.sample_rate).saturating_sub(self.tick_of_origin(s))
+    }
+
+    /// Whether the event stored at `tick` (from the origin's tick) is in the cycle the repeats play.
+    pub fn repeats(&self, s: &Session, tick: i64) -> bool {
+        let base = self.tick_of_origin(s);
+        let rel = s.tempo.tick_to_samples(base.saturating_add(tick), s.sample_rate).saturating_sub(self.origin);
+        rel >= self.range.start && rel < self.range.end
+    }
+
+    fn tick_of_origin(&self, s: &Session) -> i64 {
+        self.grid.map_or_else(|| s.tempo.samples_to_ticks(self.origin, s.sample_rate), |g| g.origin)
+    }
+
+    /// Where the event stored at `tick` lands in cycle `k` (1 is the first repeat), both from the
+    /// origin's tick: [`LoopFrame::cycle_at`] of it, as a tick. Exact on the grid.
+    pub fn repeat_tick(&self, s: &Session, tick: i64, k: i64) -> i64 {
+        if let Some(g) = self.grid {
+            return tick.saturating_add(k.saturating_mul(g.end.saturating_sub(g.start)));
+        }
+        let rel = s.tempo.tick_to_samples(self.tick_of_origin(s).saturating_add(tick), s.sample_rate).saturating_sub(self.origin);
+        self.tick_from_origin(s, self.cycle_at(s, rel, k))
+    }
+
+    /// What plays at session sample `at`: the repeat (0 in the first pass, whatever its length) and
+    /// the tick, from the origin's tick, whose content sounds there. The other way round of
+    /// [`LoopFrame::cycle_at`]: repeat `k` begins at the sample `cycle_at` puts the cycle's start on.
+    /// The caller knows whether `at` is inside the clip.
+    pub fn content_at(&self, s: &Session, at: Samples) -> (i64, i64) {
+        let repeat = |past: i64, cycle: i64| if past < 0 { 0 } else { past / cycle.max(1) + 1 };
+        match self.grid {
+            Some(g) => {
+                let cycle = g.end.saturating_sub(g.start);
+                let tick = s.tempo.samples_to_ticks(at, s.sample_rate);
+                let k = repeat(tick.saturating_sub(g.end), cycle);
+                // Up to half a tick before a repeat rounds to the tick it begins on. A clip with no
+                // first pass is in its first repeat from its start.
+                let least = i64::from(g.end <= g.origin);
+                let begins = s.tempo.tick_to_samples(g.start.saturating_add(k.saturating_mul(cycle)), s.sample_rate);
+                let k = if k > least && begins > at { k - 1 } else { k };
+                (k, tick.saturating_sub(k.saturating_mul(cycle)).saturating_sub(g.origin))
+            }
+            None => {
+                let cycle = self.range.cycle();
+                let k = repeat(at.saturating_sub(self.origin).saturating_sub(self.range.end), cycle);
+                (k, self.tick_from_origin(s, at.saturating_sub(k.saturating_mul(cycle))))
+            }
         }
     }
 

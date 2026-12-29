@@ -134,6 +134,8 @@ mod input_meter_tests;
 mod instance;
 mod key;
 #[cfg(test)]
+mod loop_content_tests;
+#[cfg(test)]
 mod loop_wrap_tests;
 mod low_latency;
 #[cfg(test)]

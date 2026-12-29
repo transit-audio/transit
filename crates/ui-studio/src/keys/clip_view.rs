@@ -15,7 +15,10 @@ pub(super) struct ClipView {
     /// The arrangement length in ticks (equal to `len` unless looped).
     pub(super) full: i64,
     /// The loop cycle `(start, end)` in ticks from the clip start, when the clip has a valid loop.
+    /// The end can be 0, in a right half split on a bar line and saved by an earlier build: only repeats.
     pub(super) cycle: Option<(i64, i64)>,
+    /// How playback repeats that cycle (ADR 0019): every fold and every repeat drawn asks this.
+    pub(super) frame: Option<transit_mix::LoopFrame>,
     /// How early an event may be put: 0, or the cycle's start before it ([`transit_mix::first_tick`]).
     pub(super) first: i64,
     pub(super) notes: Vec<Note>,
@@ -37,17 +40,9 @@ pub(super) fn clip_view(s: &Session, clip: ClipId) -> Option<ClipView> {
     let c0 = s.tempo.samples_to_ticks(c.start, s.sample_rate);
     let full = s.tempo.samples_to_ticks(c.end(), s.sample_rate) - c0;
     // A valid loop: the roll edits the first pass and the cycle (the tick frame playback and the arranger use).
-    let cycle = c
-        .looping
-        .filter(|l| l.is_valid())
-        .map(|l| {
-            let frame = transit_mix::loop_frame(s, c.start, l);
-            let (origin, f) = (frame.origin, frame.range);
-            let o = s.tempo.samples_to_ticks(origin, s.sample_rate);
-            let tick = |x: i64| s.tempo.samples_to_ticks(origin.saturating_add(x), s.sample_rate) - o;
-            (tick(f.start), tick(f.end))
-        })
-        .filter(|(a, b)| b > a && *b > 0);
+    let frame = c.looping.filter(|l| l.is_valid()).map(|l| transit_mix::loop_frame(s, c.start, l));
+    // A cycle too short for the tick grid can round to no tick at all: shown one tick long.
+    let cycle = frame.map(|f| f.cycle_ticks(s)).map(|(a, b)| (a, b.max(a + 1)));
     let len = cycle.map_or(full, |(_, end)| end.min(full));
     let shown = |tick: i64| !transit_mix::left_hidden(c, tick);
     let (note_src, notes): (Vec<usize>, Vec<Note>) = sequence.notes.iter().enumerate().filter(|(_, n)| shown(n.start)).map(|(i, n)| (i, *n)).unzip();
@@ -59,6 +54,7 @@ pub(super) fn clip_view(s: &Session, clip: ClipId) -> Option<ClipView> {
         len,
         full,
         cycle,
+        frame,
         first: transit_mix::first_tick(s, c),
         notes,
         note_src,
@@ -86,6 +82,17 @@ pub(crate) fn ghost_colors() -> (egui::Color32, egui::Color32) {
     (TOKENS.accent.gamma_multiply(GHOST_FILL_ALPHA), TOKENS.accent.gamma_multiply(GHOST_LINE_ALPHA))
 }
 
+/// A position in the clip, in ticks from its start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Place {
+    /// Where it is in the arrangement.
+    pub(super) rel: i64,
+    /// Where what plays there is stored: in a repeat, inside the editable cycle; else `rel`.
+    pub(super) at: i64,
+    /// In a repeat.
+    pub(super) repeat: bool,
+}
+
 impl ClipView {
     /// The sequence indices of `want` (each note matched once): the indices note commands address.
     pub(super) fn sources(&self, want: &[Note]) -> Vec<usize> {
@@ -97,20 +104,20 @@ impl ClipView {
         self.ctrl_src.iter().position(|i| *i == index).map(|k| &self.ctrls[k])
     }
 
-    /// Which repeat of the loop cycle plays at `tick`: repeat `k` covers `end + (k - 1) * cycle ..
-    /// end + k * cycle` up to the arrangement length and sounds the cycle's content `k` cycles later.
-    /// 0 where no repeat plays: in the first pass, outside the clip, and for an unlooped clip.
-    pub(super) fn repeat_at(&self, tick: i64) -> i64 {
-        match self.cycle {
-            Some((start, end)) if tick >= end && tick < self.full => (tick - end) / (end - start) + 1,
-            _ => 0,
+    /// Session sample `at` in this clip: in a repeat it is folded into the editable cycle as playback
+    /// repeats it, outside the clip and in its first pass it is where it is.
+    pub(super) fn place(&self, s: &Session, at: Samples) -> Place {
+        let rel = s.tempo.samples_to_ticks(at, s.sample_rate) - self.c0;
+        match self.frame.filter(|_| rel >= 0 && rel < self.full).map(|f| f.content_at(s, at)) {
+            Some((k, tick)) if k > 0 => Place { rel, at: tick, repeat: true },
+            _ => Place { rel, at: rel, repeat: false },
         }
     }
 
-    /// `tick` folded into the editable cycle: in a repeat, the tick whose content it plays (the
-    /// inverse of the shift [`ClipView::ghosts`] draws it with); anywhere else `tick` itself.
-    pub(super) fn folded(&self, tick: i64) -> i64 {
-        tick - self.repeat_at(tick) * self.cycle.map_or(0, |(start, end)| end - start)
+    /// Where the repeats after the first begin, in ticks from the clip start, up to its end.
+    pub(super) fn dividers<'a>(&'a self, s: &'a Session) -> impl Iterator<Item = i64> + 'a {
+        let cycle = self.frame.zip(self.cycle).into_iter();
+        cycle.flat_map(move |(f, (start, _))| (2..).map(move |k| f.repeat_tick(s, start, k)).take_while(|t| *t < self.full))
     }
 
     /// The editable part of a clip with repeats (#966): from the clip's start, or the cycle's when a
@@ -119,39 +126,38 @@ impl ClipView {
         self.cycle.filter(|&(_, end)| end < self.full).map(|(start, end)| (start.min(0), end))
     }
 
-    /// What following keeps to while the playhead at `tick` is inside a clip with repeats (#966).
-    pub(super) fn follow_cycle(&self, tick: i64) -> Option<crate::follow::Cycle> {
+    /// What following keeps to while the playhead at `place` is inside a clip with repeats (#966).
+    pub(super) fn follow_cycle(&self, place: Place) -> Option<crate::follow::Cycle> {
         let (lo, end) = self.editable_cycle()?;
-        (tick >= 0 && tick < self.full).then(|| crate::follow::Cycle { at: self.folded(tick) as f64, lo: lo as f64, end: end as f64 })
+        (place.rel >= 0 && place.rel < self.full).then_some(crate::follow::Cycle { at: place.at as f64, lo: lo as f64, end: end as f64 })
     }
 
     /// The repeats of a looped clip's cycle from `loop.end` to the arrangement length (ADR 0019): the
     /// notes that start inside the cycle, shifted one cycle per repeat, each cut at its seam and at the end.
     /// Only the repeats that touch the view `view.0..view.1` (ticks) are built, at most `MAX_GHOST_CYCLES`
     /// cycles and `MAX_GHOSTS` notes; the second value is the number of cycles walked.
-    pub(super) fn ghosts(&self, view: (i64, i64)) -> (Vec<GhostNote>, usize) {
-        let Some((start, end)) = self.cycle else { return (Vec::new(), 0) };
-        let cycle = end - start;
+    pub(super) fn ghosts(&self, s: &Session, view: (i64, i64)) -> (Vec<GhostNote>, usize) {
+        let Some((frame, (start, end))) = self.frame.zip(self.cycle) else { return (Vec::new(), 0) };
         let (lo, hi) = (view.0.max(end), view.1.min(self.full));
         if lo >= hi {
             return (Vec::new(), 0);
         }
-        let cycle_notes: Vec<&Note> = self.notes.iter().filter(|n| n.start >= start && n.start < end).collect();
+        let cycle_notes: Vec<&Note> = self.notes.iter().filter(|n| frame.repeats(s, n.start)).collect();
         let mut out = Vec::new();
         // Start at the first repeat in view.
-        let first = self.repeat_at(lo);
+        let first = frame.content_at(s, s.tempo.tick_to_samples(self.c0.saturating_add(lo), s.sample_rate)).0.max(1);
         let mut walked = 0;
         for k in first.. {
-            if end + (k - 1) * cycle >= hi || walked >= MAX_GHOST_CYCLES {
+            if frame.repeat_tick(s, start, k) >= hi || walked >= MAX_GHOST_CYCLES {
                 break;
             }
             walked += 1;
+            let seam = frame.repeat_tick(s, start, k + 1);
             for n in &cycle_notes {
-                let at = n.start + k * cycle;
+                let at = frame.repeat_tick(s, n.start, k);
                 if at >= self.full {
                     continue;
                 }
-                let seam = end + k * cycle;
                 out.push(GhostNote { pitch: n.pitch, start: at, length: n.length.min(seam - at).min(self.full - at).max(1) });
                 if out.len() >= MAX_GHOSTS {
                     return (out, walked);
@@ -171,7 +177,11 @@ mod ghost_tests {
         let bar = PPQ * 4;
         let notes: Vec<Note> =
             (0..500).map(|i| Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: i % 4, length: 1 }).collect();
+        let s = Session::default();
+        // Four ticks at 120 BPM and 48 kHz.
+        let looping = transit_model::ClipLoop { start: 0, end: 100 };
         let cv = ClipView {
+            frame: Some(transit_mix::loop_frame(&s, 0, looping)),
             track: TrackId(1),
             c0: 0,
             len: 4,
@@ -186,12 +196,12 @@ mod ghost_tests {
             name: String::new(),
             sounds: true,
         };
-        let (ghosts, walked) = cv.ghosts((0, 600 * bar));
+        let (ghosts, walked) = cv.ghosts(&s, (0, 600 * bar));
         assert!(walked <= MAX_GHOST_CYCLES, "walked {walked} cycles");
         assert!(ghosts.len() <= MAX_GHOSTS);
         // Off screen (before the repeats or past the end): nothing is built.
-        assert_eq!(cv.ghosts((0, 4)), (Vec::new(), 0));
-        assert_eq!(cv.ghosts((600 * bar, 601 * bar)), (Vec::new(), 0));
+        assert_eq!(cv.ghosts(&s, (0, 4)), (Vec::new(), 0));
+        assert_eq!(cv.ghosts(&s, (600 * bar, 601 * bar)), (Vec::new(), 0));
     }
 }
 
