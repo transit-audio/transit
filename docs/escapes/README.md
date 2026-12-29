@@ -43,6 +43,7 @@ The list is generated from each record's `#` heading by `cargo xtask indexes`: a
 - [E79: a plug-in destroy sent after host shutdown could still be accepted (#420)](issue-420.md)
 - [E80: a separate input's channel count never reached the I/O table, and a test encoded a refusal the page should not send (#429)](issue-429-b.md)
 - [E81: four tests counted on a race's outcome or a real-clock instant under load (#423, #381, #436)](issue-436.md)
+- [Multiband Dynamics shipped with meters that never moved, and a test asserted it (#448)](issue-448.md)
 - [E82: Sampler admission converted native PCM despite the playback contract (#449)](issue-449.md)
 - [The device-rate converter held the last sample of every rendered block (#525)](issue-525.md)
 - [A fix for saved I/O tables could not reach the tables the bug had already saved (#690, #759)](issue-690.md)
