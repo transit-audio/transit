@@ -369,15 +369,22 @@ pub(crate) fn show(
     if bresp.clicked() {
         let _ = app.toggle_bypass(dev.key.0, dev.key.1);
     }
+    // As on the mixer chip and the card: bypassed by the user or by the Low Latency mode.
+    let tip = app.mode_bypass_tip(dev.uid()).filter(|_| insert);
+    let on = insert && !dev.ins.bypass && tip.is_none();
+    if let Some(tip) = tip {
+        crate::help::hover(ui, &bresp, crate::help::Id::DeviceLowLatencyBypass);
+        bresp.on_hover_text(tip);
+    }
     let glyph = if !insert {
         t.ink_arrow
-    } else if dev.ins.bypass {
-        t.text_faint
-    } else {
+    } else if on {
         t.signal
+    } else {
+        t.text_faint
     };
     crate::icons::paint(&p, bypass.center(), crate::icons::Icon::Power, GLYPH + 4.0, glyph);
-    (tl.bypass, tl.bypass_available, tl.bypass_on) = (r4(bypass), insert, insert && !dev.ins.bypass);
+    (tl.bypass, tl.bypass_available, tl.bypass_on) = (r4(bypass), insert, on);
     x -= GAP + BUTTON;
     let link = sq(x);
     let fresp = ui.interact(link, id("follow"), Sense::click());
