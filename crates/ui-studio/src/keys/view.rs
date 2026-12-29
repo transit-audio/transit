@@ -105,11 +105,10 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
         };
         app.keys.top = row_map.pitch((row_map.rank(center) + rows / 2.0).round());
     }
-    let (span_lo, span_hi) = all.span(cv.full);
     if std::mem::take(&mut app.keys.reveal) {
         // From the earliest open clip (the foreground's start when it is the only one), or the
         // foreground's cycle when a trim left that starting earlier still (#966).
-        app.keys.scroll = span_lo.min(cv.editable_cycle().map_or(0, |(lo, _)| lo)) as f64;
+        app.keys.scroll = all.span_start().min(cv.editable_cycle().map_or(0, |(lo, _)| lo)) as f64;
     }
     let last_row = row_map.last_rank();
     app.keys.top = row_map.pitch(row_map.rank(app.keys.top).clamp((rows - 1.0).min(last_row), last_row));
@@ -223,12 +222,16 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
     }
     layout.step_on = step_cur.is_some();
     layout.playhead = None;
-    if app.is_playing() {
+    // No moving playhead and no following when no open clip sounds, as in the audio editor (#966).
+    let follow_span = all.follow_span(cv.full);
+    if let Some((span_lo, span_hi)) = follow_span.filter(|_| app.is_playing()) {
         // At the heard position: what Main plays now (ADR 0072 section 3).
         let rel = to_rel(app.heard_position());
         // In a repeat of the foreground clip the playhead shows where it is in the cycle being
         // edited, and, dimmed as the repeats are, in the repeat itself when that is on screen (#966).
-        let at = cv.folded(rel);
+        // A foreground clip that makes no sound folds nothing: another open clip is what plays.
+        let folds = all.front_sounds();
+        let at = if folds { cv.folded(rel) } else { rel };
         let line = |x: f32, stroke: Stroke| p.line_segment([pos2(x, ruler.min.y), pos2(x, vel.max.y)], stroke);
         if at != rel {
             let x = map.x(rel);
@@ -241,12 +244,15 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
         line(px, Stroke::new(1.5, TOKENS.accent));
         layout.playhead = Some(px);
         // Page the view so the playhead stays on screen, only while it plays inside what the editor
-        // shows (the open clips, a looped clip's repeats included); elsewhere the editor stays on
-        // its clip (#785). In a clip with repeats it stays on the cycle being edited (#966).
+        // shows of the clips that sound (a looped clip's repeats included); elsewhere the editor
+        // stays on its clip (#785). In a clip with repeats it stays on the cycle being edited (#966).
         let w = f64::from(grid.width()) / ppt;
         if app.keys.gesture.is_none() && !app.keys.cc.dragging() {
-            app.keys.scroll = crate::follow::paged(app.keys.scroll, w, rel as f64, (span_lo as f64, span_hi as f64), cv.follow_cycle(rel));
+            let cycle = cv.follow_cycle(rel).filter(|_| folds);
+            app.keys.scroll = crate::follow::paged(app.keys.scroll, w, rel as f64, (span_lo as f64, span_hi as f64), cycle);
         }
+    }
+    if app.is_playing() {
         ui.ctx().request_repaint();
     }
     let lp = ui.painter();

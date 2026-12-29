@@ -45,6 +45,8 @@ pub(super) struct Part {
     pub(super) len: i64,
     /// How early its notes may be put, from its own start ([`ClipView::first`]).
     first: i64,
+    /// The clip sounds: unmuted, on an active track (ADR 0067 decision 9).
+    sounds: bool,
     pub(super) base: usize,
     pub(super) count: usize,
     src: Vec<usize>,
@@ -75,18 +77,39 @@ impl Composite {
             let off = cv.c0 - f0;
             let (base, count) = (out.notes.len(), cv.notes.len());
             out.notes.extend(cv.notes.iter().map(|n| Note { start: n.start + off, ..*n }));
-            out.parts.push(Part { clip, track: cv.track, off, len: cv.len, first: cv.first, base, count, src: cv.note_src, color });
+            out.parts.push(Part {
+                clip,
+                track: cv.track,
+                off,
+                len: cv.len,
+                first: cv.first,
+                sounds: cv.sounds,
+                base,
+                count,
+                src: cv.note_src,
+                color,
+            });
         }
         Some(out)
     }
 
-    /// The ticks the editor shows content in: from the earliest open clip's start (never after the
-    /// foreground's) to the latest end, the foreground's end being `fg_full` (its arrangement
-    /// length, a looped clip's repeats included; the others' first passes).
-    pub(super) fn span(&self, fg_full: i64) -> (i64, i64) {
-        let lo = self.parts.iter().map(|p| p.off).min().unwrap_or(0).min(0);
-        let hi = self.parts.iter().map(|p| p.off + p.len).max().unwrap_or(0).max(fg_full);
-        (lo, hi)
+    /// Where the earliest open clip starts, never after the foreground's start.
+    pub(super) fn span_start(&self) -> i64 {
+        self.parts.iter().map(|p| p.off).min().unwrap_or(0).min(0)
+    }
+
+    /// The foreground clip sounds.
+    pub(super) fn front_sounds(&self) -> bool {
+        self.parts.first().is_some_and(|p| p.sounds)
+    }
+
+    /// The ticks the editor follows playback in (ADR 0067 decision 9): from the start of the earliest
+    /// open clip that sounds to the latest end of one, the gaps between them included. The
+    /// foreground ends at `fg_full` (its arrangement length, a looped clip's repeats included), the
+    /// others at their first passes. `None` when no open clip sounds.
+    pub(super) fn follow_span(&self, fg_full: i64) -> Option<(i64, i64)> {
+        let ends = self.parts.iter().enumerate().filter(|(_, p)| p.sounds).map(|(i, p)| (p.off, p.off + if i == 0 { fg_full } else { p.len }));
+        ends.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
     }
 
     pub(super) fn several(&self) -> bool {

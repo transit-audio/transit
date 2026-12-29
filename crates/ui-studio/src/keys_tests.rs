@@ -4,6 +4,8 @@
 
 #[path = "keys/before_start_tests.rs"]
 mod before_start_tests;
+#[path = "keys/follow_rule_tests.rs"]
+mod follow_rule_tests;
 #[path = "keys/follow_tests.rs"]
 mod follow_tests;
 #[path = "keys/hidden_edge_tests.rs"]

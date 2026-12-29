@@ -27,6 +27,8 @@ pub(super) struct ClipView {
     /// How many of the clip's notes its left edge hides (not in `notes`).
     pub(super) hidden_notes: usize,
     pub(super) name: String,
+    /// Unmuted, on an active track: what the roll shows a moving playhead for and follows.
+    pub(super) sounds: bool,
 }
 
 pub(super) fn clip_view(s: &Session, clip: ClipId) -> Option<ClipView> {
@@ -64,6 +66,7 @@ pub(super) fn clip_view(s: &Session, clip: ClipId) -> Option<ClipView> {
         ctrl_src,
         hidden_notes,
         name: c.name.clone(),
+        sounds: !c.muted && s.track(track).is_some_and(|t| !t.inactive),
     })
 }
 
@@ -181,6 +184,7 @@ mod ghost_tests {
             ctrl_src: Vec::new(),
             hidden_notes: 0,
             name: String::new(),
+            sounds: true,
         };
         let (ghosts, walked) = cv.ghosts((0, 600 * bar));
         assert!(walked <= MAX_GHOST_CYCLES, "walked {walked} cycles");

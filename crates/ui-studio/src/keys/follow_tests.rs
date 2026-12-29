@@ -11,26 +11,26 @@ use transit_time::Samples;
 
 impl T {
     /// Samples at `ticks` from bar 1.
-    fn samples(&self, ticks: i64) -> Samples {
+    pub(super) fn samples(&self, ticks: i64) -> Samples {
         let s = self.app.engine.session();
         s.tempo.tick_to_samples(ticks, s.sample_rate)
     }
 
     /// The visible time range of the piano roll, in ticks from the open clip's start.
-    fn view(&self) -> (f64, f64) {
+    pub(super) fn view(&self) -> (f64, f64) {
         let l = &self.app.keys.layout;
         let w = f64::from(l.grid[2] - l.grid[0]) / l.px_per_tick;
         (l.scroll_ticks, l.scroll_ticks + w)
     }
 
     /// The open clip's first pass `0..clip_ticks` is wholly on screen.
-    fn shows_clip(&self) -> bool {
+    pub(super) fn shows_clip(&self) -> bool {
         let (lo, hi) = self.view();
         lo <= 0.0 && hi >= self.clip_ticks() as f64
     }
 
     /// Double-click `clip` in the arrangement, below its name strip.
-    fn double_click_clip(&mut self, clip: ClipId) {
+    pub(super) fn double_click_clip(&mut self, clip: ClipId) {
         let r = self.app.arrange.layout.clips.iter().find(|c| c.id == clip.0).expect("clip on the arrangement").rect;
         let tl = self.app.arrange.layout.timeline;
         assert!(r[0] >= tl[0] && r[2] <= tl[2], "the clip is on screen in the arrangement: {r:?} in {tl:?}");
@@ -44,7 +44,7 @@ impl T {
     /// Move the simulated transport (no player) to `ticks` from bar 1 and draw one frame. Returns
     /// where the published playhead is then, in ticks from the open clip's start (the frame's
     /// advance is in it).
-    fn playhead_at(&mut self, ticks: i64) -> i64 {
+    pub(super) fn playhead_at(&mut self, ticks: i64) -> i64 {
         let at = self.samples(ticks);
         self.app.sim.as_mut().expect("the simulated transport plays").0 = at;
         self.frames(1);
@@ -59,7 +59,7 @@ impl T {
     }
 
     /// The playhead `rel` (ticks from the open clip's start) is on screen.
-    fn on_screen(&self, rel: i64) -> bool {
+    pub(super) fn on_screen(&self, rel: i64) -> bool {
         let (lo, hi) = self.view();
         (rel as f64) >= lo && (rel as f64) <= hi
     }
@@ -280,12 +280,12 @@ fn following_the_playhead_does_not_page_under_a_lane_point_drag() {
 
 impl T {
     /// The drawn playhead's tick from the open clip's start.
-    fn drawn_playhead(&self) -> f64 {
+    pub(super) fn drawn_playhead(&self) -> f64 {
         self.tick_at(self.app.keys.layout.playhead.expect("a moving playhead"))
     }
 
     /// The dimmer playhead's tick, when it is drawn.
-    fn drawn_repeat(&self) -> Option<f64> {
+    pub(super) fn drawn_repeat(&self) -> Option<f64> {
         self.app.keys.layout.playhead_repeat.map(|x| self.tick_at(x))
     }
 
@@ -297,14 +297,14 @@ impl T {
     }
 
     /// Zoom so the grid is `bars` bars wide, the view at the clip's start.
-    fn view_bars(&mut self, bars: f32) {
+    pub(super) fn view_bars(&mut self, bars: f32) {
         let g = self.app.keys.layout.grid;
         self.zoom_to((g[2] - g[0]) / (4.0 * bars));
         self.app.keys.scroll = 0.0;
         self.frames(1);
     }
 
-    fn play(&mut self) {
+    pub(super) fn play(&mut self) {
         self.app.run("transport.play", json!({"from": 0})).unwrap();
     }
 
