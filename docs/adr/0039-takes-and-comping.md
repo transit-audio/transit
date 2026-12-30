@@ -3,7 +3,7 @@ title: Takes and comping: a take stack is clips across a track's playlists that 
 -->
 # ADR 0039: Takes and comping: take stacks, the active take, take lanes and Flatten
 
-- **Status:** proposed 2026-10-31 (#25 slice 1); amendment 2026-12-06 accepted by delegation after three judging rounds: swipe comping (#25 slice 2); the maintainer may overturn the seven listed product defaults; amendment 2026-12-07 accepted by delegation after four judging rounds: swipe comping surface and slice 2 installments; the maintainer may overturn the listed delegated decisions; amendment 2026-12-08 accepted by delegation after seven judging rounds: durable ownership of a refused recording pass; see the amendments at the end
+- **Status:** proposed 2026-10-31 (#25 slice 1); amendment 2026-12-06 accepted by delegation after three judging rounds: swipe comping (#25 slice 2); the maintainer may overturn the seven listed product defaults; amendment 2026-12-07 accepted by delegation after four judging rounds: swipe comping surface and slice 2 installments; the maintainer may overturn the listed delegated decisions; amendment 2026-12-08 accepted by delegation after seven judging rounds: durable ownership of a refused recording pass; amendment 2026-12-28 accepted by the maintainer on 2026-12-30 after two judging rounds: an interrupted recording over a followed clock (#940); see the amendments at the end
 - **Date:** 2026-10-31
 - **Implementation:** #317 landed derived played-span labels in take-lane headers and take numbers in arrangement clip labels. The amendment of 2026-12-06 has four slices: slice 1 implemented at 7437e347, slices 2 to 4 not started (slice 2's installments: amendment 2026-12-07).
 - **Reopen when:** a user asks for saved alternate comps (several comps of one stack to switch between), which needs a comp kept apart from the takes (**Amended 2026-12-06**: this replaces "swipe comping lands", which the amendment answers); a user needs a take's material to play on two tracks at once; the "copy of a clip on the active playlist is no take" rule hides a take someone recorded on purpose; or a comp crossfade is heard as a defect on material where a hard cut was wanted and the Off setting is not enough.
@@ -2635,7 +2635,7 @@ The judge's note on the Discard-while-storing test lapses with the two-window te
 
 ## Amendment 2026-12-28: an interrupted recording over a followed clock
 
-**Status:** proposed (#940).
+**Status:** Accepted by the maintainer on 2026-12-30 after two judging rounds (proposed 2026-12-28, #940).
 
 A recording made while following an external clock ends where following takes the playback away: at the master's
 Stop, at a Start with no Stop before it, or where the clock or its source is lost. A Continue ends nothing by
