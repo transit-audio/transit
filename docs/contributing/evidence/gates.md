@@ -105,7 +105,7 @@ One exemption exists: a data table. A data table is a file that only holds a loo
 | A command that silences content as a side effect (a bounce or commit that mutes, deactivates or hides its source) | A test with unselected clips on the source track, and one with muted and unmuted clips mixed | The notice covers everything the action silences, not only what was selected (`../../escapes/issue-713.md`). |
 | Tier A core or its feature graph | Headless build and tests (#236): `headless-core`, default `hosting`/`devices` off and Tier B `std` on; exact commands below | Core and built-in slots work with no UI or host crates, including in the test dependency graph. Decided, not built (#236): there is nothing to run yet. |
 | Tier B DSP/instrument code or dependencies | Bare-metal compile: `dsp-bare-metal`, `cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p <crate>` for each enrolled crate, plus existing host tests under `std` | No target dependency on std; compile only, no hardware or firmware. New DSP crates enter immediately; existing candidates enter one per retrofit slice. |
-| Anything the audio callback runs (`crates/mix`, `crates/playback`) | `crates/mix/tests/audio_thread_budget/plan_alloc_probe.rs`, `alloc_probe.rs`, `event_alloc_probe.rs`; `measure` in `crates/rt/src/testing.rs` | Zero allocations per block, counted by a counting allocator. |
+| Anything the audio callback runs (`crates/mix`, `crates/playback`) | `crates/mix/tests/audio_thread_budget/plan_alloc_probe.rs`, `event_alloc_probe.rs`, `macro_osc_alloc_probe.rs`; `measure` in `crates/rt/src/testing.rs` | Zero allocations per block, counted by a counting allocator. |
 | Rendering, routing, PDC, sinks | `crates/mix/tests/render_equivalence/plan_parity.rs` against `crates/mix/tests/golden/plan_parity`; `path_pdc.rs`, `output_sinks.rs` | The plan renderer matches the goldens. Offline against realtime is checked only for one session in `output_sinks.rs` (`only_main_falls_back_and_a_path_table_without_routes_adds_nothing`, bit for bit) and one arrival in `path_pdc.rs`; a general parity test is planned. |
 | Sidechain keys | `crates/mix/tests/render_equivalence/sidechain.rs`, `sidechain_hosted.rs` | Key tap, alignment, hosted keyed plug-ins. |
 | Plug-in hosts | Fixture plug-ins behind the `test-hooks` cargo feature (`crates/clap-host`, `crates/vst3-host`); `crates/mix/tests/strip_panics*.rs` | Host behavior (threads, faults, teardown) without third-party plug-ins. |
@@ -341,7 +341,7 @@ The one rule on repeating a test in qualification. Every other page and record p
   deadline the test sets has no effect and no clock ends a block. A far deadline is still a clock:
   outside the armed gate, "far" only keeps a worker wake from being lost (E66). A hang is a
   guard's failure, never a counted outcome: the seam panics when a held strip is unclaimed for
-  `CLAIM_BOUND` (ten minutes); a test that can leave an unheld strip unresolved runs under a
+  `CLAIM_HANG` (ten minutes); a test that can leave an unheld strip unresolved runs under a
   no-progress guard (`HangGuard` in `crates/mix/tests/common/sched.rs`, `common::stall::HANG`)
   (E72).
 - A test that marks the ASIO host stuck (`Host::set_stuck`) holds the host thread in a request

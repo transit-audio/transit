@@ -143,7 +143,7 @@ position), not a separate probe, so they cannot disagree with the app.
 
 Set them when the cable sits elsewhere, for example `TRANSIT_LOOPBACK_MODEL12=3-4:2`. Each loopback
 test prints the measured round trip, the driver-reported output plus input latency and their
-difference; it passes when the measurement is at least the driver figure and at most that plus eight
+difference; it passes when the measurement is at least the driver figure minus one buffer and at most the driver figure plus eight
 buffers. The interface's output level must be up (monitor knob and the output's fader) for the click
 to return; a silent loop reads as "no click found", not as a failure of the device.
 
