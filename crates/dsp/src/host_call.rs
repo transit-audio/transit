@@ -17,7 +17,9 @@
 //!
 //! The same hazard comes the other way on macOS, where the plug-in main thread is the UI thread: a
 //! plug-in's popup menu or modal panel runs a nested run loop from its own event handler, and the
-//! app's frame runs inside it. The UI frame enters a scope for such a frame too.
+//! app's frame runs inside it. The UI frame enters a scope for such a frame too ([`enter_nested_loop`]).
+//! There the values an editor has reported are still handed on ([`edits_only`]): the plug-in's own
+//! control may be what is being dragged, and a queue nobody empties drops what it has no room for.
 
 use std::cell::Cell;
 use std::marker::PhantomData;
@@ -25,6 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 thread_local! {
     static DEPTH: Cell<u32> = const { Cell::new(0) };
+    static LOOPS: Cell<u32> = const { Cell::new(0) };
 }
 
 static DEFERRED: AtomicU64 = AtomicU64::new(0);
@@ -48,11 +51,37 @@ impl Drop for HostCall {
     }
 }
 
-/// Whether a host call into plug-in code is on this thread's stack: servicing and editor `idle`
-/// must wait for the next idle.
+/// A plug-in's own nested run loop runs this thread while this lives. Not `Send`, as [`HostCall`].
+#[must_use = "the loop is on the stack only while the scope lives"]
+pub struct NestedLoop {
+    _thread: PhantomData<*const ()>,
+}
+
+/// Enters work that a plug-in's own nested run loop runs on this thread (macOS: the app's frame
+/// inside a plug-in's popup menu). [`active`] is true in it.
+pub fn enter_nested_loop() -> NestedLoop {
+    LOOPS.with(|d| d.set(d.get().saturating_add(1)));
+    NestedLoop { _thread: PhantomData }
+}
+
+impl Drop for NestedLoop {
+    fn drop(&mut self) {
+        LOOPS.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
+/// Whether plug-in code is on this thread's stack, through a host call into it or a nested run loop of
+/// its own: servicing and editor `idle` must wait for the next idle.
 #[must_use]
 pub fn active() -> bool {
-    DEPTH.with(Cell::get) > 0
+    DEPTH.with(Cell::get) > 0 || LOOPS.with(Cell::get) > 0
+}
+
+/// Whether an editor's `idle` may still hand on the parameter values the plug-in has reported, and
+/// nothing else: in a plug-in's own nested run loop, but not inside a host call.
+#[must_use]
+pub fn edits_only() -> bool {
+    LOOPS.with(Cell::get) > 0 && DEPTH.with(Cell::get) == 0
 }
 
 /// Counts one servicing (or editor idle) left for the next idle because a host call was on the
@@ -84,6 +113,20 @@ mod tests {
         assert!(!std::thread::spawn(active).join().unwrap_or(true), "another thread has no call on its stack");
         drop(outer);
         assert!(!active());
+    }
+
+    #[test]
+    fn a_nested_loop_leaves_only_the_reported_values_to_hand_on_and_a_host_call_nothing() {
+        assert!(!active() && !edits_only());
+        let nested = enter_nested_loop();
+        assert!(active() && edits_only());
+        {
+            let _call = enter();
+            assert!(active() && !edits_only(), "a host call made inside the loop");
+        }
+        assert!(edits_only());
+        drop(nested);
+        assert!(!active() && !edits_only());
     }
 
     #[test]

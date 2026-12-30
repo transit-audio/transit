@@ -90,6 +90,37 @@ fn header_action(c: transit_rt::editor_window::HeaderClick) -> Option<transit_ds
     })
 }
 
+impl ClapEditor {
+    /// The plug-in's reported edits `raw` as the session takes them, each parameter's latest value.
+    /// Calls no plug-in code.
+    fn report(&self, raw: Vec<(u32, f64)>, shared: Option<&Arc<Shared>>) -> Vec<(String, f32)> {
+        // Only the latest value per parameter: (index, the session's value, the plug-in's).
+        let mut latest: Vec<(usize, f32, f64)> = Vec::new();
+        for (cid, x) in raw {
+            let Some(i) = self.ids.iter().position(|&c| c == cid) else { continue };
+            let Some(p) = self.info.params.get(i) else { continue };
+            let v = p.clamp(x as f32);
+            match latest.iter_mut().find(|e| e.0 == i) {
+                Some(e) => (e.1, e.2) = (v, x),
+                None => latest.push((i, v, x)),
+            }
+        }
+        let mut out: Vec<(String, f32)> = Vec::with_capacity(latest.len());
+        for (i, v, x) in latest {
+            // #651: the session sends `v` back; the audio side then recognizes it as `x`.
+            if let Some(s) = shared {
+                s.note_report(i, v, x);
+            }
+            trace::record(self.link.host().trace_id, Call::Report, self.ids.get(i).copied().unwrap_or(0), x, u64::from(v.to_bits()));
+            if let Some(p) = self.info.params.get(i) {
+                out.push((p.id.to_string(), v));
+            }
+        }
+        trace::drain();
+        out
+    }
+}
+
 impl PluginEditor for ClapEditor {
     fn open(&mut self) -> Result<(), String> {
         // Edits reported before the editor opened are stale.
@@ -128,9 +159,19 @@ impl PluginEditor for ClapEditor {
     fn idle(&mut self) -> Vec<(String, f32)> {
         // Issue #205: inside a host call into plug-in code on this thread nothing here may call
         // the plug-in (the service, `on_main_thread`); the edits stay queued for the next idle.
+        // In a nested run loop of the plug-in's own the edits go on (no plug-in code runs for
+        // that): the audio side adds each block's to a queue that drops what it has no room for.
         if transit_dsp::host_call::active() {
             transit_dsp::host_call::defer();
-            return Vec::new();
+            if !transit_dsp::host_call::edits_only() {
+                return Vec::new();
+            }
+            let _t = trace::scope(Thread::Ui);
+            let shared = self.shared.upgrade();
+            if shared.as_ref().is_some_and(|s| s.offline.load(Ordering::Acquire)) {
+                return Vec::new();
+            }
+            return self.report(self.link.take_edits(), shared.as_ref());
         }
         let _t = trace::scope(Thread::Ui);
         let shared = self.shared.upgrade();
@@ -142,31 +183,7 @@ impl PluginEditor for ClapEditor {
         if let Some(s) = &shared {
             s.service(&mut Serviced::default());
         }
-        let raw = self.link.idle();
-        // Only the latest value per parameter: (index, the session's value, the plug-in's).
-        let mut latest: Vec<(usize, f32, f64)> = Vec::new();
-        for (cid, x) in raw {
-            let Some(i) = self.ids.iter().position(|&c| c == cid) else { continue };
-            let Some(p) = self.info.params.get(i) else { continue };
-            let v = p.clamp(x as f32);
-            match latest.iter_mut().find(|e| e.0 == i) {
-                Some(e) => (e.1, e.2) = (v, x),
-                None => latest.push((i, v, x)),
-            }
-        }
-        let mut out: Vec<(String, f32)> = Vec::with_capacity(latest.len());
-        for (i, v, x) in latest {
-            // #651: the session sends `v` back; the audio side then recognizes it as `x`.
-            if let Some(s) = &shared {
-                s.note_report(i, v, x);
-            }
-            trace::record(self.link.host().trace_id, Call::Report, self.ids.get(i).copied().unwrap_or(0), x, u64::from(v.to_bits()));
-            if let Some(p) = self.info.params.get(i) {
-                out.push((p.id.to_string(), v));
-            }
-        }
-        trace::drain();
-        out
+        self.report(self.link.idle(), shared.as_ref())
     }
 
     fn set_header(&mut self, header: &transit_dsp::EditorHeader) {

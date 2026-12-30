@@ -595,6 +595,12 @@ impl GuiLink {
             }
         }
         drop(g);
+        self.take_edits()
+    }
+
+    /// The parameter edits reported since the last call, and nothing else: no plug-in code runs, and
+    /// the editor (which the plug-in's own handler may be using now) is not locked.
+    pub fn take_edits(&self) -> Vec<(u32, f64)> {
         let mut e = self.host.edits.lock().unwrap_or_else(PoisonError::into_inner);
         let out = e.clone();
         e.clear();

@@ -30,6 +30,26 @@ fn main() {
     assert!((io[0][10] - 0.25).abs() < 1e-6, "{}", io[0][10]);
     assert_eq!(ed.idle(), vec![("7".to_string(), 0.25)]);
     assert!(ed.idle().is_empty(), "drained");
+    // Inside a host call the reported values wait. In a nested run loop of the plug-in's own (macOS: its
+    // popup menu, a control it tracks the mouse for) each goes on, however long the loop lasts.
+    // Negative control: the editor's idle returning nothing in the loop: no value arrives, and after 256
+    // the queue drops them.
+    assert!(p.load_state(b"CMD:edit:0.5"));
+    let _ = block(&mut p);
+    {
+        let _call = transit_dsp::host_call::enter();
+        assert!(ed.idle().is_empty());
+    }
+    assert_eq!(ed.idle(), vec![("7".to_string(), 0.5)]);
+    {
+        let _menu = transit_dsp::host_call::enter_nested_loop();
+        for i in 1..=600u16 {
+            let gain = f32::from(i) / 1024.0;
+            assert!(p.load_state(format!("CMD:edit:{gain}").as_bytes()));
+            let _ = block(&mut p);
+            assert_eq!(ed.idle(), vec![("7".to_string(), gain)]);
+        }
+    }
     ed.close();
     assert!(!ed.is_open());
     // Through the Plugin trait as well.

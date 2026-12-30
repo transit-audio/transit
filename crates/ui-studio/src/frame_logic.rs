@@ -456,9 +456,10 @@ impl StudioApp {
         }
         // A hosted plug-in's own nested loop (its popup menu, macOS) runs this frame, with the
         // plug-in's event handler on the stack: the restart servicing and the editors' idle defer to
-        // a later frame, as inside a host call (#205), and so do the queued plug-in jobs (`ui`).
+        // a later frame, as inside a host call (#205), and so do the queued plug-in jobs (`ui`) and
+        // an export's next step. What the editors report still reaches the session.
         let nested = transit_playback::plugin_main_thread_nested();
-        let _nested = nested.then(transit_dsp::host_call::enter);
+        let _nested = nested.then(transit_dsp::host_call::enter_nested_loop);
         note_nested_loop(nested);
         self.retry_close_after_stop();
         self.admission_frame_boundary();
@@ -691,7 +692,7 @@ impl StudioApp {
         // queued for the plug-in main thread runs here, every frame. Nothing elsewhere.
         let _ran = transit_playback::run_plugin_main_thread_jobs();
         // As in `logic`: inside a plug-in's own nested loop, nothing here calls into plug-ins.
-        let _nested = transit_playback::plugin_main_thread_nested().then(transit_dsp::host_call::enter);
+        let _nested = transit_playback::plugin_main_thread_nested().then(transit_dsp::host_call::enter_nested_loop);
         let ctx = ui.ctx().clone();
         // A worker that queues for it (the consolidated stems export, ADR 0018 E.8) asks for the
         // frame that runs its jobs; installed once (nothing where the host has its own thread).
