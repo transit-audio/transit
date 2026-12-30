@@ -264,6 +264,7 @@ pub(crate) fn reset_render_state(st: &mut Strip) {
         }
         p.plugin.reset();
         p.failed = false;
+        p.invalid = None;
     }
     if let Some(i) = &mut st.instrument {
         if let Some(e) = i.events.as_deref_mut() {
@@ -272,7 +273,10 @@ pub(crate) fn reset_render_state(st: &mut Strip) {
         i.plugin.all_notes_off();
         i.plugin.reset();
         i.failed = false;
+        i.invalid = None;
     }
+    st.contained = None;
+    st.meter.contained = None;
     st.chase = true;
 }
 

@@ -176,6 +176,9 @@ pub struct MeterDisplay {
     pub peak: f32,
     pub gr: f32,
     pub plugin_failures: u32,
+    /// The plug-in that silenced the strip, as the engine last published it
+    /// (`transit_mix::StripMeter::contained`); read through `StudioApp::silenced`.
+    pub contained: Option<transit_mix::Contained>,
     /// The strip's plug-in processing error count last seen (`transit_mix::PluginFailures::errors`).
     pub plugin_errors: u32,
     /// The mixer's channel meter reading per channel (linear): the incoming peaks stepped with

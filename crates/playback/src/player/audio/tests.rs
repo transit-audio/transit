@@ -1413,5 +1413,6 @@ mod press_copy;
 mod preview;
 mod record_off;
 mod speed;
+mod stopped_reset;
 mod system_audio_loop;
 mod write_play;

@@ -27,6 +27,7 @@ pub(crate) fn service_idle_states(s: &Session, t: &Track, strip: &mut Strip, pos
         inst.plugin.service_idle_state();
     }
 }
+use crate::containment::{contain_failure, finite, out_of_range, silence};
 use transit_math::gain::{TRIM_CAP_DB, db_to_gain_f64_unrounded};
 use transit_rt::phase_marker::Phase;
 
@@ -331,15 +332,16 @@ fn process_strip_source(t: &Track, strip: &mut Strip, block: &StripRender<'_>, t
                         tap.push_positions(at.get(..n).unwrap_or(&[]));
                     }
                 }
-                let mut invalid = contain_failure(inst, &mut strip.buf, frames);
+                let mut invalid = contain_failure(inst, &mut strip.buf, frames, pos, || false).is_some();
                 // A non-finite taken output contains the instrument as its main output would.
                 if !invalid && strip.outs.iter().any(|o| !finite(&o.buf, frames)) {
                     silence(&mut strip.buf, frames);
                     inst.failed = true;
+                    inst.invalid = Some(crate::containment::Invalid { at: pos, input: false });
                     invalid = true;
                 }
                 if invalid {
-                    strip.failures.record(INSTRUMENT_SLOT);
+                    strip.failures.record(INSTRUMENT_SLOT, false);
                 } else if errored {
                     silence(&mut strip.buf, frames);
                     inst.failed = true;
@@ -402,6 +404,10 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
     let notes = strip.instrument.as_ref().and_then(|x| x.events.as_deref()).map_or(&[][..], |e| e.fx.notes.events());
     let note_source = strip.instrument.as_ref().map(|x| x.generation);
     let mut notes_lost = 0u64;
+    // A plug-in taken out silences the strip from its slot on until the next reset (see
+    // `crate::containment`): a failed instrument from the head of the chain, a failed insert from
+    // its slot. The later inserts go on running, on silence, so the strip's latency is what it was.
+    let mut contained = strip.instrument.as_ref().is_some_and(|x| x.failed);
     for (i, ins) in t.mixer.inserts.iter().enumerate() {
         if let Some(round_trip) = hardware::run_slot(ins, &mut strip.hw, i, &mut strip.buf, live, frames, Some(&mut strip.heard)) {
             latency = latency.saturating_add(round_trip);
@@ -416,6 +422,11 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
             // Keep block-start values flowing while dry. Hosts retain them until the first
             // active process call; no old timed breakpoint can follow the new value.
             apply_params(Some(block.s), slot, ins, t, &strip.touch, i, pos, 0);
+        }
+        if slot.failed {
+            // Nothing passes a failed insert, whatever its switches say: no dry signal.
+            contained = true;
+            silence(&mut strip.buf, frames);
         }
         if !ins.active || (ins.bypass || strip.mode_bypass.get(i).copied().unwrap_or(false)) || slot.failed {
             // A skipped reader misses releases: let go of its notes and pedals once.
@@ -444,9 +455,18 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
         }
         let ran = run_insert(slot, &mut strip.buf, key, frames, transport, live.no_suspend);
         strip.failures.note_errors(slot, i);
-        if ran && contain_failure(slot, &mut strip.buf, frames) {
-            strip.failures.record(i);
+        // An aux's or a group's insert is not the cause when the bus it reads was already out of
+        // range: the bus still holds the block. A track's own source is gone by now.
+        let handed = || match &t.mixer.input {
+            Route::Bus(b) if matches!(t.kind, TrackKind::Aux | TrackKind::Folder) => {
+                block.busses.bus(*b).is_some_and(|x| out_of_range(&x.buf, frames))
+            }
+            _ => false,
+        };
+        if ran && let Some(input) = contain_failure(slot, &mut strip.buf, frames, pos, handed) {
+            strip.failures.record(i, input);
             slot.counted.see(0, &mut strip.heard);
+            contained = true;
             continue;
         }
         latency = latency.saturating_add(slot.counted.see(slot.plugin.latency(), &mut strip.heard));
@@ -466,6 +486,16 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
     if let Some(e) = strip.instrument.as_mut().and_then(|x| x.events.as_deref_mut()) {
         e.fx.note_view_lost(notes_lost);
         e.fx.notes.clear();
+    }
+    if contained {
+        // Whatever a later insert made of the silence (a tail, a generator, a hardware return)
+        // stays in the chain: the pre-fader copy, the fader, the sends, the keys and the meter
+        // that follow all read silence.
+        silence(&mut strip.buf, frames);
+        gr = 0.0;
+    }
+    if contained || strip.contained.is_some() {
+        strip.contained = crate::containment::contained(strip);
     }
     strip.gr = gr;
     strip.latency = latency.saturating_add(midi_latency(strip)).min(MAX_LATENCY);
@@ -618,8 +648,15 @@ pub(crate) fn process_master(
         }
     }
     strip.hw.iter_mut().for_each(hardware::HwSlot::rest);
+    // As on a strip: a failed insert silences the master from its slot on until the next reset.
+    let mut contained = false;
     for (i, ins) in t.mixer.inserts.iter().enumerate() {
         if hardware::run_slot(ins, &mut strip.hw, i, &mut strip.buf, live, frames, None).is_some() {
+            continue;
+        }
+        if strip.plugins.get(i).is_some_and(|slot| slot.as_ref().is_some_and(|slot| slot.failed)) {
+            contained = true;
+            silence(&mut strip.buf, frames);
             continue;
         }
         if let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i))
@@ -636,8 +673,11 @@ pub(crate) fn process_master(
             }
             let ran = run_insert(slot, &mut strip.buf, None, frames, transport, live.no_suspend);
             strip.failures.note_errors(slot, i);
-            if ran && contain_failure(slot, &mut strip.buf, frames) {
-                strip.failures.record(i);
+            // The mix the master received is still in `main`: an insert handed a mix that was
+            // already out of range is not the cause.
+            if ran && let Some(input) = contain_failure(slot, &mut strip.buf, frames, pos, || out_of_range(main, frames)) {
+                strip.failures.record(i, input);
+                contained = true;
             } else if let Some(tap) = &slot.tap {
                 tap.push(&strip.buf, frames, slot.plugin.gain_reduction_db(), slot.plugin.detector_level_db());
                 push_band_meters(tap, &*slot.plugin);
@@ -646,6 +686,12 @@ pub(crate) fn process_master(
                 }
             }
         }
+    }
+    if contained {
+        silence(&mut strip.buf, frames);
+    }
+    if contained || strip.contained.is_some() {
+        strip.contained = crate::containment::contained(strip);
     }
     // The master's level stage per sample (ADR 0058, decision 12): its Volume term with its +12 dB
     // cap and the in-place rule, written into the main mix, with its hand ramp (decision 7).
@@ -751,30 +797,6 @@ fn run_insert(slot: &mut PluginSlot, buf: &mut [Vec<f32>], key: Option<&[Vec<f32
         slot.output_silent = is_silent(buf, frames);
     }
     true
-}
-
-/// Silences a block the plugin filled with NaN or infinity and takes the plugin out until the
-/// next [`MixEngine::reset`]. True then.
-fn contain_failure(slot: &mut PluginSlot, buf: &mut [Vec<f32>], frames: usize) -> bool {
-    // A branch-free fold vectorizes; `all` runs about 8 times slower here.
-    if buf.iter().all(|c| c.get(..frames).unwrap_or(c).iter().fold(true, |ok, x| ok & x.is_finite())) {
-        return false;
-    }
-    silence(buf, frames);
-    slot.failed = true;
-    true
-}
-
-/// Whether the first `frames` of every channel are finite (the fold `contain_failure` uses).
-fn finite(buf: &[Vec<f32>], frames: usize) -> bool {
-    buf.iter().all(|c| c.get(..frames).unwrap_or(c).iter().fold(true, |ok, x| ok & x.is_finite()))
-}
-
-/// Zeroes the first `frames` of every channel.
-fn silence(buf: &mut [Vec<f32>], frames: usize) {
-    for c in buf.iter_mut() {
-        c.iter_mut().take(frames).for_each(|x| *x = 0.0);
-    }
 }
 
 /// Record insert latency without processing audio, so this block can compensate for it.
@@ -922,7 +944,7 @@ pub(crate) fn note_chain_latency(s: &Session, t: &Track, strip: &mut Strip, pos:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{PlanRig, add_dc_track, render_block, session_with_dc, synth_session};
+    use crate::tests::{PlanRig, render_block, session_with_dc};
     use transit_model::Insert;
 
     /// An effect that reports a fixed [`ProcessStatus`] and tail, counts its `process` calls and
@@ -1250,128 +1272,5 @@ mod tests {
             let want_sets = usize::from(row.param_at.is_some());
             assert_eq!(sets.load(std::sync::atomic::Ordering::Relaxed), want_sets, "row {n} ({:?}): set_param", row.status);
         }
-    }
-
-    struct Nan(Box<dyn Plugin>);
-
-    impl Plugin for Nan {
-        fn info(&self) -> &'static transit_dsp::PluginInfo {
-            self.0.info()
-        }
-        fn prepare(&mut self, sr: f32, mb: usize, ch: usize) {
-            self.0.prepare(sr, mb, ch);
-        }
-        fn reset(&mut self) {
-            self.0.reset();
-        }
-        fn set_param(&mut self, id: &str, v: f32) -> bool {
-            self.0.set_param(id, v)
-        }
-        fn param(&self, id: &str) -> Option<f32> {
-            self.0.param(id)
-        }
-        fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
-            io.iter_mut().for_each(|c| c.iter_mut().take(frames).for_each(|x| *x = f32::NAN));
-        }
-    }
-
-    #[test]
-    fn an_insert_that_puts_out_nan_is_taken_out_until_the_next_reset() {
-        let (mut s, a) = session_with_dc(0.5, 48_000);
-        let b = add_dc_track(&mut s, 0.5, 48_000);
-        s.track_mut(a).unwrap().mixer.inserts[2] = Some(Insert::new("clap:test.nan"));
-        // Without the instance the slot passes audio through.
-        let mut dry = PlanRig::new(512);
-        dry.publish(&s);
-        let both = render_block(&mut dry, 0);
-        let mut rig = PlanRig::new(512).fake(a, 2, Nan(transit_dsp::create("gain").unwrap()));
-        rig.publish(&s);
-        let only_b = render_block(&mut rig, 512);
-        assert!(only_b > 0.3 && (only_b - both / 2.0).abs() < 1e-6, "{only_b} vs {both}");
-        let failures = |rig: &PlanRig, t: TrackId| rig.eng.meters().find(|(id, _)| *id == t).map(|(_, m)| m.plugin_failures).unwrap();
-        assert_eq!(failures(&rig, a), PluginFailures { count: 1, last: 2, ..PluginFailures::default() });
-        assert_eq!(failures(&rig, b), PluginFailures::default());
-        assert_eq!(render_block(&mut rig, 1024), both);
-        rig.eng.reset();
-        assert_eq!(render_block(&mut rig, 1536), only_b);
-        assert_eq!(failures(&rig, a).count, 2);
-    }
-
-    #[test]
-    fn nan_from_an_instrument_or_a_master_insert_is_contained() {
-        let mut s = synth_session(-6.0);
-        let synth = s.tracks[0].id;
-        s.track_mut(synth).unwrap().instrument = Some(Insert::new("clap:test.nan"));
-        let b = add_dc_track(&mut s, 0.5, 48_000);
-        let m = s.add_track(TrackKind::Master, ChannelFormat::Stereo, None);
-        s.track_mut(m).unwrap().mixer.inserts[0] = Some(Insert::new("clap:test.nan"));
-        let mut rig = PlanRig::new(512).fake(synth, INSTRUMENT_SLOT, Nan(transit_dsp::create("gain").unwrap()));
-        // The master insert is absent in the first plan.
-        let mut without = s.clone();
-        without.track_mut(m).unwrap().mixer.inserts[0] = None;
-        rig.publish(&without);
-        let failures = |rig: &PlanRig, t: TrackId| rig.eng.meters().find(|(id, _)| *id == t).map(|(_, m)| m.plugin_failures).unwrap();
-        let only_b = render_block(&mut rig, 0);
-        assert!(only_b > 0.3, "{only_b}");
-        assert_eq!(failures(&rig, synth), PluginFailures { count: 1, last: INSTRUMENT_SLOT, ..PluginFailures::default() });
-        assert_eq!(failures(&rig, b), PluginFailures::default());
-        rig.fakes.push((m, 0, Box::new(Nan(transit_dsp::create("gain").unwrap()))));
-        rig.publish(&s);
-        assert_eq!(render_block(&mut rig, 512), 0.0);
-        assert_eq!(failures(&rig, m), PluginFailures { count: 1, last: 0, ..PluginFailures::default() });
-        assert_eq!(render_block(&mut rig, 1024), only_b);
-    }
-
-    /// Reports a processing error on each of its first `failing` blocks, as a CLAP host does
-    /// for `CLAP_PROCESS_ERROR` (its host already put the block out as silence).
-    struct Erring {
-        inner: Box<dyn Plugin>,
-        failing: u64,
-        errors: u64,
-    }
-
-    impl Plugin for Erring {
-        fn info(&self) -> &'static transit_dsp::PluginInfo {
-            self.inner.info()
-        }
-        fn prepare(&mut self, sr: f32, mb: usize, ch: usize) {
-            self.inner.prepare(sr, mb, ch);
-        }
-        fn reset(&mut self) {
-            self.inner.reset();
-        }
-        fn set_param(&mut self, id: &str, v: f32) -> bool {
-            self.inner.set_param(id, v)
-        }
-        fn param(&self, id: &str) -> Option<f32> {
-            self.inner.param(id)
-        }
-        fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
-            self.inner.process(io, frames);
-            if self.failing > 0 {
-                self.failing -= 1;
-                self.errors += 1;
-            }
-        }
-        fn process_errors(&self) -> u64 {
-            self.errors
-        }
-    }
-
-    /// #284: a plug-in-reported processing error reaches the strip's meter (the status line reads
-    /// it), and the plug-in stays in the signal path, unlike one that puts out NaN.
-    #[test]
-    fn a_reported_processing_error_is_counted_and_leaves_the_plugin_in() {
-        let (mut s, a) = session_with_dc(0.5, 48_000);
-        s.track_mut(a).unwrap().mixer.inserts[1] = Some(Insert::new("clap:test.erring"));
-        let mut rig = PlanRig::new(512).fake(a, 1, Erring { inner: transit_dsp::create("gain").unwrap(), failing: 2, errors: 0 });
-        rig.publish(&s);
-        let failures = |rig: &PlanRig| rig.eng.meters().find(|(id, _)| *id == a).map(|(_, m)| m.plugin_failures).unwrap();
-        let first = render_block(&mut rig, 0);
-        assert_eq!(failures(&rig), PluginFailures { errors: 1, error_slot: 1, ..PluginFailures::default() });
-        assert_eq!(render_block(&mut rig, 512), first);
-        assert_eq!(failures(&rig).errors, 2);
-        assert_eq!(render_block(&mut rig, 1024), first, "the plug-in stays in after its error");
-        assert_eq!(failures(&rig), PluginFailures { errors: 2, error_slot: 1, ..PluginFailures::default() }, "no new error, nothing taken out");
     }
 }

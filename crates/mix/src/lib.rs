@@ -86,7 +86,9 @@ mod clip_direct_tests;
 mod clip_loop_tests;
 mod clips;
 mod compile;
+mod containment;
 mod continuation;
+pub use containment::{Contained, ContainedCause, INPUT_RANGE};
 pub use continuation::continuation_overflow_total;
 mod delay_line;
 #[cfg(test)]
@@ -308,8 +310,8 @@ pub use midi_fx::{
 pub use midi_own::{ExternalOwnership, MidiOwnership};
 pub use mute_causes::{MutedBy, muted_throughout_by};
 pub use offline::{
-    MAX_RENDER_SAMPLES, RUN_IN_SECONDS, RangeRender, RenderBuilder, prepare_track_pre_fader, render_bus, render_range, render_track_pre_fader,
-    render_track_pre_fader_timed, source_channels,
+    MAX_RENDER_SAMPLES, RUN_IN_SECONDS, RangeRender, RenderBuilder, TakenOut, prepare_track_pre_fader, render_bus, render_range,
+    render_track_pre_fader, render_track_pre_fader_timed, source_channels,
 };
 pub use plan::{
     Adoption, DeviceGeneration, EnvelopeState, PlanEnvelope, PlanGeneration, PlanIdentity, PlanStatus, PreparedPlan, RejectReason, Rejected,
@@ -442,6 +444,10 @@ pub struct StripMeter {
     /// Gain reduction of the first dynamics insert, dB.
     pub gain_reduction_db: f32,
     pub plugin_failures: PluginFailures,
+    /// The strip is silent because this plug-in was taken out, until the next reset
+    /// ([`MixEngine::reset`]) or until a plan without the plug-in is adopted. Kept through
+    /// [`StripMeter::zero`].
+    pub contained: Option<Contained>,
     /// Render-clock origin of the host block whose sub-block peaks are being accumulated.
     host_frame: Option<u64>,
     /// Each channel's running mean square, prepared with the plan (empty in a reader's copy).
@@ -449,7 +455,8 @@ pub struct StripMeter {
 }
 
 /// How often a strip's plugins were taken out of the signal path for putting out NaN or infinity
-/// (`count`, `last`); each stays out until the engine is next reset (playback starts or stops).
+/// (`count`, `last`, `last_input`); each stays out, and the strip is silent from its slot on, until
+/// the engine is next reset ([`MixEngine::reset`]: playback is stopped or ends).
 /// And how often a hosted plug-in newly reported that it failed processing (`errors`,
 /// `error_slot`, [`Plugin::process_errors`], #284): its host puts the failed audio out as
 /// silence. An effect insert stays in the signal path, so its output returns when the error ends;
@@ -461,6 +468,10 @@ pub struct PluginFailures {
     pub count: u32,
     /// The slot of the latest: an insert index or [`INSTRUMENT_SLOT`].
     pub last: usize,
+    /// The latest was handed a signal that was already NaN, infinite or far out of range
+    /// ([`INPUT_RANGE`]), so it is not the cause. Known for a master's insert and for an insert of
+    /// an aux or a group, whose input the mix still holds when the insert fails; false otherwise.
+    pub last_input: bool,
     /// Blocks in which a plug-in reported new processing errors. It only grows.
     pub errors: u32,
     /// The slot of the latest error: an insert index or [`INSTRUMENT_SLOT`].
@@ -468,9 +479,10 @@ pub struct PluginFailures {
 }
 
 impl PluginFailures {
-    fn record(&mut self, slot: usize) {
+    fn record(&mut self, slot: usize, input: bool) {
         self.count = self.count.wrapping_add(1);
         self.last = slot;
+        self.last_input = input;
     }
 
     /// Records slot `i` when its plug-in reported processing errors since the last look.
@@ -634,6 +646,9 @@ struct PluginSlot {
     /// Last values pushed to the plugin, in the insert's parameter-map order.
     applied: Applied,
     failed: bool,
+    /// Where the plug-in put out NaN or infinity, when that is why it is `failed` (an offline
+    /// render reports it). Cleared with `failed`.
+    invalid: Option<containment::Invalid>,
     /// [`Plugin::process_errors`] when the strip last looked (see [`PluginFailures::note_errors`]).
     errors_seen: u64,
     /// A hosted plugin that has not had its first parameter pass yet (see `apply_values`).
@@ -691,6 +706,7 @@ impl PluginSlot {
             plugin,
             applied: Applied::new(),
             failed: false,
+            invalid: None,
             errors_seen: 0,
             fresh: third,
             // A hosted MIDI effect stage is never suspended (ADR 0064, 4.5): a generator writes notes
@@ -801,6 +817,9 @@ struct Strip {
     /// for any other route. The audio thread reads these indices only: no name lookup, no table.
     input_route: Option<Vec<Option<u16>>>,
     failures: PluginFailures,
+    /// The plug-in that silences the strip, while one does ([`containment::contained`]): kept on
+    /// the strip, which a render worker may hold, and copied to its meter where the strip is mixed.
+    contained: Option<Contained>,
     /// The strip's identity across plans. [`SlotGen::VACANT`] in a strip shell that waits for a
     /// move and in a strip whose state moved out.
     generation: SlotGen,
@@ -935,6 +954,7 @@ impl Strip {
             sink_routes: Vec::new(),
             input_route: None,
             failures: PluginFailures::default(),
+            contained: None,
             generation: SlotGen::VACANT,
             track: 0,
             id: TrackId(0),

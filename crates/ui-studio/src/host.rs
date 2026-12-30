@@ -70,6 +70,9 @@ mod positions;
 pub(crate) mod press;
 #[cfg(test)]
 mod reopen_controller_state_tests;
+pub(crate) mod silenced;
+#[cfg(test)]
+mod silenced_tests;
 pub use positions::StoppedPosition;
 pub(crate) use positions::{Positions, kept_on_its_beat};
 #[cfg(test)]
@@ -279,13 +282,6 @@ pub fn feed_meter(d: &mut MeterDisplay, peak: [f32; 2], gr: f32, dt: f32) {
         }
     }
     d.gr = if gr > d.gr { gr } else { d.gr * fall };
-}
-
-/// The status line naming the plugin in `slot` that the engine took out of the signal path.
-pub(crate) fn failed_plugin_status(s: &transit_model::Session, track: TrackId, slot: usize) -> Option<String> {
-    let t = s.track(track)?;
-    let ins = if slot == transit_mix::INSTRUMENT_SLOT { t.instrument.as_ref() } else { t.mixer.inserts.get(slot)?.as_ref() }?;
-    Some(format!("{} on {} put out invalid audio, so it is bypassed until playback stops or starts again.", ins.plugin, t.name))
 }
 
 /// The status line naming the plug-in in `slot` that reported a processing error (#284). An

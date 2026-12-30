@@ -95,6 +95,8 @@ pub(crate) struct FakeRender {
     pub captured: bool,
     pub stopped: bool,
     pub cancel_result: Option<Result<Rendered, RealtimeError>>,
+    /// The tracks the render reports as silenced by a plug-in, handed over with `result`.
+    pub silenced: Vec<transit_playback::realtime_render::SilencedTrack>,
     /// The fake job is gone (cancelled, or its result collected): a poll or cancel finds none.
     pub ended: bool,
 }
@@ -124,6 +126,10 @@ pub struct RealtimeState {
     pub(crate) feedback: Option<RenderOutcome>,
     /// The message of a render whose phase left Rendering, shown at H3r.
     pub(crate) message: Option<String>,
+    /// What the finished render reported about plug-ins taken out, worded as an offline export's
+    /// report words it when the result arrived (the session was the render's then); said with
+    /// the result.
+    pub(crate) issues: Vec<String>,
     #[cfg(test)]
     pub(crate) fake: Option<FakeRender>,
 }
@@ -386,6 +392,7 @@ impl StudioApp {
             "stems": rendering.stems.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
             "uncompensated": rendering.uncompensated,
         });
+        self.finish.realtime.issues.clear();
         self.finish.realtime.running = Some(rendering);
         Ok((out, sequence))
     }
@@ -417,7 +424,10 @@ impl StudioApp {
     fn poll_realtime(&mut self) -> Option<Result<Rendered, RealtimeError>> {
         #[cfg(test)]
         if let Some(f) = self.finish.realtime.fake.as_mut() {
-            return f.result.take();
+            let result = f.result.take();
+            let silenced = if result.is_some() { std::mem::take(&mut f.silenced) } else { Vec::new() };
+            self.keep_render_issues(&silenced);
+            return result;
         }
         Some(Err(RealtimeError::DeviceLost))
     }
@@ -439,23 +449,52 @@ impl StudioApp {
         }
     }
 
+    /// Keeps what a finished render reported about plug-ins taken out, each as the entry an
+    /// offline export's report has for it: "Keys: Gain (insert 1) put out invalid audio at
+    /// 0:01.500; the track is silent from there on."
+    fn keep_render_issues(&mut self, silenced: &[transit_playback::realtime_render::SilencedTrack]) {
+        use transit_engine::io::{PluginIssue, PluginIssueKind};
+        use transit_mix::ContainedCause;
+        for x in silenced {
+            let issue = match (x.by.cause, x.by.at) {
+                (ContainedCause::Invalid | ContainedCause::Input, Some(at)) => {
+                    PluginIssueKind::TakenOut { at, input: x.by.cause == ContainedCause::Input }
+                }
+                _ => PluginIssueKind::ProcessingError,
+            };
+            // No id: the entry names the plug-in from the session's slot, hosted or built in.
+            let entry = transit_engine::io::issue_entry(
+                self.engine.session(),
+                &PluginIssue { track: x.track, slot: x.by.slot, plugin: String::new(), issue },
+            );
+            if !self.finish.realtime.issues.contains(&entry) {
+                self.finish.realtime.issues.push(entry);
+            }
+        }
+    }
+
     /// What a render's result says (and, for a finished render, the bounce it leaves).
     fn realtime_result_text(&mut self, r: &Rendering, done: Result<Rendered, RealtimeError>) -> String {
+        let issues = std::mem::take(&mut self.finish.realtime.issues);
         match done {
             Ok(d) => {
                 let secs = r.sample_rate.seconds(r.range.len());
                 let peak = transit_dsp::gain_to_db(d.peak);
                 let path = r.path.to_string_lossy().into_owned();
-                self.finish.layout.last_bounce = Some(
-                    json!({"path": path, "seconds": secs, "peak_db": peak, "realtime": true, "stems": r.stems, "uncompensated": r.uncompensated}),
-                );
+                let mut bounce =
+                    json!({"path": path, "seconds": secs, "peak_db": peak, "realtime": true, "stems": r.stems, "uncompensated": r.uncompensated});
+                if !issues.is_empty() {
+                    bounce["plugin_issues"] = json!(issues);
+                }
+                self.finish.layout.last_bounce = Some(bounce);
+                let said: String = issues.iter().map(|entry| format!(" {entry}")).collect();
                 let stems = if r.stems.is_empty() {
                     String::new()
                 } else {
                     format!(" and {} stem{}", r.stems.len(), if r.stems.len() == 1 { "" } else { "s" })
                 };
                 let late = if r.uncompensated.is_empty() { String::new() } else { format!(" Uncompensated: {}.", r.uncompensated.join(", ")) };
-                format!("Rendered in real time to {path}{stems} ({secs:.1} s, peak {peak:.1} dBFS).{late}")
+                format!("Rendered in real time to {path}{stems} ({secs:.1} s, peak {peak:.1} dBFS).{late}{said}")
             }
             Err(RealtimeError::Sink(m)) if m == CANCELLED_REOPEN => m,
             Err(e) => e.to_string(),
@@ -481,7 +520,8 @@ impl StudioApp {
     /// text.
     pub(crate) fn poll_render_report(&mut self) -> RenderStops {
         let live = matches!(self.lifecycle.phase, TransportPhase::Rendering { job: crate::host::lifecycle::RenderJob::Live });
-        let RenderReport { stops, mut result } = self.render_poll_call();
+        let RenderReport { stops, mut result, silenced } = self.render_poll_call();
+        self.keep_render_issues(&silenced);
         #[cfg(test)]
         let fake = self.finish.realtime.fake.is_some();
         #[cfg(not(test))]
@@ -516,7 +556,8 @@ impl StudioApp {
             }
             let result = f.result.take();
             f.ended = result.is_some();
-            return RenderReport { stops, result };
+            let silenced = if result.is_some() { std::mem::take(&mut f.silenced) } else { Vec::new() };
+            return RenderReport { stops, result, silenced };
         }
         self.player.as_ref().map(transit_playback::Player::realtime_render_poll).unwrap_or_default()
     }
@@ -527,7 +568,8 @@ impl StudioApp {
     /// finished is fed through E3). Returns the render's Stops not reported before.
     pub(crate) fn cancel_render_report(&mut self, reason: CancelReason) -> RenderStops {
         let rendering = self.finish.realtime.running.take();
-        let RenderReport { stops, result } = self.render_cancel_call();
+        let RenderReport { stops, result, silenced } = self.render_cancel_call();
+        self.keep_render_issues(&silenced);
         self.finish.realtime.retire(rendering, Some(reason), result);
         stops
     }
@@ -545,7 +587,9 @@ impl StudioApp {
                 Err(transit_playback::PlayerError::Faulted) => stops.faulted = true,
                 Err(_) => stops.owed = true,
             }
-            return RenderReport { stops, result: f.cancel_result.take() };
+            let result = f.cancel_result.take();
+            let silenced = if result.is_some() { std::mem::take(&mut f.silenced) } else { Vec::new() };
+            return RenderReport { stops, result, silenced };
         }
         self.player.as_ref().map(transit_playback::Player::cancel_realtime_render).unwrap_or_default()
     }
