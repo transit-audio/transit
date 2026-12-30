@@ -34,7 +34,7 @@ pub struct UiState {
     /// selected tracks, zoom, scroll, collapsed groups and the tracks that were armed. Per
     /// machine, never in the document; the most recent [`project_view::MAX_VIEWS`].
     pub project_views: Vec<project_view::ProjectView>,
-    /// Options > Reopen Last Session on Launch (on by default): a launch that names no file opens
+    /// Options > Reopen Last Session on Launch (off by default): a launch that names no file opens
     /// the first Open Recent entry (`recent::launch_open`). Per machine.
     pub reopen_last: bool,
     /// The session a launch began reopening, written to disk before the open starts and cleared
@@ -218,7 +218,7 @@ impl Default for UiState {
             io_maps: Vec::new(),
             input_maps: Vec::new(),
             recent_files: Vec::new(),
-            reopen_last: true,
+            reopen_last: false,
             reopening: None,
             project_views: Vec::new(),
             last_session_dir: None,

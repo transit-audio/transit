@@ -458,6 +458,8 @@ impl StudioApp {
         }
         // The open session's view as last frame left it, kept with the preferences (closing included).
         self.keep_project_view();
+        // Other running copies do not reopen what is open here.
+        self.keep_session_claim(ctx.input(|i| i.time));
         // A launch's reopen counts as finished once the session has stayed open a while.
         if let Some(wait) = self.settle_reopen(ctx.input(|i| i.time)) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait.max(0.05)));

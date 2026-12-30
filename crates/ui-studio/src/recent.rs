@@ -1,9 +1,10 @@
 //! File > Open Recent: the sessions last opened or saved on this machine, most recent first.
 //!
 //! The list is a per-machine preference in `UiState` (`ui.json`): changing it never touches the
-//! document, its undo history or its dirty flag. Options > Reopen Last Session on Launch (on by
+//! document, its undo history or its dirty flag. Options > Reopen Last Session on Launch (off by
 //! default, `options.reopen_last`) opens its first entry when a launch names no file, unless
-//! the previous launch did not finish opening it or Shift is held at launch (macOS).
+//! the previous launch did not finish opening it, another running copy has it open (`session_claim`)
+//! or Shift is held at launch (macOS).
 
 use crate::StudioApp;
 use crate::shortcuts::{Action as A, label};
@@ -85,6 +86,8 @@ pub enum LaunchOpen {
     /// The previous launch began reopening it and never finished (`UiState::reopening`): a
     /// plug-in that takes the process down while loading would otherwise crash every launch.
     Unfinished(PathBuf),
+    /// Another running copy has it open (`session_claim`): two would save over each other.
+    OpenElsewhere(PathBuf),
 }
 
 /// What to open at launch: `named` are the files on the command line, `leftovers` says an earlier
@@ -106,6 +109,10 @@ pub fn launch_open(ui: &crate::UiState, named: &[String], reopen: Reopen, leftov
         LaunchOpen::Missing(last)
     }
 }
+
+/// Said under the option in the menu: opening a session can open an input, and with the option on that is
+/// at launch.
+pub const REOPEN_NOTE: &str = "Can open an audio input at launch, for an External Instrument's return";
 
 /// How long a reopened session stays open before the launch counts as finished (a hosted
 /// plug-in's load can take seconds).
@@ -150,7 +157,11 @@ impl StudioApp {
     /// preferences to disk: it is called before a reopen starts, so a launch that dies opening
     /// the session leaves `reopening` set for the next one.
     pub fn open_at_launch(&mut self, files: &[String], reopen: Reopen, graphics: Option<String>, flush: impl FnOnce(&crate::UiState)) {
-        let said = match launch_open(&self.ui, files, reopen, !self.leftovers.is_empty(), Path::exists) {
+        let decided = match launch_open(&self.ui, files, reopen, !self.leftovers.is_empty(), Path::exists) {
+            LaunchOpen::Session(path) if !self.claim_session(&path) => LaunchOpen::OpenElsewhere(path),
+            other => other,
+        };
+        let said = match decided {
             LaunchOpen::Nothing => return crate::drops::open_named(self, files, graphics),
             LaunchOpen::Session(path) => {
                 self.ui.reopening = Some(path.clone());
@@ -169,6 +180,9 @@ impl StudioApp {
             LaunchOpen::Missing(path) => format!("The last session, “{}”, is not there: {}", session_name(&path), path.display()),
             LaunchOpen::HeldForRecovery(path) => format!("“{}” was not reopened: recover or discard the unsaved work first.", session_name(&path)),
             LaunchOpen::Skipped(path) => format!("Shift was held at launch: “{}” was not reopened.", session_name(&path)),
+            LaunchOpen::OpenElsewhere(path) => {
+                format!("“{}” was not reopened: it is open in another transit window.", session_name(&path))
+            }
             LaunchOpen::Unfinished(path) => {
                 format!("“{}” was not reopened: the previous launch did not finish opening it. File > Open Recent opens it.", session_name(&path))
             }

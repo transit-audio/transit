@@ -104,6 +104,7 @@ pub mod render_measurement;
 pub mod resonator_panel;
 pub mod sampler_panel;
 pub mod scope_strip;
+pub mod session_claim;
 pub mod session_folder;
 pub mod shortcuts;
 pub mod splash;
@@ -550,6 +551,8 @@ pub struct StudioApp {
     pub recent_menu: Vec<recent::RecentItemLayout>,
     /// When the session a launch reopened (`ui.reopening`) was first seen open (`recent`).
     pub reopen_open_since: Option<f64>,
+    /// The lock that says to other running copies that the open session is open here (`session_claim`).
+    pub session_claim: session_claim::State,
     /// Each session's view as it was last open here, kept into `ui.project_views` (`project_view`).
     pub project_view: project_view::State,
     /// The built-in plug-in editor windows as last drawn.
@@ -732,6 +735,7 @@ impl StudioApp {
             external_measure: external_measure::MeasureState::default(),
             recent_menu: Vec::new(),
             reopen_open_since: None,
+            session_claim: session_claim::State::default(),
             project_view: project_view::State::default(),
             builtin_editor: builtin_editor::EditorState::default(),
         };

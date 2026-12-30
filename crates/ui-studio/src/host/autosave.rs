@@ -275,6 +275,10 @@ impl StudioApp {
         // What the engine says while it places the interrupted pass; its lap notes end the line.
         let said = self.lap_mark();
         let recovered = transit_engine::autosave::recover(&mut self.engine, left);
+        if recovered.is_ok() {
+            // Another session is open now: what was kept of the one before, its armed tracks too, is not this one's.
+            self.project_view_replaced();
+        }
         // The recovered session's reset is admitted now (ADR 0062 section 7).
         let _ = self.admit(super::Cause::Commands);
         match recovered {

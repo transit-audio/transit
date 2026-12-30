@@ -207,3 +207,32 @@ fn the_kept_views_are_bounded_newest_first() {
     assert_eq!((&ui.project_views[0].path, ui.project_views[0].vscroll), (&older, 9.0));
     assert_eq!(ui.project_views.iter().filter(|v| v.path == older).count(), 1);
 }
+
+/// Work recovered after a crash replaces the open session: Re-arm Tracks no longer offers that one's tracks.
+#[test]
+fn recovered_work_is_not_offered_the_armed_tracks_of_the_session_before_it() {
+    let d = dir();
+    let (root, path) = (d.join("Autosave"), d.join("Band.transit").to_string_lossy().into_owned());
+    let mut r = saved_session(&path, 8);
+    let id = r.tracks()[1];
+    r.app.run("mix.record_arm", json!({"tracks": [id.0], "value": true})).unwrap();
+    r.frames(2);
+    let ui = r.app.ui.clone();
+    // Other work, never saved, that a crash left behind.
+    let mut lost = Run::launch(UiState::default());
+    lost.app.autosave_dir = Some(root.clone());
+    lost.app.run("track.new", json!({"kind": "audio", "count": 8})).unwrap();
+    lost.app.close_autosave();
+    drop(lost);
+    let left = transit_engine::autosave::leftovers(&root).pop().unwrap();
+    let mut next = Run::launch(ui);
+    next.app.autosave_dir = Some(root);
+    next.open(&path);
+    assert_eq!(next.app.project_view.rearm, [id], "offered in its own session");
+    next.app.recover(&left);
+    next.frames(2);
+    assert_eq!(next.app.project_view.rearm, []);
+    assert!(next.app.run("mix.rearm", json!({})).is_err());
+    assert_eq!(next.armed(), [], "nothing is armed, so no input opens");
+    assert_eq!(next.app.ui.project_view(std::path::Path::new(&path)).unwrap().armed, [id], "and its own session keeps them");
+}

@@ -26,7 +26,7 @@ fn earlier_run(dir: &Path, names: &[&str]) -> (UiState, Vec<String>) {
         app.run("session.save_as", json!({"path": path, "replace": true})).unwrap();
         paths.push(path);
     }
-    (app.ui.clone(), paths)
+    (UiState { reopen_last: true, ..app.ui.clone() }, paths)
 }
 
 /// A new launch with the preferences `ui` left.
@@ -44,7 +44,6 @@ fn status(app: &StudioApp) -> String {
 fn a_launch_that_names_no_file_reopens_the_most_recent_session() {
     let d = dir();
     let (ui, paths) = earlier_run(&d, &["Alpha", "Bravo"]);
-    assert!(ui.reopen_last, "on by default");
     let mut app = launch(ui.clone());
     app.open_at_launch(&[], AsSet, None, |_| {});
     assert_eq!(app.engine.path.as_deref(), Some(paths[1].as_str()), "the most recent one");
@@ -111,9 +110,10 @@ fn work_an_earlier_run_left_to_recover_comes_first() {
 }
 
 #[test]
-fn the_option_is_a_command_and_an_options_menu_row_and_reads_on_from_an_older_file() {
+fn the_option_is_a_command_and_an_options_menu_row_and_is_off_until_it_is_turned_on() {
     let mut r = crate::middle_c_tests::Rig::new();
-    assert_eq!(r.app.run("options.reopen_last", json!({})).unwrap(), json!({"value": false}), "without value it flips");
+    assert!(!r.app.ui.reopen_last, "off for a new user");
+    assert_eq!(r.app.run("options.reopen_last", json!({})).unwrap(), json!({"value": true}), "without value it flips");
     assert_eq!(r.app.run("options.reopen_last", json!({"value": true})).unwrap(), json!({"value": true}));
     assert!(r.app.run("options.reopen_last", json!({"value": "yes"})).is_err());
     assert!(r.app.ui.reopen_last, "a refused value changes nothing");
@@ -126,7 +126,7 @@ fn the_option_is_a_command_and_an_options_menu_row_and_reads_on_from_an_older_fi
     r.click(row);
     assert!(!r.app.ui.reopen_last, "the row runs the command");
     let older: UiState = serde_json::from_value(json!({"recent_files": []})).unwrap();
-    assert!(older.reopen_last, "a file from before the option reads on");
+    assert!(!older.reopen_last, "and for one with preferences from before it");
 }
 
 /// The preferences as `flush` wrote them to disk, which is what the next launch reads when this
@@ -206,4 +206,60 @@ fn shift_held_at_launch_skips_the_reopen_once() {
     assert_eq!(status(&app), "Shift was held at launch: “Alpha” was not reopened.");
     assert!(app.ui.reopen_last, "the option stays on");
     assert_eq!(app.ui.reopening, None);
+}
+
+/// Two running copies with one session would save over each other: the second starts empty.
+#[test]
+fn a_session_open_in_another_running_copy_is_not_reopened() {
+    let d = dir();
+    let (ui, paths) = earlier_run(&d, &["Alpha", "Bravo"]);
+    let copy = |ui: &UiState| {
+        let mut app = launch(ui.clone());
+        app.autosave_dir = Some(d.join("settings").join("Autosave"));
+        crate::middle_c_tests::Rig::with(app)
+    };
+    // Started at the same moment: neither has drawn a frame yet.
+    let (mut first, mut second) = (copy(&ui), copy(&ui));
+    first.app.open_at_launch(&[], AsSet, None, |_| {});
+    second.app.open_at_launch(&[], AsSet, None, |_| {});
+    assert_eq!(first.app.engine.path.as_deref(), Some(paths[1].as_str()));
+    assert_eq!(second.app.engine.path, None, "it opens empty");
+    assert_eq!(status(&second.app), "“Bravo” was not reopened: it is open in another transit window.");
+    assert_eq!(second.app.ui.reopening, None);
+    // One opened by hand counts too, once a frame has passed; and the one it replaced is free again.
+    first.app.run("session.open", json!({"path": paths[0]})).unwrap();
+    first.frames(2);
+    let mut third = copy(&ui);
+    third.app.open_at_launch(&[], AsSet, None, |_| {});
+    assert_eq!(third.app.engine.path.as_deref(), Some(paths[1].as_str()));
+    drop((first, third));
+    let mut later = copy(&ui);
+    later.app.open_at_launch(&[], AsSet, None, |_| {});
+    assert_eq!(later.app.engine.path.as_deref(), Some(paths[1].as_str()), "nothing is left of a copy that is gone");
+}
+
+/// Reopened is opened: an External Instrument's return wants its input in both, and the menu says so.
+#[test]
+fn a_reopened_session_wants_the_input_that_opening_it_by_hand_wants() {
+    let d = dir();
+    let path = d.join("Synth.transit").to_string_lossy().into_owned();
+    let mut app = crate::tests::app();
+    let r = app.run("track.new", json!({"kind": "instrument", "name": "Hardware"})).unwrap();
+    let id = transit_model::TrackId(r["tracks"][0].as_u64().unwrap());
+    app.engine.session_mut().track_mut(id).unwrap().instrument = Some(transit_model::Insert::external("In 1"));
+    app.run("session.save_as", json!({"path": path})).unwrap();
+    let ui = UiState { reopen_last: true, ..app.ui.clone() };
+    let mut by_hand = launch(ui.clone());
+    by_hand.run("session.open", json!({"path": path})).unwrap();
+    let mut reopened = launch(ui);
+    reopened.open_at_launch(&[], AsSet, None, |_| {});
+    assert_eq!(reopened.engine.path.as_deref(), Some(path.as_str()));
+    assert!(by_hand.engine.session().needs_live_input());
+    assert!(reopened.engine.session().needs_live_input());
+    assert_eq!(reopened.engine.session().to_json().unwrap(), by_hand.engine.session().to_json().unwrap());
+    let mut r = crate::middle_c_tests::Rig::new();
+    let options = r.app.arrange.bar_menu.iter().find(|m| m.label == "Options").map(|m| m.rect).unwrap();
+    r.click(options);
+    let shapes = crate::tests::frame_shapes(&mut r.app, &r.ctx, &mut r.t);
+    assert!(!crate::tests::text_inks(&shapes, crate::recent::REOPEN_NOTE).is_empty(), "right under the option");
 }

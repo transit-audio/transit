@@ -370,6 +370,7 @@ pub fn menu_bar(app: &mut StudioApp, ui: &mut egui::Ui) {
                         let _ = app.run("options.reopen_last", json!({}));
                         ui.close();
                     }
+                    crate::chrome::menu_note(ui, egui::RichText::new(crate::recent::REOPEN_NOTE).color(TOKENS.text_faint));
                 });
                 app.arrange.bar_menu.push(crate::mixer::MenuItem::at(ui, "Options".into(), String::new(), options.response.rect));
                 let mut window_items = Vec::new();
