@@ -857,6 +857,15 @@ pub fn step_bounce(app: &mut StudioApp, ctx: &egui::Context) {
         return;
     }
     app.show_render_message();
+    // An offline render makes, runs and drops plug-ins on this thread (macOS): not inside a plug-in's
+    // own nested loop (its popup menu), whose handler is on the stack. It goes on when that ends.
+    if transit_playback::plugin_main_thread_nested() {
+        let f = &app.finish;
+        if f.render.is_some() || f.job.is_some() || f.path_job.is_some() || f.consolidated_job.is_some() {
+            ctx.request_repaint();
+        }
+        return;
+    }
     if app.finish.render.is_some() {
         return render_jobs::step(app, ctx);
     }

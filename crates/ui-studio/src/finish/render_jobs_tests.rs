@@ -145,6 +145,31 @@ fn cancel_while_waiting_ends_the_render_at_once_with_the_document_unchanged() {
     assert!(host.shutdown(STALL));
 }
 
+/// A render waits while a plug-in's own nested loop (its popup menu, macOS) runs the frames, and goes
+/// on when it ends: its steps make, run and drop plug-ins on this thread.
+/// Negative control: `step_bounce` without its nested-loop check: the freeze ends inside the loop.
+// timing: host-timeout the handshake gives up after STALL (30 s), past the 10 s request timeout
+#[test]
+fn a_render_waits_while_a_plug_ins_nested_loop_runs_the_frames() {
+    let (mut app, t, host, release, started) = rig();
+    let ctx = egui::Context::default();
+    let before = app.engine.session_arc();
+    app.toggle_freeze(t).unwrap();
+    started.recv_timeout(STALL).unwrap();
+    release.send(()).unwrap();
+    transit_plugin_host::force_nested_loop(true);
+    for _ in 0..300 {
+        crate::finish::step_bounce(&mut app, &ctx);
+        assert!(app.finish.render.is_some() && std::sync::Arc::ptr_eq(&before, &app.engine.session_arc()), "it waits");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    transit_plugin_host::force_nested_loop(false);
+    app.finish_render_now();
+    transit_engine::io::offline_render::hooks::clear();
+    assert!(app.engine.session().track(t).unwrap().freeze.is_some(), "{}", app.status);
+    assert!(host.shutdown(STALL));
+}
+
 /// While a print renders, a command that would edit the document is refused (a print job runs its
 /// command again on the document it started on); Quit cancels the render.
 // timing: host-timeout every handshake gives up after STALL (30 s), past the 10 s request timeout
