@@ -219,7 +219,9 @@ fn a_real_time_render_is_refused_while_the_hardwares_input_is_not_monitored() {
 #[test]
 fn measuring_is_refused_while_the_input_is_not_monitored() {
     let (mut t, synth, _) = hardware_on("Firefox");
-    t.app.audio_devices.fake_probe = Some(Default::default());
+    // A probe that answers at once: a measurement that did start would end, with another reason.
+    let silence = transit_playback::hardware_probe::ProbeError::NoSignal { found: 0, sent: 8 };
+    t.app.audio_devices.fake_probe = Some(crate::hardware_measure::FakeProbe { result: Some(Err(silence)), ..Default::default() });
     assert_eq!(t.app.external_measure_blocker(synth).as_deref(), Some(UNHEARD));
     assert_eq!(t.app.mixer.devices.cards[0].external_measure_blocked, UNHEARD, "on the button");
     assert_eq!(t.app.start_external_measure(synth).unwrap_err(), UNHEARD);
