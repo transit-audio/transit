@@ -111,12 +111,19 @@ pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, t: &Track, r: Rect, list: R
         status.push(tip.clone());
         row.silenced = tip;
     }
-    // The status dot is for arm, monitor, a hang and a silenced track; a writing automation mode
-    // has its letter chip.
+    // The status dot is for arm, monitor and a hang; a writing automation mode has its letter
+    // chip. A silenced track has the circle-alert in the dot's place, armed or monitored or not,
+    // so it cannot be taken for either (a plug-in that does not answer is said first).
     let dotted = t.mixer.record_arm || t.mixer.input_monitor || !row.unresponsive.is_empty() || !row.silenced.is_empty();
     if dotted {
-        let dot = Rect::from_center_size(pos2(right - 4.0, content.center().y), vec2(6.0, 6.0));
-        p.circle_filled(dot.center(), 3.0, if t.mixer.record_arm { TOKENS.record } else { TOKENS.solo });
+        let alert = row.unresponsive.is_empty() && !row.silenced.is_empty();
+        let size = if alert { crate::tokens::channel_strip::UNRESPONSIVE_SIZE } else { 6.0 };
+        let dot = Rect::from_center_size(pos2(right - 1.0 - size / 2.0, content.center().y), vec2(size, size));
+        if alert {
+            crate::host::silenced::paint_mark(&p, dot.center());
+        } else {
+            p.circle_filled(dot.center(), 3.0, if t.mixer.record_arm { TOKENS.record } else { TOKENS.solo });
+        }
         if !row.unresponsive.is_empty() {
             row.unresponsive_rect = r4(dot);
         }

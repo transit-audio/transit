@@ -151,6 +151,32 @@ impl T {
         ]
     }
 
+    /// One more frame: what it paints wholly inside `r`, shape by shape, as text.
+    fn painted_in(&mut self, r: [f32; 4]) -> Vec<String> {
+        self.app.player.as_ref().unwrap().step_device_free();
+        self.time += 1.0 / 60.0;
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1300.0))),
+            time: Some(self.time),
+            ..Default::default()
+        };
+        self.app.raw_input_hook(&mut raw);
+        let app = &mut self.app;
+        let out = self.ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        });
+        let r = egui::Rect::from_min_max(egui::pos2(r[0], r[1]), egui::pos2(r[2], r[3]));
+        out.shapes
+            .iter()
+            .filter(|s| {
+                let seen = s.shape.visual_bounding_rect().intersect(s.clip_rect);
+                seen.is_positive() && r.contains_rect(seen)
+            })
+            .map(|s| format!("{:?}", s.shape))
+            .collect()
+    }
+
     fn none_silenced(&self) -> bool {
         self.app.engine.session().tracks.iter().all(|x| self.app.silenced(x.id).is_none())
     }
@@ -358,5 +384,44 @@ fn the_marks_fit_their_rows_at_scale_one_and_a_half() {
             assert!(apart(header.silenced_rect, toggle), "scale {scale}: clear of {what}");
         }
         assert!(apart(header.silenced_rect, header.name_rect), "scale {scale}: clear of the name");
+    }
+}
+
+/// A compact header (under 46 points) of a silenced track shows the circle-alert where its status
+/// dot goes, so the header of an armed track, of a monitored one and of a plain one all change
+/// when the track is silenced: the dot that says "armed" or "input monitor on" is not what says
+/// "silenced". The mark is the glyph's size, inside the header and clear of the name.
+#[test]
+fn a_compact_header_shows_the_mark_whether_the_track_is_armed_monitored_or_neither() {
+    let size = crate::tokens::channel_strip::UNRESPONSIVE_SIZE;
+    for (arm, monitor) in [(true, false), (false, true), (false, false)] {
+        let what = format!("armed {arm}, monitored {monitor}");
+        let mut t = T::new(1.0);
+        let track = t.fx_track("Keys");
+        {
+            let s = t.app.engine.session_mut();
+            let x = s.track_mut(track).unwrap();
+            x.height = transit_model::TrackHeight::Mini;
+            x.mixer.record_arm = arm;
+            x.mixer.input_monitor = monitor;
+        }
+        t.frames(12);
+        let row = t.header(track);
+        assert!(row.height < 46.0 && row.silenced.is_empty(), "{what}: a compact header, not silenced");
+        let before = t.painted_in(row.header);
+        assert_eq!(before, t.painted_in(row.header), "{what}: the header is painted the same from frame to frame");
+
+        t.fail_once();
+        let row = t.header(track);
+        assert!(row.silenced.contains("Keys is silenced"), "{what}: {:?}", row.silenced);
+        let after = t.painted_in(row.header);
+        assert_ne!(before, after, "{what}: the header looks different when the track is silenced");
+        let m = row.silenced_rect;
+        assert!((m[2] - m[0] - size).abs() < 0.01 && (m[3] - m[1] - size).abs() < 0.01, "{what}: the glyph, not the dot: {m:?}");
+        assert!(m[0] >= row.header[0] && m[2] <= row.header[2] && m[1] >= row.header[1] && m[3] <= row.header[3], "{what}: inside the header");
+        assert!(row.name_rect[2] <= m[0], "{what}: clear of the name");
+        // What is painted there is the glyph: something, and no filled circle.
+        let glyph = t.painted_in([m[0] - 2.0, m[1] - 2.0, m[2] + 2.0, m[3] + 2.0]);
+        assert!(!glyph.is_empty() && glyph.iter().all(|s| !s.starts_with("Circle")), "{what}: {glyph:?}");
     }
 }
