@@ -585,21 +585,16 @@ fn extract_chords(e: &mut Engine, p: &Value) -> Result<Value> {
     if tracks.is_empty() {
         tracks = s.tracks.iter().filter(|t| t.kind.is_midi()).map(|t| t.id).collect();
     }
-    // Absolute (tick) notes from every MIDI clip on those tracks, cut to their clip.
+    // Absolute (tick) notes of every MIDI clip on those tracks as it sounds: what the left edge hides
+    // left out (ADR 0052 decision 17), a looped clip with all its repeats, cut to the clip.
     let mut notes: Vec<(i64, i64, u8)> = Vec::new();
-    for t in &tracks {
-        for c in s.track(*t).map(|tr| tr.clips()).unwrap_or(&[]) {
-            let ClipContent::Midi { sequence } = &c.content else { continue };
+    for t in tracks.iter().filter_map(|t| s.track(*t)) {
+        for c in t.clips().iter().filter(|c| matches!(c.content, ClipContent::Midi { .. })) {
+            let Some(sequence) = transit_mix::clip_as_played(s, c) else {
+                return Err(bad(id, format!("{}: a looped MIDI clip would unroll to too many events", t.name)));
+            };
             let base = s.tempo.samples_to_ticks(c.start, s.sample_rate);
-            let end = s.tempo.samples_to_ticks(c.end(), s.sample_rate);
-            // What the left edge hides does not sound (ADR 0052 decision 17).
-            for n in sequence.notes.iter().filter(|n| !transit_mix::left_hidden(c, n.start)) {
-                let a = base + n.start;
-                let b = (base + n.end()).min(end);
-                if b > a {
-                    notes.push((a, b, n.pitch));
-                }
-            }
+            notes.extend(sequence.notes.iter().map(|n| (base.saturating_add(n.start), base.saturating_add(n.end()), n.pitch)));
         }
     }
     notes.sort_unstable_by_key(|n| n.0);
@@ -1045,6 +1040,47 @@ mod tests {
         }
         let r = e.execute("event.extract_chords", &json!({"tracks": [keys.0], "start": 0, "end": far + 48_000 * 600})).unwrap();
         assert!(!r["chords"].as_array().unwrap().is_empty(), "{r}");
+    }
+
+    /// One 4/4 bar at 120 BPM and 48 kHz, in samples.
+    const BAR: i64 = 96_000;
+
+    /// The chords found in a MIDI clip at bar 2 that repeats `range` and holds one-bar triads as (pitches, bar), as (bar, name).
+    fn chords_of_loop(length: i64, range: (i64, i64), triads: &[([u8; 3], i64)]) -> Result<Vec<(i64, String)>> {
+        let ticks = 4 * transit_time::TICKS_PER_QUARTER;
+        let mut s = transit_model::Session::default();
+        let t = s.add_track(transit_model::TrackKind::Midi, transit_model::ChannelFormat::Mono, None);
+        let note = |pitch: u8, start: i64| transit_midi::Note { pitch, velocity: 100, release_velocity: 64, channel: 0, start, length: ticks };
+        let notes: Vec<_> = triads.iter().flat_map(|(ps, bar)| ps.map(|p| note(p, bar * ticks))).collect();
+        let mut seq = transit_midi::Sequence { notes: notes.into(), ctrls: Vec::new() };
+        seq.sort();
+        let id = s.new_clip_id();
+        let mut c = transit_model::Clip::midi(id, "loop", BAR, length, seq);
+        c.looping = Some(transit_model::ClipLoop { start: range.0, end: range.1 });
+        assert!(crate::edit::place_clip(&mut s, t, c));
+        let r = Engine::new(s).execute("event.extract_chords", &json!({"tracks": [t.0], "start": 0, "end": 12 * BAR}))?;
+        Ok(r["chords"].as_array().unwrap().iter().map(|c| (c["bar"].as_i64().unwrap(), c["chord"].as_str().unwrap().to_string())).collect())
+    }
+
+    #[test]
+    fn chords_are_found_in_every_repeat_of_a_looped_clip() {
+        let got = chords_of_loop(5 * BAR, (0, 2 * BAR), &[([60, 64, 67], 0), ([62, 65, 69], 1)]).unwrap();
+        let want: Vec<_> = [(2, "C"), (3, "Dm"), (4, "C"), (5, "Dm"), (6, "C")].map(|(b, n)| (b, n.to_string())).into();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn chords_of_a_trimmed_loop_are_where_its_notes_sound() {
+        // The clip starts at the second bar of its two-bar cycle: C lies before the start and sounds from the first repeat.
+        let got = chords_of_loop(4 * BAR, (-BAR, BAR), &[([60, 64, 67], -1), ([62, 65, 69], 0)]).unwrap();
+        let want: Vec<_> = [(2, "Dm"), (3, "C"), (4, "Dm"), (5, "C")].map(|(b, n)| (b, n.to_string())).into();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn chords_of_a_loop_with_too_many_repeats_are_refused_by_track() {
+        let err = chords_of_loop(1_000_000 * BAR, (0, 64), &[([60, 64, 67], 0)]).unwrap_err().to_string();
+        assert!(err.contains("too many events"), "{err}");
     }
 
     #[test]
