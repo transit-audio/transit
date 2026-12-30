@@ -173,6 +173,15 @@ mod tests {
         }
     }
 
+    /// All of a wide input is withheld, and the meter has room for all of it.
+    #[test]
+    fn every_channel_of_a_wide_input_is_withheld() {
+        let wide = InputRing::new(8, 48_000);
+        wide.set_source(InputSource::Managed);
+        wide.connect_input(None);
+        assert_eq!((wide.withheld_channels(), wide.withholdable_channels()), (Some((0, 8)), 8));
+    }
+
     #[test]
     fn a_hardware_input_has_no_choice_to_make() {
         let ring = ring(InputSource::Hardware);

@@ -344,3 +344,37 @@ fn an_input_that_is_not_heard_is_recorded_sample_for_sample_and_metered() {
     assert!(heard_loud > 0.05, "{heard_loud}");
     assert_eq!(take, heard_take, "the same samples whether it is heard or not");
 }
+
+/// Opening another session leaves the monitor of the session's own output what it is: not
+/// monitored, for the same reason, with no choice to make.
+#[test]
+fn the_sessions_own_output_stays_its_own_output_when_a_session_is_opened() {
+    let client = jack("Built-in Audio").with_channel_names(vec!["monitor_FL".into(), "monitor_FR".into()], Vec::new());
+    let player = jack_player(&client, Some("Built-in Audio"));
+    let recorder = taken(&player);
+    let before = recorder.input_monitoring().unwrap();
+    assert_eq!(before.state, Monitoring::OwnOutput);
+    player.replace_session(session(0.0).0).unwrap();
+    let now = recorder.input_monitoring().unwrap();
+    assert_eq!(now.state, Monitoring::OwnOutput);
+    assert_ne!(now.connection, before.connection, "another connection");
+    assert!(!recorder.monitor_input(now.connection, true), "nothing the user says changes it");
+}
+
+/// Two connected cards of one name: the open cannot say which one it has, so the input has no
+/// identity and is off until asked for, like any other that is not known to be a card's own.
+#[test]
+fn one_of_two_cards_of_the_same_name_is_not_heard_until_it_is_turned_on() {
+    let card = |id: &str| alsa("USB Audio").with_endpoint_id(id);
+    let output = alsa("Headset");
+    let player = player_on(&output, &session(0.0).0);
+    let one = input_on(&card("USB Audio"), &player);
+    assert_eq!((one.input_monitoring(), one.monitor.withheld_channels()), (None, None), "the only card of its name");
+    drop(one);
+    let twin = card("");
+    let recorder = input_on(&twin, &player);
+    assert_eq!(recorder.monitor.withheld_channels(), Some((0, 2)));
+    assert_eq!(loudest(&twin, &output, &player, 0.5, 30), 0.0);
+    turn_on(&recorder);
+    assert!(loudest(&twin, &output, &player, 0.5, 30) > 0.1);
+}
