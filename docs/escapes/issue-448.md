@@ -19,7 +19,7 @@
    `crates/mix/tests/render_equivalence/multiband_meters.rs` holds the publishing side.
    The same release had no control for 20 of the device's 35 parameters (the thresholds, crossovers,
    ratios and times), and a second placeholder test asserted that too;
-   `every_parameter_of_the_device_has_one_control_with_a_help_entry` (`detail_tests.rs`) now goes over
+   `every_parameter_of_the_device_has_one_working_control_with_a_help_entry` (`detail_tests.rs`) now goes over
    the device's own parameter table.
 5. **Gate class.** A test that pins a placeholder. A part drawn before it works is asserted by what it
    must do, and that test waits with the part; it is never asserted to do nothing.
