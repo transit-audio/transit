@@ -284,7 +284,8 @@ fn input_row(
         let mut drawn = input_levels::DrawnMeters::default();
         let meters =
             device.as_deref().map(|device| input_levels::PickerMeters { view: &app.mixer.input_levels, io: app.engine.io_map(), device, now });
-        let picked = choice_menu_with(&resp, &cur, &choices, menu, meters.as_ref(), &mut drawn);
+        let note = (open && meters.is_none() && app.input_levels_wait()).then_some(input_levels::WAITS_FOR_STOP);
+        let picked = choice_menu_with(&resp, &cur, &choices, menu, meters.as_ref(), note, &mut drawn);
         app.mixer.input_levels.drawn.absorb(drawn);
         if let Some(v) = picked {
             if v == REMOVE_UNUSED {

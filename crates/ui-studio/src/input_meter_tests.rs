@@ -122,6 +122,96 @@ fn opening_the_input_menu_opens_the_input() {
     assert!(opened(&app), "the input menu opened the input");
 }
 
+fn is_open(app: &StudioApp) -> bool {
+    app.audio_devices.fake.as_ref().is_some_and(|f| f.input.is_some())
+}
+
+/// Times the input was opened, or tried to be.
+fn tries(app: &StudioApp) -> usize {
+    app.audio_devices.fake.as_ref().unwrap().trace.borrow().iter().filter(|e| **e == "open input").count()
+}
+
+/// The mixer with a closed stand-in input of eight channels, and its track's input menu opened.
+fn menu_opened(prepare: impl FnOnce(&mut StudioApp)) -> (StudioApp, egui::Context, f64, TrackId) {
+    let (mut app, ctx, mut time, t) = mixer_app();
+    eight_inputs(&mut app, json!([0.5]));
+    prepare(&mut app);
+    frames(&mut app, &ctx, 3, &mut time);
+    assert!(!is_open(&app), "nothing needs the input yet");
+    let at = mid(strip(&app, t).input);
+    click(&mut app, at);
+    frames(&mut app, &ctx, 6, &mut time);
+    (app, ctx, time, t)
+}
+
+/// Looking at a menu leaves nothing running: the input it opened closes with it.
+#[test]
+fn an_input_the_menu_opened_is_closed_with_the_menu() {
+    let (mut app, ctx, mut time, t) = menu_opened(|_| {});
+    assert!(is_open(&app) && inspect(&app, &ctx)["input_device"] == "Interface 8in");
+    frames(&mut app, &ctx, 30, &mut time);
+    assert!(is_open(&app), "it stays while somebody looks");
+    key(&mut app, "Escape");
+    frames(&mut app, &ctx, 3, &mut time);
+    assert!(!is_open(&app), "closed with the menu");
+    let at = mid(strip(&app, t).input);
+    click(&mut app, at);
+    frames(&mut app, &ctx, 3, &mut time);
+    assert!(is_open(&app) && tries(&app) == 2, "and opened again with it");
+}
+
+/// Armed while the menu is open, the track has the input: it stays when the menu closes.
+#[test]
+fn an_input_taken_by_a_track_stays_when_the_menu_closes() {
+    let (mut app, ctx, mut time, t) = menu_opened(|_| {});
+    app.engine.session_mut().track_mut(t).unwrap().mixer.record_arm = true;
+    frames(&mut app, &ctx, 2, &mut time);
+    key(&mut app, "Escape");
+    frames(&mut app, &ctx, 5, &mut time);
+    assert!(is_open(&app), "the armed track needs it");
+    assert_eq!(tries(&app), 1, "the same open input");
+}
+
+/// An input that was open before is none of the menu's: nothing changes.
+#[test]
+fn an_input_that_was_open_stays_open_when_the_menu_closes() {
+    let (mut app, ctx, mut time, t) = mixer_app();
+    eight_inputs(&mut app, json!([0.5]));
+    app.ensure_input();
+    frames(&mut app, &ctx, 3, &mut time);
+    let at = mid(strip(&app, t).input);
+    click(&mut app, at);
+    frames(&mut app, &ctx, 3, &mut time);
+    key(&mut app, "Escape");
+    frames(&mut app, &ctx, 5, &mut time);
+    assert!(is_open(&app) && tries(&app) == 1);
+}
+
+/// An input that does not open is said once and asked for once, however long the menu is open.
+#[test]
+fn an_input_that_does_not_open_is_tried_once() {
+    let (mut app, ctx, mut time, _) = menu_opened(|app| {
+        app.audio_devices.fake.as_mut().and_then(|f| f.connection.as_mut()).unwrap().input_error = Some("the device is busy".into());
+    });
+    assert_eq!(app.status.last_text(), "No audio input: the device is busy");
+    app.status.set("something else");
+    frames(&mut app, &ctx, 60, &mut time);
+    assert_eq!((tries(&app), app.status.last_text().as_str()), (1, "something else"));
+    assert!(inspect(&app, &ctx)["input_device"].is_null(), "and the menu shows no meters");
+}
+
+/// While the transport runs the menu opens no device, and says why there are no levels.
+#[test]
+fn while_the_transport_runs_the_menu_leaves_a_closed_input_closed_and_says_why() {
+    let (mut app, ctx, mut time, _) = menu_opened(|app| app.engine.transport.playing = true);
+    assert!(!is_open(&app) && tries(&app) == 0);
+    let shows = |app: &mut StudioApp, time: &mut f64| !text_inks(&frame_shapes(app, &ctx, time), crate::mixer::INPUT_LEVELS_WAIT).is_empty();
+    assert!(shows(&mut app, &mut time));
+    app.engine.transport.playing = false;
+    frames(&mut app, &ctx, 3, &mut time);
+    assert!(is_open(&app) && !shows(&mut app, &mut time), "stopped: the levels come");
+}
+
 /// On the no-hardware device (`--null-audio`) there is no input to open: the input menu opens
 /// without trying, so browsing it reports no input failure.
 #[test]

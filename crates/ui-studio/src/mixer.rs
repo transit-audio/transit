@@ -55,6 +55,8 @@ pub(crate) use controls::begin_drag;
 use controls::{Exact, Readout, control, readout};
 pub use controls::{balance_of, db_to_k, k_to_db, pans_for, stored_balance};
 pub use hue::{CHROMA_FLOOR, chroma_hue, hues, nearest};
+#[cfg(test)]
+pub(crate) use input_levels::WAITS_FOR_STOP as INPUT_LEVELS_WAIT;
 pub use input_levels::{InputLevelsView, InputMeterLayout};
 #[cfg(test)]
 pub(crate) use inserts::not_responding_tip;

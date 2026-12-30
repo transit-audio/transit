@@ -221,9 +221,16 @@ impl StudioApp {
         use crate::audio_connection::Connection;
         if let Some(f) = &mut self.audio_devices.fake {
             if f.input.is_none()
+                && self.input_failure.is_none()
                 && let Some(p) = &f.connection
             {
-                f.input = p.monitored_input(&self.ui.audio).ok();
+                match p.monitored_input(&self.ui.audio) {
+                    Ok(input) => f.input = Some(input),
+                    Err(e) => {
+                        self.status.set(format!("No audio input: {e}"));
+                        self.input_failure = Some(e);
+                    }
+                }
             }
             return;
         }

@@ -75,18 +75,19 @@ pub(super) fn menu_open(ctx: &egui::Context, resp: &egui::Response) -> bool {
 /// The menu of a dropdown-like field: routing entries and separators, the `current` label marked.
 /// A [`NEW_FX`] entry comes after a separator. Returns the value picked.
 pub(super) fn choice_menu(resp: &egui::Response, current: &str, choices: &[RoutingChoice], menu: &mut Vec<MenuItem>) -> Option<String> {
-    choice_menu_with(resp, current, choices, menu, None, &mut super::input_levels::DrawnMeters::default())
+    choice_menu_with(resp, current, choices, menu, None, None, &mut super::input_levels::DrawnMeters::default())
 }
 
 /// [`choice_menu`] with the input picker's `meters`: the input device's name heads the list, each
 /// entry that reads input channels carries its live meter (wider by the meter's slot), and what
-/// it drew goes to `drawn`. The menu repaints every frame while it is open.
+/// it drew goes to `drawn`. `note` heads the list in their place when there are none. The menu repaints every frame while it is open.
 pub(super) fn choice_menu_with(
     resp: &egui::Response,
     current: &str,
     choices: &[RoutingChoice],
     menu: &mut Vec<MenuItem>,
     meters: Option<&super::input_levels::PickerMeters<'_>>,
+    note: Option<&str>,
     drawn: &mut super::input_levels::DrawnMeters,
 ) -> Option<String> {
     let mut picked = None;
@@ -96,6 +97,9 @@ pub(super) fn choice_menu_with(
             ui.ctx().request_repaint();
             crate::chrome::menu_note(ui, egui::RichText::new(m.device).color(TOKENS.text_faint));
             drawn.heading = Some(m.device.to_owned());
+        }
+        if let Some(note) = note {
+            crate::chrome::menu_note(ui, egui::RichText::new(note).color(TOKENS.text_faint));
         }
         if choices.is_empty() {
             crate::chrome::menu_note(ui, egui::RichText::new("Nothing to pick").weak());

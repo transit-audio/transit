@@ -4,8 +4,11 @@
 //!
 //! The levels come from the open input ([`transit_playback::record::InputLevels`]): the audio side
 //! measures only while a read renews its lease, and the menu reads only while it is open, so a
-//! closed menu costs nothing. Opening the menu opens the configured input when nothing has yet (as
-//! arming a track does). Display only; nothing here touches routing or recording.
+//! closed menu costs nothing. Opening the menu opens the configured input when nothing has yet, and
+//! an input it had to open is closed again with the menu, unless a track was armed or monitored
+//! meanwhile: capture lasts as long as somebody looks. While the transport runs the menu opens
+//! nothing (what that does to a playing device is the driver's business) and says why it shows no
+//! levels. Display only; nothing here touches routing or recording.
 //!
 //! The meter is the design language's level meter (Components > Level meter): a 4 px bar per
 //! channel on a `line` track, radius 2, filled along the fader's taper with peak fall-off, in
@@ -21,6 +24,8 @@ pub const BAR_H: f32 = 4.0;
 pub const BAR_GAP: f32 = 2.0;
 /// The slot a row keeps for its meter: two bars high, so mono and stereo rows line up.
 pub const SLOT: egui::Vec2 = egui::vec2(METER_W, 2.0 * BAR_H + BAR_GAP);
+/// What the menu says in the levels' place while the transport runs and the input is closed.
+pub const WAITS_FOR_STOP: &str = "Levels show when stopped";
 /// A read after a pause this long starts the readings from silence (the menu was closed).
 const RESTART_S: f64 = 0.25;
 
@@ -67,6 +72,10 @@ pub struct InputLevelsView {
     stepped_at: Option<f64>,
     /// The last read's peaks (kept for its storage).
     peaks: Vec<f32>,
+    /// An input menu is open: set as it is drawn, taken by the next step.
+    watched: bool,
+    /// The input is open for the menu alone, and is closed with it.
+    opened: bool,
     /// What the open input menu drew this frame, for `ui.inspect` (moved into the mixer's layout).
     pub(super) drawn: DrawnMeters,
 }
@@ -190,8 +199,43 @@ impl StudioApp {
     /// is said once and not retried). Not without a device (`--no-audio`), on the silent fallback or
     /// on the no-hardware device (`--null-audio`), which have no inputs.
     pub(super) fn open_input_for_meters(&mut self) {
-        if self.recorder.is_none() && !self.player.as_ref().is_some_and(|p| p.silent || p.null_device()) {
-            self.ensure_input();
+        self.mixer.input_levels.watched = true;
+        if self.input_is_open() || self.input_levels_wait() || self.player.as_ref().is_some_and(|p| p.silent || p.null_device()) {
+            return;
+        }
+        self.ensure_input();
+        self.mixer.input_levels.opened = self.input_is_open();
+    }
+
+    fn input_is_open(&self) -> bool {
+        self.recorder.is_some()
+            || self.audio_devices.fake.as_ref().is_some_and(|f| f.input.is_some())
+            || self.player.as_ref().and_then(|p| p.with_held_input(|_| ())).is_some()
+    }
+
+    /// The input is closed and the transport runs: the menu leaves the device alone.
+    pub(super) fn input_levels_wait(&self) -> bool {
+        self.transport_active() && !self.input_is_open()
+    }
+
+    /// Every step: closes the input an input menu opened once no menu is open. A track armed or monitored
+    /// meanwhile has taken it, and it stays, as one opened for that track would.
+    pub(crate) fn release_metered_input(&mut self) {
+        let watched = std::mem::take(&mut self.mixer.input_levels.watched);
+        if !self.mixer.input_levels.opened {
+            return;
+        }
+        let is_taken = self.input_wanted() || self.engine.transport.recording || self.finalizing();
+        if watched && !is_taken {
+            return;
+        }
+        self.mixer.input_levels.opened = false;
+        if is_taken {
+            return;
+        }
+        match &mut self.audio_devices.fake {
+            Some(f) => f.input = None,
+            None => self.close_input(),
         }
     }
 
@@ -203,7 +247,7 @@ impl StudioApp {
             None => self.player.as_ref().and_then(|p| p.with_held_input(|r| r.device_name.clone())),
         };
         running.or_else(|| {
-            let fake = self.audio_devices.fake.as_ref().filter(|f| !f.input_levels.is_empty())?;
+            let fake = self.audio_devices.fake.as_ref().filter(|f| f.input.is_some() && !f.input_levels.is_empty())?;
             Some(fake.input_for(&self.ui.audio).map_or_else(|| "Input".to_owned(), |d| d.name.clone()))
         })
     }
