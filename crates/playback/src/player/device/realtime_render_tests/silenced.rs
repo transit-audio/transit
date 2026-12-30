@@ -65,17 +65,12 @@ pub(super) fn render_with(rig: &Rig, level: f32, sink: Box<dyn RenderSink>) -> R
     done
 }
 
-/// The software track plays 0.25 with one sample at the largest float at `bad` (none when
-/// `None`), through a Gain at +6 dB and a reverb.
-fn overflowing(bad: Option<usize>) -> (Rig, TrackId) {
+/// The software track plays `sig` on both channels through `inserts`.
+pub(super) fn with_sig(sig: Vec<f32>, inserts: Vec<transit_model::Insert>) -> (Rig, TrackId) {
     let mut track = None;
     let rig = rig_of(|s| {
         let id = s.tracks[0].id;
         track = Some(id);
-        let mut sig = vec![0.25f32; 4 * SR as usize];
-        if let Some(bad) = bad {
-            sig[bad] = f32::MAX;
-        }
         let src = transit_model::SourceId(s.next_id + 30_000);
         s.pool.insert(
             src,
@@ -84,10 +79,27 @@ fn overflowing(bad: Option<usize>) -> (Rig, TrackId) {
         let cid = s.new_clip_id();
         let t = s.track_mut(id).unwrap();
         t.playlist_mut().unwrap().clips[0] = Clip::audio(cid, "loud", src, 0, 0, 4 * i64::from(SR));
-        t.mixer.inserts[0] = Some(gain6());
-        t.mixer.inserts[1] = Some(transit_model::Insert::new("plate_reverb"));
+        for (i, insert) in inserts.into_iter().enumerate() {
+            t.mixer.inserts[i] = Some(insert);
+        }
     });
     (rig, track.unwrap())
+}
+
+/// Four seconds at 0.25 with the given samples set.
+pub(super) fn signal(set: &[(usize, f32)]) -> Vec<f32> {
+    let mut sig = vec![0.25f32; 4 * SR as usize];
+    for (at, x) in set {
+        sig[*at] = *x;
+    }
+    sig
+}
+
+/// The software track plays 0.25 with one sample at the largest float at `bad` (none when
+/// `None`), through a Gain at +6 dB and a reverb.
+fn overflowing(bad: Option<usize>) -> (Rig, TrackId) {
+    let set: Vec<(usize, f32)> = bad.map(|at| (at, f32::MAX)).into_iter().collect();
+    with_sig(signal(&set), vec![gain6(), transit_model::Insert::new("plate_reverb")])
 }
 
 /// A plug-in that overflows inside the range: the file has the track up to there and nothing of
@@ -133,4 +145,24 @@ fn a_render_reports_the_track_a_plugin_silenced_and_where() {
     let done = render_with(&rig, 0.0, Box::new(sink));
     assert!(matches!(done.result, Some(Ok(_))) && done.silenced.is_empty(), "taken out after the range: {done:?}");
     assert!(read(&mix)[0][LEN as usize - 1] > 0.1, "the track plays to the end of the file");
+}
+
+/// Two plug-ins of one track fail in one render, the second of the chain first: a sample that
+/// overflows only after both gains, then one that overflows in the first. The file is silent from
+/// the first failure, and that is the one the report names with its position, whether the other
+/// follows inside the range or after its end.
+#[test]
+fn a_render_reports_the_failure_that_silenced_the_track_when_two_plugins_fail() {
+    let end = START as usize + LEN as usize;
+    for second in [AT + 2 * BLOCK, end + 300] {
+        let (rig, track) = with_sig(signal(&[(AT, f32::MAX * 0.4), (second, f32::MAX)]), vec![gain6(), gain6()]);
+        let (sink, mix, _) = file_sink(&rig, LEN);
+        let done = render_with(&rig, 0.0, Box::new(sink));
+        assert!(matches!(done.result, Some(Ok(_))), "{:?}", done.result);
+        let by = Contained { slot: 1, cause: ContainedCause::Invalid, at: Some(AT as i64) };
+        assert_eq!(done.silenced, [SilencedTrack { track, by }], "the other fails at {second}");
+        let mix = read(&mix);
+        let grid = AT - START as usize;
+        assert!(mix[0][100] > 0.1 && mix[0][grid + BLOCK..].iter().all(|x| *x == 0.0), "silent from the first failure");
+    }
 }

@@ -23,7 +23,7 @@ use super::*;
 /// for the wording of the failure only: no audio depends on it.
 pub const INPUT_RANGE: f32 = 1.0e6;
 
-/// A strip silenced by a plug-in that was taken out: the first such plug-in in its chain and why.
+/// A strip silenced by a plug-in that was taken out: the plug-in that failed first, and why.
 /// On the strip's meter ([`StripMeter::contained`]) from the block of the failure until the reset
 /// brings the plug-in back or a plan without the plug-in is adopted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,8 +47,12 @@ pub enum ContainedCause {
     Error,
 }
 
-/// The first plug-in of the strip's chain that is taken out, the instrument before the inserts.
-/// A walk over the strip's slots, made only in a block in which the strip is or was silenced.
+/// The plug-in of the strip's chain that was taken out first: the one with the earliest invalid
+/// sample, which is where the strip went silent, and of several at one sample the first of the
+/// chain, the instrument before the inserts. A plug-in taken out later, wherever it sits in the
+/// chain, changes nothing. An instrument out for a processing error has no position and is
+/// named before any insert, as the first of the chain. A walk over the strip's slots, made only
+/// in a block in which the strip is or was silenced.
 pub(crate) fn contained(strip: &Strip) -> Option<Contained> {
     let of = |slot: usize, x: &PluginSlot| {
         let cause = match x.invalid {
@@ -58,10 +62,10 @@ pub(crate) fn contained(strip: &Strip) -> Option<Contained> {
         };
         Contained { slot, cause, at: x.invalid.map(|i| i.at) }
     };
-    if let Some(inst) = strip.instrument.as_ref().filter(|x| x.failed) {
-        return Some(of(INSTRUMENT_SLOT, inst));
-    }
-    strip.plugins.iter().enumerate().find_map(|(i, slot)| slot.as_ref().filter(|x| x.failed).map(|x| of(i, x)))
+    let instrument = strip.instrument.as_ref().filter(|x| x.failed).map(|x| of(INSTRUMENT_SLOT, x));
+    let inserts = strip.plugins.iter().enumerate().filter_map(|(i, slot)| slot.as_ref().filter(|x| x.failed).map(|x| of(i, x)));
+    // `min_by_key` keeps the first of equal keys: the chain's order.
+    instrument.into_iter().chain(inserts).min_by_key(|c| c.at.unwrap_or(Samples::MIN))
 }
 
 /// Where and how a plug-in put out NaN or infinity, kept on its slot while it is out.

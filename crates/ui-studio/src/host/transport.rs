@@ -294,8 +294,8 @@ impl StudioApp {
                 d.contained = m.contained;
                 if m.plugin_failures.count != d.plugin_failures {
                     d.plugin_failures = m.plugin_failures.count;
-                    // The plug-in that silenced the track: the first failed one of its chain when
-                    // several failed, else the one the count names.
+                    // The plug-in that silenced the track: the one that failed first when several
+                    // did, else the one the count names.
                     taken_out = Some((*id, super::silenced::taken_out(m.contained, &m.plugin_failures)));
                 }
                 if m.plugin_failures.errors != d.plugin_errors {

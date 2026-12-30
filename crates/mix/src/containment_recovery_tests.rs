@@ -421,3 +421,24 @@ fn the_reset_releases_the_notes_held_behind_a_failed_insert() {
     let after = run(&mut rig, far, 8);
     assert!(silent(&after), "peak {}", peak_of(&after, 8 * BLOCK));
 }
+
+/// Two plug-ins of one strip are taken out at different times, the later one of the chain first.
+/// The meter names the one that failed first, with its position, which is where the strip went
+/// silent, and goes on naming it when the earlier one of the chain fails too.
+#[test]
+fn the_meter_names_the_plugin_that_failed_first_not_the_first_of_the_chain() {
+    let mut s = quiet_session();
+    let t = tone_track(&mut s, 0.5);
+    for i in [0, 1] {
+        s.track_mut(t).unwrap().mixer.inserts[i] = Some(Insert::new(TEST_ID));
+    }
+    let mut rig = PlanRig::new(BLOCK).fake(t, 0, failing_pad(&[8])).fake(t, 1, failing_pad(&[4]));
+    rig.publish(&s);
+    let first = Some((4 * BLOCK + 7) as Samples);
+    assert_eq!(last(&run(&mut rig, 0, 4)), [0.5 * PAD * PAD; 2]);
+    assert!(silent(&run(&mut rig, 4, 2)));
+    assert_eq!((contained_of(&rig, t), contained_at(&rig, t)), (Some((1, ContainedCause::Invalid)), first));
+    assert!(silent(&run(&mut rig, 6, 6)));
+    assert_eq!(failures_of(&rig, t).count, 2, "the insert in front was taken out too, four blocks later");
+    assert_eq!((contained_of(&rig, t), contained_at(&rig, t)), (Some((1, ContainedCause::Invalid)), first), "the strip was silent from the first");
+}

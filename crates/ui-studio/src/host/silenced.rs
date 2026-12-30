@@ -36,7 +36,7 @@ pub(crate) fn status(plugin: &str, track: &str, cause: ContainedCause) -> String
 }
 
 /// The plug-in the status line names when a strip's failure count moves: the one that silenced
-/// the strip, which is the first of its chain when several failed, else the one the count names.
+/// the strip, which is the one that failed first when several did, else the one the count names.
 pub(crate) fn taken_out(contained: Option<Contained>, failures: &transit_mix::PluginFailures) -> (usize, ContainedCause) {
     let last = if failures.last_input { ContainedCause::Input } else { ContainedCause::Invalid };
     contained.map_or((failures.last, last), |c| (c.slot, c.cause))
