@@ -1505,6 +1505,10 @@ that path feeds ("Out 1-2 · Speakers"; the path alone while no device is open).
 
 If a plug-in stops responding (its editor turns white), transit names it in a message. Plug-ins share one plug-in thread, so the others wait for it, and new plug-ins load one at a time after it. Audio keeps playing, **Save now** saves the session with each plug-in's last stored state, and **Hide \<plug-in>'s windows** hides the plug-in windows while transit waits; if the plug-in returns, everything works again and the hidden editors are closed (open them again from their slots), otherwise save and restart. End Task on the plug-in's window would end transit ([troubleshooting](troubleshooting.md#a-plug-in-stopped-responding)).
 
+## A plug-in that puts out invalid audio
+
+When a plug-in puts out invalid audio (a sample that is not a number, or is infinite), transit silences its track, and the status line names the plug-in and the track: "Tape Hiss on Keys put out invalid audio, so Keys is silenced. Press Stop to restore it, or remove the plug-in." On an aux or the Master, everything passing through is silent. The track stays silenced, and marked with a small circle-alert on its mixer strip, its track header and the plug-in's insert slot, until you press Stop (also when transit is already stopped) or remove or replace the plug-in; Play alone does not bring it back. Pointing at a mark says the same as the status line. An export is silent on that track from the failure on and its report names the plug-in, the track and the time; a real-time render starts with every track restored and names a plug-in that failed during it.
+
 ## Multicore mixer render
 
 transit renders mixer strips on several CPU cores (one render worker per core, minus one for the
