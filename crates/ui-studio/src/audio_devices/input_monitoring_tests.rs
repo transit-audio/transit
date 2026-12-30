@@ -144,6 +144,49 @@ fn only_a_track_that_would_be_heard_from_the_input_says_why_it_is_not() {
     assert_eq!(with(true, true), Some(MANAGED_NOTE));
 }
 
+/// The app of [`open_on`] with an External Instrument on "In 1" and an aux track with a hardware
+/// insert returning on the same input, the instrument's card in the Devices pane. The tracks.
+fn hardware_on(input: &str) -> (T, transit_model::TrackId, transit_model::TrackId) {
+    let (mut t, _) = open_on(input, "Headset");
+    let mut track = |params: Value| transit_model::TrackId(t.app.run("track.new", params).unwrap()["tracks"][0].as_u64().unwrap());
+    let (synth, aux) = (track(json!({"kind": "instrument", "name": "Model D"})), track(json!({"kind": "aux", "name": "Outboard"})));
+    let port = json!({"backend": "winmm", "name": "MODEL D"});
+    t.app.run("instrument.external", json!({"track": synth.0, "port": port, "return": "In 1", "manual_ms": 20.0})).unwrap();
+    t.app.run("mix.insert", json!({"track": aux.0, "slot": 0, "hardware": {"send": "Out 1-2", "return": "In 1-2"}})).unwrap();
+    // The MIDI port as a device with it reports it; the card is not about a missing port.
+    t.app.external_measure.fake = Some(Default::default());
+    t.app.ui.show_devices = true;
+    show(&mut t, synth);
+    (t, synth, aux)
+}
+
+fn show(t: &mut T, id: transit_model::TrackId) {
+    t.app.focus(id);
+    t.frames(4);
+}
+
+/// Hardware that returns on an input that is not monitored is silent, and its card gives the
+/// input's reason; once the input is on, the card says what it says on any input.
+#[test]
+fn hardware_that_returns_on_an_input_that_is_not_monitored_says_why_it_is_silent() {
+    let (mut t, synth, aux) = hardware_on("Firefox");
+    let card = |t: &T| t.app.mixer.devices.cards.first().cloned().expect("a card");
+    let external = |t: &T| card(t).external.map(|v| (v.status, v.status_hover)).expect("the External Instrument's view");
+    assert_eq!(external(&t), ("Silent: the input is not monitored".into(), MANAGED_NOTE.into()));
+    assert_eq!(card(&t).external_severity, Some(crate::chrome::Severity::Error));
+    show(&mut t, aux);
+    assert_eq!(card(&t).hardware_state, "Not monitored");
+    let now = t.app.input_monitoring().unwrap();
+    t.app.monitor_open_input(now.connection, true);
+    show(&mut t, aux);
+    assert_eq!(card(&t).hardware_state, "Unmeasured");
+    show(&mut t, synth);
+    assert!(external(&t).0.starts_with("Manual"), "{:?}", external(&t));
+    // A hardware input never says it.
+    let (t, ..) = hardware_on("Mic");
+    assert!(external(&t).0.starts_with("Manual"), "{:?}", external(&t));
+}
+
 #[test]
 fn the_words_are_the_documented_ones() {
     assert_eq!(

@@ -3,7 +3,8 @@
 //! why a track on it is not heard. It is recorded and metered as any input. Monitor this input
 //! turns it on for the input that is open now: at once, like Show virtual devices, but kept
 //! nowhere, so the next open asks again. The monitor of the output the session plays to is never
-//! monitored and has no such choice.
+//! monitored and has no such choice. Hardware that returns on such an input is silent too, and its
+//! card says so.
 
 use crate::StudioApp;
 use crate::theme::TOKENS;
@@ -53,10 +54,20 @@ pub(crate) fn tip(app: &StudioApp, t: &Track) -> Option<&'static str> {
     if !listens(t, app.ui.monitor_armed) {
         return None;
     }
-    let armed = t.mixer.record_arm;
-    match app.input_monitoring()?.state {
-        Monitoring::OwnOutput => Some(if armed { OWN_OUTPUT_HOVER } else { OWN_OUTPUT_LISTENING }),
-        Monitoring::NotChecked => Some(if armed { NOT_CHECKED_HOVER } else { NOT_CHECKED_LISTENING }),
+    why(app.input_monitoring()?.state, t.mixer.record_arm)
+}
+
+/// Why hardware that returns on the open input (an External Instrument, a hardware insert) is
+/// silent; none while the input is heard.
+pub(crate) fn silent_return(app: &StudioApp) -> Option<&'static str> {
+    why(app.input_monitoring()?.state, false)
+}
+
+/// Why an input in `state` is not heard, where it is recorded (`recorded`) or only listened to.
+fn why(state: Monitoring, recorded: bool) -> Option<&'static str> {
+    match state {
+        Monitoring::OwnOutput => Some(if recorded { OWN_OUTPUT_HOVER } else { OWN_OUTPUT_LISTENING }),
+        Monitoring::NotChecked => Some(if recorded { NOT_CHECKED_HOVER } else { NOT_CHECKED_LISTENING }),
         Monitoring::Unknown | Monitoring::AsioSession | Monitoring::NoOutput => Some(MANAGED_NOTE),
         Monitoring::Heard => None,
     }

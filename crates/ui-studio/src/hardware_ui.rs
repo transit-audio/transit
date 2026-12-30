@@ -98,6 +98,10 @@ pub fn card_text(state: &HardwareState, latency: Option<u32>, rate: u32, hint: O
     }
 }
 
+/// The card of an insert that would run but returns on an input that is not monitored, so it is
+/// silent; the reason is its hover ([`crate::audio_devices::input_monitoring::silent_return`]).
+pub const NOT_MONITORED: &str = "Not monitored";
+
 /// What a device card says in place of the editor button.
 pub fn state_text(state: &HardwareState, latency: Option<u32>, rate: u32) -> String {
     match state {
