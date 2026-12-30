@@ -22,6 +22,7 @@
 
 pub(crate) mod card;
 mod fake_json;
+pub(crate) mod input_monitoring;
 pub(crate) mod jack_buffer;
 mod jack_calibration;
 pub(crate) mod jack_inputs;
@@ -206,6 +207,10 @@ pub struct AudioDevicesState {
     calibration_result: String,
     #[cfg(test)]
     pub(crate) fake_probe: Option<crate::hardware_measure::FakeProbe>,
+    /// What the open input's System Audio capture is taken to be (tests, without a loopback):
+    /// [`StudioApp::system_audio_monitoring`] reads it first.
+    #[cfg(test)]
+    pub(crate) test_system_monitoring: Option<Option<transit_playback::system_audio::Monitoring>>,
     /// How long the window's measurement counts as having run (tests): the waits of
     /// `poll_measure` read this instead of the wall clock.
     #[cfg(test)]

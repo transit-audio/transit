@@ -34,6 +34,42 @@ fn the_switch_and_the_output_wait_for_apply_and_the_rights_note_is_shown() {
     assert!(last.system_audio && last.system_audio_output.as_deref() == Some("Speakers (Focusrite USB Audio)"), "{last:?}");
 }
 
+/// A running capture that is recorded but not monitored says so under its status line, in one
+/// sentence; a capture that is monitored, or none, shows no such line.
+#[test]
+fn a_capture_that_is_not_monitored_says_so_under_its_status() {
+    use crate::system_audio_monitor::{ASIO_NOTE, NO_OUTPUT_NOTE, NOT_CHECKED_NOTE, OWN_OUTPUT_NOTE, UNKNOWN_NOTE};
+    use transit_playback::system_audio::Monitoring;
+    if !transit_playback::system_audio::offered() {
+        return;
+    }
+    let mut t = T::new();
+    t.app.ui.audio.system_audio = true;
+    t.app.audio_devices.test_system_monitoring = Some(Some(Monitoring::OwnOutput));
+    t.open_window();
+    t.section("section_io");
+    let line = |t: &T| labels_of_controls(t, "system_audio_monitoring");
+    assert_eq!(line(&t), [OWN_OUTPUT_NOTE]);
+    let (status, note) = (t.control_rect("system_audio_status"), t.control_rect("system_audio_monitoring"));
+    assert!(note[1] >= status[3] - 0.5, "under the status line: {status:?} {note:?}");
+    for (state, shown) in [
+        (Some(Monitoring::Unknown), vec![UNKNOWN_NOTE]),
+        (Some(Monitoring::AsioSession), vec![ASIO_NOTE]),
+        (Some(Monitoring::NoOutput), vec![NO_OUTPUT_NOTE]),
+        (Some(Monitoring::NotChecked), vec![NOT_CHECKED_NOTE]),
+        (Some(Monitoring::Heard), vec![]),
+        (None, vec![]),
+    ] {
+        t.app.audio_devices.test_system_monitoring = Some(state);
+        t.frames(2);
+        assert_eq!(line(&t), shown, "{state:?}");
+    }
+}
+
+fn labels_of_controls(t: &T, key: &str) -> Vec<String> {
+    t.layout()["controls"].as_array().unwrap().iter().filter(|i| i["value"] == key).map(|i| i["label"].as_str().unwrap().to_owned()).collect()
+}
+
 #[test]
 fn an_audio_track_is_offered_system_audio_only_while_it_is_on() {
     let mut t = T::new();

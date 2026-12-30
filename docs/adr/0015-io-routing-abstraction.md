@@ -382,7 +382,7 @@ Convention: Ableton and Logic both take every input from the one chosen input de
 
       The minimum:
       - In the Input list, a group whose ports are all `monitor_*` gets that existing label; slice C passes its port names to `monitor_label`. This existing rule is the one label taken from port names (rule 1).
-      - When the group's name is the chosen output's, the label adds ", transit's output", and its hover says "Monitoring this input plays the output back into itself."
+      - When the group's name is the chosen output's, the label adds ", transit's output", and its hover says "This input carries the output this session plays to: it is recorded but not monitored."
       - Choosing an input never turns on a track's monitoring.
       - A loop through another application cannot be seen by the route graph and is not detected.
     - *Sessions and offline render.* The preference and the input maps remain machine preferences. Sessions carry path names only; moving a session never copies or guesses device names. Offline bounce, freeze and stems retain section 1.5's machine independence and existing external-hardware treatment; they neither open JACK ports nor bake machine input mappings into the session.

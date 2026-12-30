@@ -123,6 +123,10 @@ pub(super) fn track_header(
                 Some(tip) => resp.on_hover_text(tip),
                 None => resp,
             },
+            (None, "mix.input_monitor") => match crate::system_audio_monitor::tip(app, t) {
+                Some(tip) => resp.on_hover_text(tip),
+                None => resp,
+            },
             _ => resp,
         };
         // Recording timing (ADR 0073 rule 3.1): the input-monitor control's context menu.
@@ -165,6 +169,7 @@ pub(super) fn track_header(
     row.arm = toggle(app, "R", arm, TOKENS.record, "mix.record_arm", can_arm);
     if group.is_none() {
         row.placement = crate::placement_surface::paint(app, ui, &p, t, crate::placement_surface::rect(row.arm), bg, list);
+        row.not_monitored = crate::system_audio_monitor::paint(app, ui, &p, t, crate::placement_surface::rect(row.monitor), bg, list);
     }
     (row.arm_lit, row.monitor_lit) = (arm, monitor);
     row.solo = toggle(app, "S", Lit::of(usize::from(m.solo), 1), TOKENS.solo, "mix.solo", true);

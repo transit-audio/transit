@@ -1078,8 +1078,9 @@ server lists them, and its input paths ("In 1", "In 1-2"...) are its own. The ch
 what the list shows: ticking it reopens nothing, and an input you chose stays chosen and shown when
 you untick it. With no input chosen, transit still opens a hardware input, never a virtual one.
 A sink's monitor is listed as **System Audio (monitor of ...)**; when it is the monitor of the
-output transit plays to, the entry adds ", transit's output", because monitoring it plays the
-output back into itself.
+output transit plays to, the entry adds ", transit's output": it is recorded but not monitored,
+because monitoring it would play the output back into itself. Any other virtual device or monitor is
+monitored once you turn on **Monitor this input** (see "Hearing an input that may carry playback").
 
 Choosing a virtual device can make the server change its buffer size or rate; transit then stops,
 keeps the take and reopens, as for any buffer size change. Another program's processing delay is
@@ -1103,6 +1104,40 @@ An input you chose that is not on the server, hardware or virtual, opens no inpu
 running, and Audio Devices and the status line say "The chosen input "..." is not present; no input
 opened. Use Reconnect when it is back." The Input list shows it as "... (not present: no input
 opens)". transit never records from another device instead. When it is back, press **Reconnect**.
+
+#### Hearing an input that may carry playback
+
+On Linux an input can carry whatever the sound server connects to it, the computer's own playback
+included. transit monitors an input as your tracks ask when it is a sound card chosen by its own
+name (ALSA) or a hardware device in the JACK list. Every other input is recorded and metered but not
+monitored until you say so: **default**, **pipewire**, **pulse** and the like on ALSA, the software
+cards (Loopback, Dummy), a virtual device on Native JACK, and a card chosen by its name while another
+card of the same name is connected, because transit cannot tell which of the two it opened. A track
+that would otherwise be heard shows a small struck badge on its **I** button, and Audio Devices shows
+**Monitor this input** under the Input list while the input is open (arm a track to open it; an
+External Instrument with a return opens it too). To hear such an input:
+
+1. Turn your speakers down.
+2. Arm the track, open **Audio > Audio Devices** and tick **Monitor this input**.
+
+It takes effect at once and holds for the input as it is open now. It is not saved: when the input
+or the output closes or reopens (a device change, **Apply**, **Reconnect**) or you open a session, it
+is off again. To hear a microphone without it, choose the sound card by its name in the Input list.
+That can fail while a sound server holds the card: it is then missing from the list or does not open.
+Release it there (for example, set its profile to Off in pavucontrol) or use **Monitor this input**.
+
+Hardware that returns on such an input is silent until you tick the box: an External Instrument's
+card says **Silent: the input is not monitored** and a hardware insert's card **Not monitored**.
+Rendering in real time and **Measure** are refused meanwhile, so no file is written without the
+hardware in it.
+
+The monitor of the output the session plays to is never monitored where transit can tell (on
+Native JACK). transit recognizes it by its name: when the server gives the monitor a name of its own,
+such as "Built-in Audio Monitor" (PipeWire with `jack.merge-monitor` turned off), it gets **Monitor
+this input** like any other and stays silent until you tick it. Leave it off for the output the
+session plays to. transit does not see routing made outside it: a link made in a patchbay, or a stream
+the sound server moves after you ticked the box, can bring the output back into an input that is
+monitored. The same goes for a loopback channel of an interface.
 
 ### The playhead and output latency
 
@@ -1276,6 +1311,21 @@ To sample a browser video or another app, record it as you would a microphone. I
 plays. Dragging the recording into a sampler comes in a later release; until then the take is a
 file in the project's Audio Files folder.
 
+When System Audio captures the output the session itself plays to, or transit cannot tell the two
+outputs apart (a session on an ASIO driver, for example), the input is recorded but not monitored,
+because playing it back would feed that output into itself. An armed track records and shows its
+input level as usual; a track with only **I** on records nothing and shows no level. A track that
+would otherwise be heard carries a small struck badge on its **I** button whose hover says why, and
+Audio Devices says the same under the System Audio status; you already hear what you are sampling
+on that output.
+
+transit compares the output it plays to with the output System Audio captures. It cannot see
+routing outside transit: a virtual mixer, a virtual cable or the Windows **Listen to this device**
+setting can still carry one output into the other, and monitoring System Audio would then play the
+output back into itself. If your computer is set up that way, turn **Monitor Armed Tracks** and the
+track's **I** off before you arm the track; recording is the same. An interface's own loopback
+input, or a "Stereo Mix" input, is an ordinary input to transit and is monitored like one.
+
 On Windows transit captures the output itself (WASAPI loopback), whatever driver the session uses,
 at that output's own rate, converted to the session's. The capture follows that output's clock, not
 your interface's: Audio Devices shows the latency it adds and the small drift transit measures and
@@ -1288,7 +1338,9 @@ device to ride on. On Linux the PipeWire or PulseAudio monitor of an output arri
 already and is listed as **System Audio (monitor of ...)** where transit can tell; on Native JACK,
 tick **Show virtual devices** to list monitors and applications (see "Recording an application or a
 virtual device"); otherwise route the monitor to transit's input in pavucontrol's Recording tab or
-in qpwgraph. macOS needs a virtual audio device for now.
+in qpwgraph, with your speakers turned down first. Leave **Monitor this input** off while you
+record the output the session plays to: you already hear it there. macOS needs a virtual audio
+device for now.
 
 System Audio records what the computer plays, as a loopback cable would. You are responsible for
 the rights to what you record.

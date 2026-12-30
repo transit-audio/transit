@@ -484,7 +484,12 @@ fn hardware_state(
 ) {
     let rate = app.engine.session().sample_rate.hz();
     let report = app.hardware_reports().into_iter().find(|r| r.track == t && r.slot == slot);
+    let runs = report.as_ref().is_some_and(|r| matches!(r.state, transit_mix::HardwareState::Ready | transit_mix::HardwareState::Unmeasured));
+    let silent = crate::audio_devices::input_monitoring::silent_return(app).filter(|_| runs);
     let text = report.as_ref().map_or_else(String::new, |r| {
+        if silent.is_some() {
+            return crate::hardware_ui::NOT_MONITORED.to_string();
+        }
         // A round trip measured through another input is not used (amendment for #431, rule 13).
         if r.state == transit_mix::HardwareState::Unmeasured && app.engine.io_map().hardware_latency_elsewhere(&r.send, &r.ret, rate) {
             crate::hardware_ui::MEASURE_AGAIN.to_string()
@@ -496,10 +501,16 @@ fn hardware_state(
     let disabled = h.disabled.is_some();
     let resp = ui.interact(eb.intersect(lane), ui.id().with(("hardware_state", t.0, slot)), Sense::click());
     pc.rect_filled(eb, crate::theme::RADIUS, if resp.hovered() && disabled { TOKENS.button_hover } else { TOKENS.button });
-    let ink = if disabled || report.as_ref().is_some_and(|r| r.state != transit_mix::HardwareState::Ready) { TOKENS.text_dim } else { TOKENS.text };
+    let ink = if disabled || silent.is_some() || report.as_ref().is_some_and(|r| r.state != transit_mix::HardwareState::Ready) {
+        TOKENS.text_dim
+    } else {
+        TOKENS.text
+    };
     pc.with_clip_rect(eb.intersect(lane)).text(eb.center(), Align2::CENTER_CENTER, &text, FontId::proportional(10.5), ink);
     let resp = resp.on_hover_text(if disabled {
         "Make the insert again to switch it on"
+    } else if let Some(why) = silent {
+        why
     } else if text.ends_with(crate::hardware_ui::MEASURE_AGAIN_RATE) {
         crate::hardware_ui::RATE_HINT_TIP
     } else if text.ends_with(crate::hardware_ui::TIMING_CHANGED) {

@@ -106,6 +106,7 @@ pub mod session_folder;
 pub mod shortcuts;
 pub mod splash;
 mod status;
+pub mod system_audio_monitor;
 mod takes;
 pub mod telemetry;
 pub mod tempo_edit;

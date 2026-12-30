@@ -180,6 +180,8 @@ pub(crate) enum Status<'a> {
     NoReturn,
     ReturnMissing(&'a str),
     NoDuplex,
+    /// The open input is not monitored, so the return on it is silent: the reason.
+    NotMonitored(&'a str),
     /// A Measure runs: the note it is on and the notes in all.
     Measuring {
         note: u32,
@@ -252,6 +254,7 @@ pub(crate) fn status(s: &Status<'_>) -> Line {
             Line::error(text.clone(), text)
         }
         Status::NoDuplex => Line::error("No audio input: needs a duplex device", "No audio input open: needs a duplex device"),
+        Status::NotMonitored(why) => Line::error("Silent: the input is not monitored", *why),
         Status::Measuring { note, of } => Line::neutral(
             format!("Measuring\u{2026} {note} / {of}"),
             format!("Playing note {note} of {of} on the synth; the bar is the return's level. Cancel releases the note and stores nothing."),
@@ -280,7 +283,7 @@ pub(crate) fn status(s: &Status<'_>) -> Line {
 /// 1. Measuring.
 /// 2. No audio device.
 /// 3. The MIDI port: none chosen, or missing.
-/// 4. The return: none chosen, missing, or no duplex input.
+/// 4. The return: none chosen, missing, no duplex input, or an input that is not monitored.
 /// 5. A warning about the present state of the figure: stale (buffer, rate or both), the device
 ///    rate changed, the timing changed.
 /// 6. The last Measure's outcome (failed, cancelled, or waiting for Keep).
@@ -295,7 +298,7 @@ pub(crate) fn rank(s: &Status<'_>) -> u8 {
         Status::Measuring { .. } => 0,
         Status::NoDevice => 1,
         Status::NoPortChosen | Status::PortMissing(_) => 2,
-        Status::NoReturn | Status::ReturnMissing(_) | Status::NoDuplex => 3,
+        Status::NoReturn | Status::ReturnMissing(_) | Status::NoDuplex | Status::NotMonitored(_) => 3,
         Status::Playing { .. } if status(s).severity.is_some() => 4,
         Status::Outcome { .. } => 5,
         Status::Playing { .. } | Status::Elsewhere(_) | Status::Unmeasured => 6,

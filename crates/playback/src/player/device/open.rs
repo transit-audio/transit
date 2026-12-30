@@ -260,6 +260,7 @@ impl Player {
             device_name: "No audio device (silent)".into(),
             paired_input: None,
             device_system: String::new(),
+            output_endpoint: None,
             native_backend: false,
             native_kind: None,
             native_factory: None,
@@ -793,8 +794,15 @@ impl Player {
                 typed.get_or_insert(failure);
                 continue;
             }
+            // The endpoint this open resolved, before any input of it is judged. Only a native
+            // backend names an endpoint by the system's own identifier, the one a loopback capture
+            // reports; the cpal backend names devices by their display names, which say nothing
+            // about which endpoint that is.
+            player.output_endpoint = step.native.then(|| crate::system_audio::RenderEndpoint::new(&system, &endpoint.id));
             if system_audio && let HeldInput::Held(Some(recorder)) = player.input.get_mut() {
                 recorder.attach_system_audio(crate::system_audio::open(cfg));
+                let ring = Arc::clone(&recorder.monitor);
+                player.judge_system_audio(&ring);
             }
             // Native JACK settles its rate and buffer once the client is active (ADR 0021, amendment
             // for #760, rule 1): read once, here, after both starts. A rate the Player was not

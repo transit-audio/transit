@@ -72,6 +72,8 @@ fn the_device_states_say_what_is_missing() {
     assert_eq!((l.short.as_str(), l.severity), ("Return In 3 is not on this interface", Some(Severity::Error)));
     let l = status(&Status::NoDuplex);
     assert_eq!((l.short.as_str(), l.severity), ("No audio input: needs a duplex device", Some(Severity::Error)));
+    let l = status(&Status::NotMonitored("Why."));
+    assert_eq!((l.short.as_str(), l.hover.as_str(), l.severity), ("Silent: the input is not monitored", "Why.", Some(Severity::Error)));
 }
 
 /// Open question 4, answered: "Not measured" is a warning.
@@ -226,7 +228,7 @@ fn the_status_rows_precedence_holds_for_each_adjacent_pair() {
         vec![Status::Measuring { note: 1, of: 8 }],
         vec![Status::NoDevice],
         vec![Status::NoPortChosen, Status::PortMissing("MODEL D")],
-        vec![Status::NoReturn, Status::ReturnMissing("In 9"), Status::NoDuplex],
+        vec![Status::NoReturn, Status::ReturnMissing("In 9"), Status::NoDuplex, Status::NotMonitored("Why.")],
         vec![stale, rate_hint, timing],
         vec![failed, keep],
         vec![Status::Unmeasured, Status::Elsewhere("Measured through another input"), measured, manual],

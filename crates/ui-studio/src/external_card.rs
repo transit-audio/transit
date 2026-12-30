@@ -398,7 +398,7 @@ pub(crate) fn card(
     let pending = outcome.as_ref().filter(|o| !o.stored);
     // Every status that holds; the row shows the highest (`model::rank`): a past attempt's outcome
     // never hides a warning about the present.
-    let mut holding = Vec::with_capacity(5);
+    let mut holding = Vec::with_capacity(6);
     if running {
         holding.push(Status::Measuring {
             note: progress.map_or(0, |p| p.note),
@@ -448,6 +448,8 @@ pub(crate) fn card(
         },
         None => Status::NoReturn,
     });
+    // After the return's own state: a return that is not set or not there is said first.
+    holding.extend(crate::audio_devices::input_monitoring::silent_return(app).map(Status::NotMonitored));
     let status = model::pick(holding).unwrap_or(Status::NoReturn);
     let outcome_shown = matches!(status, Status::Outcome { .. });
     let line = model::status(&status);

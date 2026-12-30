@@ -189,6 +189,7 @@ impl Job {
             let live = LiveInput {
                 input,
                 input_offset: 0,
+                withheld: &crate::withheld_input::NONE,
                 monitor_only: *monitor_only,
                 follow_span: *follow_span,
                 recording: *recording,
