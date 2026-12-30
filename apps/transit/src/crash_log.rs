@@ -10,7 +10,8 @@
 //!   order: a fatal signal (a hosted plug-in's SIGSEGV takes the whole process), a forced quit,
 //!   `kill -9`, a hang the user ended, power loss. No code of ours runs then, so each run keeps a
 //!   marker, `<log dir>/running/<pid>.json`, holds a lock on it while it lives and removes it when it
-//!   exits through the quit order ([`finish`]). The OS lets go of the lock of a process that died
+//!   exits in good order ([`finish`]: it quit, or it closed because the graphics device was lost). A
+//!   run that a panic ended leaves its marker too, saying so, however orderly the shutdown after it was. The OS lets go of the lock of a process that died
 //!   however it died, so the next start ([`start`]) tells a dead run's marker (its lock can be
 //!   taken) from a live one's (another instance running), turns each dead one into a record with
 //!   the tail of that run's log and, on macOS, the system crash reports written since it started,
@@ -25,9 +26,15 @@
 //! Bounds: a panic the app catches and goes on from can recur every frame, so a run writes one
 //! record per panic location (counting the repeats in it) and at most [`MAX_PANIC_RECORDS`]; the
 //! backtrace is only captured for a record that is written. A panic record does not know whether
-//! the app went on: [`finish`] marks this run's records `"run_ended": "quit"`; a record without it
-//! belongs to a run that died (its `unclean-exit` record has the same pid) or still runs. Each start
+//! the app went on: [`finish`] marks this run's records with how the run ended ([`Ending`]): `"run_ended":
+//! "quit"`, `"panic"` or `"graphics device lost"`; a record without it belongs to a run that died (its
+//! `unclean-exit` record has the same pid) or still runs. Each start
 //! keeps the newest [`KEEP_RECORDS`] records.
+//!
+//! Privacy: people attach these files to bug reports, so every text in a record is redacted as `transit
+//! --report` redacts its own (the home folder, the user's and the computer's names) when it is written, and
+//! a panic's message is cut to [`MAX_MESSAGE`]. A marker keeps its paths as they are, because the next start
+//! has to find the log by them; it is no record and goes away.
 //!
 //! Nothing here panics, and a folder that cannot be written only costs the records: every
 //! failure is logged and the app goes on. Runs without preferences keep no records (as they keep no
@@ -38,8 +45,9 @@ use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
+use transit_ui_studio::diagnostics::Redaction;
 
 /// The records' folder inside the log directory.
 pub const CRASH_DIR: &str = "crashes";
@@ -53,6 +61,8 @@ const MIN_WRITE_GAP: Duration = Duration::from_secs(1);
 const HEARTBEAT: Duration = Duration::from_secs(30);
 /// The most `panic` records one run writes (one per panic location).
 pub const MAX_PANIC_RECORDS: usize = 20;
+/// The characters of a panic's message a record keeps.
+pub const MAX_MESSAGE: usize = 2_000;
 /// The records a start keeps, the newest.
 pub const KEEP_RECORDS: usize = 100;
 /// A marker (or a marker being made) this young that cannot be read may be another start's at
@@ -102,6 +112,53 @@ struct Run {
 
 static RUN: Mutex<Option<Run>> = Mutex::new(None);
 
+/// How a run that got to its own shutdown ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    /// Through the quit order.
+    Quit,
+    /// The graphics device was lost and the app closed in good order: no crash.
+    GraphicsLost,
+    /// A panic nothing went on from: a crash, though the shutdown after it was orderly.
+    Panic,
+}
+
+impl Ending {
+    fn text(self) -> &'static str {
+        match self {
+            Ending::Quit => "quit",
+            Ending::GraphicsLost => "graphics device lost",
+            Ending::Panic => "panic",
+        }
+    }
+}
+
+/// `value` with every text in it redacted.
+fn redacted(value: &Value, redaction: &Redaction) -> Value {
+    match value {
+        Value::String(s) => Value::String(redaction.apply(s)),
+        Value::Array(a) => a.iter().map(|v| redacted(v, redaction)).collect(),
+        Value::Object(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), redacted(v, redaction))).collect()),
+        other => other.clone(),
+    }
+}
+
+/// The names to hide, read from the environment and the system once.
+fn hidden_names() -> &'static Redaction {
+    static NAMES: OnceLock<Redaction> = OnceLock::new();
+    NAMES.get_or_init(Redaction::from_env)
+}
+
+/// At most [`MAX_MESSAGE`] characters of a panic's message, saying so when it is cut. Redacted first: a cut
+/// through a name would leave a part of it standing.
+fn cut(message: &str) -> String {
+    let message = hidden_names().apply(message);
+    match message.char_indices().nth(MAX_MESSAGE) {
+        Some((at, _)) => format!("{} [cut]", message.get(..at).unwrap_or_default()),
+        None => message,
+    }
+}
+
 /// The record a run's data makes, without the kind-specific fields.
 fn base(info: &RunInfo, crumb: &Breadcrumb, kind: &str, now: SystemTime) -> serde_json::Map<String, Value> {
     let mut m = serde_json::Map::new();
@@ -140,8 +197,9 @@ fn record_path(dir: &Path, now: SystemTime, pid: u32, kind: &str) -> PathBuf {
     path
 }
 
+/// Every record is written here, so none leaves with a name in it.
 fn write_record(path: &Path, record: &Value) -> std::io::Result<()> {
-    let text = serde_json::to_string_pretty(record).map_err(std::io::Error::other)?;
+    let text = serde_json::to_string_pretty(&redacted(record, hidden_names())).map_err(std::io::Error::other)?;
     std::fs::write(path, text + "\n")
 }
 
@@ -415,11 +473,21 @@ pub fn observe(crumb: Breadcrumb) {
     run.written = Some((run.crumb.clone(), now));
 }
 
-/// The run ends through the quit order: its marker goes, so the next start reports nothing.
-pub fn finish() {
-    let Some(run) = RUN.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
-    // The marker goes while it is still locked (see `reap_open`), then the lock.
-    if let Err(e) = std::fs::remove_file(&run.marker_path) {
+/// The run ends, with its shutdown done or about to be. In good order its marker goes, so the next start
+/// reports nothing; ended by a panic, the marker stays and says so, and the next start makes a record of it.
+/// The first call counts.
+pub fn finish(ending: Ending) {
+    let Some(mut run) = RUN.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
+    if ending == Ending::Panic {
+        let mut marker = marker_json(&run.info, &run.crumb, SystemTime::now());
+        if let Value::Object(m) = &mut marker {
+            m.insert("ended_by".into(), json!(ending.text()));
+        }
+        if let Err(e) = rewrite(&mut run.marker, &marker) {
+            log::warn!("crash log: could not write {}: {e}", run.marker_path.display());
+        }
+    } else if let Err(e) = std::fs::remove_file(&run.marker_path) {
+        // The marker goes while it is still locked (see `reap_open`), then the lock.
         log::warn!("crash log: could not remove {}: {e}", run.marker_path.display());
     }
     drop(run.marker);
@@ -427,7 +495,7 @@ pub fn finish() {
     for (i, (_, path, repeats)) in run.panics.iter().enumerate() {
         update_record(path, |m| {
             m.insert("repeats".into(), json!(repeats));
-            m.insert("run_ended".into(), json!("quit"));
+            m.insert("run_ended".into(), json!(ending.text()));
             if i == last && run.unrecorded > 0 {
                 m.insert("more_panics_not_recorded".into(), json!(run.unrecorded));
             }
@@ -489,7 +557,7 @@ fn record_panic_with(thread: &str, message: &str, location: Option<&str>, backtr
     let now = SystemTime::now();
     let mut m = base(&run.info, &run.crumb, "panic", now);
     m.insert("thread".into(), json!(thread));
-    m.insert("message".into(), json!(message));
+    m.insert("message".into(), json!(cut(message)));
     m.insert("location".into(), json!(location));
     m.insert("backtrace".into(), json!(backtrace()));
     m.insert("repeats".into(), json!(1));
@@ -572,6 +640,12 @@ mod tests {
         let reports = TestDir::created("crash-log-reports");
         std::fs::write(reports.path().join("transit-2026-12-24-084849.ips"), "{}").unwrap();
         std::fs::write(reports.path().join("other-2026-12-24-084849.ips"), "{}").unwrap();
+        // A file system stamps files by a clock of its own, which can be a little behind this one: said here.
+        let report = File::options().write(true).open(reports.path().join("transit-2026-12-24-084849.ips")).unwrap();
+        report.set_modified(dead_info.started + Duration::from_secs(1)).unwrap();
+        let old = reports.path().join("transit-2026-12-23-080000.ips");
+        std::fs::write(&old, "{}").unwrap();
+        File::options().write(true).open(&old).unwrap().set_modified(dead_info.started - Duration::from_secs(1)).unwrap();
 
         let reaped = start_with(logs, info(5000, Some(logs.join(logging::LOG_FILE))), Some(reports.path()));
 
@@ -594,7 +668,7 @@ mod tests {
         assert!(logs.join(RUNNING_DIR).join("5000.json").exists(), "this run has its marker");
 
         // A clean exit removes this run's marker: the next start reports nothing for it.
-        finish();
+        finish(Ending::Quit);
         assert!(!logs.join(RUNNING_DIR).join("5000.json").exists());
         drop(held);
         reset();
@@ -619,7 +693,7 @@ mod tests {
         assert_eq!(r["session"], "/y/a.transit");
         assert_eq!(r["plugins"][0], "Surge XT (CLAP)");
         assert!(r["last_seen"].is_string());
-        finish();
+        finish(Ending::Quit);
         reset();
     }
 
@@ -646,7 +720,47 @@ mod tests {
         assert_eq!(r["location"], "crates/x/src/lib.rs:10:5");
         assert_eq!(r["session"], "/z/b.transit");
         assert_eq!(r["last"], "track.add");
-        finish();
+        finish(Ending::Quit);
+        reset();
+    }
+
+    #[test]
+    fn a_record_hides_names_and_a_long_message_is_cut() {
+        let names = Redaction { home: Some("/home/alice".into()), user: Some("alice".into()), ..Redaction::default() };
+        let record = json!({
+            "session": "/home/alice/Music/a.transit", "pid": 7,
+            "log_tail": ["opened /home/alice/b.wav", "INFO user alice"], "nested": {"log": "/home/alice/logs"},
+        });
+        let hidden = redacted(&record, &names);
+        assert_eq!(
+            hidden,
+            json!({"session": "~/Music/a.transit", "pid": 7, "log_tail": ["opened ~/b.wav", "INFO user <user>"], "nested": {"log": "~/logs"}})
+        );
+        assert_eq!(cut("short"), "short");
+        let long = cut(&"\u{e9}".repeat(MAX_MESSAGE + 5));
+        assert!(long.ends_with(" [cut]") && long.chars().count() == MAX_MESSAGE + 6);
+    }
+
+    #[test]
+    fn a_lost_graphics_device_is_no_crash_and_a_panic_that_ended_the_run_is_one() {
+        let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        reset();
+        let dir = TestDir::created("crash-log-endings");
+        let logs = dir.path();
+        start_with(logs, info(7200, None), None);
+        finish(Ending::GraphicsLost);
+        assert_eq!(start_with(logs, info(7201, None), None), Vec::<PathBuf>::new(), "an orderly close is no crash");
+        record_panic(&report("crates/x/src/lib.rs:1:1"));
+        finish(Ending::Panic);
+        // What the exit does after it changes nothing.
+        finish(Ending::Quit);
+        let ended = &records(logs)[0];
+        assert_eq!(ended["run_ended"], "panic", "{ended}");
+        assert_eq!(start_with(logs, info(7202, None), None).len(), 1);
+        let all = records(logs);
+        let next = all.iter().find(|r| r["kind"] == "unclean-exit").unwrap();
+        assert_eq!((&next["pid"], &next["ended_by"]), (&json!(7201), &json!("panic")), "{next}");
+        finish(Ending::Quit);
         reset();
     }
 
@@ -679,7 +793,7 @@ mod tests {
         });
         assert_eq!(captured.get(), 0, "a repeat captures no backtrace");
         // The run quits through its quit order: its records say it went on, with the counts.
-        finish();
+        finish(Ending::Quit);
         let all = records(logs);
         let first = all.iter().find(|r| r["location"] == "crates/x/src/lib.rs:1:1").unwrap();
         assert_eq!(first["repeats"], 11, "{first}");
@@ -705,7 +819,7 @@ mod tests {
         names.sort();
         assert_eq!(names.len(), 100);
         assert_eq!(names[0], "20261220T000005Z-1-panic.json", "the oldest five went");
-        finish();
+        finish(Ending::Quit);
         reset();
     }
 
@@ -722,7 +836,7 @@ mod tests {
         let reaped = start_with(logs, info(8200, None), None);
         assert!(reaped.is_empty(), "{reaped:?}");
         assert!(other.exists(), "the other run's marker stays");
-        finish();
+        finish(Ending::Quit);
         reset();
     }
 
@@ -736,7 +850,7 @@ mod tests {
         let marker = logs.join(RUNNING_DIR).join("8300.json");
         // Another start opens the marker; this run quits before that start takes the lock.
         let opened = std::fs::OpenOptions::new().read(true).write(true).open(&marker).unwrap();
-        finish();
+        finish(Ending::Quit);
         reset();
         let r = reap_open(opened, &marker, logs, &logs.join(CRASH_DIR), None, SystemTime::now());
         assert_eq!(r, None, "a run that quit is not an unclean exit");
@@ -770,7 +884,7 @@ mod tests {
         assert_eq!(of(9001)["log_tail"][1], "first run");
         assert_eq!(of(9002)["log"], logs.join("transit.1.log").display().to_string());
         assert_eq!(of(9002)["log_tail"][1], "second run");
-        finish();
+        finish(Ending::Quit);
         reset();
     }
 

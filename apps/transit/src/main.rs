@@ -158,6 +158,8 @@ impl App {
     fn device_lost(&mut self, reason: &str) -> ! {
         log::error!("emergency shutdown: {reason}");
         let result = self.shut_down();
+        // Closed in good order: no crash record for it at the next start.
+        crash_log::finish(crash_log::Ending::GraphicsLost);
         shutdown::tell_user(reason, result);
         transit_engine::emergency::end_process(result.clean)
     }
@@ -199,7 +201,7 @@ impl eframe::App for App {
         self.0.guarded(|app| app.logic(ctx));
         // What the run is doing, for the crash records (`crash_log`).
         if self.7.due(self.0.engine.revision, ctx.input(|i| i.time)) {
-            crash_log::observe(breadcrumb(&mut self.0));
+            self.0.guarded(|app| crash_log::observe(breadcrumb(app)));
         }
         // The shared UI installs its own fonts on its first frame; ours go in right after, once.
         let id = egui::Id::new("transit_fonts");
@@ -253,7 +255,7 @@ impl eframe::App for App {
         // exit (issue #104).
         let clean = self.shut_down().clean;
         // The run ended through the quit order: no crash record for it at the next start.
-        crash_log::finish();
+        crash_log::finish(crash_log::Ending::Quit);
         if !clean {
             transit_engine::emergency::end_process(false);
         }
@@ -710,7 +712,7 @@ fn main() -> eframe::Result {
         eframe::NativeOptions { viewport, ..Default::default() }
     };
     // Keep the owner alive until the app and its autosave workers have shut down.
-    let temporary_autosave =
+    let mut temporary_autosave =
         if prefs_enabled() { None } else { Some(config::TemporaryAutosave::new().map_err(|error| eframe::Error::AppCreation(error.into()))?) };
     let autosave_dir = if let Some(temporary) = &temporary_autosave {
         Some(temporary.path().join("Autosave"))
@@ -722,9 +724,7 @@ fn main() -> eframe::Result {
     let startup = std::rc::Rc::new(std::cell::RefCell::new(Some(Startup { engine, prefs, files, autosave_dir })));
     let plan = graphics_fallback::Plan::new(eframe::wgpu::Backends::from_env());
     let log_path = logger.and_then(|l| l.file());
-    // A panic on the UI thread unwinds out of the event loop; it ends here, through the bounded
-    // shutdown, not in the C runtime's exit with plug-in binaries still loaded (issue #104).
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let run = || {
         graphics_fallback::run(&plan, log_path.as_deref(), |backends, fallback| {
             let mut options = base_options();
             // Before eframe creates the wgpu instance: Windows defaults to DirectX 12 with FXC (see
@@ -797,22 +797,15 @@ fn main() -> eframe::Result {
                 Err(error) => Err(graphics_fallback::Failure::Other(error)),
             }
         })
-    }));
-    // Every way out from here is the app's own: no crash record for this run at the next start
-    // (a panic has written its own record already).
-    crash_log::finish();
-    match result {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(stop)) => {
+    };
+    match shutdown::run_to_the_end(run, || drop(temporary_autosave.take())) {
+        Ok(()) => Ok(()),
+        Err(stop) => {
             if let Some(message) = &stop.message {
                 graphics_fallback::show_failure(message, graphics_fallback::Channel::for_launch(control_port));
             }
             drop(temporary_autosave);
             Err(stop.error)
-        }
-        Err(payload) => {
-            drop(temporary_autosave);
-            shutdown::after_panic(payload.as_ref())
         }
     }
 }

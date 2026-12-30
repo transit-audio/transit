@@ -8,6 +8,7 @@
 //! catches the panic around `eframe::run_native` and finishes the same shutdown ([`after_panic`]).
 //! Re-creating the device is not attempted (known issue K84).
 
+use crate::crash_log::{self, Ending};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -88,6 +89,24 @@ pub fn after_panic(payload: &(dyn std::any::Any + Send)) -> ! {
     };
     tell_user(&reason, result);
     transit_engine::emergency::end_process(result.clean)
+}
+
+/// Runs the window and its event loop, and says how the run ended to the crash records, whichever way out it
+/// took. A panic on the UI thread unwinds out of the event loop; it ends here, through the bounded shutdown,
+/// not in the C runtime's exit with plug-in binaries still loaded (issue #104). `before_end`: what has to be
+/// let go of before the process ends that way.
+pub fn run_to_the_end<T>(run: impl FnOnce() -> T, before_end: impl FnOnce()) -> T {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(result) => {
+            crash_log::finish(Ending::Quit);
+            result
+        }
+        Err(payload) => {
+            crash_log::finish(Ending::Panic);
+            before_end();
+            after_panic(payload.as_ref())
+        }
+    }
 }
 
 /// How long the closing message stays up before the process ends anyway. Short: the whole
@@ -241,5 +260,80 @@ mod tests {
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         assert_eq!(watch.lost().as_deref(), Some("the graphics device was destroyed"));
         assert!(ctx.has_requested_repaint(), "the callback asks for a frame so the shutdown path runs");
+    }
+
+    /// Set to what the child has to do, and the folder of its log.
+    const CHILD: &str = "TRANSIT_TEST_CRASH_CHILD";
+    const CHILD_LOGS: &str = "TRANSIT_TEST_CRASH_LOGS";
+
+    /// Not a test by itself: the process the next one starts. It runs as the app does: the installed hook, this
+    /// run's marker, the event loop's place taken by what `CHILD` says, and every way out through
+    /// [`run_to_the_end`].
+    #[test]
+    fn crash_child() {
+        let (Ok(what), Some(logs)) = (std::env::var(CHILD), std::env::var_os(CHILD_LOGS)) else { return };
+        crash_log::install_panic_hook();
+        let info = crash_log::RunInfo {
+            version: "0".into(),
+            build: "test".into(),
+            pid: std::process::id(),
+            started: std::time::SystemTime::now(),
+            log: None,
+        };
+        crash_log::start(std::path::Path::new(&logs), info);
+        let crumb = crash_log::Breadcrumb { session: Some("/home/crash_tester/a.transit".into()), ..Default::default() };
+        crash_log::observe(crumb);
+        run_to_the_end(
+            || match what.as_str() {
+                "panic" => panic!("crash_tester's session broke"),
+                // A frame that panics and is gone on from, as `StudioApp::guarded` does, and then a quit.
+                "went on" => drop(std::panic::catch_unwind(|| panic!("a frame broke"))),
+                _ => {}
+            },
+            || {},
+        );
+        // As the app's main returns: no exit handler of the test harness has a say in it.
+        std::process::exit(0);
+    }
+
+    /// The records in `logs` after a process that did `what`, and one start after it.
+    fn after_a_run_that(what: &str) -> Vec<serde_json::Value> {
+        let logs = transit_test_support::TestDir::created("crash-child");
+        let run = |what: &str| {
+            std::process::Command::new(std::env::current_exe().expect("this test"))
+                .args(["--exact", "shutdown::tests::crash_child", "--nocapture", "--test-threads=1"])
+                .env(CHILD, what)
+                .env(CHILD_LOGS, logs.path())
+                .env("TRANSIT_NO_PREFS", "1")
+                .env("HOME", "/home/crash_tester")
+                .env("USERPROFILE", "/home/crash_tester")
+                .env("USER", "crash_tester")
+                .env("USERNAME", "crash_tester")
+                .output()
+                .expect("the child runs")
+        };
+        run(what);
+        // The next start finds what is left.
+        assert!(run("quit").status.success());
+        let mut paths: Vec<_> = std::fs::read_dir(logs.join(crash_log::CRASH_DIR)).expect("the folder").flatten().map(|e| e.path()).collect();
+        paths.sort();
+        let left = std::fs::read_dir(logs.join(crash_log::RUNNING_DIR)).expect("the folder").count();
+        assert_eq!(left, 0, "no marker is left");
+        paths.iter().map(|p| serde_json::from_str(&std::fs::read_to_string(p).expect("a record")).expect("json")).collect()
+    }
+
+    #[test]
+    fn a_panic_that_ends_the_app_is_a_crash_to_the_next_start_and_a_quit_is_not() {
+        let crashed = after_a_run_that("panic");
+        let of = |kind: &str| crashed.iter().find(|r| r["kind"] == kind).unwrap_or_else(|| panic!("no {kind}: {crashed:?}"));
+        assert_eq!(crashed.len(), 2, "{crashed:?}");
+        assert_eq!((&of("panic")["run_ended"], &of("panic")["message"]), (&"panic".into(), &"<user>'s session broke".into()));
+        assert_eq!((&of("unclean-exit")["ended_by"], &of("unclean-exit")["session"]), (&"panic".into(), &"~/a.transit".into()));
+        assert!(!format!("{crashed:?}").contains("crash_tester"), "{crashed:?}");
+
+        let went_on = after_a_run_that("went on");
+        assert_eq!(went_on.len(), 1, "{went_on:?}");
+        assert_eq!((&went_on[0]["kind"], &went_on[0]["run_ended"]), (&"panic".into(), &"quit".into()));
+        assert_eq!(after_a_run_that("quit"), Vec::<serde_json::Value>::new());
     }
 }

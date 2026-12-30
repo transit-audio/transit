@@ -15,6 +15,16 @@ moves the previous log to `transit.1.log` (and that one to `transit.2.log`), so 
 crashed survives the next launch. Copy it before you start transit again if you need more than the two
 previous runs. `TRANSIT_CONFIG_DIR` moves the whole settings folder.
 
+## After a crash
+
+transit keeps a record of each crash in `crashes`, a folder beside the log. A panic writes its own record as
+it happens (`...-panic.json`); a run that ended without quitting (a plug-in that took transit with it, a
+forced quit, a power loss) is recorded by the next start (`...-unclean-exit.json`), with the end of that
+run's log. A record says what was open: the session's path, its plug-ins and their open windows, and the
+last command. Your user name, home folder and computer name are replaced as `transit --report` replaces
+them, and nothing is sent anywhere. The newest 100 are kept. Attach the newest ones to a report of a crash;
+the plug-in names and the rest of the session's path stay readable, so look before you post them.
+
 ## What the log holds by default
 
 A refused or failed CLAP or VST3 editor open writes a WARN line:
