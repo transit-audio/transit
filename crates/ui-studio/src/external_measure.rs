@@ -166,6 +166,9 @@ pub struct Conditions {
     pub live: bool,
     /// Its input is open (a duplex device).
     pub duplex: bool,
+    /// The open input is not monitored, so nothing would come back: the input by name, and what
+    /// to do.
+    pub unheard: Option<String>,
     pub playing: bool,
     pub armed: bool,
     /// `None`: a port is chosen and present; `Some("")`: none chosen; `Some(name)`: missing.
@@ -188,6 +191,8 @@ pub fn measure_blocker(c: &Conditions) -> Option<String> {
         "No audio device".into()
     } else if !c.duplex {
         "Needs a duplex device".into()
+    } else if let Some(why) = &c.unheard {
+        why.clone()
     } else if c.playing {
         "Stop the transport to measure.".into()
     } else if c.armed {
@@ -336,6 +341,7 @@ impl StudioApp {
             dead: self.dead_refusal(),
             live: self.player.as_ref().is_some_and(|p| !p.silent),
             duplex: self.player.as_ref().is_some_and(|p| p.duplex()),
+            unheard: self.unheard_return(),
             playing: self.exclusive_blocked(),
             armed: track.mixer.record_arm,
             port,
@@ -697,6 +703,7 @@ mod tests {
         };
         assert_eq!(say(&|c| c.live = false), "No audio device");
         assert_eq!(say(&|c| c.duplex = false), "Needs a duplex device");
+        assert_eq!(say(&|c| c.unheard = Some("Why.".into())), "Why.");
         assert_eq!(say(&|c| c.playing = true), "Stop the transport to measure.");
         assert_eq!(say(&|c| c.armed = true), "Disarm the track to measure: live input would play the synth.");
         assert_eq!(say(&|c| c.port = Some(String::new())), "No MIDI port: choose one on the Out button");

@@ -185,6 +185,13 @@ impl StudioApp {
         if let Some(dead) = self.dead_refusal() {
             return Err(dead);
         }
+        // An insert is timed through the mix's input, which an input that is not monitored leaves
+        // silent; a loop is timed on the device's own.
+        if kind == MeasureKind::Insert
+            && let Some(why) = self.unheard_return()
+        {
+            return Err(why);
+        }
         let (out, back) = self.engine.hardware_measurement(send, ret).map_err(|e| message(&e))?;
         // The plan must know the table (and so the pair's sinks) as it is now.
         self.sync_io();

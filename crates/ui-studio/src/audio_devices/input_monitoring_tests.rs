@@ -214,6 +214,25 @@ fn a_real_time_render_is_refused_while_the_hardwares_input_is_not_monitored() {
     assert_eq!(t.app.unheard_return(), None, "a hardware input");
 }
 
+/// Neither Measure starts on an input nothing comes back from; each says so instead of blaming the
+/// cable or the synth.
+#[test]
+fn measuring_is_refused_while_the_input_is_not_monitored() {
+    let (mut t, synth, _) = hardware_on("Firefox");
+    t.app.audio_devices.fake_probe = Some(Default::default());
+    assert_eq!(t.app.external_measure_blocker(synth).as_deref(), Some(UNHEARD));
+    assert_eq!(t.app.mixer.devices.cards[0].external_measure_blocked, UNHEARD, "on the button");
+    assert_eq!(t.app.start_external_measure(synth).unwrap_err(), UNHEARD);
+    assert_eq!(t.app.measure_blocker().as_deref(), Some(UNHEARD));
+    let insert = json!({"send": "Out 1-2", "return": "In 1-2"});
+    assert_eq!(t.app.measure_hardware_latency(&insert).unwrap_err(), UNHEARD, "the command says it too");
+    assert!(t.app.external_measure.fake.as_ref().unwrap().started.is_empty());
+    assert!(t.app.audio_devices.fake_probe.as_ref().unwrap().started.is_empty(), "no click was sent");
+    let now = t.app.input_monitoring().unwrap();
+    t.app.monitor_open_input(now.connection, true);
+    assert_eq!((t.app.external_measure_blocker(synth), t.app.measure_blocker()), (None, None), "the input is on");
+}
+
 #[test]
 fn the_monitor_of_the_sessions_own_output_is_refused_without_a_choice() {
     let (t, _) = open_on("Built-in Audio", "Built-in Audio");
