@@ -87,6 +87,8 @@ To build, install `libasound2-dev pkg-config`; `--features native-jack` needs no
 
 **Native JACK/PipeWire backend.** It talks to JACK, or to PipeWire through its JACK library, so the server's quantum is the only figure. The Linux release builds carry it; Auto prefers it when a JACK or PipeWire server is running. When PipeWire is running, transit tries PipeWire's own JACK library before the loader's `libjack` (which is JACK 2's when `jackd2` is installed), so `pw-jack` should no longer be needed (a tester confirmation is pending); Audio Devices names the library it uses, and suggests `pw-jack` only when no PipeWire library was found. It is new and untested on most hardware, so testers are wanted ([#55](https://github.com/transit-audio/transit/issues/55)).
 
+**Monitor this input.** An input that may carry the computer's own playback is recorded and metered, but monitored only after you tick **Monitor this input** in Audio > Audio Devices, each time the input opens: every ALSA input other than a sound card chosen by its own name (System default, `default`, `pipewire`, `pulse` and the like), and a virtual device on Native JACK. Turn your speakers down first. A sound card chosen by its own name is monitored without the tick ([user guide](docs/user-guide.md#hearing-an-input-that-may-carry-playback)).
+
 Run `transit --report` and attach the file it writes: it lists your distribution, kernel, PipeWire or JACK versions, the devices transit sees and the end of the log (your user name is hidden, and it opens no audio device). Using a Linux interface? Tell us which, with distribution, kernel, server and buffer size, in [#49](https://github.com/transit-audio/transit/issues/49).
 
 ## How to help
