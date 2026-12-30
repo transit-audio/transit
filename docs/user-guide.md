@@ -1077,7 +1077,7 @@ you untick it. With no input chosen, transit still opens a hardware input, never
 A sink's monitor is listed as **System Audio (monitor of ...)**; when it is the monitor of the
 output transit plays to, the entry adds ", transit's output": it is recorded but not monitored,
 because monitoring it would play the output back into itself. Any other virtual device or monitor is
-monitored once you turn on **Monitor this input** (see "Hearing an input the sound server feeds").
+monitored once you turn on **Monitor this input** (see "Hearing an input that may carry playback").
 
 Choosing a virtual device can make the server change its buffer size or rate; transit then stops,
 keeps the take and reopens, as for any buffer size change. Another program's processing delay is
@@ -1102,15 +1102,17 @@ running, and Audio Devices and the status line say "The chosen input "..." is no
 opened. Use Reconnect when it is back." The Input list shows it as "... (not present: no input
 opens)". transit never records from another device instead. When it is back, press **Reconnect**.
 
-#### Hearing an input the sound server feeds
+#### Hearing an input that may carry playback
 
 On Linux an input can carry whatever the sound server connects to it, the computer's own playback
 included. transit monitors an input as your tracks ask when it is a sound card chosen by its own
-name (ALSA) or a hardware device in the JACK list. Every other input (**default**, **pipewire**,
-**pulse** and the like on ALSA, a virtual device on Native JACK) is recorded and metered but not
-monitored until you say so: an armed or monitoring track shows a small struck badge on its **I**
-button, and Audio Devices shows **Monitor this input** under the Input list while the input is open
-(arm a track to open it). To hear such an input:
+name (ALSA) or a hardware device in the JACK list. Every other input is recorded and metered but not
+monitored until you say so: **default**, **pipewire**, **pulse** and the like on ALSA, the software
+cards (Loopback, Dummy), a virtual device on Native JACK, and a card chosen by its name while another
+card of the same name is connected, because transit cannot tell which of the two it opened. A track
+that would otherwise be heard shows a small struck badge on its **I** button, and Audio Devices shows
+**Monitor this input** under the Input list while the input is open (arm a track to open it; an
+External Instrument with a return opens it too). To hear such an input:
 
 1. Turn your speakers down.
 2. Arm the track, open **Audio > Audio Devices** and tick **Monitor this input**.
@@ -1118,9 +1120,19 @@ button, and Audio Devices shows **Monitor this input** under the Input list whil
 It takes effect at once and holds for the input as it is open now. It is not saved: when the input
 or the output closes or reopens (a device change, **Apply**, **Reconnect**) or you open a session, it
 is off again. To hear a microphone without it, choose the sound card by its name in the Input list.
+That can fail while a sound server holds the card: it is then missing from the list or does not open.
+Release it there (for example, set its profile to Off in pavucontrol) or use **Monitor this input**.
+
+Hardware that returns on such an input is silent until you tick the box: an External Instrument's
+card says **Silent: the input is not monitored** and a hardware insert's card **Not monitored**.
+Rendering in real time and **Measure** are refused meanwhile, so no file is written without the
+hardware in it.
 
 The monitor of the output the session plays to is never monitored where transit can tell (on
-Native JACK). transit does not see routing made outside it: a link made in a patchbay, or a stream
+Native JACK). transit recognizes it by its name: when the server gives the monitor a name of its own,
+such as "Built-in Audio Monitor" (PipeWire with `jack.merge-monitor` turned off), it gets **Monitor
+this input** like any other and stays silent until you tick it. Leave it off for the output the
+session plays to. transit does not see routing made outside it: a link made in a patchbay, or a stream
 the sound server moves after you ticked the box, can bring the output back into an input that is
 monitored. The same goes for a loopback channel of an interface.
 

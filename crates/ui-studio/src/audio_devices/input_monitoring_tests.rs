@@ -246,7 +246,7 @@ fn the_monitor_of_the_sessions_own_output_is_refused_without_a_choice() {
 fn the_words_are_the_documented_ones() {
     assert_eq!(
         MANAGED_NOTE,
-        "This input is managed by the sound server and may carry the computer's own playback. Monitoring it is off until you turn on Monitor this input in Audio Devices."
+        "transit cannot rule out that this input carries the computer's own playback. Monitoring it is off until you turn on Monitor this input in Audio Devices."
     );
     assert_eq!(OWN_OUTPUT_HOVER, "This input is recorded but not monitored: it carries the output this session plays to.");
     assert_eq!(OWN_OUTPUT_LISTENING, "This input is not monitored: it carries the output this session plays to.");

@@ -14,8 +14,11 @@ use transit_playback::system_audio::Monitoring;
 
 /// The checkbox under the Input list.
 pub const MONITOR_INPUT: &str = "Monitor this input";
-/// Not heard until the user turns it on: the hover on the track and the line in Audio Devices.
-pub const MANAGED_NOTE: &str = "This input is managed by the sound server and may carry the computer's own playback. Monitoring it is off until you turn on Monitor this input in Audio Devices.";
+/// Not heard until the user turns it on: the hover on the track and the line in Audio Devices. It
+/// is said of every input that is not known to be one sound card's own (what a sound server feeds,
+/// a virtual device, another output's monitor, a software card, one of two connected cards of the
+/// same name), so it claims nothing about what the input is.
+pub const MANAGED_NOTE: &str = "transit cannot rule out that this input carries the computer's own playback. Monitoring it is off until you turn on Monitor this input in Audio Devices.";
 /// The line while it is on.
 pub const ON_NOTE: &str = "On for this input as it is open now. It turns off when the input or the output closes or reopens, or a session is opened.";
 /// The input is the monitor of the session's own output: the hover on an armed track, and on a
