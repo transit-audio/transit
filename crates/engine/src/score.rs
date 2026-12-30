@@ -76,8 +76,10 @@ pub struct Part {
     pub measures: Vec<Measure>,
 }
 
-/// Lay out the MIDI (and instrument) tracks `tracks` (all of them when empty).
-pub fn layout(s: &Session, tracks: &[TrackId]) -> Vec<Part> {
+/// Lay out the MIDI (and instrument) tracks `tracks` (all of them when empty): every unmuted clip as
+/// it sounds ([`transit_mix::clip_as_played`]), a looped clip with all its repeats. Refused when a
+/// looped clip would unroll to too many events.
+pub fn layout(s: &Session, tracks: &[TrackId]) -> Result<Vec<Part>, String> {
     let sr = s.sample_rate;
     let mut raw: Vec<(String, Vec<(i64, i64, u8)>)> = Vec::new();
     for t in &s.tracks {
@@ -86,19 +88,17 @@ pub fn layout(s: &Session, tracks: &[TrackId]) -> Vec<Part> {
         }
         let mut notes = Vec::new();
         for c in t.clips() {
-            let ClipContent::Midi { sequence } = &c.content else { continue };
-            if c.muted {
+            if c.muted || !matches!(c.content, ClipContent::Midi { .. }) {
                 continue;
             }
+            let Some(sequence) = transit_mix::clip_as_played(s, c) else {
+                return Err(format!("{}: a looped MIDI clip would unroll to too many events", t.name));
+            };
             let base = s.tempo.samples_to_ticks(c.start, sr);
-            let end = s.tempo.samples_to_ticks(c.start.saturating_add(c.length), sr);
             for n in &sequence.notes {
                 let st = base.saturating_add(n.start);
-                if st < base || st >= end || n.length <= 0 {
-                    continue;
-                }
                 let a = quantize(st);
-                let b = quantize(st.saturating_add(n.length).min(end)).max(a + 1);
+                let b = quantize(st.saturating_add(n.length)).max(a + 1);
                 notes.push((a, b, n.pitch));
             }
         }
@@ -106,12 +106,13 @@ pub fn layout(s: &Session, tracks: &[TrackId]) -> Vec<Part> {
     }
     let last = raw.iter().flat_map(|(_, n)| n.iter().map(|x| x.1)).max().unwrap_or(0);
     let bars = measure_grid(s, last);
-    raw.into_iter()
+    Ok(raw
+        .into_iter()
         .map(|(name, notes)| {
             let avg = if notes.is_empty() { 60.0 } else { notes.iter().map(|n| f64::from(n.2)).sum::<f64>() / notes.len() as f64 };
             Part { name, bass: avg < 57.0, measures: fill(&bars, &notes) }
         })
-        .collect()
+        .collect())
 }
 
 fn quantize(tick: i64) -> i64 {
@@ -546,10 +547,76 @@ mod tests {
         assert!(m[1].items[0].tie_stop);
     }
 
+    /// One 4/4 bar at 120 BPM and 48 kHz, in samples, and a sixteenth of it.
+    const BAR: i64 = 96_000;
+    const SIXTEENTH: i64 = BAR / 16;
+
+    /// A MIDI clip of `length` samples at `start` that repeats `range`, holding `notes` as (pitch, tick, length).
+    fn looped(start: i64, length: i64, range: (i64, i64), notes: &[(u8, i64, i64)]) -> Session {
+        let mut s = Session::default();
+        let t = s.add_track(TrackKind::Midi, transit_model::ChannelFormat::Mono, None);
+        let note =
+            |&(pitch, start, length): &(u8, i64, i64)| transit_midi::Note { pitch, velocity: 100, release_velocity: 64, channel: 0, start, length };
+        let mut seq = transit_midi::Sequence { notes: notes.iter().map(note).collect::<Vec<_>>().into(), ctrls: Vec::new() };
+        seq.sort();
+        let id = s.new_clip_id();
+        let mut c = transit_model::Clip::midi(id, "loop", start, length, seq);
+        c.looping = Some(transit_model::ClipLoop { start: range.0, end: range.1 });
+        assert!(crate::edit::place_clip(&mut s, t, c));
+        s
+    }
+
+    fn laid_out(s: &Session) -> Vec<Part> {
+        layout(s, &[]).unwrap()
+    }
+
+    /// Every onset in the first part as (sixteenth from the session start, pitch).
+    fn onsets(parts: &[Part]) -> Vec<(i64, u8)> {
+        let mut at = 0;
+        let mut v = Vec::new();
+        for i in parts[0].measures.iter().flat_map(|m| &m.items) {
+            if !i.tie_stop {
+                v.extend(i.pitches.iter().map(|p| (at, *p)));
+            }
+            at += i64::from(i.units);
+        }
+        v
+    }
+
+    /// What the audio thread plays, in the same form.
+    fn played(s: &Session) -> Vec<(i64, u8)> {
+        transit_mix::clip_note_ons(s, s.tracks[0].id, 0, 16 * BAR as usize).into_iter().map(|(at, p)| (at / SIXTEENTH, p)).collect()
+    }
+
+    #[test]
+    fn every_repeat_of_a_looped_clip_is_engraved() {
+        // Two quarters in a one-bar loop, in a clip of three and a half bars from bar 2.
+        let s = looped(BAR, 7 * BAR / 2, (0, BAR), &[(60, 0, 4 * UNIT), (64, 8 * UNIT, 4 * UNIT)]);
+        let want = vec![(16, 60), (24, 64), (32, 60), (40, 64), (48, 60), (56, 64), (64, 60)];
+        assert_eq!(onsets(&laid_out(&s)), want);
+        assert_eq!(played(&s), want);
+    }
+
+    #[test]
+    fn a_trimmed_loop_is_engraved_with_the_notes_before_its_start() {
+        // The clip starts halfway through its one-bar cycle: pitch 60 lies before the start and sounds from the first repeat.
+        let s = looped(BAR, 2 * BAR, (-BAR / 2, BAR / 2), &[(60, -8 * UNIT, 4 * UNIT), (64, 0, 4 * UNIT)]);
+        let want = vec![(16, 64), (24, 60), (32, 64), (40, 60)];
+        assert_eq!(onsets(&laid_out(&s)), want);
+        assert_eq!(played(&s), want);
+    }
+
+    #[test]
+    fn a_loop_with_too_many_repeats_is_refused_by_name() {
+        let s = looped(0, 1_000_000 * BAR, (0, 64), &[(60, 0, 1)]);
+        let err = layout(&s, &[]).unwrap_err();
+        assert!(err.contains(&s.tracks[0].name) && err.contains("too many events"), "{err}");
+    }
+
     #[test]
     fn demo_exports_well_formed_documents() {
         let e = crate::demo::demo_engine();
-        let parts = layout(e.session(), &[]);
+        let parts = layout(e.session(), &[]).unwrap();
         assert!(!parts.is_empty(), "demo has MIDI tracks");
         let setup = ScoreSetup::from_session(e.session());
         let x = musicxml(&parts, &setup);
