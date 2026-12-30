@@ -358,7 +358,14 @@ fn commands_do_not_touch_the_file_system_themselves() {
         let top = path.parent() == Some(src.as_path())
             && matches!(
                 name,
-                "io.rs" | "file_access.rs" | "autosave.rs" | "midi_journal.rs" | "kept_pass.rs" | "kept_pass_check.rs" | "kept_pass_deps.rs"
+                "io.rs"
+                    | "file_access.rs"
+                    | "autosave.rs"
+                    | "autosave_journal.rs"
+                    | "midi_journal.rs"
+                    | "kept_pass.rs"
+                    | "kept_pass_check.rs"
+                    | "kept_pass_deps.rs"
             );
         // `io/` holds submodules of `io.rs` (the bounce writers), behind the same checks.
         top || path.starts_with(src.join("io"))

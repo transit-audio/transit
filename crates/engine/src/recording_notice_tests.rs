@@ -6,7 +6,7 @@ use super::*;
 use crate::notice::{grouped, report, summary, summary_line};
 use serde_json::json;
 
-fn reasons() -> [Reason; 16] {
+fn reasons() -> [Reason; 18] {
     [
         Reason::Estimated,
         Reason::Shortened,
@@ -25,6 +25,8 @@ fn reasons() -> [Reason; 16] {
         }),
         Reason::MidiPressLost,
         Reason::MidiPressInterrupted,
+        Reason::MidiNotRecorded("3 notes played while the master was stopped were not recorded.".to_string()),
+        Reason::KeptBeforeClip("1 note played just before the restarted take is kept before the clip's start.".to_string()),
         Reason::RecoveredLead(crate::take_placement::recovered_lead_note(0.25, false)),
         Reason::LeadOnly(crate::take_placement::lead_only_note("Bass", 0.5, "1.1.1")),
         Reason::MidiUnrecovered,

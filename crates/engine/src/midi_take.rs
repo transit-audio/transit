@@ -41,6 +41,10 @@ use extent::{bound_end, clip_reach, overdub_end, play_early, playable_end};
 mod press;
 use press::{press_pieces, press_taken};
 
+#[path = "midi_take_parts.rs"]
+mod parts;
+pub use parts::one_note_a_key;
+
 /// One captured channel message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Msg {
@@ -373,108 +377,141 @@ fn build_takes(
                 .map(|l| Segment { window: l.window, range: l.range, origin: l.range.start, hold: l.range.end, edge: l.range.end })
                 .collect()
         } else {
-            // Stop never cuts off what was captured: the transport can halt at a punch end or
-            // the end of the session before Stop, leaving the position behind the events.
-            let stop = cut.stop.max(last);
-            let reach = cut.start.saturating_add(clip_reach(&mine, cut.stop));
-            let from = cut.start + lead;
-            let at = |o: Samples| cut.start.saturating_add(o);
-            // A free right edge plays its last event. A punch-out is a fixed boundary: a take that
-            // stops before it extends up to it at most. The end of a cycle the pass did not reach
-            // bounds it too, and no lap opens for it.
-            // `recorded`: where the recording itself ends, inside the punch.
-            let (start, recorded, bound) = match cut.punch {
-                Some(p) => (p.start.max(cut.start), p.end.min(reach), Some(p.end)),
-                None => (from, reach, wrap.filter(|w| !w.is_empty() && cut.start < w.end).map(|w| w.end)),
-            };
-            let free = playable_end(tempo, sr, &mine, at, start, recorded, bound);
-            let range = Range::new(start, track_of.map_or(free, |s| bound_end(s, track, start, recorded, free)));
-            let hold = range.end.min(reach);
-            let edge = track_of.and_then(|s| overdub_end(s, track, Range::new(range.start, hold))).map_or(range.end, |d| d.max(range.end));
-            vec![Segment { window: Range::new(lead, stop.saturating_add(1)), range, origin: from, hold, edge }]
+            vec![straight(tempo, sr, &mine, cut, wrap, lead, track_of.map(|s| (s, track)))]
         };
         let segments: Vec<Segment> = apart.into_iter().chain(laps).collect();
-        // Held notes survive wraps: (channel, pitch, start offset, velocity, hidden before the
-        // first clip's start: ADR 0073 rule 3.5's lead). The earliest matching note-on wins,
-        // including notes carried from a previous lap.
-        let mut held: Vec<(u8, u8, Samples, u8, bool)> = Vec::new();
-        for (k, seg) in segments.into_iter().enumerate() {
-            let Segment { window, range, origin, hold, edge } = seg;
-            if range.is_empty() {
-                continue;
-            }
-            let at = |offset: Samples| origin.saturating_add(offset - window.start);
-            let base = tempo.samples_to_ticks(range.start, sr);
-            let tick = |sample: Samples| tempo.samples_to_ticks(sample.clamp(range.start, range.end), sr) - base;
-            let mut sequence = Sequence::default();
-            // Before the clip's start (hidden lead), unclamped: at least a tick before it.
-            let before = |sample: Samples| (tempo.samples_to_ticks(sample.min(range.end), sr) - base).min(-1);
-            let close = |sequence: &mut Sequence, held_note: (u8, u8, Samples, u8, bool), end: Samples, release: u8| {
-                let (channel, pitch, started, velocity, lead) = held_note;
-                if lead {
-                    let (a, b) = (before(at(started)), tempo.samples_to_ticks(end.min(range.end), sr) - base);
-                    sequence.notes.push(Note { pitch, velocity, release_velocity: release, channel, start: a, length: (b - a).max(1) });
-                    return;
-                }
-                // A release exactly at the wrap closes the previous lap without a new note.
-                if started < window.start && end == origin {
-                    return;
-                }
-                let (a, b) = (tick(at(started.max(window.start))), tick(end));
+        let (built, dropped) = fill(tempo, sr, track, &mine, &hidden, cut.start, segments);
+        out.extend(built);
+        unplayable += dropped;
+    }
+    (out, merged, unplayable)
+}
+
+/// The one stretch of a take that played straight through: `mine`, its events in order, from `lead` on.
+/// With `track_of`, the session and track it is placed on, as [`build_takes`] reads them.
+fn straight(
+    tempo: &TempoMap,
+    sr: SampleRate,
+    mine: &[&RecEvent],
+    cut: &Cut,
+    wrap: Option<Range>,
+    lead: Samples,
+    track_of: Option<(&transit_model::Session, TrackId)>,
+) -> Segment {
+    // Stop never cuts off what was captured: the transport can halt at a punch end or
+    // the end of the session before Stop, leaving the position behind the events.
+    let stop = cut.stop.max(mine.last().map_or(0, |e| e.offset));
+    let reach = cut.start.saturating_add(clip_reach(mine, cut.stop));
+    let from = cut.start + lead;
+    let at = |o: Samples| cut.start.saturating_add(o);
+    // A free right edge plays its last event. A punch-out is a fixed boundary: a take that
+    // stops before it extends up to it at most. The end of a cycle the pass did not reach
+    // bounds it too, and no lap opens for it.
+    // `recorded`: where the recording itself ends, inside the punch.
+    let (start, recorded, bound) = match cut.punch {
+        Some(p) => (p.start.max(cut.start), p.end.min(reach), Some(p.end)),
+        None => (from, reach, wrap.filter(|w| !w.is_empty() && cut.start < w.end).map(|w| w.end)),
+    };
+    let free = playable_end(tempo, sr, mine, at, start, recorded, bound);
+    let range = Range::new(start, track_of.map_or(free, |(s, track)| bound_end(s, track, start, recorded, free)));
+    let hold = range.end.min(reach);
+    let edge = track_of.and_then(|(s, track)| overdub_end(s, track, Range::new(range.start, hold))).map_or(range.end, |d| d.max(range.end));
+    Segment { window: Range::new(lead, stop.saturating_add(1)), range, origin: from, hold, edge }
+}
+
+/// The clips of one track's `segments`, filled from its events in order (`mine`) and, in the first,
+/// what is kept hidden before its start (`hidden`, offsets from `start`), each with where its recording
+/// ends, and how many events no tick of their clip can sound.
+fn fill(
+    tempo: &TempoMap,
+    sr: SampleRate,
+    track: TrackId,
+    mine: &[&RecEvent],
+    hidden: &[RecEvent],
+    start: Samples,
+    segments: Vec<Segment>,
+) -> (Vec<(Built, Samples)>, usize) {
+    let (mut out, mut unplayable) = (Vec::new(), 0);
+    // Held notes survive wraps: (channel, pitch, start offset, velocity, hidden before the
+    // first clip's start: ADR 0073 rule 3.5's lead). The earliest matching note-on wins,
+    // including notes carried from a previous lap.
+    let mut held: Vec<(u8, u8, Samples, u8, bool)> = Vec::new();
+    for (k, seg) in segments.into_iter().enumerate() {
+        let Segment { window, range, origin, hold, edge } = seg;
+        if range.is_empty() {
+            continue;
+        }
+        let at = |offset: Samples| origin.saturating_add(offset - window.start);
+        let base = tempo.samples_to_ticks(range.start, sr);
+        let tick = |sample: Samples| tempo.samples_to_ticks(sample.clamp(range.start, range.end), sr) - base;
+        let mut sequence = Sequence::default();
+        // Before the clip's start (hidden lead), unclamped: at least a tick before it.
+        let before = |sample: Samples| (tempo.samples_to_ticks(sample.min(range.end), sr) - base).min(-1);
+        let close = |sequence: &mut Sequence, held_note: (u8, u8, Samples, u8, bool), end: Samples, release: u8| {
+            let (channel, pitch, started, velocity, lead) = held_note;
+            if lead {
+                let (a, b) = (before(at(started)), tempo.samples_to_ticks(end.min(range.end), sr) - base);
                 sequence.notes.push(Note { pitch, velocity, release_velocity: release, channel, start: a, length: (b - a).max(1) });
-            };
-            // The first clip keeps what is placed before its start, hidden by its left edge: the
-            // controllers of a count-in where nothing was played, and with a shift the lead's
-            // notes and controllers (ADR 0073 rule 3.5), at least a tick before it.
-            if k == 0 {
-                for e in &hidden {
-                    match e.msg {
-                        Msg::NoteOn { pitch, velocity } => held.push((e.channel, pitch, e.offset, velocity.clamp(1, 127), true)),
-                        Msg::NoteOff { pitch, velocity } => {
-                            if let Some(i) = held.iter().position(|h| h.0 == e.channel && h.1 == pitch) {
-                                let note = held.remove(i);
-                                close(&mut sequence, note, at(e.offset), if velocity == 0 { 64 } else { velocity.min(127) });
-                            }
-                        }
-                        _ => sequence.ctrls.extend(ctrl_event(e, before(cut.start.saturating_add(e.offset)))),
-                    }
-                }
+                return;
             }
-            // The events are sorted by offset: the window's are one run of them.
-            let (lo, hi) = (mine.partition_point(|e| e.offset < window.start), mine.partition_point(|e| e.offset < window.end));
-            for e in mine.get(lo..hi).unwrap_or_default() {
-                let sample = at(e.offset);
-                if !range.contains(sample) && !matches!(e.msg, Msg::NoteOff { .. }) {
-                    continue;
-                }
+            // A release exactly at the wrap closes the previous lap without a new note.
+            if started < window.start && end == origin {
+                return;
+            }
+            let (a, b) = (tick(at(started.max(window.start))), tick(end));
+            sequence.notes.push(Note { pitch, velocity, release_velocity: release, channel, start: a, length: (b - a).max(1) });
+        };
+        // The first clip keeps what is placed before its start, hidden by its left edge: the
+        // controllers of a count-in where nothing was played, and with a shift the lead's
+        // notes and controllers (ADR 0073 rule 3.5), at least a tick before it.
+        if k == 0 {
+            for e in hidden {
                 match e.msg {
-                    Msg::NoteOn { pitch, velocity } => held.push((e.channel, pitch, e.offset, velocity.clamp(1, 127), false)),
+                    Msg::NoteOn { pitch, velocity } => held.push((e.channel, pitch, e.offset, velocity.clamp(1, 127), true)),
                     Msg::NoteOff { pitch, velocity } => {
                         if let Some(i) = held.iter().position(|h| h.0 == e.channel && h.1 == pitch) {
                             let note = held.remove(i);
-                            close(&mut sequence, note, sample.min(range.end), if velocity == 0 { 64 } else { velocity.min(127) });
+                            close(&mut sequence, note, at(e.offset), if velocity == 0 { 64 } else { velocity.min(127) });
                         }
                     }
-                    _ => sequence.ctrls.extend(ctrl_event(e, tick(sample))),
+                    _ => sequence.ctrls.extend(ctrl_event(e, before(start.saturating_add(e.offset)))),
                 }
             }
-            // Close this lap, retaining held notes so the next lap resumes them at offset zero (a
-            // hidden lead note resumes as any held note does).
-            for &note in &held {
-                close(&mut sequence, note, hold, 64);
-            }
-            for h in &mut held {
-                h.4 = false;
-            }
-            if sequence.notes.is_empty() && sequence.ctrls.is_empty() {
+        }
+        // The events are sorted by offset: the window's are one run of them.
+        let (lo, hi) = (mine.partition_point(|e| e.offset < window.start), mine.partition_point(|e| e.offset < window.end));
+        for e in mine.get(lo..hi).unwrap_or_default() {
+            let sample = at(e.offset);
+            if !range.contains(sample) && !matches!(e.msg, Msg::NoteOff { .. }) {
                 continue;
             }
-            unplayable += play_early(&mut sequence, range.start, edge, tempo, sr);
-            sequence.sort();
-            out.push((Built { track, pass: k, range, sequence }, hold));
+            match e.msg {
+                Msg::NoteOn { pitch, velocity } => held.push((e.channel, pitch, e.offset, velocity.clamp(1, 127), false)),
+                Msg::NoteOff { pitch, velocity } => {
+                    if let Some(i) = held.iter().position(|h| h.0 == e.channel && h.1 == pitch) {
+                        let note = held.remove(i);
+                        close(&mut sequence, note, sample.min(range.end), if velocity == 0 { 64 } else { velocity.min(127) });
+                    }
+                }
+                _ => sequence.ctrls.extend(ctrl_event(e, tick(sample))),
+            }
         }
+        // Close this lap, retaining held notes so the next lap resumes them at offset zero (a
+        // hidden lead note resumes as any held note does).
+        for &note in &held {
+            close(&mut sequence, note, hold, 64);
+        }
+        for h in &mut held {
+            h.4 = false;
+        }
+        if sequence.notes.is_empty() && sequence.ctrls.is_empty() {
+            continue;
+        }
+        unplayable += play_early(&mut sequence, range.start, edge, tempo, sr);
+        sequence.sort();
+        out.push((Built { track, pass: k, range, sequence }, hold));
     }
-    (out, merged, unplayable)
+    (out, unplayable)
 }
 
 /// Place a finished MIDI recording as one undo step ("Record") and return the clips it created
@@ -522,6 +559,8 @@ pub struct PreparedMidi {
     /// the end ADR 0069 S3 restores a merged piece's old state at.
     ends: Vec<Samples>,
     tracks: Vec<TrackPlan>,
+    /// Takes of several parts ([`crate::take_parts`]): each may lie anywhere, over the others or apart.
+    several: bool,
     journal: Option<std::path::PathBuf>,
     /// What to say of its laps once it is placed (a final take past the lap limit), never for a
     /// refused pass (#25).
@@ -534,6 +573,11 @@ impl PreparedMidi {
     /// Nothing was played: nothing to place.
     pub fn is_empty(&self) -> bool {
         self.built.is_empty()
+    }
+
+    /// The notes of all its takes.
+    pub(crate) fn notes(&self) -> usize {
+        self.built.iter().map(|b| b.sequence.notes.len()).sum()
     }
 
     /// What to say of its laps once the pass is placed.
@@ -692,36 +736,79 @@ pub fn prepare(
     if plan.press.as_ref().is_some_and(|p| p.press_lost) {
         said.push(crate::take_origin::PRESS_LOST.to_string());
     }
-    // Rule 3.3's notice, in the log and as its track's own notice (review finding 6: the status
-    // line reads the notices, never the engine's last 100 messages).
-    let mut lead_only_notices: Vec<Said> = Vec::new();
-    for (track, at, span) in lead_only(events, &cut, shifts, end) {
-        let s = e.session();
-        let name = s.track(track).map_or_else(String::new, |t| t.name.clone());
-        let note =
-            crate::take_placement::lead_only_note(&name, s.sample_rate.seconds(span), &s.format_position(plan.start + at, s.edit.main_counter));
-        said.push(note.clone());
-        lead_only_notices.push(Said::new(track, Reason::LeadOnly(note)));
-    }
+    let lead_only: Vec<(TrackId, Samples, Samples)> =
+        lead_only(events, &cut, shifts, end).into_iter().map(|(track, at, span)| (track, plan.start + at, span)).collect();
+    let lead_only_notices = say_lead_only(e.session(), &lead_only, &mut said);
     if unplayable > 0 {
         said.push(unplayable_note(unplayable));
     }
+    let tracks = track_plans(e.session(), &built, plan.pass.is_some() || built.iter().any(|b| b.pass > 0), false);
+    let mut notices = pass_notices(plan, &tracks, estimated, shifts);
+    notices.extend(lead_only_notices);
+    PreparedMidi { built, ends, tracks, several: false, journal: plan.midi_journal.clone(), said, notices }
+}
+
+/// As [`prepare`], for a pass with parts ([`crate::take_parts`]): `plan`, `held` and `shifts` as there,
+/// the events and where they lie from `parts`.
+pub(crate) fn prepare_parts(e: &Engine, plan: &Recording, held: &[Held], shifts: Shifts<'_>, parts: &crate::take_parts::PassParts) -> PreparedMidi {
+    let s = e.session();
+    let press_of = |track| plan.press.as_ref().map_or(0, |p| crate::take_placement::press_lead(p.pieces_of(track)));
+    let (takes, unplayable) = parts::build_parts(s, parts, plan.punch, press_of);
+    let (mut built, ends): (Vec<Built>, Vec<Samples>) = takes.into_iter().unzip();
+    let mut said = Vec::new();
+    if plan.press.as_ref().is_some_and(|p| p.press_lost) {
+        said.push(crate::take_origin::PRESS_LOST.to_string());
+    }
+    let lead_only_notices = say_lead_only(s, &parts::lead_only_parts(parts, &built), &mut said);
+    parts::part_entries(&mut built, plan, parts, held);
+    if unplayable > 0 {
+        said.push(unplayable_note(unplayable));
+    }
+    let unknown = |e: &&crate::take_parts::PartEvent| e.place.is_some_and(|p| !parts.parts.iter().any(|part| part.number == p.part));
+    match parts.events.iter().filter(unknown).count() {
+        0 => {}
+        1 => said.push("1 MIDI event of a part of the recording that is not known was not placed.".to_string()),
+        n => said.push(format!("{n} MIDI events of parts of the recording that are not known were not placed.")),
+    }
+    let several = parts.several();
+    let tracks = track_plans(s, &built, several, several);
+    let mut notices = pass_notices(plan, &tracks, false, shifts);
+    notices.extend(lead_only_notices);
+    PreparedMidi { built, ends, tracks, several, journal: plan.midi_journal.clone(), said, notices }
+}
+
+/// Rule 3.3's notice, in the log (`said`) and as its track's own notice (review finding 6: the status
+/// line reads the notices, never the engine's last 100 messages): each track's take that lies wholly
+/// before its start, with where it begins on the timeline and how long it spans.
+fn say_lead_only(s: &transit_model::Session, takes: &[(TrackId, Samples, Samples)], said: &mut Vec<String>) -> Vec<Said> {
+    let mut notices = Vec::new();
+    for &(track, at, span) in takes {
+        let name = s.track(track).map_or_else(String::new, |t| t.name.clone());
+        let note = crate::take_placement::lead_only_note(&name, s.sample_rate.seconds(span), &s.format_position(at, s.edit.main_counter));
+        said.push(note.clone());
+        notices.push(Said::new(track, Reason::LeadOnly(note)));
+    }
+    notices
+}
+
+/// Where each track's clips of a built pass go in `s`. `looped`: they are takes of their own, never an
+/// overdub. `apart`: they need not follow one another, so only what lies under one of them is in the way.
+fn track_plans(s: &transit_model::Session, built: &[Built], looped: bool, apart: bool) -> Vec<TrackPlan> {
     let mut tracks: Vec<TrackPlan> = Vec::new();
-    let looped = plan.pass.is_some() || built.iter().any(|b| b.pass > 0);
-    for b in &built {
+    for b in built {
         if tracks.iter().any(|t| t.track == b.track) {
             continue;
         }
         let track = b.track;
         let span = built.iter().filter(|b| b.track == track).map(|b| b.range).reduce(|a, b| Range::new(a.start.min(b.start), a.end.max(b.end)));
         let Some(span) = span else { continue };
-        let covered: Vec<ClipId> = e
-            .session()
+        let spans: Vec<Range> = if apart { built.iter().filter(|b| b.track == track).map(|b| b.range).collect() } else { vec![span] };
+        let covered: Vec<ClipId> = s
             .track(track)
             .map(|t| {
                 t.clips()
                     .iter()
-                    .filter(|c| matches!(c.content, ClipContent::Midi { .. }) && c.range().intersect(&span).is_some())
+                    .filter(|c| matches!(c.content, ClipContent::Midi { .. }) && spans.iter().any(|span| c.range().intersect(span).is_some()))
                     .map(|c| c.id)
                     .collect()
             })
@@ -730,13 +817,18 @@ pub fn prepare(
         // the old material as the previous take on a duplicated playlist (ADR 0069 section 4.1:
         // over a loop the take is a clip of its own). A looped clip is never merged into: its loop
         // would hide the take's events past the loop's end and repeat those inside it every cycle.
-        let looped_clip = |id: ClipId| e.session().find_clip(id).is_some_and(|(_, c)| c.looping.is_some_and(|l| l.is_valid()));
+        let looped_clip = |id: ClipId| s.find_clip(id).is_some_and(|(_, c)| c.looping.is_some_and(|l| l.is_valid()));
         let merge_into = match (looped, covered.as_slice()) {
             (false, [only]) if !looped_clip(*only) => Some(*only),
             _ => None,
         };
         tracks.push(TrackPlan { track, merge_into, duplicate: merge_into.is_none() && !covered.is_empty() });
     }
+    tracks
+}
+
+/// What a pass says of its MIDI tracks: its press's estimate and loss.
+fn pass_notices(plan: &Recording, tracks: &[TrackPlan], estimated: bool, shifts: Shifts<'_>) -> Vec<Said> {
     // The estimate is said of every MIDI track the pass places; the loss of every MIDI track the
     // pass armed (the tracks its shifts list, every armed track's, ADR 0073 rule 3.12) and every
     // track it places: the replay ring may have evicted a track's only note-on, so a track with no
@@ -748,15 +840,14 @@ pub fn prepare(
     }
     if plan.press.as_ref().is_some_and(|p| p.press_lost) {
         let mut lost: Vec<TrackId> = shifts.0.iter().map(|s| s.track).collect();
-        for t in &tracks {
+        for t in tracks {
             if !lost.contains(&t.track) {
                 lost.push(t.track);
             }
         }
         notices.extend(lost.into_iter().map(|track| Said::new(track, Reason::MidiPressLost)));
     }
-    notices.extend(lead_only_notices);
-    PreparedMidi { built, ends, tracks, journal: plan.midi_journal.clone(), said, notices }
+    notices
 }
 
 /// Place a prepared MIDI pass with the pass's `numbers` (the caller makes the pass one undo step,
@@ -765,7 +856,7 @@ pub fn prepare(
 /// reason when a playlist could not be copied or a clip did not land: the session is then left part
 /// way, and the caller rolls the whole pass back ([`crate::io::place_pass`]).
 pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pass::Numbers) -> Result<(Vec<ClipId>, Vec<i64>), String> {
-    let PreparedMidi { built, ends, tracks, .. } = prepared;
+    let PreparedMidi { built, ends, tracks, several, .. } = prepared;
     if built.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
@@ -788,6 +879,8 @@ pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pa
         }
         let base = e.session().track(track).map_or(0, |t| t.active_playlist);
         let mut new = Vec::new();
+        let playlists = e.session().track(track).map_or(0, |t| t.playlists.len());
+        let ranges = coverage.clone();
         // Each take after the track's first goes on a new playlist, as audio's do: the first one
         // goes where the track plays, so a pass whose first lap held nothing is still heard.
         for (k, (b, recorded)) in mine.into_iter().enumerate() {
@@ -828,6 +921,7 @@ pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pa
                 }
                 // Laps after the first go on playlists of their own, with no old material to resume.
                 if k == 0
+                    && !several
                     && let Some(before) = &before
                 {
                     crate::punch_edges::exit(s, before, track, b.range.end, None, Some(cid));
@@ -842,6 +936,20 @@ pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pa
         if merge_into.is_none() {
             crate::takes::settle_new_takes(e.session_mut(), track, base, &new)
                 .map_err(|_| format!("{name} has a locked clip where this pass recorded"))?;
+        }
+        if several {
+            crate::takes::drop_new_empties(e.session_mut(), track, playlists);
+            // Where the old material resumes after a part, its own state comes back (S3): after all of
+            // them lie in place, and not where another part of the pass goes on there.
+            let own: Vec<Option<u32>> = new.iter().map(|(_, n)| *n).collect();
+            for r in ranges {
+                let resumes = |c: &Clip| c.start == r.end && !own.contains(&c.take);
+                if let Some(before) = &before
+                    && e.session().track(track).is_some_and(|t| t.clips().iter().any(resumes))
+                {
+                    crate::punch_edges::exit(e.session_mut(), before, track, r.end, None, None);
+                }
+            }
         }
     }
     Ok((ids, laps))

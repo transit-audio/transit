@@ -521,6 +521,7 @@ fn cycle_recording_keeps_the_rest_of_the_track_playing_and_the_clip_under_the_lo
         midi_expected: false,
         midi_tracks: Vec::new(),
         unplaced: None,
+        followed: None,
     };
     let ids = place_recording_take(&mut e, &plan, vec![(gtr, path)], true);
     assert_eq!(ids.len(), 3);
@@ -579,6 +580,7 @@ fn new_take_recording_over_a_clip_is_one_record_step() {
         midi_expected: false,
         midi_tracks: Vec::new(),
         unplaced: None,
+        followed: None,
     };
     let ids = place_recording_take(&mut e, &plan, vec![(vox, second)], true);
     assert_eq!(ids.len(), 1);
@@ -615,6 +617,7 @@ fn new_take_with_punch_folds_the_trim_into_the_record_step() {
         midi_expected: false,
         midi_tracks: Vec::new(),
         unplaced: None,
+        followed: None,
     };
     let ids = place_recording_take(&mut e, &plan, vec![(vox, second)], true);
     let h = e.undo_history();
@@ -649,6 +652,7 @@ fn new_take_fold_still_works_when_the_history_is_full() {
         midi_expected: false,
         midi_tracks: Vec::new(),
         unplaced: None,
+        followed: None,
     };
     place_recording_take(&mut e, &plan, vec![(vox, second)], true);
     let h = e.undo_history();
@@ -685,6 +689,7 @@ fn new_take_across_two_tracks_with_clips_is_one_step() {
         midi_expected: false,
         midi_tracks: Vec::new(),
         unplaced: None,
+        followed: None,
     };
     place_recording_take(&mut e, &plan, vec![(vox, second.clone()), (gtr, second)], true);
     let h = e.undo_history();
@@ -717,6 +722,7 @@ fn new_take_into_empty_space_does_not_duplicate_and_is_one_step() {
         midi_expected: false,
         midi_tracks: Vec::new(),
         unplaced: None,
+        followed: None,
     };
     place_recording_take(&mut e, &plan, vec![(vox, second)], true);
     let h = e.undo_history();
@@ -747,6 +753,7 @@ fn recording_without_new_take_keeps_the_old_steps() {
         midi_expected: false,
         midi_tracks: Vec::new(),
         unplaced: None,
+        followed: None,
     };
     place_recording(&mut e, &plan, vec![(vox, second)]);
     assert_eq!(e.undo_history().len(), n + 2);

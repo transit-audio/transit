@@ -130,6 +130,25 @@ fn a_kept_pass_still_refused_keeps_everything() {
     assert_eq!(standing(k.e.session(), P, &idx), Standing::Offered, "still offered");
 }
 
+/// The file that says where the parts of a take lie is damaged: the pass is not placed as if it had none, the reason
+/// is said, and nothing changes.
+#[test]
+fn a_kept_pass_whose_parts_file_is_damaged_is_refused_with_the_reason() {
+    let dir = transit_test_support::TestDir::created("kept-parts-damaged");
+    let mut k = unfrozen(&dir, Timing::Plain);
+    let idx = index(&k.root);
+    let takes: Vec<_> = k.e.session().sources.iter().map(|s| PathBuf::from(&s.path)).filter(|p| p.is_file()).collect();
+    assert!(!takes.is_empty());
+    let parts: Vec<_> = takes.iter().map(|take| transit_model::parts_file::parts_file(take)).collect();
+    parts.iter().for_each(|file| std::fs::write(file, b"{}\n").unwrap());
+    let before = state(&k.e);
+    let err = place(&mut k.e, &k.root, &idx, P, Target::Again).unwrap_err().to_string();
+    assert!(err.starts_with("Recording kept but not placed: ") && err.ends_with(".parts could not be read: line 1 is damaged."), "{err}");
+    assert_eq!(state(&k.e), before, "a refused retry changes nothing");
+    parts.iter().for_each(|file| std::fs::remove_file(file).unwrap());
+    place(&mut k.e, &k.root, &idx, P, Target::Again).unwrap();
+}
+
 /// A retry that fails after its audio was placed (its MIDI clip does not land on a damaged track)
 /// rolls everything back: no step, no source, no clip, and nothing said or counted during the
 /// attempt survives (the lap note and its count included); the playlist copy it ran as a command is

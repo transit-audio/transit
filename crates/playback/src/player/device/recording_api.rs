@@ -23,6 +23,7 @@ impl Player {
         if recorder.has_pending_take() {
             return Err("already recording".into());
         }
+        self.restarts_ready()?;
         let mut control = self.record_start.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())?;
         let control = control.as_mut().ok_or_else(|| PlayerError::Faulted.to_string())?;
         let reader = match press {
@@ -30,8 +31,14 @@ impl Player {
             None => control.prepare(),
         };
         let reader = reader.ok_or_else(|| PlayerError::SequenceExhausted.to_string())?;
-        if let Err(error) = recorder.prepare_origin(takes, reader, origin) {
+        let pass = origin.map(|origin| origin.pass);
+        let prepared = self.stage_restarts(reader.ticket(), Some(recorder.input_history_shared()), pass).and_then(|kept| {
+            kept.into_iter().for_each(|kept| recorder.keep_over_restarts(kept));
+            recorder.prepare_origin(takes, reader, origin)
+        });
+        if let Err(error) = prepared {
             control.cancel();
+            self.give_back_restarts();
             return Err(error);
         }
         Ok(())
@@ -153,13 +160,16 @@ impl Player {
         let reader = match audio {
             Some(reader) => reader,
             None => {
+                self.restarts_ready()?;
                 let mut control = self.record_start.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())?;
                 let control = control.as_mut().ok_or_else(|| PlayerError::Faulted.to_string())?;
                 let reader = match press {
                     Some(press) => control.prepare_pressed(press),
                     None => control.prepare(),
                 };
-                reader.ok_or_else(|| PlayerError::SequenceExhausted.to_string())?
+                let reader = reader.ok_or_else(|| PlayerError::SequenceExhausted.to_string())?;
+                self.stage_restarts(reader.ticket(), None, None).inspect_err(|_| control.cancel())?;
+                reader
             }
         };
         // The snapshot copies only the streams the pass's tracks take (ADR 0069 section 4.3, S1):
@@ -174,7 +184,7 @@ impl Player {
     }
     /// The pass's routes: those at its preparation and those now, so a route made or dropped
     /// during the pass does not lose a track its snapshot.
-    fn pass_routes(&self, pass: &MidiPass) -> Vec<crate::live_controllers::Route> {
+    pub(super) fn pass_routes(&self, pass: &MidiPass) -> Vec<crate::live_controllers::Route> {
         let mut routes = pass.routes.clone();
         for route in self.snapshot_routes(&pass.tracks) {
             if !routes.contains(&route) {
@@ -323,11 +333,13 @@ impl Player {
         {
             control.refuse();
         }
+        self.give_back_restarts();
     }
     pub(super) fn cancel_record_start(&self) -> Result<(), PlayerError> {
         if let Some(control) = self.record_start.try_borrow().map_err(|_| PlayerError::Busy)?.as_ref() {
             control.cancel();
         }
+        self.give_back_restarts();
         Ok(())
     }
 }

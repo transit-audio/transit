@@ -22,7 +22,7 @@ impl StudioApp {
         }
     }
 
-    pub(super) fn queue_autosave(&mut self, root: std::path::PathBuf) {
+    pub(crate) fn queue_autosave(&mut self, root: std::path::PathBuf) {
         self.queue_autosave_ticket(root);
     }
 

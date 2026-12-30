@@ -43,7 +43,10 @@ impl StudioApp {
             let press = plan.press.iter().flat_map(|p| &p.shifted).filter(|p| j.pending().contains(&p.track)).cloned().collect();
             transit_engine::midi_journal::Latched { latched, press }
         });
-        let (Some(journal), Some(point)) = (self.midi_journal.as_mut(), take.start) else { return };
+        // Whether the pass has parts is known at the end of the audio block it began in: until then its events
+        // wait, except at its end.
+        let (parts, undecided) = (self.restarts.pass.has_parts(), self.restarts.pass.undecided());
+        let (Some(journal), Some(point)) = (self.midi_journal.as_mut(), take.start.filter(|_| flush || !undecided)) else { return };
         let s = self.engine.session();
         let latch = transit_engine::midi_journal::Latch {
             output_frame: point.output_frame,
@@ -75,7 +78,13 @@ impl StudioApp {
         let held = held_of(take);
         let mut written = journal
             .snapshot(&header, &held)
-            .and_then(|()| journal.append(&header, &records, take.events.len()))
+            .and_then(|()| {
+                if parts {
+                    journal.append_parts(&header, &self.restarts.pass.take_unwritten())
+                } else {
+                    journal.append(&header, &records, take.events.len())
+                }
+            })
             .and_then(|()| journal.mark(&header, marks))
             .and_then(|()| latched.as_ref().map_or(Ok(()), |line| journal.latch(&header, line)));
         if flush && written.is_ok() {
@@ -120,21 +129,6 @@ pub(super) fn held_of(take: &transit_playback::MidiTake) -> Vec<transit_engine::
     take.snapshot
         .iter()
         .filter(|h| take.tracks.contains(&h.track))
-        .filter_map(|h| {
-            let as_captured = transit_playback::midi_capture::CapturedEvent {
-                frame: 0,
-                track: h.track,
-                channel: h.channel,
-                message: h.message,
-                approximate: false,
-                lead: 0,
-                tempo_shift: 0,
-                unmapped: false,
-                press: false,
-                ticket: 0,
-            };
-            let kept = rec_event(0, &as_captured)?;
-            Some(transit_engine::midi_take::Held { track: h.track, channel: h.channel, msg: kept.msg, order: h.order })
-        })
+        .filter_map(|h| Some(transit_engine::midi_take::Held { track: h.track, channel: h.channel, msg: msg_of(h.message)?, order: h.order }))
         .collect()
 }

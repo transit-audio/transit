@@ -21,6 +21,7 @@
 
 use super::follow_played::{Played, Stretch};
 pub use super::follow_slot::*;
+use super::pass_boundary::ClosedBy;
 use super::*;
 
 /// The correction's cap: 1% of the rate.
@@ -47,11 +48,11 @@ pub(in crate::player) enum Arrangement {
 /// since the start through the block.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(in crate::player) struct Playhead {
-    from: Samples,
-    offset: i64,
-    q: f64,
-    v: f64,
-    next: i64,
+    pub(super) from: Samples,
+    pub(super) offset: i64,
+    pub(super) q: f64,
+    pub(super) v: f64,
+    pub(super) next: i64,
     /// The block before (its `offset`, `q` and `v`): the frames the render lead has not yet
     /// presented are still the previous block's (across a wrap, its position is not the next one's
     /// extrapolated back).
@@ -84,7 +85,7 @@ fn tick_of(tempo: &transit_time::TempoMap, sr: transit_time::SampleRate, x: Samp
 }
 
 /// The saved map's session sample of a musical position `q` (Clock ticks from the top).
-fn sample_of(tempo: &transit_time::TempoMap, sr: transit_time::SampleRate, q: f64) -> f64 {
+pub(super) fn sample_of(tempo: &transit_time::TempoMap, sr: transit_time::SampleRate, q: f64) -> f64 {
     let x = q * SESSION_TICKS_PER_CLOCK;
     let k = x.floor();
     let a = tempo.tick_to_samples_f(k as i64, sr);
@@ -187,7 +188,7 @@ impl FollowStamp {
 pub(in crate::player) struct Follow {
     slot: Option<Arc<FollowSlot>>,
     /// The last snapshot adopted (all three domains as published).
-    adopted: Option<FollowSnapshot>,
+    pub(super) adopted: Option<FollowSnapshot>,
     /// A newer snapshot than the rate was computed for.
     fresh: bool,
     /// The anchor whose Start was consumed (played, or seen already running when following began):
@@ -211,6 +212,8 @@ pub(in crate::player) struct Follow {
     /// its presentation minus the newest pulse.
     pub(in crate::player) blocks: u64,
     pub(in crate::player) why: Why,
+    /// Why followed playback last stopped by itself (what a [`Step::Stop`] ends a recording for).
+    stopped_for: start::EndCause,
     pub(in crate::player) presentation: Presentation,
     pub(in crate::player) since_pulse_ns: i64,
     /// The callback's entry: its host time and its first output frame (the presentation fallback).
@@ -225,7 +228,7 @@ pub(in crate::player) struct Follow {
     /// session that replaced another one and was not followed yet. None before any replacement.
     session_at: Option<f64>,
     /// Where the musical playhead is while following plays (none: not playing by following).
-    playhead: Option<Playhead>,
+    pub(super) playhead: Option<Playhead>,
     /// Where playback was since it started.
     played: Played,
     /// The device's measured host time per output frame (rig run 8): the base rate's clock.
@@ -468,6 +471,7 @@ impl Follow {
             if let Arrangement::Playing { .. } = std::mem::take(&mut self.arrangement) {
                 // The source went away while following played: stop.
                 self.stops += 1;
+                self.stopped_for = start::EndCause::SourceGone;
                 return if playing { Step::Stop } else { Step::Off };
             }
             return Step::Off;
@@ -495,6 +499,7 @@ impl Follow {
                 self.stops += 1;
                 self.lost = Some(s.generation);
                 self.why = Why::ClockLost;
+                self.stopped_for = start::EndCause::ClockLost;
                 return Step::Stop;
             }
             if s.transport != MasterTransport::Running || Self::key(&s) != self.consumed {
@@ -504,6 +509,7 @@ impl Follow {
                 self.arrangement = Arrangement::Idle;
                 self.retained = Some(q - self.shift);
                 self.stops += 1;
+                self.stopped_for = if s.transport == MasterTransport::Stopped { start::EndCause::Stopped } else { start::EndCause::Restarted };
                 return Step::Stop;
             }
             if std::mem::take(&mut self.fresh) {
@@ -765,7 +771,7 @@ impl Follow {
     /// S7 B3: the master's start in host time: the arrival of the running count's first Clock as
     /// the follower received it, adopted in the same snapshot as the count. None without a
     /// running count.
-    fn origin_ns(&self) -> Option<u64> {
+    pub(super) fn origin_ns(&self) -> Option<u64> {
         let s = self.adopted?;
         s.clock.ticks.filter(|n| *n > 0)?;
         s.master.first_clock_ns
@@ -883,6 +889,9 @@ impl Audio {
         };
         let ns_per_frame = ns_per_output * f64::from(self.device_rate.max(1)) / f64::from(self.sample_rate.max(1));
         let playing = self.transport.playing;
+        // Where a recording is at this boundary, read before the step: once following stops, or its
+        // source is gone, it is no longer known.
+        let recorded_to = if self.transport.recording { self.followed_sample() } else { None };
         let cycle = self.shared.follow_cycle.read();
         let joins = self.shared.follow_cycle.joins();
         // A Record held for the followed start (S7) joins a running master as a local Play does.
@@ -912,29 +921,47 @@ impl Audio {
                 {
                     self.transport.record_start.cancel(held.ticket);
                 }
+                if !self.shared.follow_cycle.owned() {
+                    self.transport.boundary_closed(self.plans.engine().session(), ClosedBy::SourceWithdrawn);
+                }
                 None
             }
             Step::Idle => None,
             Step::Play(span) => {
+                if let (Some(sample), Some(ticket)) = (recorded_to, self.transport.pass) {
+                    self.transport.record_start.pass_reached(ticket, self.transport.timeline.next_output(), sample);
+                }
                 if let Some(to) = self.follow.wrap_to {
                     self.follow_wrap(to)?;
                 }
+                self.boundary_block();
                 Some(span)
             }
             Step::Stop => {
+                // One of the two ends what is recorded: a pass with parts goes on over the stop and only its part
+                // ends, in its records; any other is over.
+                if !self.transport.pass_has_parts() {
+                    self.end_recording(recorded_to, self.follow.stopped_for);
+                }
+                self.transport.boundary_stopped(self.plans.engine().session(), self.follow.ended_by());
                 self.follow_stop()?;
                 None
             }
             Step::Start(from) => {
                 // Taken first: the start ends any count-in or waiting start, which would withdraw it.
                 let held = self.transport.follow_record.take();
+                // Following began under a recording: its first Start takes the playback away too.
+                self.end_recording(None, start::EndCause::Restarted);
                 self.follow_start(from)?;
+                self.boundary_started(from);
+                self.boundary_part_began();
                 if let Some(held) = held {
                     self.follow_latch(held);
                 }
                 first
             }
         };
+        self.boundary_waited();
         self.follow.report();
         Ok(span.map(|span| (span, self.follow.frames)))
     }
@@ -1032,13 +1059,29 @@ impl Audio {
         if !self.follow.active() || !self.transport.playing {
             return;
         }
-        let Ok(position) = self.transport.timeline.position() else { return };
-        let Some(q) = self.follow.playing_q(position.sample) else { return };
+        self.transport.follow_at = self.followed_sample();
+    }
+
+    /// The followed session sample of the next consumed output frame while following plays.
+    fn followed_sample(&self) -> Option<Samples> {
+        let position = self.transport.timeline.position().ok()?;
+        let q = self.follow.playing_q(position.sample)?;
         let session = self.plans.engine().session();
         let sample = sample_of(&session.tempo, session.sample_rate, q.max(0.0));
-        if sample.is_finite() {
-            self.transport.follow_at = Some(sample.round() as Samples);
+        sample.is_finite().then(|| sample.round() as Samples)
+    }
+
+    /// Following is about to take the playback away from under a recording (#940): the pass ends here, at
+    /// the next consumed output frame, as a record-off would end it, and the host is told where before
+    /// anything else changes. `at`: the followed session sample there; the timeline's own without one.
+    fn end_recording(&mut self, at: Option<Samples>, cause: start::EndCause) {
+        let state = &mut self.transport;
+        if !std::mem::take(&mut state.recording) {
+            return;
         }
+        let Some(ticket) = state.pass.take() else { return };
+        let sample = at.or_else(|| state.timeline.position().ok().map(|p| p.sample)).unwrap_or(state.render_position);
+        state.record_start.end_pass(ticket, start::PassEnd { output_frame: state.timeline.next_output(), sample, cause });
     }
 
     /// S7 B2: the stamp for the MIDI events this service captures ([`FollowStamp`]): only while the
@@ -1074,6 +1117,7 @@ impl Audio {
             state.cause = None;
         }
         self.follow_press();
+        self.boundary_part_began();
         // What the musician played from the master's start on, kept while the Record waited (B3).
         if let Some((pass, latch, _)) = self.transport.follow_pass
             && self.transport.pass.is_some_and(|t| t.sequence() == pass)

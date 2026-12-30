@@ -48,6 +48,7 @@ pub mod slice_detect;
 pub mod step_input;
 pub mod take_laps;
 pub(crate) mod take_origin;
+pub mod take_parts;
 pub mod take_placement;
 pub mod takes;
 pub mod tempo_lock;

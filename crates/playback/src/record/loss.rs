@@ -76,6 +76,11 @@ impl Losses {
         let _ = self.origin.compare_exchange(NONE, frame, Ordering::Relaxed, Ordering::Relaxed);
     }
 
+    /// The input frame of the take files' first frame, once one is written.
+    pub(super) fn origin(&self) -> Option<u64> {
+        Some(self.origin.load(Ordering::Relaxed)).filter(|origin| *origin != NONE)
+    }
+
     pub(super) fn substituted_frames(&self) -> usize {
         self.substituted.load(Ordering::Relaxed)
     }

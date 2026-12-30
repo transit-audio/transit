@@ -619,9 +619,10 @@ impl StudioApp {
         for tagged in drained.into_iter().chain(stage) {
             let _ = self.lifecycle_deliver(tagged);
         }
-        if ended && !stop_owed {
+        if ended && !stop_owed && !self.recording_waits_for_its_master() {
             self.lifecycle_admit(Event::StoppedByItself, None);
         }
+        self.watch_followed_pass();
         self.follow_latch();
     }
 

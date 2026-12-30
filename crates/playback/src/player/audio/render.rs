@@ -269,6 +269,7 @@ impl Audio {
         plans: &mut plan_bridge::CallbackBudget,
         actions: &mut action_lane::Budget,
     ) -> Result<(), RenderError> {
+        self.transport.boundary_fill_begins(self.plans.engine().session());
         let was_faulted = self.faulted || self.plans.faulted();
         let mut error = if was_faulted {
             None
@@ -295,15 +296,17 @@ impl Audio {
             self.plans.write_fill_failed();
         } else {
             self.plans.release_write_stamps();
+            self.transport.boundary_fill_ends(true);
         }
         if was_faulted || error.is_some() {
             if let Some(publisher) = &mut self.transport.applied {
                 // A faulted runtime publishes nothing more: its consumers treat it as loss.
                 publisher.runtime_fault();
             }
+            self.transport.boundary_fill_ends(false);
             self.faulted = true;
             self.transport.playing = false;
-            self.shared.playing.store(false, Ordering::Relaxed);
+            self.shared.playing.store(false, Ordering::Release);
             self.plans.fault();
             self.actions.fault();
             self.sources.fault();

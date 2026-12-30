@@ -155,7 +155,7 @@ struct Shared {
     writer_held: std::sync::atomic::AtomicBool,
     /// The input's own history, written whenever the input runs, armed or not (ADR 0073 rule
     /// 3.13); no take creates, clears or ends it.
-    history: history::InputHistory,
+    history: Arc<history::InputHistory>,
     /// The press lead of the pass under way, between the writer and Main (ADR 0073 rule 3.13).
     lead: press::LeadShared,
     /// Tests: blocks the capture FIFO received before the input's history had committed them
@@ -164,6 +164,13 @@ struct Shared {
     fifo_before_history: AtomicU64,
     /// Why the takes of this pass hold their audio but cannot be placed (#846), until the next arm.
     unplaced: Mutex<Option<String>>,
+    /// Stop asked the writer of a recording kept over its master's restarts to end it ([`pass_writer`]).
+    ending: std::sync::atomic::AtomicBool,
+    /// What such a recording leaves beside its takes.
+    followed: Mutex<Option<Followed>>,
+    /// Tests: the disk is full for its file of lines.
+    #[cfg(any(test, feature = "test-hooks"))]
+    fail_parts: std::sync::atomic::AtomicBool,
     /// The files the pass left, as its writer closed them, until [`Recorder::finish`] collects them.
     files: Mutex<Vec<RecordedFile>>,
 }
@@ -203,11 +210,15 @@ impl Shared {
             fail_writes: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "test-hooks")]
             writer_held: std::sync::atomic::AtomicBool::new(false),
-            history,
+            history: Arc::new(history),
             lead: press::LeadShared::new(),
             #[cfg(test)]
             fifo_before_history: AtomicU64::new(0),
             unplaced: Mutex::new(None),
+            ending: std::sync::atomic::AtomicBool::new(false),
+            followed: Mutex::new(None),
+            #[cfg(any(test, feature = "test-hooks"))]
+            fail_parts: std::sync::atomic::AtomicBool::new(false),
             files: Mutex::new(Vec::new()),
         }
     }
@@ -387,6 +398,8 @@ pub struct Recorder {
     apart: Vec<Apart>,
     /// Every file the last pass left ([`Recorder::files`]).
     files: Vec<RecordedFile>,
+    /// A recording kept over its master's restarts.
+    restarts: pass_writer::Restarts,
     /// The input stopped delivering while it was to ([`Recorder::trouble_at`]): how much is missing
     /// since then is not known.
     silent: bool,
@@ -692,6 +705,7 @@ impl Recorder {
             unplaced: None,
             apart: Vec::new(),
             files: Vec::new(),
+            restarts: pass_writer::Restarts::on(backend.capture_precedes_render(endpoint)),
             silent: false,
             seen,
             delivered: None,
@@ -702,6 +716,11 @@ impl Recorder {
     /// whenever the input runs, across takes; bound to this open.
     pub fn input_history(&self) -> &history::InputHistory {
         &self.shared.history
+    }
+
+    /// The same, for the audio thread, which writes down how much of the input it had received.
+    pub(crate) fn input_history_shared(&self) -> Arc<history::InputHistory> {
+        Arc::clone(&self.shared.history)
     }
 
     /// The first live input channel of the System Audio pair, when this input carries one (it is
@@ -781,6 +800,7 @@ impl Recorder {
             unplaced: None,
             apart: Vec::new(),
             files: Vec::new(),
+            restarts: pass_writer::Restarts::default(),
             silent: false,
             seen: (0, Instant::now()),
             delivered: None,
@@ -809,6 +829,7 @@ impl Recorder {
         start: start::Reader,
         origin: Option<press::PassOrigin>,
     ) -> Result<(), String> {
+        let mut followed = self.restarts.next.take();
         if self.has_pending_take() {
             return Err("already recording".into());
         }
@@ -821,10 +842,20 @@ impl Recorder {
             if input.direction != crate::device_clock::Direction::Input {
                 return Err("recording requires this input device's clock".into());
             }
-            let input_start = clock.prepare_recording(start.clone())?;
+            // Two devices, two clocks: the input's own timing tells what was heard at each boundary.
+            let input_start = if followed.is_some() && !self.restarts.duplex {
+                let (input_start, edges) = clock.prepare_recording_with_edges(start.clone(), pass_writer::EDGES)?;
+                if let Some(pass) = &mut followed {
+                    pass.edges = Some(edges);
+                }
+                input_start
+            } else {
+                clock.prepare_recording(start.clone())?
+            };
             let history = start::History::for_input(self.sample_rate, self.channels).with_early_cap(u64::from(self.sample_rate) / 10);
             let gate = WriterStart::new(start, history, input_start);
             let origin = origin.filter(|_| gate.reader.press().is_some());
+            self.restarts.next = followed;
             self.arm_with(takes, Some(gate), origin)
         }
     }
@@ -900,6 +931,7 @@ impl Recorder {
         gate: Option<WriterStart>,
         origin: Option<press::PassOrigin>,
     ) -> Result<(), String> {
+        let followed = self.restarts.next.take();
         if self.writer.is_some() {
             return Err("already recording".into());
         }
@@ -927,9 +959,13 @@ impl Recorder {
         self.record_start = gate.as_ref().map(|gate| gate.reader.clone());
         self.latch_input = gate.as_ref().map(|gate| gate.input_start.placed());
         self.placement = gate.as_ref().map(|gate| gate.input_start.watch());
+        let pass = followed.zip(takes.first()).map(|(pass, first)| PassWriter::new(pass, self.sample_rate, &first.path));
+        self.shared.ending.store(false, Ordering::Relaxed);
+        *self.shared.followed.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.restarts.running = pass.is_some();
         self.shared.start_capture();
         let (shared, channels) = (Arc::clone(&self.shared), self.channels);
-        match std::thread::Builder::new().name("take writer".into()).spawn(move || write_pass(&shared, takes, channels, gate)) {
+        match std::thread::Builder::new().name("take writer".into()).spawn(move || write_pass_with(&shared, takes, channels, gate, pass)) {
             Ok(w) => self.writer = Some((w, live)),
             Err(e) => {
                 self.shared.stop_capture();
@@ -1105,13 +1141,24 @@ impl Recorder {
         if let Some(start) = &self.record_start {
             start.cancel();
         }
-        self.shared.stop_capture();
+        // What was heard before the last part ended is still to be received: the writer ends the capture then.
+        let running = std::mem::take(&mut self.restarts.running);
+        if running {
+            self.shared.ending.store(true, Ordering::Release);
+        } else {
+            self.shared.stop_capture();
+        }
         #[cfg(feature = "test-hooks")]
         self.hold_writer_for_test(false);
-        self.shared.wait_for_capture();
+        if !running {
+            self.shared.wait_for_capture();
+        }
         let ((takes, problem), unplaced) = self.writer.take().map_or_else(Written::default, |(w, _)| {
             w.join().unwrap_or_else(|_| ((Vec::new(), Some("the recording writer stopped unexpectedly; check the take files".into())), None))
         });
+        // Closed already, but for a writer that broke off.
+        self.shared.stop_capture();
+        self.shared.wait_for_capture();
         self.unplaced = unplaced;
         self.apart = self.unplaced.as_mut().map(|unplaced| std::mem::take(&mut unplaced.apart)).unwrap_or_default();
         if !self.apart.is_empty() {
@@ -1233,6 +1280,11 @@ fn write_takes_started(shared: &Shared, takes: Vec<TakeWriter>, channels: usize,
     write_pass(shared, takes, channels, gate).0
 }
 
+#[cfg(test)]
+fn write_pass(shared: &Shared, takes: Vec<TakeWriter>, channels: usize, gate: Option<WriterStart>) -> Written {
+    write_pass_with(shared, takes, channels, gate, None)
+}
+
 fn write_block(shared: &Shared, gate: &mut Option<WriterStart>, takes: &mut [TakeWriter], block: &[f32], channels: usize) {
     #[cfg(feature = "test-hooks")]
     if !block.is_empty() && shared.fail_writes.load(Ordering::Acquire) {
@@ -1253,7 +1305,13 @@ fn write_block(shared: &Shared, gate: &mut Option<WriterStart>, takes: &mut [Tak
     }
 }
 
-fn write_pass(shared: &Shared, mut takes: Vec<TakeWriter>, channels: usize, mut gate: Option<WriterStart>) -> Written {
+fn write_pass_with(
+    shared: &Shared,
+    mut takes: Vec<TakeWriter>,
+    channels: usize,
+    mut gate: Option<WriterStart>,
+    mut pass: Option<PassWriter>,
+) -> Written {
     let (mut block, mut header_written, mut reported) = (Vec::new(), Instant::now(), false);
     loop {
         #[cfg(feature = "test-hooks")]
@@ -1262,12 +1320,20 @@ fn write_pass(shared: &Shared, mut takes: Vec<TakeWriter>, channels: usize, mut 
             continue;
         }
         shared.hear(Instant::now());
+        if let Some(pass) = &mut pass {
+            pass.look();
+        }
         let stopping = shared.drain_capture(&mut block);
         // The ring holds interleaved samples and a pop can end mid-frame: write whole frames and
         // keep the remainder for the next pop, so channels never shift.
         let whole = block.len() - block.len() % channels.max(1);
         write_block(shared, &mut gate, &mut takes, &block[..whole], channels);
         block.drain(..whole);
+        if let Some((pass, gate)) = pass.as_mut().zip(gate.as_ref())
+            && (pass.round(shared, gate, &takes) || (shared.ending.load(Ordering::Acquire) && pass.stopped(gate)))
+        {
+            shared.stop_capture();
+        }
         // A file that keeps audio whose start is not decided or not placed fails as a take's does:
         // said at once, everything written before it kept (#846).
         let failure = || takes.iter().find_map(|t| t.error.clone()).or_else(|| gate.as_ref().and_then(WriterStart::error));
@@ -1330,6 +1396,10 @@ fn write_pass(shared: &Shared, mut takes: Vec<TakeWriter>, channels: usize, mut 
     if shared.killed.load(Ordering::Acquire) {
         return Written::default();
     }
+    if let Some((pass, gate)) = pass.zip(gate.as_mut()) {
+        gate.finish_moving(&mut takes);
+        *shared.followed.lock().unwrap_or_else(PoisonError::into_inner) = pass.finish(gate, &takes);
+    }
     let mut files = Vec::new();
     let written = close_into(takes, gate, &mut files);
     *shared.files.lock().unwrap_or_else(PoisonError::into_inner) = files;
@@ -1374,6 +1444,10 @@ fn close_pass(takes: Vec<TakeWriter>, gate: Option<WriterStart>) -> Written {
 #[cfg(test)]
 mod history_capture_tests;
 mod loss;
+mod pass_lines;
+pub(crate) mod pass_writer;
+use pass_writer::PassWriter;
+pub use pass_writer::{Followed, FollowedPass};
 mod take_writer;
 use take_writer::TakeWriter;
 #[cfg(test)]

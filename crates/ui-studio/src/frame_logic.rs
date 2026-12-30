@@ -459,6 +459,10 @@ impl StudioApp {
         // The host's monotonic time for this frame (owed-Stop deadlines): an actual monotonic
         // clock, never the window's frame time (ADR 0062 section 4, Timing).
         self.host_now = self.mono_epoch.elapsed();
+        #[cfg(test)]
+        if let Some(now) = self.test_host_now {
+            self.host_now = now;
+        }
         if self.theme_applied != Some(self.ui.appearance) {
             theme::apply(ctx, self.ui.appearance);
             self.theme_applied = Some(self.ui.appearance);

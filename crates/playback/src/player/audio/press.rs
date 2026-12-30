@@ -307,6 +307,19 @@ impl PressMidi {
         self.evicted = None;
     }
 
+    /// Gives `take` the events kept that arrived at or after `from`, each with when it did, in order. Controllers only if
+    /// `controllers`. They stay kept.
+    pub(super) fn kept_since(&self, from: u64, controllers: bool, mut take: impl FnMut(u64, crate::midi_capture::CapturedEvent)) {
+        for k in 0..self.filled {
+            let at = (self.next + RECENT - self.filled + k) % RECENT;
+            let Some(Some(r)) = self.recent.get(at) else { continue };
+            let controller = r.write.is_some() || crate::live_controllers::held(&r.event.message);
+            if r.replay && r.arrival >= from && (controllers || !controller) {
+                take(r.arrival, r.event);
+            }
+        }
+    }
+
     /// Tests: an admitted live event no capture took, kept for a press that may yet be seen.
     #[cfg(test)]
     pub(super) fn remember(&mut self, arrival: u64, event: crate::midi_capture::CapturedEvent) {

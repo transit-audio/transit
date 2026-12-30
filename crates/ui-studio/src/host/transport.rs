@@ -313,7 +313,7 @@ impl StudioApp {
             {
                 self.status.set(msg);
             }
-            if ended {
+            if ended && !self.recording_waits_for_its_master() {
                 self.lifecycle_admit(Event::StoppedByItself, None);
             }
             if playing && self.lifecycle.phase == TransportPhase::Stopped {

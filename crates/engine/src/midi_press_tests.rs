@@ -107,6 +107,7 @@ fn press_pieces_that_disagree_with_their_length_place_the_press_events_linearly_
         midi_expected: false,
         midi_tracks: Vec::new(),
         unplaced: None,
+        followed: None,
     };
     // Claims 1,000 samples; its pieces total 1,100: not the lead they describe.
     let bad = PassPress {

@@ -116,6 +116,8 @@ pub struct Player {
     /// are taken for a replacement ([`Self::take_midi_inputs`]): the table travels with them.
     carried_table: RefCell<Option<CarriedTable>>,
     midi_pass: RefCell<Option<MidiPass>>,
+    /// What keeps a recording over its master's restarts; none yet in what a musician runs.
+    restarts: RefCell<Option<restarts_api::Restarts>>,
     /// The last record-start ticket issued when the next MIDI pass's capture was begun
     /// ([`Self::begin_midi_capture`]), until the pass is prepared on it.
     midi_capture_begun: Cell<Option<u64>>,
@@ -564,8 +566,10 @@ impl Player {
     pub fn preview(&self) -> Option<&crate::preview::Preview> {
         self.preview.as_ref()
     }
+    /// Playback runs, as of the callback's last word. Seen stopped, so is everything the callback said
+    /// before it, where a followed clock ended the recording among it.
     pub fn is_playing(&self) -> bool {
-        self.shared.playing.load(Ordering::Relaxed)
+        self.shared.playing.load(Ordering::Acquire)
     }
     pub fn copy_meters(&self, out: &mut MeterSnapshot) -> Result<(), PlayerError> {
         self.owner()?.copy_meters(out);
@@ -739,7 +743,7 @@ fn render_held(
         fault.failed.store(true, Ordering::Release);
     }
     if fault.failed.load(Ordering::Acquire) || fault.gone.load(Ordering::Acquire) {
-        shared.playing.store(false, Ordering::Relaxed);
+        shared.playing.store(false, Ordering::Release);
         fault.telemetry.fault_silence_frames.fetch_add((out.len() / channels.max(1)) as u64, Ordering::Relaxed);
     }
     true
@@ -938,6 +942,10 @@ mod plugin_api;
 mod plugin_state_api;
 mod realtime_render;
 mod recording_api;
+mod restarts_api;
+#[cfg(any(test, feature = "test-hooks"))]
+pub use restarts_api::KeptForTest;
+pub use restarts_api::{KeptEvent, KeptNews, RecordingOver};
 mod system_audio;
 mod telemetry_api;
 mod transport_api;

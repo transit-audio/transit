@@ -257,6 +257,9 @@ pub struct StudioApp {
     pub(crate) host_now: std::time::Duration,
     /// Where `host_now` counts from in `logic`.
     mono_epoch: std::time::Instant,
+    /// Tests: what `host_now` is in `logic` in place of the monotonic clock.
+    #[cfg(test)]
+    test_host_now: Option<std::time::Duration>,
     /// Editor edits a test hands to the next drain as if `Player::idle` returned them.
     #[cfg(test)]
     test_editor_edits: Vec<transit_playback::EditorEdit>,
@@ -320,6 +323,8 @@ pub struct StudioApp {
     /// Where the pass under way has got to, counting laps of the cycle: the transport position
     /// wraps, the capture's device time does not.
     record_clock: Option<host::RecordClock>,
+    /// A recording kept over its followed master's restarts, and a Record that waits its turn.
+    restarts: host::Restarts,
     /// The loop the pass under way records under (None: straight through), fixed at its start:
     /// the player keeps it until Stop, and its laps and MIDI clips are cut by it (#81).
     pub(crate) take_cycle: Option<Range>,
@@ -562,6 +567,8 @@ impl StudioApp {
             host_now: std::time::Duration::ZERO,
             mono_epoch: std::time::Instant::now(),
             #[cfg(test)]
+            test_host_now: None,
+            #[cfg(test)]
             test_editor_edits: Vec::new(),
             #[cfg(test)]
             test_midi_buttons: Vec::new(),
@@ -596,6 +603,7 @@ impl StudioApp {
             placement: Default::default(),
             external_return: Vec::new(),
             record_clock: None,
+            restarts: Default::default(),
             take_cycle: None,
             midi_live: None,
             midi_live_tick: 0,
