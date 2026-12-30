@@ -102,6 +102,23 @@ impl StudioApp {
         self.recorder.as_ref()?.input_monitoring()
     }
 
+    /// Why nothing that needs the sound of hardware returning on the open input can run now: the
+    /// input by name, and what to do. None while the input is heard, and for no input at all.
+    pub(crate) fn unheard_return(&self) -> Option<String> {
+        let recorder = self.recorder.as_ref()?;
+        let name = &recorder.input_identity.name;
+        match recorder.input_monitoring()?.state {
+            Monitoring::Heard => None,
+            Monitoring::OwnOutput => Some(format!(
+                "Input \"{name}\" is not monitored: it carries the output this session plays to. Choose another input in Audio Devices."
+            )),
+            Monitoring::NotChecked => Some(format!("Input \"{name}\" is not monitored: it has not been checked yet.")),
+            Monitoring::Unknown | Monitoring::AsioSession | Monitoring::NoOutput => Some(format!(
+                "Input \"{name}\" is not monitored, so hardware that returns on it is silent. Tick Monitor this input in Audio Devices, or choose the sound card by its name."
+            )),
+        }
+    }
+
     /// The state Audio Devices shows under the Input list: the open input's, while the window's
     /// choices are the open ones.
     pub(super) fn shown_input_monitoring(&self, draft: &transit_playback::devices::AudioConfig) -> Option<InputMonitoring> {

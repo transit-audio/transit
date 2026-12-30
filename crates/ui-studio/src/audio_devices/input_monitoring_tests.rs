@@ -187,6 +187,42 @@ fn hardware_that_returns_on_an_input_that_is_not_monitored_says_why_it_is_silent
     assert!(external(&t).0.starts_with("Manual"), "{:?}", external(&t));
 }
 
+/// What is refused for hardware on "Firefox" until it is on.
+const UNHEARD: &str = "Input \"Firefox\" is not monitored, so hardware that returns on it is silent. Tick Monitor this input in Audio Devices, or choose the sound card by its name.";
+
+/// A real-time render plays the hardware and writes what comes back, so it does not start while the
+/// input it comes back on is not heard: no file with the synth missing.
+#[test]
+fn a_real_time_render_is_refused_while_the_hardwares_input_is_not_monitored() {
+    let (mut t, synth, _) = hardware_on("Firefox");
+    t.app.run("midi.new_clip", json!({"tracks": [synth.0], "start": 0, "end": 48_000})).unwrap();
+    t.app.finish.realtime.fake = Some(Default::default());
+    let dir = transit_test_support::TestDir::new("unheard-render");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("mix.wav");
+    let render = json!({"path": path.to_string_lossy(), "mode": "realtime", "start": 0, "end": 48_000, "stems": true});
+    assert_eq!(t.app.realtime_blocker(&render).as_deref(), Some(UNHEARD), "said in the question before it starts");
+    let refused = t.app.run("file.bounce_mix", render.clone()).unwrap_err().to_string();
+    assert!(refused.contains(UNHEARD), "{refused}");
+    assert_eq!(t.app.status, UNHEARD);
+    assert!(t.app.finish.realtime.fake.as_ref().unwrap().started.is_empty(), "nothing was started");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nor written");
+    let now = t.app.input_monitoring().unwrap();
+    t.app.monitor_open_input(now.connection, true);
+    assert_eq!(t.app.realtime_blocker(&render), None, "the input is on");
+    let (t, ..) = hardware_on("Mic");
+    assert_eq!(t.app.unheard_return(), None, "a hardware input");
+}
+
+#[test]
+fn the_monitor_of_the_sessions_own_output_is_refused_without_a_choice() {
+    let (t, _) = open_on("Built-in Audio", "Built-in Audio");
+    assert_eq!(
+        t.app.unheard_return().as_deref(),
+        Some("Input \"Built-in Audio\" is not monitored: it carries the output this session plays to. Choose another input in Audio Devices.")
+    );
+}
+
 #[test]
 fn the_words_are_the_documented_ones() {
     assert_eq!(

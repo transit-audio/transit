@@ -170,6 +170,9 @@ pub struct Conditions {
     pub dead: Option<String>,
     pub live: bool,
     pub duplex: bool,
+    /// The open input is not monitored, so what the hardware returns would be written as silence:
+    /// the input by name, and what to do.
+    pub unheard: Option<String>,
     pub playing: bool,
     /// EXT is on: there is an effective sync source, so transit does not run its own transport.
     pub following: bool,
@@ -188,6 +191,8 @@ pub fn device_blocker(c: &Conditions) -> Option<String> {
         "No audio device".into()
     } else if !c.duplex {
         "Needs a duplex device".into()
+    } else if let Some(why) = &c.unheard {
+        why.clone()
     } else if c.following {
         crate::midi_sync::follow::RENDER_REFUSED.into()
     } else if c.playing {
@@ -231,6 +236,7 @@ impl StudioApp {
             dead: self.dead_refusal(),
             live: player.is_some(),
             duplex: player.is_some_and(transit_playback::Player::duplex),
+            unheard: self.unheard_return(),
             playing: self.exclusive_blocked(),
             following: self.ext_refuses_render(),
             measuring: self.external_measure.running.is_some()
