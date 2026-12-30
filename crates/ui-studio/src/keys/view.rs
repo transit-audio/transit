@@ -105,21 +105,27 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
         };
         app.keys.top = row_map.pitch((row_map.rank(center) + rows / 2.0).round());
     }
-    let (span_lo, span_hi) = all.span(cv.full);
     if std::mem::take(&mut app.keys.reveal) {
-        // From the earliest open clip (the foreground's start when it is the only one).
-        app.keys.scroll = span_lo as f64;
+        app.keys.hand.resume();
+        // From the earliest open clip (the foreground's start when it is the only one), or the
+        // foreground's cycle when a trim left that starting earlier still (#966).
+        app.keys.scroll = all.span_start().min(cv.editable_cycle().map_or(0, |(lo, _)| lo)) as f64;
     }
     let last_row = row_map.last_rank();
     app.keys.top = row_map.pitch(row_map.rank(app.keys.top).clamp((rows - 1.0).min(last_row), last_row));
-    // Never before the session start: bar 1, or the start of a pre-count zone (ADR 0052).
-    app.keys.scroll = app.keys.scroll.max((s.tempo.samples_to_ticks(s.start(), s.sample_rate) - cv.c0) as f64);
+    // Never before the session start: bar 1, or the start of a pre-count zone (ADR 0052). A trimmed
+    // loop near it can have the start of its cycle earlier still: that is edited and shows the
+    // playhead in every repeat, so the view reaches it (#966).
+    let first = s.tempo.samples_to_ticks(s.start(), s.sample_rate) - cv.c0;
+    let least = cv.editable_cycle().map_or(first, |(lo, _)| first.min(lo)) as f64;
+    app.keys.scroll = app.keys.scroll.max(least);
     let step_cur = app.step_cursor(ppt, grid.width());
     let map = Map {
         gx0: grid.min.x,
         gy0: grid.min.y,
         ppt,
         scroll: app.keys.scroll,
+        least,
         top: app.keys.top,
         kh,
         c0: cv.c0,
@@ -150,7 +156,7 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
     paint_grid(ui, &s, &map, grid, ruler, &cv, &all, &mut layout);
     let preview = preview(app, ui, &map, vel, &all);
     paint_notes(app, ui, &map, grid, vel, &all, preview.as_ref(), &mut layout);
-    paint_loop_ghosts(ui, &map, grid, &cv, &mut layout);
+    paint_loop_ghosts(ui, &s, &map, grid, &cv, &mut layout);
     if app.keys.quantize_open {
         layout.quantize_preview = app.keys_quantize_preview();
         let painter = ui.painter().with_clip_rect(grid);
@@ -219,24 +225,42 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
     }
     layout.step_on = step_cur.is_some();
     layout.playhead = None;
-    if app.is_playing() {
+    // No moving playhead and no following when no open clip sounds, as in the audio editor (#966).
+    let follow_span = all.follow_span(cv.full);
+    // A foreground clip that makes no sound folds nothing: another open clip is what plays.
+    let folds = all.front_sounds();
+    // What the hand did to the view this frame, judged at the view it left: the zoom is the new one.
+    // With nothing sounding, where the playhead would be if the foreground did.
+    let place = cv.place(&s, app.heard_position());
+    let rel = place.rel;
+    let w = f64::from(grid.width()) / keys_ppt(&app.ui.keys);
+    let left = crate::follow::leaves(app.keys.scroll, w, rel as f64, cv.follow_cycle(place).filter(|_| folds || follow_span.is_none()));
+    let follows = app.keys.hand.follows(app.is_playing(), left);
+    if let Some((span_lo, span_hi)) = follow_span.filter(|_| app.is_playing()) {
         // At the heard position: what Main plays now (ADR 0072 section 3).
-        let rel = to_rel(app.heard_position());
-        let px = map.x(rel);
-        p.line_segment([pos2(px, ruler.min.y), pos2(px, vel.max.y)], Stroke::new(1.5, TOKENS.accent));
+        // In a repeat of the foreground clip the playhead shows where it is in the cycle being
+        // edited, and, dimmed as the repeats are, in the repeat itself when that is on screen (#966).
+        let at = if folds { place.at } else { rel };
+        let line = |x: f32, stroke: Stroke| p.line_segment([pos2(x, ruler.min.y), pos2(x, vel.max.y)], stroke);
+        if folds && place.repeat {
+            let x = map.x(rel);
+            if x >= grid.min.x && x <= grid.max.x {
+                line(x, Stroke::new(1.0, ghost_colors().1));
+                layout.playhead_repeat = Some(x);
+            }
+        }
+        let px = map.x(at);
+        line(px, Stroke::new(1.5, TOKENS.accent));
         layout.playhead = Some(px);
         // Page the view so the playhead stays on screen, only while it plays inside what the editor
-        // shows (the open clips, a looped clip's repeats included); elsewhere the editor stays on
-        // its clip (#785).
-        let w = f64::from(grid.width()) / ppt;
-        let inside = (span_lo..span_hi).contains(&rel);
-        if app.keys.gesture.is_none()
-            && !app.keys.cc.dragging()
-            && inside
-            && ((rel as f64) > app.keys.scroll + w * 0.97 || (rel as f64) < app.keys.scroll)
-        {
-            app.keys.scroll = rel as f64 - w * 0.05;
+        // shows of the clips that sound (a looped clip's repeats included); elsewhere the editor
+        // stays on its clip (#785). In a clip with repeats it stays on the cycle being edited (#966).
+        if follows && app.keys.gesture.is_none() && !app.keys.cc.dragging() {
+            let cycle = cv.follow_cycle(place).filter(|_| folds);
+            app.keys.scroll = crate::follow::paged(app.keys.scroll, w, rel as f64, (span_lo as f64, span_hi as f64), cycle);
         }
+    }
+    if app.is_playing() {
         ui.ctx().request_repaint();
     }
     let lp = ui.painter();
@@ -865,13 +889,8 @@ fn paint_grid(ui: &Ui, s: &Session, map: &Map, grid: Rect, ruler: Rect, cv: &Cli
             let r = Rect::from_min_max(pos2(map.x(0).max(grid.min.x), grid.min.y), pos2(map.x(start).min(grid.max.x), grid.max.y));
             p.rect_filled(r, 0.0, TOKENS.text_dim.gamma_multiply(0.14));
         }
-        let cycle = end - start;
-        let mut t = end + cycle;
-        let mut n = 0;
-        while t < cv.full && map.x(t) < grid.max.x && n < MAX_GHOSTS {
+        for t in cv.dividers(s).take_while(|t| map.x(*t) < grid.max.x).take(MAX_GHOSTS) {
             p.line_segment([pos2(map.x(t), grid.min.y), pos2(map.x(t), grid.max.y)], Stroke::new(1.0, TOKENS.line.gamma_multiply(0.7)));
-            t += cycle;
-            n += 1;
         }
         let x = map.x(end);
         p.line_segment([pos2(x, grid.min.y), pos2(x, grid.max.y)], Stroke::new(2.0, TOKENS.accent));
@@ -880,8 +899,8 @@ fn paint_grid(ui: &Ui, s: &Session, map: &Map, grid: Rect, ruler: Rect, cv: &Cli
 }
 
 /// A looped clip's repeats: the cycle's notes as dimmed ghosts, as the arranger draws loop-drag cycles.
-fn paint_loop_ghosts(ui: &Ui, map: &Map, grid: Rect, cv: &ClipView, layout: &mut KeysLayout) {
-    layout.loop_ghosts = cv.ghosts((map.tick(grid.min.x).floor() as i64, map.tick(grid.max.x).ceil() as i64)).0;
+fn paint_loop_ghosts(ui: &Ui, s: &Session, map: &Map, grid: Rect, cv: &ClipView, layout: &mut KeysLayout) {
+    layout.loop_ghosts = cv.ghosts(s, (map.tick(grid.min.x).floor() as i64, map.tick(grid.max.x).ceil() as i64)).0;
     let p = ui.painter().with_clip_rect(grid);
     for g in &layout.loop_ghosts {
         let r = map.note_rect(&Note { pitch: g.pitch, velocity: 100, release_velocity: 64, channel: 0, start: g.start, length: g.length });
@@ -1075,17 +1094,22 @@ fn ruler_input(app: &mut StudioApp, ui: &mut Ui, map: &Map, ruler: Rect, s: &Ses
     if resp.drag_started()
         && let Some(press) = ui.input(|i| i.pointer.press_origin())
     {
-        app.keys.gesture = Some(KeysGesture::Ruler { ppq: app.ui.keys.px_per_quarter, anchor: map.tick(press.x), press });
+        app.keys.gesture = Some(KeysGesture::Ruler { ppq: app.ui.keys.px_per_quarter, anchor: map.tick(press.x), press, done: Default::default() });
     }
     if resp.dragged()
-        && let Some(KeysGesture::Ruler { ppq, anchor, press }) = app.keys.gesture.clone()
+        && let Some(KeysGesture::Ruler { ppq, anchor, press, done }) = &mut app.keys.gesture
         && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
     {
-        let z = (ppq * ((pos.y - press.y) * 0.01).exp()).clamp(8.0, 800.0);
+        let z = (*ppq * ((pos.y - press.y) * 0.01).exp()).clamp(8.0, 800.0);
+        let ppt = f64::from(z) / PPQ as f64;
         app.ui.keys.px_per_quarter = z;
-        app.keys.scroll = anchor - f64::from(pos.x - map.gx0) / (f64::from(z) / PPQ as f64);
+        app.keys.scroll = (*anchor - f64::from(pos.x - map.gx0) / ppt).max(map.least);
+        app.keys.hand.dragged(done, pos.x - press.x, map.view(), (app.keys.scroll, 1.0 / ppt));
     }
     if resp.drag_stopped() {
+        if let Some(KeysGesture::Ruler { done, .. }) = app.keys.gesture {
+            app.keys.hand.released(done);
+        }
         app.keys.gesture = None;
     }
 }

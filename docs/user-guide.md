@@ -216,6 +216,8 @@ Take never remove one: unlock it first.
 Click the ruler above the notes to set the playhead; drag it up or down to zoom.
 Clicking empty grid clears the selection and marks where step entry begins; it never moves the playhead or where Play starts.
 
+**While playing,** the piano roll scrolls along only while the playhead is inside the open clip. In a looped clip it stays on the cycle you are editing: through the repeats the playhead runs inside the cycle, from the loop's start to its end again and again. Zoom out to see the repeats and a second, dimmer playhead shows the one that is playing. If you scroll sideways by hand while it plays, or zoom so that the playhead goes out of view, the piano roll stops scrolling along and stays where you put it. It scrolls along again when you next start playback, move the playhead or open the clip again. Scrolling up and down through the pitches does not stop it.
+
 **Scale mode.** The Pitch menu's Scale mode highlights a key and keeps new and dragged notes in it: a dragged note sits on the scale row nearest the pointer, moving to the next one as the pointer passes halfway, and a chord keeps its shape, an accidental keeping its offset above its scale tone. Fold to scale, or the F key, shows only the scale's rows and the rows that hold notes; in the folded view every row is a place a note can go. F replaces the old hold-Shift unfold: Shift only adds to the selection and never changes the rows or the scale. To enter or drag notes outside the scale, turn Scale mode off. The rows never move while a mouse button is held; a change waits for the release.
 
 **Several clips.** Select several MIDI clips in the arrangement, then double-click one of them (or press Ctrl+Alt+K): they open together, up to the first 16 by track order and then clip time. The status line says how many were left out. The one you double-clicked is the foreground clip when admitted, named in the header with the count ("2 clips · Piano"). Each open clip has a bar in its color at the foot of the ruler and its notes in that color. Click a note of another clip, or its bar, to bring that clip to the foreground.
@@ -252,11 +254,17 @@ the editor comes in the next steps.
   playhead there, snapped to the arrangement's grid (Shift: not snapped); drag the bar ruler up or
   down to zoom.
 - **Zoom and scroll:** the wheel scrolls time, Ctrl+wheel or a pinch zooms about the pointer, +
-  and − zoom about the playhead, **Z** (or the Zoom to Clip button) fits the clip and **X** goes
-  back, Page Up and Page Down move a screen. Alt+Shift+Up and Alt+Shift+Down make the pane taller
-  or shorter, and Escape gives the keyboard back to the arrangement.
+  and − zoom about the playhead, **Z** (or the Zoom to Clip button) fits the clip (a looped clip's
+  first cycle, as opening it does) and **X** goes back, Page Up and Page Down move a screen.
+  Alt+Shift+Up and Alt+Shift+Down make the pane taller or shorter, and Escape gives the keyboard
+  back to the arrangement.
 - **While playing,** the editor scrolls along only while the playhead is inside the clip, as the
-  piano roll does; a muted clip or an inactive track shows no moving playhead.
+  piano roll does; a muted clip or an inactive track shows no moving playhead. In a looped clip it
+  stays on the first cycle: through the repeats the playhead runs inside that cycle, and a second,
+  dimmer one shows the repeat that is playing when it is on screen. If you scroll by hand
+  while it plays, or zoom so that the playhead goes out of view, the editor stops scrolling along
+  and stays where you put it. It scrolls along again when you next start playback, move the
+  playhead, open the clip again or use Zoom to Clip.
 - **Tags** at the top right of the waveform say what applies: `frozen`, `edit-locked`, `track
   inactive`, `muted`. A missing file is hatched with a card naming it.
 

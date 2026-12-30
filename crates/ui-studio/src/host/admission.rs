@@ -772,6 +772,7 @@ impl StudioApp {
         }
         self.set_cursor(at, None);
         self.locate_playing(at);
+        self.resume_following();
         self.engine.transport.position = at;
     }
 }

@@ -16,6 +16,12 @@ fn number(p: &Value, key: &str, max: i64, default: Option<i64>, cmd: &str) -> Re
     ranged(p, key, 0..=max, default, cmd)
 }
 
+/// The clip-local tick `key`, no earlier than `first` (the clip's start, or its loop's start before
+/// it: [`first_tick`], #988).
+fn tick(p: &Value, key: &str, first: i64, default: Option<i64>, cmd: &str) -> Result<i64> {
+    ranged(p, key, first..=i64::MAX, default, cmd)
+}
+
 /// The kind name the command addresses: `kind`, `cc` when absent.
 fn kind_name<'a>(p: &'a Value, cmd: &str) -> Result<&'a str> {
     match p.get("kind") {
@@ -68,7 +74,7 @@ pub(super) fn add(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = clip_id(p, cmd)?;
     let kind = new_kind(p, cmd)?;
     let point = CtrlEvent {
-        tick: number(p, "tick", i64::MAX, None, cmd)?,
+        tick: tick(p, "tick", first_tick(e, id), None, cmd)?,
         channel: number(p, "channel", 15, Some(0), cmd)? as u8,
         kind,
         value: value(p, kind, None, cmd)?,
@@ -91,7 +97,9 @@ pub(super) fn edit(e: &mut Engine, p: &Value) -> Result<Value> {
     if hidden(e, id, index) {
         return Err(bad(cmd, "the point is hidden by the clip's left edge"));
     }
-    let point = CtrlEvent { tick: number(p, "tick", i64::MAX, Some(old.tick), cmd)?, value: value(p, old.kind, Some(old.value), cmd)?, ..old };
+    // A point stored earlier still keeps its place while only its value changes.
+    let first = first_tick(e, id).min(old.tick);
+    let point = CtrlEvent { tick: tick(p, "tick", first, Some(old.tick), cmd)?, value: value(p, old.kind, Some(old.value), cmd)?, ..old };
     let seq = seq_mut(e, id, cmd)?;
     seq.ctrls[index] = point;
     seq.sort();
@@ -128,8 +136,9 @@ pub(super) fn ramp(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = clip_id(p, cmd)?;
     let kind = new_kind(p, cmd)?;
     let channel = number(p, "channel", 15, Some(0), cmd)? as u8;
-    let from = number(p, "from_tick", i64::MAX, None, cmd)?;
-    let to = number(p, "to_tick", i64::MAX, None, cmd)?;
+    let first = first_tick(e, id);
+    let from = tick(p, "from_tick", first, None, cmd)?;
+    let to = tick(p, "to_tick", first, None, cmd)?;
     let step = ranged(p, "step", 1..=i64::MAX, None, cmd)?;
     let range = kind.values();
     let bounds = i64::from(*range.start())..=i64::from(*range.end());

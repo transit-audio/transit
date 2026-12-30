@@ -257,7 +257,10 @@ fn the_region_plays_bright_and_the_source_is_dim() {
                     c.looping = Some(ClipLoop { start: 0, end: BAR / 2 });
                 }
             }
-            let r = r.open();
+            let mut r = r.open();
+            // The whole clip with its repeats in view (a looped clip opens on its first cycle).
+            r.app.clip_editor.view = crate::clip_editor::view::View::fit(start, length, r.l().well[2] - r.l().well[0]);
+            r.frames(2);
             let l = r.l();
             let (step, x0) = (l.view.spp / f64::from(ppp), l.well[0]);
             let g = r.app.engine.session().find_clip(r.clip).unwrap().1.gain_at(BAR / 4);

@@ -136,6 +136,8 @@ mod input_meter_tests;
 mod instance;
 mod key;
 #[cfg(test)]
+mod loop_content_tests;
+#[cfg(test)]
 mod loop_wrap_tests;
 mod low_latency;
 #[cfg(test)]
@@ -303,7 +305,7 @@ use midi::{ClipEvent, chase_controllers, notes_across, notes_at, release_edited_
 #[cfg(test)]
 use midi::{GRID_ENDS, PEDAL_SCANS, midi_loop_frame, sorted_clip_events, visit_clip_events};
 pub use midi::{LoopFrame, clip_as_played, clip_note_ons, loop_frame, loop_frame_in, playback_content_end, sequence_as_played, unroll_midi_loop};
-pub use midi::{left_edge_hides, left_hidden};
+pub use midi::{first_tick, last_tick, left_edge_hides, left_hidden};
 pub use midi_fx::{
     MIDI_FX_BLOCK, MIDI_FX_CARRY, MIDI_FX_NOTES, MIDI_FX_RETRY, MidiFxCounts, Silence as StageSilence, SilentStage, note_view_dropped_total,
 };

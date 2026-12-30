@@ -37,6 +37,7 @@ impl StudioApp {
             return false;
         }
         self.sim = Some((from, end, looped));
+        self.resume_following();
         self.engine.transport.playing = true;
         self.engine.transport.position = from;
         self.admission.note_submitted();
