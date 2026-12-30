@@ -281,7 +281,7 @@ fn tab_to_transients_does_not_stop_at_a_hidden_note() {
 #[test]
 fn the_score_leaves_out_a_hidden_note() {
     let (s, _, _) = session_with(BAR, BAR, trimmed(), None);
-    let parts = crate::score::layout(&s, &[]);
+    let parts = crate::score::layout(&s, &[]).unwrap();
     let pitches: Vec<u8> = parts[0].measures.iter().flat_map(|m| m.items.iter()).flat_map(|i| i.pitches.iter().copied()).collect();
     assert!(pitches.contains(&60) && pitches.contains(&64));
     assert!(!pitches.contains(&61), "the hidden note is not engraved: {pitches:?}");

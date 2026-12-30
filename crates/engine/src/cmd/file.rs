@@ -610,7 +610,7 @@ pub fn bounce_paths_job(e: &Engine, p: &Value) -> Result<crate::io::PathBounce> 
 /// Write the score of the chosen MIDI tracks as MusicXML (or SVG when `svg`).
 fn write_score(e: &mut Engine, p: &Value, id: &str, svg: bool) -> Result<Value> {
     let tracks = if p.get("tracks").is_some() || p.get("track").is_some() { tracks_param(e, id, p)? } else { Vec::new() };
-    let parts = crate::score::layout(e.session(), &tracks);
+    let parts = crate::score::layout(e.session(), &tracks).map_err(|why| bad(id, why))?;
     if parts.is_empty() {
         return Err(bad(id, "no MIDI or instrument tracks to notate"));
     }
