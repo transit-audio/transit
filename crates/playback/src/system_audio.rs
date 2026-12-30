@@ -315,6 +315,12 @@ impl SystemAudio {
         matches!(self, SystemAudio::Running(_))
     }
 
+    /// Whether the capture runs and still delivers: false once its stream has ended (the
+    /// captured output went away), which [`Self::report`] shows as "stopped".
+    pub fn capturing(&self) -> bool {
+        matches!(self, SystemAudio::Running(r) if !r.status.stopped.load(Ordering::Relaxed))
+    }
+
     /// The render endpoint the running capture records, when its stream said which.
     pub fn captured(&self) -> Option<&RenderEndpoint> {
         match self {

@@ -84,6 +84,16 @@ fn peak(channel: &[f32]) -> f32 {
     channel.iter().fold(0.0f32, |m, x| m.max(x.abs()))
 }
 
+/// Every state in which the pair is not heard: each reason, and a ring nothing judged.
+const NOT_HEARD: [Option<Monitoring>; 6] = [
+    Some(Monitoring::OwnOutput),
+    Some(Monitoring::Unknown),
+    Some(Monitoring::AsioSession),
+    Some(Monitoring::NoOutput),
+    Some(Monitoring::NotChecked),
+    None,
+];
+
 /// Every not-heard state leaves every device channel of `session` exactly silent; heard, the
 /// device channels `carrying` carry the pair.
 fn never_played(session: &Session, carrying: &[usize], what: &str) {
@@ -91,7 +101,7 @@ fn never_played(session: &Session, carrying: &[usize], what: &str) {
     for c in carrying {
         assert!(peak(&heard[*c]) > OTHER / 2.0, "{what}: heard, device channel {c} carries the input ({})", peak(&heard[*c]));
     }
-    for state in [Some(Monitoring::OwnOutput), Some(Monitoring::Unknown), None] {
+    for state in NOT_HEARD {
         let out = returned(session, state, 60);
         for (c, channel) in out.iter().enumerate() {
             assert!(channel.iter().all(|v| *v == 0.0), "{what}, {state:?}: device channel {c} is silence ({})", peak(channel));
@@ -110,7 +120,7 @@ fn an_armed_track_on_system_audio_of_its_own_output_never_plays_it_back() {
         let heard = returned(&s, Some(Monitoring::Heard), 400);
         let last = peak(&heard[0][heard[0].len() - 4 * BLOCK..]);
         assert!(last >= 1.0, "fader {fader_db:+} dB, heard: the returned output adds up to full scale (last {last})");
-        for state in [Some(Monitoring::OwnOutput), Some(Monitoring::Unknown), None] {
+        for state in NOT_HEARD {
             let out = returned(&s, state, 400);
             assert!(out.iter().flatten().all(|v| *v == 0.0), "fader {fader_db:+} dB, {state:?}: the output is silence");
         }
@@ -197,7 +207,7 @@ fn an_ordinary_input_of_the_same_device_is_still_monitored() {
     let m = &mut s.track_mut(t).unwrap().mixer;
     (m.record_arm, m.input) = (true, Route::Hardware("In 1-2".into()));
     let mut outputs = Vec::new();
-    for state in [Some(Monitoring::Heard), Some(Monitoring::OwnOutput), Some(Monitoring::Unknown), None] {
+    for state in std::iter::once(Some(Monitoring::Heard)).chain(NOT_HEARD) {
         let mut io = IoMap::for_device("WASAPI", "Speakers", INS as u16, OUTS as u16);
         io.system_audio = Some(INS as u16);
         let (mut control, mut audio, _shared) = fixture_on(48_000, 48_000, Arc::new(Session::default()), 1, OUTS as u16, Some(io));

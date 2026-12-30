@@ -17,47 +17,57 @@ pub const MONITOR_INPUT: &str = "Monitor this input";
 pub const MANAGED_NOTE: &str = "This input is managed by the sound server and may carry the computer's own playback. Monitoring it is off until you turn on Monitor this input in Audio Devices.";
 /// The line while it is on.
 pub const ON_NOTE: &str = "On for this input as it is open now. It turns off when the input or the output closes or reopens, or a session is opened.";
-/// The input is the monitor of the session's own output: the hover on the track.
+/// The input is the monitor of the session's own output: the hover on an armed track, and on a
+/// track that only listens, where nothing is recorded.
 pub const OWN_OUTPUT_HOVER: &str = "This input is recorded but not monitored: it carries the output this session plays to.";
+pub const OWN_OUTPUT_LISTENING: &str = "This input is not monitored: it carries the output this session plays to.";
 /// The same in Audio Devices.
 pub const OWN_OUTPUT_NOTE: &str =
     "Recorded but not monitored: this input carries the output the session plays to, and monitoring it would play the output back into itself.";
+/// No output has judged the input yet: the hovers, and the line in Audio Devices.
+pub const NOT_CHECKED_HOVER: &str = "This input is recorded but not monitored: it has not been checked yet.";
+pub const NOT_CHECKED_LISTENING: &str = "This input is not monitored: it has not been checked yet.";
 
 /// The line for an input in `state`.
 pub fn note(state: Monitoring) -> &'static str {
     match state {
         Monitoring::OwnOutput => OWN_OUTPUT_NOTE,
-        Monitoring::Unknown => MANAGED_NOTE,
+        Monitoring::NotChecked => NOT_CHECKED_HOVER,
+        // The two reasons after `Unknown` are System Audio's; an input as a whole never has them.
+        Monitoring::Unknown | Monitoring::AsioSession | Monitoring::NoOutput => MANAGED_NOTE,
         Monitoring::Heard => ON_NOTE,
     }
 }
 
-/// Whether track `t` would be heard from the open input: an audio track, armed or with input
-/// monitoring on, that takes its input from the device (a chosen path, or none chosen) and not
-/// from a bus.
-fn listens(t: &Track) -> bool {
-    t.kind == TrackKind::Audio && (t.mixer.record_arm || t.mixer.input_monitor) && !matches!(t.mixer.input, Route::Bus(_))
+/// Whether track `t` would be heard from the open input: an audio track with input monitoring on,
+/// or armed while armed tracks are monitored (`monitor_armed`, the Monitor Armed Tracks option),
+/// that takes its input from the device (a chosen path, or none chosen) and not from a bus.
+fn listens(t: &Track, monitor_armed: bool) -> bool {
+    t.kind == TrackKind::Audio && (t.mixer.input_monitor || (t.mixer.record_arm && monitor_armed)) && !matches!(t.mixer.input, Route::Bus(_))
 }
 
 /// Why track `t` is not heard although it asks for the open input; none for every other track and
-/// while the input is heard.
+/// while the input is heard. An armed track is told its input is recorded; a track that only
+/// listens is not.
 pub(crate) fn tip(app: &StudioApp, t: &Track) -> Option<&'static str> {
-    if !listens(t) {
+    if !listens(t, app.ui.monitor_armed) {
         return None;
     }
+    let armed = t.mixer.record_arm;
     match app.input_monitoring()?.state {
-        Monitoring::OwnOutput => Some(OWN_OUTPUT_HOVER),
-        Monitoring::Unknown => Some(MANAGED_NOTE),
+        Monitoring::OwnOutput => Some(if armed { OWN_OUTPUT_HOVER } else { OWN_OUTPUT_LISTENING }),
+        Monitoring::NotChecked => Some(if armed { NOT_CHECKED_HOVER } else { NOT_CHECKED_LISTENING }),
+        Monitoring::Unknown | Monitoring::AsioSession | Monitoring::NoOutput => Some(MANAGED_NOTE),
         Monitoring::Heard => None,
     }
 }
 
 /// The rows under the Input list in the window's grid for the open input `now`: Monitor this
-/// input, unless it is the session's own output, and the line. What the user asked for, with the
+/// input, where it is the user's to turn on, and the line. What the user asked for, with the
 /// connection it was asked for.
 pub(super) fn rows(ui: &mut egui::Ui, now: InputMonitoring, controls: &mut Vec<(String, &'static str, egui::Rect)>) -> Option<(u64, bool)> {
     let mut asked = None;
-    if now.state != Monitoring::OwnOutput {
+    if !matches!(now.state, Monitoring::OwnOutput | Monitoring::NotChecked) {
         ui.label("");
         let mut on = now.state.heard();
         let b = crate::chrome::checkbox(ui, &mut on, MONITOR_INPUT);

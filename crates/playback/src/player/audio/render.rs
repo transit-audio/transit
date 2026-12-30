@@ -2,12 +2,14 @@
 use super::*;
 
 /// One sample as the device gets it: within full scale, and silence for a value that is not a
-/// number. `f32::clamp` passes NaN through, and one can be made after the mix's own checks (Mono
-/// folding channels at the float limit, then its ramp), so the last step before the device maps
-/// it to zero. An infinite value is a full-scale sample, as it always was.
+/// finite number. `f32::clamp` passes NaN through and turns an infinity into a full-scale sample,
+/// and either can be made after the mix's own checks (Mono folding channels at the float limit
+/// overflows, and its ramp then multiplies infinity by zero), so the last step before the device
+/// maps both to zero, as the mix does with every sample that is not finite. A finite value
+/// beyond full scale is clamped to it as before.
 #[inline]
 pub(super) fn device_sample(v: f32) -> f32 {
-    if v.is_nan() { 0.0 } else { v.clamp(-1.0, 1.0) }
+    if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 }
 }
 
 impl Audio {

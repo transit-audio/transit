@@ -11,6 +11,11 @@
 //! An output opened through a backend that names devices by display name, not by the system's
 //! own endpoint identifier, is an endpoint that open did not name.
 //!
+//! **The reasons are kept apart** ([`Monitoring`]), so that each can be told as it is: the same
+//! output, a session on an ASIO driver, an endpoint that could not be identified, no output open
+//! at all, and an input no output has judged yet. All of them but [`Monitoring::Heard`] are not
+//! heard.
+//!
 //! **One endpoint per session.** A session opens one output device: Main, every extra hardware
 //! output, hardware send and hardware insert send are channels of that one endpoint. So the answer
 //! is one fact of the open devices, not a property of a route, and it is applied where the live
@@ -43,10 +48,20 @@ impl RenderEndpoint {
 /// Whether the System Audio pair of a live input is heard, and why not when it is not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
 pub enum Monitoring {
-    /// It cannot be told whether the capture records the output the session plays to: recorded and
-    /// metered, not heard. The state of every input until an output has judged it.
+    /// No output has judged this input yet: recorded and metered, not heard. The state of every
+    /// input until it is handed to an output.
     #[default]
+    NotChecked,
+    /// An endpoint could not be identified (its open did not name it, or the two are of systems
+    /// that cannot be compared), so it cannot be told whether the capture records the output the
+    /// session plays to: recorded and metered, not heard.
     Unknown,
+    /// The session plays through an ASIO driver, which does not say which output of the system
+    /// it reaches: recorded and metered, not heard.
+    AsioSession,
+    /// No audio output is open (the session runs on the silent clock): recorded and metered, not
+    /// heard.
+    NoOutput,
     /// The capture records the output the session plays to: recorded and metered, not heard.
     OwnOutput,
     /// The capture records another output than the session plays to: heard as any input.
@@ -59,9 +74,16 @@ impl Monitoring {
     }
 }
 
+/// The audio system whose drivers do not say which endpoint they play through.
+const ASIO: &str = "ASIO";
+
 /// The rule (see the module): what becomes of a loopback capture of `captured` in a session that
-/// plays to `output`. `None` is an endpoint its open did not name.
+/// plays to the open output `output`. `None` is an endpoint its open did not name. (A session
+/// with no output open at all is [`Monitoring::NoOutput`]; the caller knows that, not this rule.)
 pub fn monitoring(output: Option<&RenderEndpoint>, captured: Option<&RenderEndpoint>) -> Monitoring {
+    if output.is_some_and(|o| o.system.eq_ignore_ascii_case(ASIO)) {
+        return Monitoring::AsioSession;
+    }
     let (Some(output), Some(captured)) = (output, captured) else { return Monitoring::Unknown };
     if output.id.is_empty() || captured.id.is_empty() || !output.system.eq_ignore_ascii_case(&captured.system) {
         return Monitoring::Unknown;
@@ -114,12 +136,42 @@ mod tests {
     }
 
     #[test]
+    fn every_reason_but_heard_is_not_heard_and_the_first_state_is_not_checked() {
+        assert_eq!(Monitoring::default(), Monitoring::NotChecked);
+        for state in [Monitoring::NotChecked, Monitoring::Unknown, Monitoring::AsioSession, Monitoring::NoOutput, Monitoring::OwnOutput] {
+            assert!(!state.heard(), "{state:?}");
+        }
+        // The rule itself never answers "not checked" or "no output": those are the caller's.
+        let speakers = wasapi("{0.0.0.00000000}.{speakers}");
+        for (output, captured) in [(None, None), (None, Some(&speakers)), (Some(&speakers), None), (Some(&speakers), Some(&speakers))] {
+            assert!(!matches!(monitoring(output, captured), Monitoring::NotChecked | Monitoring::NoOutput));
+        }
+    }
+
+    #[test]
     fn a_session_on_another_audio_system_cannot_be_matched_to_the_captured_endpoint() {
         // An ASIO driver's name is no render endpoint identifier, and some drivers play through the
-        // system mixer of an endpoint: the two cannot be told apart, so the capture is not heard.
+        // system mixer of an endpoint: the two cannot be told apart, so the capture is not heard,
+        // and the reason given is the driver.
         let driver = RenderEndpoint::new("ASIO", "Interface ASIO");
-        assert_eq!(monitoring(Some(&driver), Some(&wasapi("{0.0.0.00000000}.{speakers}"))), Monitoring::Unknown);
-        assert_eq!(monitoring(Some(&RenderEndpoint::new("ASIO", "same")), Some(&wasapi("same"))), Monitoring::Unknown, "equal text in two systems");
+        assert_eq!(monitoring(Some(&driver), Some(&wasapi("{0.0.0.00000000}.{speakers}"))), Monitoring::AsioSession);
+        assert_eq!(
+            monitoring(Some(&RenderEndpoint::new("ASIO", "same")), Some(&wasapi("same"))),
+            Monitoring::AsioSession,
+            "equal text in two systems"
+        );
+        assert_eq!(monitoring(Some(&RenderEndpoint::new("asio", "Interface ASIO")), None), Monitoring::AsioSession, "whatever the capture says");
+        // Any other pair of systems: not identified, and not called ASIO.
+        assert_eq!(
+            monitoring(Some(&RenderEndpoint::new("JACK", "same")), Some(&wasapi("same"))),
+            Monitoring::Unknown,
+            "equal text in two other systems"
+        );
+        assert_eq!(
+            monitoring(Some(&wasapi("same")), Some(&RenderEndpoint::new("ASIO", "same"))),
+            Monitoring::Unknown,
+            "only the session's side is the driver"
+        );
         assert_eq!(monitoring(Some(&RenderEndpoint::new("wasapi", "a")), Some(&wasapi("b"))), Monitoring::Heard, "the system's name in another case");
     }
 }

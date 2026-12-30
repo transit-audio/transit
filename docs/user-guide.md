@@ -1298,10 +1298,18 @@ file in the project's Audio Files folder.
 
 When System Audio captures the output the session itself plays to, or transit cannot tell the two
 outputs apart (a session on an ASIO driver, for example), the input is recorded but not monitored,
-because playing it back would feed that output into itself. The track records and shows its input
-level as usual, its **I** button carries a small struck badge whose hover says why, and Audio
-Devices says the same under the System Audio status; you already hear what you are sampling on
-that output.
+because playing it back would feed that output into itself. An armed track records and shows its
+input level as usual; a track with only **I** on records nothing and shows no level. A track that
+would otherwise be heard carries a small struck badge on its **I** button whose hover says why, and
+Audio Devices says the same under the System Audio status; you already hear what you are sampling
+on that output.
+
+transit compares the output it plays to with the output System Audio captures. It cannot see
+routing outside transit: a virtual mixer, a virtual cable or the Windows **Listen to this device**
+setting can still carry one output into the other, and monitoring System Audio would then play the
+output back into itself. If your computer is set up that way, turn **Monitor Armed Tracks** and the
+track's **I** off before you arm the track; recording is the same. An interface's own loopback
+input, or a "Stereo Mix" input, is an ordinary input to transit and is monitored like one.
 
 On Windows transit captures the output itself (WASAPI loopback), whatever driver the session uses,
 at that output's own rate, converted to the session's. The capture follows that output's clock, not

@@ -2,7 +2,7 @@
 //! monitored, driven like a user over scripted JACK clients whose Player and input are open.
 
 use super::*;
-use crate::audio_devices::input_monitoring::{MANAGED_NOTE, MONITOR_INPUT, ON_NOTE, OWN_OUTPUT_HOVER, OWN_OUTPUT_NOTE};
+use crate::audio_devices::input_monitoring::{MANAGED_NOTE, MONITOR_INPUT, ON_NOTE, OWN_OUTPUT_HOVER, OWN_OUTPUT_LISTENING, OWN_OUTPUT_NOTE};
 use transit_playback::system_audio::Monitoring;
 
 /// The app with `input` of a client playing to `output` open, and an armed track on it.
@@ -92,6 +92,10 @@ fn the_monitor_of_the_sessions_own_output_has_no_choice_and_says_why() {
     t.open_window();
     assert_eq!(rows(&t), (String::new(), OWN_OUTPUT_NOTE.into()));
     assert_eq!((state(&t), tip(&t, id)), (Some(Monitoring::OwnOutput), Some(OWN_OUTPUT_HOVER)));
+    // A track that only listens records nothing, and is not told so.
+    let m = &mut t.app.engine.session_mut().track_mut(id).unwrap().mixer;
+    (m.record_arm, m.input_monitor) = (false, true);
+    assert_eq!(tip(&t, id), Some(OWN_OUTPUT_LISTENING));
 }
 
 /// A hardware input shows no rows and its tracks no badge; nor do the rows stay while another
@@ -114,7 +118,8 @@ fn the_rows_are_for_the_open_input_that_needs_them_only() {
     assert_eq!(rows(&t), (String::new(), String::new()), "another output is chosen");
 }
 
-/// The badge is for a track that would be heard: audio, armed or monitoring, from the device.
+/// The badge is for a track that would be heard: audio, monitoring or armed while armed tracks are
+/// monitored, from the device.
 #[test]
 fn only_a_track_that_would_be_heard_from_the_input_says_why_it_is_not() {
     let (mut t, id) = open_on("Firefox", "Headset");
@@ -129,6 +134,14 @@ fn only_a_track_that_would_be_heard_from_the_input_says_why_it_is_not() {
     assert_eq!(with(true, false, transit_model::Route::None), Some(MANAGED_NOTE), "no path chosen reads the input too");
     assert_eq!(with(false, false, path()), None);
     assert_eq!(with(true, true, transit_model::Route::Bus(transit_model::BusId(7))), None, "a bus");
+    t.app.ui.monitor_armed = false;
+    let mut with = |arm: bool, monitor: bool| {
+        let m = &mut t.app.engine.session_mut().track_mut(id).unwrap().mixer;
+        (m.record_arm, m.input_monitor, m.input) = (arm, monitor, path());
+        tip(&t, id)
+    };
+    assert_eq!(with(true, false), None, "armed tracks are not monitored: no input is heard on it");
+    assert_eq!(with(true, true), Some(MANAGED_NOTE));
 }
 
 #[test]
@@ -138,6 +151,7 @@ fn the_words_are_the_documented_ones() {
         "This input is managed by the sound server and may carry the computer's own playback. Monitoring it is off until you turn on Monitor this input in Audio Devices."
     );
     assert_eq!(OWN_OUTPUT_HOVER, "This input is recorded but not monitored: it carries the output this session plays to.");
+    assert_eq!(OWN_OUTPUT_LISTENING, "This input is not monitored: it carries the output this session plays to.");
     assert!(OWN_OUTPUT_NOTE.starts_with("Recorded but not monitored: this input carries the output the session plays to"));
 }
 

@@ -1,7 +1,8 @@
-//! The device callback's last step: every sample handed to the device is a number within full
-//! scale. A value that is not a number can be made after the mix's own checks (Mono folding two
-//! channels at the float limit overflows, and the switch's ramp then multiplies infinity by
-//! zero); the clamp to full scale passes such a value unchanged, so it is mapped to silence.
+//! The device callback's last step: every sample handed to the device is a finite number within
+//! full scale. A value that is not one can be made after the mix's own checks (Mono folding two
+//! channels at the float limit overflows to infinity, and the switch's ramp then multiplies
+//! infinity by zero); the clamp to full scale passes the one unchanged and makes a full-scale
+//! sample of the other, so both are mapped to silence.
 //! Offline: the callback fills memory, no device.
 use super::*;
 use transit_audio_io::AudioBuffer;
@@ -86,11 +87,34 @@ fn assert_device_range(written: &[f32], what: &str) {
     assert!(written.iter().any(|x| x.abs() == 1.0), "{what}: the loud track reaches the device, clamped");
 }
 
+/// The device's first channel over callbacks `from..to` of what [`through_the_mono_switch`] wrote.
+fn left(written: &[f32], channels: usize, from: usize, to: usize) -> Vec<f32> {
+    written[from * CALLBACK * channels..to * CALLBACK * channels].chunks(channels).map(|frame| frame[0]).collect()
+}
+
+/// While Mono is on, the two channels at the float limit add up to infinity. That is silence at
+/// the device, not a block of full-scale samples; with Mono off the finite samples are clamped
+/// to full scale as ever. (Callbacks 0..5 stereo, 5..10 Mono, 10..15 stereo; the switch ramps
+/// inside its first callback.)
+fn assert_an_overflow_is_silence(written: &[f32], channels: usize, what: &str) {
+    let mono = left(written, channels, 7, 10);
+    let loud = mono.iter().filter(|x| **x != 0.0).count();
+    assert_eq!(loud, 0, "{what}: {loud} of {} samples of the overflowing Mono sum reached the device (first {:?})", mono.len(), mono.first());
+    for (from, to) in [(2, 5), (12, 15)] {
+        assert!(
+            left(written, channels, from, to).iter().all(|x| *x == 1.0),
+            "{what}: callbacks {from}..{to}, finite samples are clamped to full scale"
+        );
+    }
+}
+
 /// Main alone on the device: each of Main's samples is limited as it is written.
 #[test]
 fn mono_switched_over_samples_at_the_float_limit_hands_the_device_only_numbers() {
     let (s, t) = loud_session();
-    assert_device_range(&through_the_mono_switch(s, t, 2), "Main alone");
+    let written = through_the_mono_switch(s, t, 2);
+    assert_device_range(&written, "Main alone");
+    assert_an_overflow_is_silence(&written, 2, "Main alone");
 }
 
 /// With another output path in use the device channels are summed first and limited once after.
@@ -99,15 +123,17 @@ fn the_same_with_a_second_output_path_summed_on_the_device() {
     let (mut s, t) = loud_session();
     let stem = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Stem"));
     s.track_mut(stem).unwrap().mixer.output = Route::Hardware("Out 3-4".into());
-    assert_device_range(&through_the_mono_switch(s, t, 4), "Main beside Out 3-4");
+    let written = through_the_mono_switch(s, t, 4);
+    assert_device_range(&written, "Main beside Out 3-4");
+    assert_an_overflow_is_silence(&written, 4, "Main beside Out 3-4");
 }
 
 #[test]
-fn the_device_limit_keeps_numbers_and_silences_what_is_not_one() {
+fn the_device_limit_keeps_finite_numbers_and_silences_what_is_not_one() {
     use super::super::render::device_sample;
     assert_eq!(device_sample(f32::NAN), 0.0);
     assert_eq!(device_sample(-f32::NAN), 0.0);
-    assert_eq!([device_sample(f32::INFINITY), device_sample(f32::NEG_INFINITY)], [1.0, -1.0], "an overflow stays a full-scale sample, as before");
+    assert_eq!([device_sample(f32::INFINITY), device_sample(f32::NEG_INFINITY)], [0.0, 0.0], "an overflow is silence, not a full-scale sample");
     for v in [-1.0f32, -0.25, 0.0, 1e-30, 0.5, 1.0] {
         assert_eq!(device_sample(v).to_bits(), v.to_bits(), "{v} passes unchanged");
     }

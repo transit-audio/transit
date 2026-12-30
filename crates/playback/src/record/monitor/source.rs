@@ -6,23 +6,21 @@
 //!
 //! The state is one atomic, written on the control thread and read once per block on the audio
 //! thread. An input is not heard from the moment its source is set until an output has judged it,
-//! and every code but the two for heard reads as not heard.
+//! and every code but the two for heard reads as not heard. The codes are the pair's
+//! ([`super::system`]), and one more for an input the user turned on.
 //!
 //! What the user turns on belongs to one connection: each hand-over of the input to an output, and
 //! each close of either side, starts another one ([`InputRing::connect_input`]), and a choice made
 //! for an earlier one is refused.
 
 use super::InputRing;
+use super::system::{HEARD, NOT_CHECKED, answer, code};
 use crate::input_source::{InputMonitoring, InputSource};
 use crate::system_audio::{Monitoring, RenderEndpoint};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const UNKNOWN: u8 = 0;
-const OWN_OUTPUT: u8 = 1;
-/// Heard: a hardware input, or an input nothing has to judge.
-pub(super) const HEARD: u8 = 2;
-/// Heard because the user turned it on for this connection.
-const CHOSEN: u8 = 3;
+/// Heard because the user turned it on for this connection; no other code of the pair's.
+const CHOSEN: u8 = 0x40;
 
 /// The connections made in this process; each number is used once, whatever the ring.
 static CONNECTIONS: AtomicU64 = AtomicU64::new(0);
@@ -32,7 +30,7 @@ impl InputRing {
     /// inputs are plain devices it is not heard until an output has judged it.
     pub(crate) fn set_source(&self, source: InputSource) {
         if source != InputSource::Device {
-            self.input_state.store(UNKNOWN, Ordering::Release);
+            self.input_state.store(NOT_CHECKED, Ordering::Release);
         }
         let _ = self.source.set(source);
     }
@@ -42,23 +40,17 @@ impl InputRing {
     /// to the input.
     pub(crate) fn connect_input(&self, output: Option<&RenderEndpoint>) {
         let Some(source) = self.source.get().filter(|s| **s != InputSource::Device) else { return };
-        let state = match crate::input_source::judge(source, output) {
-            Monitoring::Heard => HEARD,
-            Monitoring::OwnOutput => OWN_OUTPUT,
-            Monitoring::Unknown => UNKNOWN,
-        };
-        self.input_state.store(state, Ordering::Release);
+        self.input_state.store(code(crate::input_source::judge(source, output)), Ordering::Release);
         self.connection.store(CONNECTIONS.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Release);
     }
 
-    /// What the input is heard as and for which connection, once an output has judged it; `None`
-    /// for an input that is always heard as the tracks ask.
+    /// What the input is heard as and for which connection ([`Monitoring::NotChecked`] until an
+    /// output has judged it); `None` for an input that is always heard as the tracks ask.
     pub fn input_monitoring(&self) -> Option<InputMonitoring> {
         self.source.get().filter(|s| s.may_be_withheld())?;
         let state = match self.input_state.load(Ordering::Acquire) {
-            OWN_OUTPUT => Monitoring::OwnOutput,
-            HEARD | CHOSEN => Monitoring::Heard,
-            _ => Monitoring::Unknown,
+            CHOSEN => Monitoring::Heard,
+            other => answer(other),
         };
         Some(InputMonitoring { state, connection: self.connection.load(Ordering::Acquire) })
     }
@@ -71,8 +63,8 @@ impl InputRing {
         if !ours || connection == 0 || connection != self.connection.load(Ordering::Acquire) {
             return false;
         }
-        let from = if on { UNKNOWN } else { CHOSEN };
-        let to = if on { CHOSEN } else { UNKNOWN };
+        let unknown = code(Monitoring::Unknown);
+        let (from, to) = if on { (unknown, CHOSEN) } else { (CHOSEN, unknown) };
         let now = self.input_state.load(Ordering::Acquire);
         if now != from {
             return now == to;
@@ -117,6 +109,8 @@ mod tests {
         for source in [InputSource::Managed, InputSource::MonitorOf("Speakers".into()), InputSource::Hardware] {
             let ring = ring(source.clone());
             assert_eq!(ring.withheld_channels(), Some((0, 4)), "{source:?}: before any judgment");
+            let said = ring.input_monitoring().map(|now| now.state);
+            assert_eq!(said, (source != InputSource::Hardware).then_some(Monitoring::NotChecked), "{source:?}: and it says so");
             ring.connect_input(None);
             assert_eq!(ring.withheld_channels(), (source != InputSource::Hardware).then_some((0, 4)), "{source:?}: judged");
         }
@@ -168,9 +162,14 @@ mod tests {
     #[test]
     fn a_code_no_state_names_is_not_heard() {
         let ring = ring(InputSource::Managed);
-        for stray in [4u8, 0x80, u8::MAX] {
+        for stray in [6u8, 0x41, 0x80, u8::MAX] {
             ring.input_state.store(stray, Ordering::Release);
             assert_eq!((state(&ring), ring.withheld_channels()), (Monitoring::Unknown, Some((0, 4))), "code {stray}");
+        }
+        // Nor is any reason the pair's codes name, each read back as itself.
+        for reason in [Monitoring::NotChecked, Monitoring::OwnOutput, Monitoring::Unknown, Monitoring::AsioSession, Monitoring::NoOutput] {
+            ring.input_state.store(code(reason), Ordering::Release);
+            assert_eq!((state(&ring), ring.withheld_channels()), (reason, Some((0, 4))), "{reason:?}");
         }
     }
 

@@ -38,7 +38,7 @@ fn the_switch_and_the_output_wait_for_apply_and_the_rights_note_is_shown() {
 /// sentence; a capture that is monitored, or none, shows no such line.
 #[test]
 fn a_capture_that_is_not_monitored_says_so_under_its_status() {
-    use crate::system_audio_monitor::{OWN_OUTPUT_NOTE, UNKNOWN_NOTE};
+    use crate::system_audio_monitor::{ASIO_NOTE, NO_OUTPUT_NOTE, NOT_CHECKED_NOTE, OWN_OUTPUT_NOTE, UNKNOWN_NOTE};
     use transit_playback::system_audio::Monitoring;
     if !transit_playback::system_audio::offered() {
         return;
@@ -52,7 +52,14 @@ fn a_capture_that_is_not_monitored_says_so_under_its_status() {
     assert_eq!(line(&t), [OWN_OUTPUT_NOTE]);
     let (status, note) = (t.control_rect("system_audio_status"), t.control_rect("system_audio_monitoring"));
     assert!(note[1] >= status[3] - 0.5, "under the status line: {status:?} {note:?}");
-    for (state, shown) in [(Some(Monitoring::Unknown), vec![UNKNOWN_NOTE]), (Some(Monitoring::Heard), vec![]), (None, vec![])] {
+    for (state, shown) in [
+        (Some(Monitoring::Unknown), vec![UNKNOWN_NOTE]),
+        (Some(Monitoring::AsioSession), vec![ASIO_NOTE]),
+        (Some(Monitoring::NoOutput), vec![NO_OUTPUT_NOTE]),
+        (Some(Monitoring::NotChecked), vec![NOT_CHECKED_NOTE]),
+        (Some(Monitoring::Heard), vec![]),
+        (None, vec![]),
+    ] {
         t.app.audio_devices.test_system_monitoring = Some(state);
         t.frames(2);
         assert_eq!(line(&t), shown, "{state:?}");
