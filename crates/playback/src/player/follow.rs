@@ -29,6 +29,10 @@ pub use port::PortFollow;
 pub use readout::Slot;
 
 #[cfg(test)]
+mod baseline_pause_tests;
+#[cfg(test)]
+mod baseline_unit;
+#[cfg(test)]
 mod fixtures;
 #[cfg(test)]
 mod received_expiry_tests;
