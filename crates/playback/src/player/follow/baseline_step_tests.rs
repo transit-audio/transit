@@ -146,3 +146,22 @@ fn two_clocks_at_one_time_restart_the_measurement_from_the_pair() {
         ],
     );
 }
+
+/// How long one Clock stays in the measurement: it is the newest thirteen Clocks (twelve intervals).
+/// The fifth Clock is 4 ms late and joins; the tempo is off, first slow and then fast, until the
+/// eighteenth Clock pushes it out.
+#[test]
+fn a_late_clock_stays_in_the_measurement_for_twelve_more() {
+    let stream: Vec<f64> = (0..18).map(|n| if n == 4 { 84.0 } else { 20.0 * f64::from(n) }).collect();
+    let cases = [
+        (4, Did::Joined(20.8)),
+        (12, Did::Joined(19.956_043_956)),
+        (13, Did::Joined(19.934_065_934)),
+        (15, Did::Joined(19.890_109_89)),
+        (16, Did::Joined(19.868_131_868)),
+        (17, Did::Joined(20.0)),
+    ];
+    for (n, did) in cases {
+        assert_eq!(last(&stream[..=n]), did, "Clock {n}, from 0");
+    }
+}
