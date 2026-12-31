@@ -31,6 +31,8 @@ pub use readout::Slot;
 #[cfg(test)]
 mod baseline_pause_tests;
 #[cfg(test)]
+mod baseline_replay_tests;
+#[cfg(test)]
 mod baseline_unit;
 #[cfg(test)]
 mod fixtures;
