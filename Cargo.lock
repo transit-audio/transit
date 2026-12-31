@@ -4554,6 +4554,7 @@ dependencies = [
  "transit-mix",
  "transit-model",
  "transit-plugin-host",
+ "transit-realtime-publish",
  "transit-resample",
  "transit-rt",
  "transit-test-support",
@@ -4585,6 +4586,11 @@ dependencies = [
  "transit-random-sequencer",
  "transit-state-record",
 ]
+
+[[package]]
+name = "transit-realtime-publish"
+version = "0.1.0"
+source = "git+https://github.com/transit-audio/transit-libs?rev=ed3c2700ff359412a702fc784b9d644257e4ee4b#ed3c2700ff359412a702fc784b9d644257e4ee4b"
 
 [[package]]
 name = "transit-resample"
