@@ -234,6 +234,8 @@ fn slot_state(s: &PluginSlot, w: &mut Writer<'_>) {
         plugin: _,
         applied,
         failed,
+        // A report of where it failed: `failed` is the state.
+        invalid: _,
         errors_seen,
         fresh,
         quiet,
@@ -331,6 +333,7 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
         gr: _,
         meter: _,
         failures: _,
+        contained: _,
         // The heard position's observation (ADR 0072): it changes no audio.
         heard: _,
         frozen_term: _,

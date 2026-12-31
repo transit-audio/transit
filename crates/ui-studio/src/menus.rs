@@ -22,6 +22,7 @@ impl StudioApp {
             let checked = std::time::Instant::now();
             // What a running automation pass has played is a change too, written before the question
             // shows (`automation::question_waits`).
+            self.player_requests.saves_stored_states = None;
             if crate::automation::unfinished(self) || self.unsaved_changes() {
                 if id == "app.quit" {
                     self.note_close_asked(checked.elapsed());
@@ -42,6 +43,37 @@ impl StudioApp {
             return self.run("session.save", json!({})).is_ok();
         }
         self.save_as()
+    }
+
+    /// Save chosen in the question before `id`, which runs once the session is saved. True: it was.
+    /// What the save reported stays beside what the command says after it (#877). A save that kept plug-in
+    /// states stored before says so after New and Open whatever they answer (#846): on the same dead output
+    /// they replace the session and are refused all the same.
+    pub(crate) fn save_then(&mut self, id: &str, params: serde_json::Value) -> bool {
+        let mark = self.engine.message_pushes();
+        if !self.save() {
+            return false;
+        }
+        let (note, saved) = (self.player_requests.save_note.take(), self.status.message_rev());
+        let report = self.save_notes_line(mark).map(|_| self.status.shown().to_string());
+        let refused = self.run(id, params).err();
+        if let Some(note) = note
+            && matches!(id, "session.new" | "session.open")
+        {
+            let said = (self.status.message_rev() != saved).then(|| self.status.last_text());
+            let line = match self.player_requests.hold_errors().0.or(refused).or(said) {
+                Some(said) if said.contains(&note) => said,
+                said => crate::status::together([note].into_iter().chain(said)),
+            };
+            self.status.set(line);
+        } else if refused.is_none()
+            && let Some(report) = report
+            && self.status.shown() != report
+        {
+            let said = crate::status::together([report, self.status.shown().to_string()]);
+            self.status.set(said);
+        }
+        true
     }
 
     /// File > Save As: the dialog starts in the session's folder (#385, `crate::session_folder`).
@@ -547,7 +579,7 @@ pub fn status_bar(app: &mut StudioApp, ui: &mut egui::Ui) {
                 }
                 ui.scope(|ui| {
                     ui.set_max_width((ui.available_width() - beside).max(0.0));
-                    let line = egui::RichText::new(app.status.shown()).color(TOKENS.text_dim).size(11.5);
+                    let line = egui::RichText::new(app.status.line()).color(TOKENS.text_dim).size(11.5);
                     ui.add(egui::Label::new(line).truncate());
                 });
                 if let Some(n) = app.update.notice.clone() {
@@ -766,11 +798,16 @@ pub fn dialogs(app: &mut StudioApp, ctx: &egui::Context) {
         ctx.request_repaint();
         return;
     }
+    app.look_for_stored_states();
     // The chrome's modal (#326): the question is the title; Save is the default (Enter), Cancel
     // left of it (Escape), Don't Save alone at the far left.
+    let mut detail = "Your changes are lost if you don't save them.".to_string();
+    if let Some(sentence) = app.stored_states_sentence() {
+        detail = format!("{detail} {sentence}");
+    }
     let ask = crate::chrome::Ask {
         question: format!("Save changes to “{}”?", app.engine.session().name),
-        detail: Some("Your changes are lost if you don't save them.".into()),
+        detail: Some(detail),
         default: "Save",
         cancel: "Cancel",
         third: Some("Don't Save"),
@@ -793,20 +830,7 @@ pub fn dialogs(app: &mut StudioApp, ctx: &egui::Context) {
     let ran = match choice {
         Some(1) => {
             app.dialog = None;
-            let mark = app.engine.message_pushes();
-            let saved = app.save();
-            if saved {
-                // What the save reported stays beside what the command says after it (#877).
-                let report = app.save_notes_line(mark).map(|_| app.status.shown().to_string());
-                if app.run(&then.0, then.1).is_ok()
-                    && let Some(report) = report
-                    && app.status.shown() != report
-                {
-                    let said = crate::status::together([report, app.status.shown().to_string()]);
-                    app.status.set(said);
-                }
-            }
-            saved
+            app.save_then(&then.0, then.1)
         }
         Some(2) => {
             app.dialog = None;

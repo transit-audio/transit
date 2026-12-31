@@ -56,6 +56,7 @@ fn note(frame: u64, track: TrackId, on: bool, press: bool) -> transit_playback::
         message,
         approximate: false,
         lead: 0,
+        tempo_shift: 0,
         unmapped: false,
         press,
         ticket: 0,

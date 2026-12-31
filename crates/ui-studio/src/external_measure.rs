@@ -160,10 +160,15 @@ pub struct MeasureState {
 /// What Measure needs, as the app sees it now (pure inputs of [`measure_blocker`]).
 #[derive(Debug, Clone, Default)]
 pub struct Conditions {
+    /// The audio side is lost: which device it was and what to do.
+    pub dead: Option<String>,
     /// An audio device is open.
     pub live: bool,
     /// Its input is open (a duplex device).
     pub duplex: bool,
+    /// The open input is not monitored, so nothing would come back: the input by name, and what
+    /// to do.
+    pub unheard: Option<String>,
     pub playing: bool,
     pub armed: bool,
     /// `None`: a port is chosen and present; `Some("")`: none chosen; `Some(name)`: missing.
@@ -180,10 +185,14 @@ pub struct Conditions {
 /// Why Measure is off, in decision 3's and decision 7's words; `None` when it can run.
 #[must_use]
 pub fn measure_blocker(c: &Conditions) -> Option<String> {
-    Some(if !c.live {
+    Some(if let Some(dead) = &c.dead {
+        dead.clone()
+    } else if !c.live {
         "No audio device".into()
     } else if !c.duplex {
         "Needs a duplex device".into()
+    } else if let Some(why) = &c.unheard {
+        why.clone()
     } else if c.playing {
         "Stop the transport to measure.".into()
     } else if c.armed {
@@ -329,8 +338,10 @@ impl StudioApp {
             _ => None,
         };
         let c = Conditions {
+            dead: self.dead_refusal(),
             live: self.player.as_ref().is_some_and(|p| !p.silent),
             duplex: self.player.as_ref().is_some_and(|p| p.duplex()),
+            unheard: self.unheard_return(),
             playing: self.exclusive_blocked(),
             armed: track.mixer.record_arm,
             port,
@@ -367,6 +378,10 @@ impl StudioApp {
     /// The card's Measure (and `instrument.measure_external`): check, then start the run and
     /// return at once. Errors say why it did not start.
     pub(crate) fn start_external_measure(&mut self, t: TrackId) -> Result<(), String> {
+        // The engine knows a lost audio side only as a transport that is not free.
+        if let Some(dead) = self.dead_refusal() {
+            return Err(dead);
+        }
         transit_engine::cmd::external_measure_blocker(&self.engine, t)?;
         if let Some(why) = self.external_measure_blocker(t) {
             return Err(why);
@@ -688,6 +703,7 @@ mod tests {
         };
         assert_eq!(say(&|c| c.live = false), "No audio device");
         assert_eq!(say(&|c| c.duplex = false), "Needs a duplex device");
+        assert_eq!(say(&|c| c.unheard = Some("Why.".into())), "Why.");
         assert_eq!(say(&|c| c.playing = true), "Stop the transport to measure.");
         assert_eq!(say(&|c| c.armed = true), "Disarm the track to measure: live input would play the synth.");
         assert_eq!(say(&|c| c.port = Some(String::new())), "No MIDI port: choose one on the Out button");

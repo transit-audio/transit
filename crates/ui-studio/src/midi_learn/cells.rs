@@ -67,7 +67,7 @@ pub fn editable(
     let x0 = rect.min.x + glyph_w;
     let text_rect = Rect::from_min_size(pos2(x0, rect.center().y - galley.size().y / 2.0), galley.size());
     let p = ui.painter();
-    let hot = resp.hovered() || resp.has_focus();
+    let hot = resp.hovered() || crate::widgets::value_typing::holds_keyboard(&resp);
     if hot {
         p.rect_filled(text_rect.expand2(egui::vec2(LIFT_PAD, 1.0)), c::RADIUS_CHECKBOX, TOKENS.button_hover);
     }
@@ -281,7 +281,7 @@ pub fn add_row(ui: &mut egui::Ui) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), egui::Sense::hover());
     let resp = ui.interact(rect, ui.id().with("mm_add_row"), egui::Sense::click());
     let p = ui.painter();
-    let hot = resp.hovered() || resp.has_focus();
+    let hot = resp.hovered() || crate::widgets::value_typing::holds_keyboard(&resp);
     if hot {
         p.rect_filled(rect, 0.0, TOKENS.button_hover);
     }

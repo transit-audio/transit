@@ -251,21 +251,25 @@ impl Port<Sequence> for PlayerPort<'_> {
         if let Some(hook) = app.test_before_finish.take() {
             hook(app);
         }
-        if !faulted && !app.take_resources() {
+        let held = app.take_resources();
+        if !faulted && !held {
             return None;
         }
         app.end_pass_capture();
         let record_off = if record_off_sent { None } else { app.player.as_ref().map(submit::record_off).map(|result| map(app, result)) };
-        app.place_pass(count_in);
+        // The fault's row retires everything first, which placed the pass: placing nothing after it
+        // would say "Nothing was recorded." over what became of that take (#846).
+        if held {
+            app.place_pass(count_in);
+        }
         app.admission.pass_reader = None;
         record_off
     }
 
     fn record_refused(&mut self, _start: RecordStart) {
         // The prepared pass is released without a record-off (its start was never submitted).
-        self.app.end_pass_capture();
-        self.app.place_pass(None);
-        self.app.admission.pass_reader = None;
+        // Its report, when it kept audio, is on the status line.
+        let _ = self.app.end_refused_record();
     }
 
     fn admit_held(&mut self, held: Held) {

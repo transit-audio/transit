@@ -193,6 +193,15 @@ impl Stream {
         assert!(self.placements.push(placement).is_ok());
         Take { control, publisher, start, reader }
     }
+    /// A take whose boundaries the worker places, and the side that asks for them.
+    pub(super) fn arm_with_edges(&mut self) -> (Take, edges::EdgeAsker) {
+        let (mut control, publisher) = start::pair(transit_mix::EngineEpoch(1));
+        let start = control.prepare().unwrap();
+        let (placement, reader) = mapping::pair(start.clone(), self.key);
+        let (timer, asker) = edges::pair(self.key, 8, Arc::clone(&self.pump.state.finished));
+        assert!(self.placements.push(placement.with_edges(timer)).is_ok());
+        (Take { control, publisher, start, reader }, asker)
+    }
     /// The duplex input ordinal a latch now would carry: the input's next frame, as its callback
     /// publishes it, where the production rule publishes one (`Recorder::build` gives an input
     /// whose capture does not precede its render no input progress).

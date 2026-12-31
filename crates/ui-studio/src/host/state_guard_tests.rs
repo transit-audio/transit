@@ -548,3 +548,6 @@ mod saved;
 
 #[path = "state_guard_close_tests.rs"]
 mod close;
+
+#[path = "state_guard_dead_output_tests.rs"]
+mod dead_output;

@@ -19,6 +19,7 @@ fn note(frame: u64, track: TrackId, key: u8, on: bool) -> transit_playback::midi
         message,
         approximate: false,
         lead: 0,
+        tempo_shift: 0,
         unmapped: false,
         press: false,
         ticket: 0,

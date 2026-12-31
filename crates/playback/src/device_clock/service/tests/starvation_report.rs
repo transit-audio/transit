@@ -9,6 +9,8 @@
 //!   trace, beside the same trace whole.
 //! - `the_worker_cost_per_observation`, `the_worker_wake_interval` and
 //!   `the_worker_behind_a_paced_device` time this machine.
+//! - `the_worker_wakes_and_losses_of_one_run` times this machine too: the wakes and the losses of the
+//!   same run, which the two before it take in runs of their own.
 use super::displaced::{Cadence, Case, Shape};
 use super::displaced_stream::{Outcome, RESOLVE_NS, Stream, TICK};
 use super::*;
@@ -345,5 +347,120 @@ fn the_worker_behind_a_paced_device() {
             ms(late)
         );
         drop(service);
+    }
+}
+
+/// The gaps between consecutive wakes in `at`, summed up: how many exceed each lane span measured
+/// here, and apart from those, how many exceed the 100 ms a published map lives past its newest
+/// observation. The first can lose observations; the second loses none, it leaves a reader
+/// without a map.
+fn gaps(at: &[Instant]) -> String {
+    let mut gaps: Vec<f64> = at.windows(2).map(|w| (w[1] - w[0]).as_nanos() as f64 / 1e6).collect();
+    gaps.sort_by(f64::total_cmp);
+    let q = |q: f64| gaps.get((gaps.len().saturating_sub(1) as f64 * q) as usize).copied().unwrap_or(f64::NAN);
+    let over = |ms: f64| gaps.iter().filter(|gap| **gap > ms).count();
+    let span = |rate: u64, block: u64| (OBSERVATIONS as u64 * block * 1_000_000 / rate) as f64 / 1e3;
+    let (short, long) = (span(192_000, 32), span(96_000, 32));
+    format!(
+        "{} wakes, {:.2} ms median, {:.2} ms at 99 percent, {:.2} ms at most; {} over {short:.1} ms, {} over {long:.1} ms; {} over the map's {:.0} ms",
+        gaps.len(),
+        q(0.5),
+        q(0.99),
+        q(1.0),
+        over(short),
+        over(long),
+        over(ms(crate::device_clock::HORIZON_NS)),
+        ms(crate::device_clock::HORIZON_NS)
+    )
+}
+
+/// The wakes and the losses of the same run, beside one spinning thread per logical processor. Each
+/// round measures a bare waiter alone (as `the_worker_wake_interval` does), then the real worker
+/// behind a paced device (as `the_worker_behind_a_paced_device` does) with the same bare waiter
+/// beside it. The real worker's steps are timed where it reads its host time, once a step before it
+/// drains, with the observations offered by then: more than the lane holds between two steps must
+/// be lost, so the losses that follow from the steps stand beside the losses counted.
+#[test]
+#[ignore = "a bench: prints this machine's wakes and losses, asserts nothing about them"]
+fn the_worker_wakes_and_losses_of_one_run() {
+    use std::sync::atomic::AtomicU64;
+    /// About the 2,000 wakes the wake report takes, at the system tick.
+    const SECONDS: u64 = 35;
+    const ROUNDS: u32 = 3;
+    let processors = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    for round in 1..=ROUNDS {
+        for device in [None, Some((192_000u64, 32u64)), Some((96_000, 32)), Some((192_000, 64))] {
+            let (stop, offered) = (AtomicBool::new(false), Arc::new(AtomicU64::new(0)));
+            let steps = Arc::new(Mutex::new(Vec::<(Instant, u64)>::with_capacity(16_384)));
+            let (mut observer, service) = device
+                .map(|(rate, _)| {
+                    let (callback, reader) = crate::device_clock::stream_clock(Direction::Input, rate as u32).unwrap();
+                    let (origin, offered, steps) = (reader.host_origin(), Arc::clone(&offered), Arc::clone(&steps));
+                    let now = move || {
+                        steps.lock().unwrap().push((Instant::now(), offered.load(Ordering::Relaxed)));
+                        origin.now_ns()
+                    };
+                    (callback.observer, ClockService::start_with(reader, now, PERIOD).unwrap())
+                })
+                .unzip();
+            let lane = observer.as_mut();
+            let (wakes, late) = std::thread::scope(|s| {
+                for _ in 0..processors {
+                    s.spawn(|| {
+                        while !stop.load(Ordering::Relaxed) {
+                            std::hint::spin_loop();
+                        }
+                    });
+                }
+                let waiter = s.spawn(|| {
+                    let started = Instant::now();
+                    let mut wakes = Vec::with_capacity(16_384);
+                    while started.elapsed().as_secs() < SECONDS {
+                        std::thread::park_timeout(PERIOD);
+                        wakes.push(Instant::now());
+                    }
+                    wakes
+                });
+                let offered = &offered;
+                let paced = device.zip(lane).map(|((rate, block), observer)| {
+                    s.spawn(move || {
+                        let promoted = transit_rt::promote_audio_thread();
+                        let how = format!("{promoted:?}");
+                        let case = Case::new(block, rate, 0, &[]);
+                        let (started, mut late) = (Instant::now(), 0);
+                        for k in 0..SECONDS * rate / block {
+                            let due = std::time::Duration::from_nanos((k + 1) * block * 1_000_000_000 / rate);
+                            while started.elapsed() < due {
+                                std::hint::spin_loop();
+                            }
+                            late = late.max((started.elapsed() - due).as_nanos() as u64);
+                            observer.record(block as usize, case.stamp(k).1);
+                            offered.store(k + 1, Ordering::Relaxed);
+                        }
+                        transit_rt::demote(promoted);
+                        (late, how)
+                    })
+                });
+                // As above: the spinning threads stop before a panic is passed on.
+                let (wakes, late) = (waiter.join(), paced.map(std::thread::ScopedJoinHandle::join));
+                stop.store(true, Ordering::Relaxed);
+                (wakes.unwrap(), late.map(Result::unwrap))
+            });
+            println!("round {round}, {processors} spinning threads, device {device:?} (Hz, frames)");
+            println!("  a bare waiter: {}", gaps(&wakes));
+            if let (Some(observer), Some((late, how))) = (&observer, late) {
+                let steps = steps.lock().unwrap().clone();
+                let follow: u64 = steps.windows(2).map(|w| (w[1].1 - w[0].1).saturating_sub(OBSERVATIONS as u64)).sum();
+                let most = steps.windows(2).map(|w| w[1].1 - w[0].1).max().unwrap_or(0);
+                println!("  the real worker: {}", gaps(&steps.iter().map(|step| step.0).collect::<Vec<_>>()));
+                println!(
+                    "  {} of {} observations refused by the full lane; {follow} follow from its steps ({most} offered between two at most, {OBSERVATIONS} fit); the device at most {:.2} ms late ({how})",
+                    observer.counts.dropped.load(Ordering::Relaxed),
+                    offered.load(Ordering::Relaxed),
+                    ms(late)
+                );
+            }
+            drop(service);
+        }
     }
 }

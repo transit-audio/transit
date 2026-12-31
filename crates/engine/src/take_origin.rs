@@ -25,6 +25,17 @@ pub(crate) const SHORTENED: &str = "The beginning of this recording was unavaila
 pub(crate) const SHORTENED_ESTIMATED: &str = "The beginning of this recording was unavailable. Everything from the earliest available audio was kept. \
      Its timing was estimated. Check the start and any loop crossings.";
 pub(crate) const LOST: &str = "Recording starts slightly after you pressed Record. The earlier audio was unavailable.";
+/// [`LOST`] when audio from before the take is in a file beside it: where that is, and nothing of how
+/// much of it the recording had.
+pub(crate) fn earlier_kept_text(file: &Path) -> String {
+    format!("Recording starts slightly after you pressed Record. Earlier audio was kept in a separate file at {}.", file.display())
+}
+
+/// The file beside the take at `path` with audio from before it, when there is one.
+fn earlier_kept(path: &Path) -> Option<PathBuf> {
+    [transit_model::earlier_audio_file(path), transit_model::refused_start_file(path)].into_iter().find(|file| crate::io::disk::file_there(file))
+}
+
 /// A pass's MIDI press whose replay ring lost an event (part 7.7; N7 judgment section 3).
 pub(crate) const PRESS_LOST: &str = crate::take_placement::PRESS_LOST_NOTE;
 pub(crate) const UNVERIFIED: &str = "The recording was kept, but its original start could not be verified. Check its position.";
@@ -38,6 +49,78 @@ pub(crate) fn unplaced_text(path: &Path) -> String {
 /// it began): one statement for the one file, its path once.
 pub(crate) fn unplaced_incomplete_text(path: &Path) -> String {
     format!("{UNPLACED_LEAD}{}, but incomplete: the last part could not be written.", path.display())
+}
+
+/// [`unplaced_text`] (or [`unplaced_incomplete_text`]) and then what the file holds of the recording:
+/// that it is complete, or how much of it is missing.
+pub(crate) fn unplaced_capture_text(path: &Path, held: &transit_model::Capture) -> String {
+    let kept = if held.end > 0 { unplaced_incomplete_text(path) } else { unplaced_text(path) };
+    let said = held.to_string();
+    let mut words = said.chars();
+    let first = words.next().map(|c| c.to_ascii_uppercase()).into_iter();
+    format!("{kept} {}.", first.chain(words).collect::<String>())
+}
+
+/// What the musician reads of a take whose file does not hold all of it (#846).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Apart {
+    /// The take itself is on the timeline.
+    pub placed: bool,
+    /// What is not in its file: its beginning, or everything after what the file holds.
+    pub beginning: bool,
+    /// How many frames that is, at `rate`.
+    pub frames: u64,
+    pub rate: u32,
+    /// The file beside the take that holds `held` of them. None: none of them is kept.
+    pub file: Option<PathBuf>,
+    pub held: u64,
+    /// `frames` is all of it. False: more may be missing (where the recording began is not known).
+    pub known: bool,
+}
+
+/// "3840 frames (80 ms)".
+fn span(frames: u64, rate: u32) -> String {
+    let rate = u64::from(rate.max(1));
+    format!("{frames} frames ({} ms)", (frames.saturating_mul(1000) + rate / 2) / rate)
+}
+
+/// [`Apart`]'s sentences: whether the take is placed, which part of it is not in its file, and where
+/// that part is, or that it is lost.
+pub(crate) fn apart_text(a: &Apart) -> String {
+    let take = if a.placed { "The take was placed, but its" } else { "The take's file does not hold everything: its" };
+    let part = if a.beginning { "first" } else { "last" };
+    let missing = format!("{take} {part} {} are not in it.", span(a.frames, a.rate));
+    let more = if a.known { "" } else { " Whether more of it is missing is not known." };
+    let place = match &a.file {
+        Some(file) if a.held >= a.frames => format!("{missing} They were kept in a separate file at {}.", file.display()),
+        Some(file) => {
+            let lost = span(a.frames - a.held, a.rate);
+            format!("{missing} {lost} of them are lost; the others were kept in a separate file at {}.", file.display())
+        }
+        None => format!("{missing} They are lost: they could not be written."),
+    };
+    format!("{place}{more}")
+}
+
+/// [`SHORTENED`] (or [`SHORTENED_ESTIMATED`]), then how much is missing: that a beginning is
+/// incomplete says nothing of where the rest lies.
+pub(crate) fn shortened_text(frames: u64, rate: u32, estimated: bool) -> String {
+    let outcome = if estimated { SHORTENED_ESTIMATED } else { SHORTENED };
+    format!("{outcome} {} from the Record press on are missing.", span(frames, rate))
+}
+
+/// What the session's list says of [`Apart`]'s file: a part of a take, never a recording of its own
+/// that could not be placed.
+pub(crate) fn apart_reason(a: &Apart) -> String {
+    if a.placed && a.beginning && !a.known {
+        // The take begins at its start, and the press lies somewhere before it.
+        let holds = if a.held >= a.frames { "the".to_string() } else { format!("{} of the", a.held) };
+        let before = span(a.frames, a.rate);
+        return format!("audio from before a recorded take: holds {holds} {before} before it; where in them Record was pressed is not known");
+    }
+    let part = if a.beginning { "first" } else { "last" };
+    let holds = if a.held >= a.frames { "the".to_string() } else { format!("{} of the", a.held) };
+    format!("part of a recorded take: holds {holds} {part} {}, which are not in the take's own file", span(a.frames, a.rate))
 }
 
 /// How [`unplaced_text`] begins (ADR 0073 amendment 2026-12-13, part 5, "No trustworthy destination").
@@ -101,6 +184,11 @@ fn verified(plan: &Recording, member: usize, take: &Take, o: &TakeOrigin, sessio
         return Outcome::Unplaced("its recording belongs to another take");
     }
     let has = |bit: u16| o.flags & bit != 0;
+    // The take writer could not place it (#846): the file does not begin at its latch, whatever the
+    // plan says. A crash before the plan was marked recovers what Stop would have kept.
+    if has(flags::NOT_PLACED) {
+        return Outcome::Unplaced("its start could not be placed on the captured audio");
+    }
     let lead = q(o.lead_frames, o.file_rate, session_rate);
     let rates = o.session_rate == session_rate;
     if o.lead_frames == 0 {
@@ -136,7 +224,8 @@ fn verified(plan: &Recording, member: usize, take: &Take, o: &TakeOrigin, sessio
         press_lead,
         press_frames: Some(o.lead_frames),
         latch: Some(o.latch),
-        approximate: !agree || shortened || has(flags::DEGRADED_CLOCK),
+        // A shortened lead is incomplete, not misplaced: what the file holds runs up to its latch.
+        approximate: !agree || has(flags::DEGRADED_CLOCK),
         note,
     })
 }
@@ -186,7 +275,7 @@ pub(crate) struct Unplaced {
     pub track: TrackId,
     pub path: PathBuf,
     pub member: usize,
-    pub why: &'static str,
+    pub why: std::borrow::Cow<'static, str>,
 }
 
 /// `plan` and its takes `audio` (each a file at `path_of`) reconciled, each file's origin read: the
@@ -229,7 +318,13 @@ pub(crate) fn reconciled<T>(
                 }
                 if let Some(n) = p.note {
                     match Reason::of_note(n) {
-                        Some(reason) => said.push(Said::new(track, reason).of_file(&path)),
+                        Some(reason) => {
+                            let reason = match earlier_kept(&path) {
+                                Some(file) if reason == Reason::Lost => Reason::EarlierKept(file),
+                                _ => reason.counted(plan.takes[member].press_missing, plan.rate),
+                            };
+                            said.push(Said::new(track, reason).of_file(&path));
+                        }
                         None => log::error!("recording: take {member}'s note has no recording reason: {n}"),
                     }
                 }
@@ -238,11 +333,40 @@ pub(crate) fn reconciled<T>(
             Outcome::Unplaced(why) => {
                 log::warn!("recording: {}: not placed: {why}", path.display());
                 said.push(Said::new(track, Reason::Unplaced(path.clone())).of_file(&path));
-                unplaced.push(Unplaced { track, path, member, why });
+                unplaced.push(Unplaced { track, path, member, why: why.into() });
             }
         }
     }
     (adjusted, kept, unplaced, said)
+}
+
+/// Every take of `audio` kept unplaced: where in the files the recording began is not known, `unread` why when
+/// the file that says it could not be read. Returns those the plan does not name, which cannot be listed for the
+/// pass.
+pub(crate) fn keep_apart(
+    plan: &Recording,
+    audio: Vec<(TrackId, PathBuf)>,
+    unread: Option<&str>,
+    unplaced: &mut Vec<Unplaced>,
+    said: &mut Vec<Said>,
+) -> Vec<(TrackId, PathBuf)> {
+    let mut left = Vec::new();
+    for (track, path) in audio {
+        let Some(member) = plan.takes.iter().position(|t| t.track == track && t.path == path) else {
+            left.push((track, path));
+            continue;
+        };
+        let reason = unread.map_or_else(|| Reason::Unplaced(path.clone()), |why| Reason::PartUnplaced(unread_text(&path, why)));
+        said.push(Said::new(track, reason).of_file(&path));
+        let why = unread.map_or("where in its file the recording began is not known".into(), |why| why.to_string().into());
+        unplaced.push(Unplaced { track, path, member, why });
+    }
+    left
+}
+
+/// A take kept unplaced since `why`, that the file with the places of its parts could not be read.
+fn unread_text(path: &Path, why: &str) -> String {
+    format!("Recording kept but not placed: {why}. The audio is in {}.", path.display())
 }
 
 /// Lists the takes reconciliation kept unplaced in `e`'s document, tagged with the pass `pass`

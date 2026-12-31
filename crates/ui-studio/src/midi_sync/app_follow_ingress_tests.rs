@@ -37,6 +37,7 @@ fn two(name: &str) -> (Rig, PortKey, PortKey) {
     r.until("following", |r| view(r).state == "following");
     r.until("both ports open", |r| open(r, &keys) && player(r).midi_guard_view().is_some_and(|g| g.source_opening.is_some()));
     r.steps(4);
+    r.until_session_plays();
     (r, drum, keys)
 }
 

@@ -16,8 +16,9 @@
 //!   band processing ([`selects_dry_path`]) the output is the input itself, bit for bit, at zero
 //!   latency, the split and detectors running on; a change of path is a 3 ms complementary raised
 //!   cosine on the sample clock ([`transition_samples`]).
-//! - **Pure functions** for the panel and the host: [`used_crossovers`], [`check_spacing`] and the
-//!   static curves in [`curves`].
+//! - **Pure functions** for the panel and the host: [`used_crossovers`], [`check_spacing`], the
+//!   bands' magnitudes for the frequency strip ([`band_response_db`]) and the static curves in
+//!   [`curves`].
 //!
 //! Real time: [`MultibandDynamics::prepare`] allocates; processing, setters and
 //! [`MultibandDynamics::reset`] neither allocate, lock nor block. Transcendental functions come from
@@ -36,6 +37,7 @@ mod math;
 mod processor;
 #[cfg(any(test, feature = "testing"))]
 mod record;
+mod response;
 mod smooth;
 mod split;
 mod transition;
@@ -44,6 +46,7 @@ mod transition;
 mod tests;
 
 pub use processor::{Meters, MultibandDynamics};
+pub use response::{RESPONSE_FLOOR_DB, band_response_db};
 pub use transition::{TRANSITION_MS, transition_samples};
 
 /// The number of bands.

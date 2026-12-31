@@ -187,3 +187,165 @@ fn the_parts_of_a_block_share_its_allowance() {
     assert!(chase_scanned_events() - before <= CHASE_SCAN_PER_BLOCK as u64);
     assert!(chase.pending(), "the rest goes in later blocks");
 }
+
+/// While an opening's state is read, the bank and program group of its channels is named as still to
+/// come, and what plays there meanwhile does not cancel it; on the channels of a jump's own chase a
+/// program is held here, as before.
+#[test]
+fn a_neighbors_program_does_not_cancel_a_group_still_to_come() {
+    let (s, a, _, key) = two(20_000);
+    let mut chase = ExternalChase::new();
+    open(&mut chase, &s, a, 6 * BEAT);
+    assert!(ext_block(&mut chase, &s, &mut [], 6 * BEAT).is_empty());
+    assert_eq!(chase.banks_to_come(key), (1, 1));
+    assert!(!chase.hold_program(key, 0, 40, 1), "it goes to the output, which keeps it behind the group");
+    chase.played(key, &[0xB0, 0, 5]);
+    chase.played(key, &[0xC0, 40]);
+    let mut pos = 6 * BEAT;
+    let mut sent = Vec::new();
+    while chase.pending() {
+        pos += 512;
+        sent.extend(messages(ext_block(&mut chase, &s, &mut [], pos)));
+    }
+    assert!(sent.contains(&vec![0xC0, 9]), "{sent:?}");
+    assert_eq!(chase.banks_to_come(key), (0, 0));
+    chase.start(&s, Jump::Locate, 6 * BEAT);
+    assert!(ext_block(&mut chase, &s, &mut [], 6 * BEAT).is_empty());
+    assert_eq!(chase.banks_to_come(key), (0, 3), "a jump's own");
+    assert!(chase.hold_program(key, 0, 40, 1));
+}
+
+/// The same for a neighbor whose clip events have owners (after a tempo change while playing): what it
+/// wrote since the opening is found by the reading, and does not cancel the group either.
+#[test]
+fn an_owned_program_since_the_opening_does_not_cancel_a_group_still_to_come() {
+    let (mut s, a, _, _) = two(20_000);
+    let c = ext_track_on(&mut s, "Synth", channel(0));
+    // 50 samples after the opening.
+    add_clip(&mut s, c, 0, 16 * BEAT, vec![ctrl(6 * 960 + 2, 0, CtrlKind::Program, 40)]);
+    let mut own = [(c, MidiOwnership::for_chase_tests(true, 0))];
+    let mut chase = ExternalChase::new();
+    open(&mut chase, &s, a, 6 * BEAT);
+    let mut pos = 6 * BEAT;
+    let mut sent = messages(ext_block(&mut chase, &s, &mut own, pos));
+    assert!(sent.is_empty(), "the reading spans blocks");
+    while chase.pending() {
+        pos += 512;
+        sent.extend(messages(ext_block(&mut chase, &s, &mut own, pos)));
+    }
+    assert!(sent.contains(&vec![0xC0, 9]), "{sent:?}");
+}
+
+/// Laps of `frames` from `at`: the messages of each lap, `opens` made heard 512 samples into every one.
+fn laps(chase: &mut ExternalChase, s: &Session, at: i64, blocks: i64, count: usize, opens: &[TrackId]) -> Vec<Vec<Vec<u8>>> {
+    let lap = |_| {
+        chase.start(s, Jump::Wrap, at);
+        let mut sent = messages(ext_block(chase, s, &mut [], at));
+        opens.iter().for_each(|&t| open(chase, s, t, at + 512));
+        for k in 1..blocks {
+            sent.extend(messages(ext_block(chase, s, &mut [], at + 512 * k)));
+        }
+        sent
+    };
+    (0..count).map(lap).collect()
+}
+
+/// Two ports, each with more to read than a lap has room for: both are restored, again and again, whether
+/// the laps are one block or two, and whether or not a track of each is made heard inside every lap.
+#[test]
+fn a_loop_shorter_than_the_readings_completes_each_of_them() {
+    let mut s = Session::default();
+    let tracks = ["One", "Two"].map(|name| {
+        let t = ext_track_on(&mut s, name, channel(u8::from(name == "Two")));
+        let mut ctrls = dense(20_000, 0);
+        ctrls.push(ctrl(0, 0, CtrlKind::Program, 9));
+        add_clip(&mut s, t, 0, 16 * BEAT, ctrls);
+        t
+    });
+    for (blocks, opens) in [(1, &tracks[..0]), (2, &tracks[..0]), (2, &tracks[..1]), (2, &tracks[..]), (3, &tracks[..])] {
+        let mut chase = ExternalChase::new();
+        let sent = laps(&mut chase, &s, 6 * BEAT, blocks, 60, opens);
+        for (from, to) in [(0, 30), (30, 60)] {
+            for program in [[0xC0, 9], [0xC1, 9]] {
+                let some = sent[from..to].iter().flatten().any(|m| m[..] == program);
+                assert!(some, "{program:x?} in laps {from} to {to} of {blocks} blocks, {} opened", opens.len());
+            }
+        }
+    }
+}
+
+/// What was read before an edit is not carried into the next lap, nor a reading of another position.
+#[test]
+fn a_reading_is_carried_on_only_for_the_same_position_and_session() {
+    let (s, ..) = two(20_000);
+    let at = 6 * BEAT;
+    let laps_until = |between: &dyn Fn(&mut ExternalChase)| {
+        let mut chase = ExternalChase::new();
+        (1..20).find(|_| {
+            let sent = laps(&mut chase, &s, at, 1, 1, &[]).concat();
+            between(&mut chase);
+            sent.contains(&vec![0xC0, 9])
+        })
+    };
+    assert!(laps_until(&|_| {}).is_some());
+    assert_eq!(laps_until(&ExternalChase::edited), None);
+    assert_eq!(laps_until(&|chase| chase.start(&s, Jump::Locate, at + 1)), None);
+    assert_eq!(laps_until(&|chase| chase.restart(at)), None);
+}
+
+/// The channels the output keeps a neighbor's programs back on stay named when the port's chase begins
+/// again: the latch of a recording, or a tempo re-anchor. A program held here instead would go with the
+/// group, ahead of one the output has kept since before.
+#[test]
+fn a_chase_begun_again_still_leaves_programs_to_the_output() {
+    let (s, a, _, key) = two(20_000);
+    let at = 6 * BEAT;
+    for again in [|c: &mut ExternalChase, t: &Track, at| c.start_track(t, at), |c: &mut ExternalChase, _: &Track, at| c.restart(at)] {
+        let mut chase = ExternalChase::new();
+        open(&mut chase, &s, a, at);
+        assert!(ext_block(&mut chase, &s, &mut [], at).is_empty());
+        again(&mut chase, s.track(a).unwrap(), at + 512);
+        assert_eq!(chase.banks_to_come(key).0, 1);
+        assert!(!chase.hold_program(key, 0, 40, 1));
+    }
+}
+
+/// Where a clip selected a bank or program of its own after a jump, no group is to come: live input is not
+/// told to wait for one.
+#[test]
+fn a_clips_own_program_after_a_jump_ends_the_wait_of_live_input() {
+    let (s, _, _, key) = two(20_000);
+    let mut chase = ExternalChase::new();
+    chase.start(&s, Jump::Locate, 6 * BEAT);
+    assert!(ext_block(&mut chase, &s, &mut [], 6 * BEAT).is_empty());
+    assert_eq!(chase.banks_to_come(key).1 & 1, 1);
+    chase.played(key, &[0xB0, 0, 5]);
+    chase.played(key, &[0xC0, 40]);
+    assert_eq!(chase.banks_to_come(key).1 & 1, 0);
+}
+
+/// The two ports of [`a_loop_shorter_than_the_readings_completes_each_of_them`], one's track made heard in
+/// every lap, so the other's reading stands aside through the rest of the lap. A tempo re-anchor, or the
+/// track's own clips moved, makes it a reading of something else: it does not go on.
+#[test]
+fn a_reading_standing_aside_is_dropped_when_its_position_means_something_else() {
+    let mut s = Session::default();
+    let tracks = ["One", "Two"].map(|name| {
+        let t = ext_track_on(&mut s, name, channel(u8::from(name == "Two")));
+        let mut ctrls = dense(20_000, 0);
+        ctrls.push(ctrl(0, 0, CtrlKind::Program, 9));
+        add_clip(&mut s, t, 0, 16 * BEAT, ctrls);
+        t
+    });
+    let at = 6 * BEAT;
+    let aside_after = |then: &dyn Fn(&mut ExternalChase)| {
+        let mut chase = ExternalChase::new();
+        laps(&mut chase, &s, at, 1, 1, &tracks[1..]);
+        assert!(chase.aside.key(at).is_some(), "it stands aside");
+        then(&mut chase);
+        chase.aside.key(at).is_some()
+    };
+    assert!(aside_after(&|_| {}));
+    assert!(!aside_after(&|chase| chase.restart(at)));
+    assert!(!aside_after(&|chase| chase.start_track(s.track(tracks[0]).unwrap(), at)));
+}

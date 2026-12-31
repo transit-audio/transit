@@ -64,7 +64,7 @@ fn descriptor(path: &std::path::Path) -> (u16, u64) {
 /// distance (exactly, on a clean line), the take starts at the press and holds every frame from it
 /// once, and the descriptor names the lead. At 4 s the input history (4 s, counted back from the
 /// newest captured frame) no longer holds the press's first frames: the lead starts at the earliest
-/// frame kept, marked shortened and approximate, as on main.
+/// frame kept, marked shortened. It is as exactly placed as a whole one; what it lacks is counted.
 #[test]
 fn a_punch_press_before_an_exact_latch_is_placed_on_the_latchs_line() {
     let (armed_at, after) = (800, 4);
@@ -97,7 +97,8 @@ fn a_punch_press_before_an_exact_latch_is_placed_on_the_latchs_line() {
         if press < kept_from {
             assert_eq!(seconds, "4");
             assert_eq!(flag & flags::SHORTENED, flags::SHORTENED, "{seconds} s: shortened, said");
-            assert!(approximate(&reader), "{seconds} s: a shortened lead is approximate");
+            assert!(!approximate(&reader), "{seconds} s: a shortened lead lies where it was played");
+            assert_eq!(recorder.press_missing(), kept_from - press, "{seconds} s: and says what it lacks");
         } else {
             assert_eq!(flag & (flags::SHORTENED | flags::PRESS_LOST | flags::DEGRADED_CLOCK), 0, "{seconds} s: the whole lead");
             assert!(!approximate(&reader));

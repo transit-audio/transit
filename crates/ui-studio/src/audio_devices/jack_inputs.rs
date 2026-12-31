@@ -8,6 +8,7 @@
 //! changes).
 
 use super::{SYSTEM_DEFAULT, device_label};
+use crate::StudioApp;
 use crate::audio_devices_io::IoEdit;
 use crate::mixer::MenuItem;
 use crate::theme::TOKENS;
@@ -21,8 +22,9 @@ pub const VIRTUAL_NOTE: &str = "An application playing several streams appears a
 /// The timing warning, under the checkbox and on the hover of each virtual device (rule 7).
 pub const TIMING_WARNING: &str =
     "Choosing a virtual device can change the server's buffer size or rate; transit then stops, keeps the take and reopens.";
-/// The hover of the monitor of transit's own output (rule 13).
-pub const FEEDBACK_HOVER: &str = "Monitoring this input plays the output back into itself.";
+/// The hover of the monitor of transit's own output (rule 13): what [`super::input_monitoring`]
+/// does with it.
+pub const FEEDBACK_HOVER: &str = "This input carries the output this session plays to: it is recorded but not monitored.";
 /// The I/O paths page's action (rule 5).
 pub const USE_CURRENT_PORTS: &str = "Use the current ports";
 /// The line beside it.
@@ -130,8 +132,8 @@ pub fn virtual_rows(ui: &mut egui::Ui, enabled: bool, on: &mut bool, controls: &
 
 /// The I/O paths page's port-mapping guard (rule 5): when the open virtual input's ports differ
 /// from the ones its paths were made over, a warning with both lists and Use the current ports,
-/// which works only while the transport is stopped (`stopped`). Nothing otherwise.
-pub fn ports_row(ui: &mut egui::Ui, io: &IoMap, stopped: bool, items: &mut Vec<MenuItem>) -> Option<IoEdit> {
+/// which works only while nothing is in its way (`blocker`, [`StudioApp::use_ports_blocker`]). Nothing otherwise.
+pub fn ports_row(ui: &mut egui::Ui, io: &IoMap, blocker: Option<&str>, items: &mut Vec<MenuItem>) -> Option<IoEdit> {
     if !io.ports_mismatch() {
         return None;
     }
@@ -142,12 +144,23 @@ pub fn ports_row(ui: &mut egui::Ui, io: &IoMap, stopped: bool, items: &mut Vec<M
     let detail = ports_detail(io);
     let r = ui.add(egui::Label::new(egui::RichText::new(&detail).color(TOKENS.text_dim).size(11.5)).wrap());
     items.push(MenuItem::at(ui, detail, "io_ports_detail".into(), r.rect));
-    let b = ui.add_enabled(stopped, egui::Button::new(USE_CURRENT_PORTS));
+    let b = ui.add_enabled(blocker.is_none(), egui::Button::new(USE_CURRENT_PORTS));
     items.push(MenuItem::at(ui, USE_CURRENT_PORTS.into(), "io_use_ports".into(), b.rect));
-    if b.on_hover_text(USE_PORTS_TIP).on_disabled_hover_text(transit_engine::USE_PORTS_STOPPED).clicked() {
+    if b.on_hover_text(USE_PORTS_TIP).on_disabled_hover_text(blocker.unwrap_or_default()).clicked() {
         edit = Some(IoEdit::UseCurrentPorts);
     }
     edit
+}
+
+impl StudioApp {
+    /// Why Use the current ports is off (rule 5), `None` when it can run: a lost audio side first, which
+    /// the engine knows only as a transport that is not free (#846).
+    pub(crate) fn use_ports_blocker(&self) -> Option<String> {
+        if let Some(dead) = self.dead_refusal() {
+            return Some(dead);
+        }
+        (self.record_engaged() || self.is_playing()).then(|| transit_engine::USE_PORTS_STOPPED.to_string())
+    }
 }
 
 /// "Paths read: output_FL, output_FR. Open now: output_FR, output_FL."

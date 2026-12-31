@@ -30,8 +30,12 @@ pub mod flags {
     pub const PRESS_LOST: u16 = 1 << 3;
     /// The input clock was degraded when the origin was taken.
     pub const DEGRADED_CLOCK: u16 = 1 << 4;
+    /// The start could not be placed on this audio: the file does not begin at the latch, and
+    /// nothing may place it from this descriptor. Only with a zero lead. A reader that does not know
+    /// the bit finds a reserved one set and does not verify the descriptor.
+    pub const NOT_PLACED: u16 = 1 << 5;
     /// Every defined bit.
-    pub const DEFINED: u16 = FINALIZED | ZERO_LEAD | SHORTENED | PRESS_LOST | DEGRADED_CLOCK;
+    pub const DEFINED: u16 = FINALIZED | ZERO_LEAD | SHORTENED | PRESS_LOST | DEGRADED_CLOCK | NOT_PLACED;
 }
 
 /// A finalized descriptor's fields.
@@ -147,7 +151,7 @@ impl TakeOrigin {
 
     /// Whether version 1 allows these flags with this lead: no reserved bit; a zero lead says why
     /// (genuinely none, or the press lost), and only a zero lead does; a shortened lead is not
-    /// zero; a finalized descriptor has both rates.
+    /// zero; a take that is not placed claims no lead; a finalized descriptor has both rates.
     fn valid(&self) -> bool {
         let f = self.flags;
         let has = |bit: u16| f & bit != 0;
@@ -157,6 +161,7 @@ impl TakeOrigin {
             && !(has(flags::ZERO_LEAD) && has(flags::PRESS_LOST))
             && (has(flags::ZERO_LEAD) || has(flags::PRESS_LOST)) == zero
             && !(has(flags::SHORTENED) && zero)
+            && !(has(flags::NOT_PLACED) && !zero)
             && self.session_rate != 0
             && self.file_rate != 0
     }

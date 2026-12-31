@@ -481,7 +481,7 @@ fn key_feeders(s: &Session, track: TrackId) -> (Vec<bool>, Vec<bool>) {
 
 #[path = "offline_prepare.rs"]
 mod prepare;
-pub use prepare::{RenderBuilder, prepare_track_pre_fader};
+pub use prepare::{RenderBuilder, TakenOut, prepare_track_pre_fader};
 
 #[cfg(test)]
 #[path = "offline_prime_tests.rs"]

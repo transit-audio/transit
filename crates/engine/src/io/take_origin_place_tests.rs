@@ -177,3 +177,63 @@ fn an_outcome_whose_track_is_gone_names_the_recording_by_its_file() {
     let names: Vec<String> = e.notices().since(from).map(|ev| ev.subject.name().to_string()).collect();
     assert_eq!(names, ["Vox_01.wav"]);
 }
+
+/// A shortened lead whose missing frames the plan carries (the writer counted them) says how much is
+/// missing, in the notice; the plan keeps the count over a save, for recovery.
+#[test]
+fn a_shortened_beginning_says_the_frames_its_plan_counted() {
+    let dir = transit_test_support::TestDir::new("origin-shortened-counted");
+    let mut e = Engine::default();
+    let vox = armed(&mut e);
+    let pv = dir.join("Audio Files/Vox_01.wav");
+    write_take(&pv, 3_000, &TakeOrigin { flags: flags::FINALIZED | flags::SHORTENED, ..origin(vox) });
+    let mut p = plan(vox, &pv, 48_000, vec![LeadPiece { at: 47_000, len: 1_000 }]);
+    p.takes[0].press_missing = Some(480);
+    let p: Recording = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+    let from = e.notices().mark();
+    let _ = place_pass(&mut e, &p, vec![(vox, pv.clone())], true, None);
+    let said: Vec<String> = e.notices().since(from).map(|ev| ev.reason.clone()).collect();
+    assert!(said.iter().any(|s| s.contains("480 frames (10 ms) from the Record press on are missing")), "{said:?}");
+}
+
+/// The press of a punch could not be located, and the audio from before its take was kept beside it:
+/// the take is placed as before and the notice says where that audio is. Without such a file it was
+/// unavailable, and the notice says that.
+#[test]
+fn a_lost_press_says_that_the_earlier_audio_was_kept_only_when_it_was() {
+    for kept in [true, false] {
+        let dir = transit_test_support::TestDir::new(&format!("origin-earlier-{kept}"));
+        let path = dir.join("Audio Files/Vox_01.wav");
+        let mut e = Engine::default();
+        let vox = armed(&mut e);
+        let lost = TakeOrigin { flags: flags::FINALIZED | flags::PRESS_LOST, lead_frames: 0, ..origin(vox) };
+        write_take(&path, 3_000, &lost);
+        let before = transit_model::earlier_audio_file(&path);
+        if kept {
+            std::fs::copy(&path, &before).unwrap();
+        }
+        let p = plan(vox, &path, 48_000, Vec::new());
+        let mark = e.message_pushes();
+        let _ = place_pass(&mut e, &p, vec![(vox, path.clone())], true, None);
+        assert_eq!(clips(&e, vox).len(), 1, "{kept}: placed either way");
+        let said = e.messages_since(mark).join("; ");
+        assert_eq!(said.contains("The earlier audio was unavailable"), !kept, "{said}");
+        assert_eq!(said.contains(&format!("Earlier audio was kept in a separate file at {}", before.display())), kept, "{said}");
+    }
+}
+
+/// Recovery says of a take it could not place that its completeness is not known: the notice that
+/// placing it gave, said again with that, not a second one.
+#[test]
+fn a_recovered_unplaced_take_says_that_its_completeness_is_not_known() {
+    let dir = transit_test_support::TestDir::new("origin-not-known");
+    let path = dir.join("Audio Files/Vox_01.wav");
+    let mut e = Engine::default();
+    let vox = armed(&mut e);
+    write_take(&path, 3_000, &TakeOrigin { pass: (PASS + 1).to_le_bytes(), ..origin(vox) });
+    let p = plan(vox, &path, 48_000, Vec::new());
+    let _ = place_recovered_pass(&mut e, &p, vec![(vox, path.clone())], None);
+    crate::io::describe_recovered(&mut e, p.pass_id.unwrap());
+    let said: Vec<String> = e.notices().events().map(|ev| ev.reason.clone()).collect();
+    assert_eq!(said, [format!("{} Whether it is complete is not known.", crate::take_origin::unplaced_text(&path))]);
+}

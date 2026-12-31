@@ -2,7 +2,7 @@
 
 A test is evidence when it can fail for the reason you claim.
 
-1. **Name the property**, not the function: `a_refused_edit_reaches_the_status_line_and_changes_nothing`,
+1. **Name the property**, not the function: `a_refused_edit_is_said_on_the_page_and_changes_nothing`,
    not `test_edit`.
 2. **Assert the number.** "Zero allocations in 1000 blocks", "latency is 256 frames", "peak is
    0.5", not "does not crash" or "output is non-empty".

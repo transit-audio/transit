@@ -342,6 +342,45 @@ fn the_history_holds_the_system_audio_pair_beside_the_device_channels() {
     assert!(out.chunks(4).any(|frame| frame[2] > 0.25 && frame[3] < -0.25), "the loopback reached the history");
 }
 
+/// A System Audio pair that is kept out of the mix (it is not heard) is in the history all the
+/// same: what a record start or a punch reads back is the capture, not the mix's silence.
+#[test]
+fn the_history_holds_a_system_audio_pair_that_is_not_heard() {
+    let device = format();
+    let fake = FakeBackend::new(device).with_capture(CH as u16, false).with_loopback(device);
+    let plan = ab::Backend::plan_capture(&fake, &ab::InputWish::default()).unwrap();
+    let mut recorder = Recorder::build(&fake, &plan.endpoint, &plan.attempts[0], None, None, true).unwrap();
+    recorder.start().unwrap();
+    recorder.attach_system_audio(crate::system_audio::open_on(&fake, None));
+    let browser: Vec<f32> = (0..480).flat_map(|_| [0.5, -0.5]).collect();
+    // Two packets ahead, as the capture's line holds before it delivers.
+    for _ in 0..2 {
+        assert!(fake.pump_loopback(480, &mut SliceSource { data: &browser, channels: 2 }));
+    }
+    let mut next = 0;
+    for reason in [
+        crate::system_audio::Monitoring::NotChecked,
+        crate::system_audio::Monitoring::OwnOutput,
+        crate::system_audio::Monitoring::Unknown,
+        crate::system_audio::Monitoring::AsioSession,
+        crate::system_audio::Monitoring::NoOutput,
+    ] {
+        recorder.monitor.set_system_monitoring(reason);
+        assert_eq!(recorder.monitor.withheld_system_channels(), Some((2, 2)), "{reason:?}: kept out of the mix");
+        let from = next;
+        for _ in 0..4 {
+            assert!(fake.pump_loopback(480, &mut SliceSource { data: &browser, channels: 2 }));
+        }
+        pump(&fake, device, &mut next, 4, 480, 0);
+        let history = recorder.input_history();
+        let mut out = Vec::new();
+        let span = history.read(history.generation(), from, &mut out).unwrap();
+        assert_eq!(span, Span { from, to: next }, "{reason:?}: every frame of the pass");
+        let carried = out.chunks(4).filter(|frame| frame[2] > 0.25 && frame[3] < -0.25).count();
+        assert!(carried > 480, "{reason:?}: the history holds the pair as captured ({carried} of {} frames)", out.len() / 4);
+    }
+}
+
 /// The capture callback commits each block to the input's history before the capture FIFO
 /// receives it, whatever the block and its chunking (the independent read's F1): the history is
 /// never behind what the take writer reads, which the press lead relies on when the writer's

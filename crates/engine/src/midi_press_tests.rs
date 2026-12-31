@@ -9,10 +9,10 @@ use crate::take_placement::{LeadPiece, PassPress};
 const T: TrackId = TrackId(1);
 
 fn on(offset: Samples, pitch: u8) -> RecEvent {
-    RecEvent { track: T, channel: 0, offset, msg: Msg::NoteOn { pitch, velocity: 90 } }
+    RecEvent { track: T, channel: 0, offset, tempo_shift: 0, msg: Msg::NoteOn { pitch, velocity: 90 } }
 }
 fn off(offset: Samples, pitch: u8) -> RecEvent {
-    RecEvent { track: T, channel: 0, offset, msg: Msg::NoteOff { pitch, velocity: 0 } }
+    RecEvent { track: T, channel: 0, offset, tempo_shift: 0, msg: Msg::NoteOff { pitch, velocity: 0 } }
 }
 
 /// Each built clip as (pass, range start, range end, note starts on the timeline).
@@ -107,6 +107,7 @@ fn press_pieces_that_disagree_with_their_length_place_the_press_events_linearly_
         midi_expected: false,
         midi_tracks: Vec::new(),
         unplaced: None,
+        followed: None,
     };
     // Claims 1,000 samples; its pieces total 1,100: not the lead they describe.
     let bad = PassPress {

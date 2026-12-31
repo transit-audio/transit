@@ -11,8 +11,8 @@ use transit_mix::{Message, NoteId};
 use transit_model::TrackId;
 use transit_playback::MidiTake;
 use transit_playback::midi_capture::CapturedEvent;
-use transit_playback::record::Unplaced;
 use transit_playback::record::start::Point;
+use transit_playback::record::{RecordedFile, Unplaced};
 use transit_playback::timeline_map::Position;
 
 const REASON: &str = "the audio input's timing was unstable at the start";
@@ -31,6 +31,7 @@ fn midi(t: TrackId) -> MidiTake {
         message: Message::NoteOn { key: 60, velocity: 100, id: NoteId::NONE },
         approximate: false,
         lead: 0,
+        tempo_shift: 0,
         unmapped: false,
         press: false,
         ticket: 0,
@@ -79,6 +80,60 @@ fn a_refused_audio_start_beside_a_placed_midi_pass_says_the_audio_was_not_placed
     assert!(s.track(vox).unwrap().clips().is_empty(), "the refused audio is never placed");
     let listed = transit_model::UnplacedTake::new(kept.display().to_string(), transit_engine::io::refused_start_reason(REASON), None, false);
     assert_eq!(s.unplaced_takes, vec![listed], "listed once, never retried, with the reason");
+}
+
+/// The kept file of `track` as its writer closed it: 4,800 mono frames at 48 kHz holding `capture`.
+fn recorded(track: TrackId, path: &std::path::Path, capture: transit_model::Capture) -> RecordedFile {
+    RecordedFile { path: path.to_path_buf(), track, frames: 4_800, channels: 1, rate: 48_000, from_latch: None, capture }
+}
+
+/// Not placed and complete are two facts (#846): the report and the listing say both. Without
+/// evidence it is not known, and that is said too.
+#[test]
+fn an_unplaced_recording_says_apart_whether_it_is_complete() {
+    use transit_model::{Capture, Completeness};
+    let held = Capture { rate: 48_000, known: true, ..Capture::default() };
+    for (held, completeness, said) in [
+        (held, Completeness::Complete, "the recording is complete"),
+        (Capture { gaps: 480, ..held }, Completeness::Missing, "it holds silence for 480 frames (10 ms) of lost input"),
+        (Capture { known: false, ..held }, Completeness::NotKnown, "whether it is complete is not known"),
+        (Capture::default(), Completeness::NotKnown, "whether it is complete is not known"),
+    ] {
+        let mut app = StudioApp::new(Engine::default(), None, Services::default());
+        let vox = track(&mut app, "audio", "Vox");
+        let kept = transit_test_support::TestDir::file("host-refused-capture", "wav").with_file_name("Vox_01 unplaced.wav");
+        let files = vec![recorded(vox, &kept, held)];
+        let unplaced = Unplaced { reason: REASON.into(), kept: vec![(vox, kept)], files, ..Unplaced::default() };
+        record(&mut app, (Vec::new(), None), Some(unplaced), None);
+        assert!(app.status.to_lowercase().contains(said), "{}", app.status);
+        let entry = &app.engine.session().unplaced_takes[0];
+        assert_eq!(entry.completeness(), completeness);
+        let listed = entry.to_string();
+        assert!(listed.contains(REASON) && listed.contains(said), "{listed}");
+    }
+}
+
+/// A punch that is not placed says how much of its file may be from before Record was pressed, in the
+/// report, the listing and the session's own record; and the facts a list of kept takes shows are
+/// stored apart from the words.
+#[test]
+fn an_unplaced_punch_discloses_audio_from_before_the_press_and_its_facts_are_stored() {
+    use transit_model::{Capture, KeptFor, TakePlacement};
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    let vox = track(&mut app, "audio", "Vox");
+    let kept = transit_test_support::TestDir::file("host-refused-before", "wav").with_file_name("Vox_01 unplaced.wav");
+    let held = Capture { rate: 48_000, known: true, before_press: 4_320, ..Capture::default() };
+    let (files, cause) = (vec![recorded(vox, &kept, held)], Some(KeptFor::StartFailed));
+    let unplaced = Unplaced { reason: REASON.into(), kept: vec![(vox, kept)], cause, files, ..Unplaced::default() };
+    record(&mut app, (Vec::new(), None), Some(unplaced), None);
+    let said = "up to its first 4320 frames (90 ms) may be from before Record was pressed";
+    assert!(app.status.contains(said), "{}", app.status);
+    let entry = &app.engine.session().unplaced_takes[0];
+    assert!(entry.to_string().contains(said), "{entry}");
+    assert_eq!(entry.capture(), Some(held));
+    let facts = entry.audio().expect("stored");
+    assert_eq!((facts.cause, &facts.placement, facts.track), (Some(KeptFor::StartFailed), &TakePlacement::NotPlaced, Some(vox)));
+    assert_eq!((facts.rate, facts.channels, facts.frames, facts.position), (48_000, 1, 4_800, None));
 }
 
 /// Ruling R-C: an unplaced start says its loss every time, on the same opened input too (unlike
@@ -213,4 +268,45 @@ fn a_placement_pending_for_300_ms_says_so_until_it_is_decided() {
     app.test_placement_pending = Some(false);
     app.watch_placement(true, t1 + ms(600));
     assert_eq!(app.status.shown(), "Something else");
+}
+
+/// Another session was opened while the pass counted in: its first track has the number of the one
+/// that recorded, and another rate. The kept file is listed and said by the name and the rate it was
+/// recorded with, and nothing names the unrelated track.
+#[test]
+fn a_kept_file_of_a_replaced_session_keeps_the_name_and_rate_it_was_recorded_with() {
+    use transit_model::{Capture, ChannelFormat, Session, TrackKind};
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    let vox = track(&mut app, "audio", "Vox");
+    let kept = transit_test_support::TestDir::file("host-refused-replaced", "wav").with_file_name("Vox_01 unplaced.wav");
+    let held = Capture { rate: 48_000, known: false, ..Capture::default() };
+    let (files, reason) = (vec![RecordedFile { from_latch: Some(0), ..recorded(vox, &kept, held) }], REASON.to_string());
+    let unplaced = Unplaced { reason, kept: vec![(vox, kept.clone())], files, ..Unplaced::default() };
+    app.note_pass_document();
+    let mut other = Session::new("Other", transit_time::SampleRate::new(44_100).unwrap());
+    while other.track(vox).is_none() {
+        other.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Unrelated"));
+    }
+    app.engine.replace_session(other);
+    record(&mut app, (Vec::new(), None), Some(unplaced), None);
+    let entry = &app.engine.session().unplaced_takes[0];
+    let facts = entry.audio().expect("stored");
+    assert_eq!((facts.track, facts.track_name.as_deref(), facts.session_rate, facts.position), (None, Some("Vox"), 48_000, None));
+    let names: Vec<&str> = app.engine.notices().events().map(|event| event.subject.name()).collect();
+    assert_eq!(names, ["Vox (Vox_01 unplaced.wav)"]);
+    assert!(app.status.contains(&kept.display().to_string()) && !app.status.contains("Unrelated"), "{}", app.status);
+}
+
+/// The same session still open: the track is named by its number and the name it has now.
+#[test]
+fn a_kept_file_of_the_open_session_is_said_of_its_track() {
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    let vox = track(&mut app, "audio", "Vox");
+    let kept = transit_test_support::TestDir::file("host-refused-same", "wav").with_file_name("Vox_01 unplaced.wav");
+    let files = vec![recorded(vox, &kept, transit_model::Capture::default())];
+    app.note_pass_document();
+    record(&mut app, (Vec::new(), None), Some(Unplaced { reason: REASON.into(), kept: vec![(vox, kept)], files, ..Unplaced::default() }), None);
+    let facts = app.engine.session().unplaced_takes[0].audio().expect("stored");
+    assert_eq!((facts.track, facts.track_name.as_deref(), facts.session_rate), (Some(vox), Some("Vox"), 48_000));
+    assert!(app.engine.notices().events().all(|event| event.subject.name() == "Vox"));
 }

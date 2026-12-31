@@ -578,6 +578,28 @@ fn cached_waveforms_and_live_peaks_scale_with_body_for_mono_stereo_and_loops() {
     }
 }
 
+/// A clip draws its waveform on a row over 28 points and only its name below that (the user
+/// guide's figures); a take lane reaches the same clip height on a track of 67 points.
+#[test]
+fn a_clip_draws_its_waveform_on_rows_over_28_points_and_in_take_lanes_from_67() {
+    let mut r = Rig::new(&[TrackHeight::Small]);
+    let clip = add_audio(&mut r, 1);
+    let map = Map { x0: 20.0, scroll: 0, spp: 32.0, grid: Default::default() };
+    // A lane's clip is drawn 3 points inside the lane, a row's 1 point inside the row.
+    let in_lane = |track: f32| (TAKE_H * track / 46.0).clamp(22.0, 220.0) - 6.0;
+    for (height, drawn) in [(24.0 - 2.0, false), (28.0 - 2.0, false), (29.0 - 2.0, true), (in_lane(66.0), false), (in_lane(67.0), true)] {
+        let s = r.app.engine.session();
+        let track = s.track(r.ids[0]).unwrap();
+        let rect = Rect::from_min_size(pos2(20.0, 20.0), vec2(128.0, height));
+        r.time += 0.02;
+        let mut out = r.ctx.run_ui(egui::RawInput { time: Some(r.time), ..Default::default() }, |ui| {
+            super::super::clips::draw_clip(ui.painter(), s, map, rect, track, &clip, &[], rect, false, 1.0, false);
+        });
+        assert_eq!(out.shapes.iter().any(|s| matches!(s.shape, Shape::Mesh(_))), drawn, "a clip {height} points tall");
+        out.textures_delta.clear();
+    }
+}
+
 #[test]
 fn reopen_and_revert_drop_previews_reset_lane_bases_and_ignore_old_ui_height() {
     for wheel in [false, true] {

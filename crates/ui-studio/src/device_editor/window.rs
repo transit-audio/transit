@@ -79,8 +79,8 @@ pub fn handles(plugin: &str) -> bool {
 /// The windows' memory between frames.
 #[derive(Debug, Default)]
 pub struct State {
-    /// The title bars' output meters' displayed levels by insert uid.
-    pub meters: HashMap<u64, f32>,
+    /// The title bars' output meters by insert uid.
+    pub(crate) meters: HashMap<u64, super::title_bar::OutputMeter>,
     /// The Compressor's gain-reduction meters' displayed reductions (dB) by insert uid.
     pub gr: HashMap<u64, f32>,
     /// The Compressor's operating points' displayed input levels (dB) by insert uid, once a level
@@ -88,6 +88,13 @@ pub struct State {
     pub dots: HashMap<u64, f32>,
     /// The Compressor's history rings by insert uid.
     pub history: HashMap<u64, crate::compressor_panel::history::History>,
+    /// Multiband Dynamics' meters by insert uid (#448).
+    pub(crate) band_meters: HashMap<u64, crate::multiband_panel::meters::MeterState>,
+    /// The refused edit Multiband Dynamics' panels show, by insert uid.
+    pub(crate) notes: HashMap<u64, crate::multiband_panel::note::Note>,
+    /// The handle last pressed in a device window, with its insert's uid: the arrow keys move it until
+    /// a press lands elsewhere or its window stops showing it (closed, collapsed, moved on).
+    pub(crate) armed: Option<(u64, egui::Id)>,
     /// Rows Add route revealed, by insert uid (view state for the session; the Macro Oscillator).
     pub pending: HashMap<u64, Vec<usize>>,
     /// The editor Escape closes.
@@ -391,10 +398,16 @@ pub(crate) fn end_frame(app: &mut StudioApp, ctx: &egui::Context) {
     st.meters.retain(|u, _| now.iter().any(|s| s.0 == *u));
     st.gr.retain(|u, _| now.iter().any(|s| s.0 == *u));
     st.dots.retain(|u, _| now.iter().any(|s| s.0 == *u));
+    st.band_meters.retain(|u, _| now.iter().any(|s| s.0 == *u));
+    st.notes.retain(|u, _| now.iter().any(|s| s.0 == *u));
     st.history.retain(|u, _| now.iter().any(|s| s.0 == *u));
     st.pending.retain(|u, _| now.iter().any(|s| s.0 == *u));
     st.collapsed.retain(|u| now.iter().any(|s| s.0 == *u));
     st.typing.retain(|u| now.iter().any(|s| s.0 == u.0));
+    // A handle nobody sees takes no arrow keys, and takes none again before a press.
+    if st.armed.is_some_and(|(u, _)| st.collapsed.contains(&u) || !now.iter().any(|s| s.0 == u)) {
+        st.armed = None;
+    }
     // A closed editor's preview requests and renders go (the workers end with no editor open).
     st.wave.retain(|u| now.iter().any(|s| s.0 == u));
     st.strike.retain(|u| now.iter().any(|s| s.0 == u));

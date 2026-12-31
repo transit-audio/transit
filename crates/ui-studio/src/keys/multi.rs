@@ -43,6 +43,12 @@ pub(super) struct Part {
     pub(super) off: i64,
     /// The span the roll edits (a looped clip's first pass), from its own start.
     pub(super) len: i64,
+    /// How early its notes may be put, from its own start ([`ClipView::first`]).
+    pub(super) first: i64,
+    /// The last tick its loop's cycle plays ([`ClipView::last`]).
+    pub(super) last: Option<i64>,
+    /// The clip sounds: unmuted, on an active track (ADR 0067 decision 9).
+    sounds: bool,
     pub(super) base: usize,
     pub(super) count: usize,
     src: Vec<usize>,
@@ -73,18 +79,40 @@ impl Composite {
             let off = cv.c0 - f0;
             let (base, count) = (out.notes.len(), cv.notes.len());
             out.notes.extend(cv.notes.iter().map(|n| Note { start: n.start + off, ..*n }));
-            out.parts.push(Part { clip, track: cv.track, off, len: cv.len, base, count, src: cv.note_src, color });
+            out.parts.push(Part {
+                clip,
+                track: cv.track,
+                off,
+                len: cv.len,
+                first: cv.first,
+                last: cv.last,
+                sounds: cv.sounds,
+                base,
+                count,
+                src: cv.note_src,
+                color,
+            });
         }
         Some(out)
     }
 
-    /// The ticks the editor shows content in: from the earliest open clip's start (never after the
-    /// foreground's) to the latest end, the foreground's end being `fg_full` (its arrangement
-    /// length, a looped clip's repeats included; the others' first passes).
-    pub(super) fn span(&self, fg_full: i64) -> (i64, i64) {
-        let lo = self.parts.iter().map(|p| p.off).min().unwrap_or(0).min(0);
-        let hi = self.parts.iter().map(|p| p.off + p.len).max().unwrap_or(0).max(fg_full);
-        (lo, hi)
+    /// Where the earliest open clip starts, never after the foreground's start.
+    pub(super) fn span_start(&self) -> i64 {
+        self.parts.iter().map(|p| p.off).min().unwrap_or(0).min(0)
+    }
+
+    /// The foreground clip sounds.
+    pub(super) fn front_sounds(&self) -> bool {
+        self.parts.first().is_some_and(|p| p.sounds)
+    }
+
+    /// The ticks the editor follows playback in (ADR 0067 decision 9): from the start of the earliest
+    /// open clip that sounds to the latest end of one, the gaps between them included. The
+    /// foreground ends at `fg_full` (its arrangement length, a looped clip's repeats included), the
+    /// others at their first passes. `None` when no open clip sounds.
+    pub(super) fn follow_span(&self, fg_full: i64) -> Option<(i64, i64)> {
+        let ends = self.parts.iter().enumerate().filter(|(_, p)| p.sounds).map(|(i, p)| (p.off, p.off + if i == 0 { fg_full } else { p.len }));
+        ends.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
     }
 
     pub(super) fn several(&self) -> bool {
@@ -121,23 +149,27 @@ impl Composite {
             .collect()
     }
 
-    /// The offset of the clip each note of `want` is in (0 for a note not found).
-    pub(super) fn offsets(&self, want: &[Note]) -> Vec<i64> {
-        self.owners(want).into_iter().map(|p| p.map_or(0, |p| p.off)).collect()
+    /// How early each note of `want` may start, in the roll's ticks: where its own clip's material
+    /// starts, or where the note is when it is stored earlier than that (#988).
+    pub(super) fn earliest(&self, want: &[Note]) -> Vec<i64> {
+        want.iter().zip(self.owners(want)).map(|(n, p)| p.map_or(0, |p| p.off + p.first).min(n.start)).collect()
     }
 
-    /// The earliest of `want`'s starts in its own clip (how far left they may move).
-    pub(super) fn local_min(&self, want: &[Note]) -> i64 {
-        want.iter().zip(self.offsets(want)).map(|(n, off)| n.start - off).min().unwrap_or(0)
+    /// How far left `want` may move together: never negative, so a move that asks for no time
+    /// change gets none.
+    pub(super) fn room(&self, want: &[Note]) -> i64 {
+        want.iter().zip(self.earliest(want)).map(|(n, first)| n.start - first).min().unwrap_or(0)
     }
 
     /// The clip a new note at `start` goes to: the foreground when it is the only one, else the
-    /// foreground or the first other clip whose span holds `start`; none outside every clip.
+    /// foreground or the first other clip whose span holds `start`, then one whose loop's cycle does
+    /// from before the clip's start (#992); none outside every clip.
     pub(super) fn target(&self, start: i64) -> Option<&Part> {
         if !self.several() {
             return self.parts.first();
         }
-        self.parts.iter().find(|p| start >= p.off && start < p.off + p.len)
+        let from = |lead: bool| self.parts.iter().find(move |p| start >= p.off + if lead { p.first } else { 0 } && start < p.off + p.len);
+        from(false).or_else(|| from(true))
     }
 }
 
@@ -240,8 +272,19 @@ impl StudioApp {
         }
         if self.keys.others.contains(&clip) {
             self.keys_foreground(clip);
+            self.keys.hand.resume();
+            self.keys_leave_repeats(clip);
         } else {
             self.open_keys(clip);
+        }
+    }
+
+    /// A looped clip that came to the front with only its repeats in view: the view goes to its
+    /// editable cycle, as opening it does (#966).
+    fn keys_leave_repeats(&mut self, clip: ClipId) {
+        let cycle = clip_view(self.engine.session(), clip).and_then(|v| v.editable_cycle());
+        if let Some((lo, _)) = cycle.filter(|&(_, end)| self.keys.scroll >= end as f64) {
+            self.keys.scroll = lo as f64;
         }
     }
 

@@ -6,7 +6,7 @@ use super::*;
 use crate::notice::{grouped, report, summary, summary_line};
 use serde_json::json;
 
-fn reasons() -> [Reason; 15] {
+fn reasons() -> [Reason; 18] {
     [
         Reason::Estimated,
         Reason::Shortened,
@@ -14,8 +14,19 @@ fn reasons() -> [Reason; 15] {
         Reason::Lost,
         Reason::Unverified,
         Reason::Unplaced(PathBuf::from("Audio Files/Bass_01.wav")),
+        Reason::Apart(crate::take_origin::Apart {
+            placed: true,
+            beginning: true,
+            frames: 3_840,
+            rate: 48_000,
+            file: Some(PathBuf::from("Audio Files/Bass_01 unplaced.wav")),
+            held: 3_840,
+            known: true,
+        }),
         Reason::MidiPressLost,
         Reason::MidiPressInterrupted,
+        Reason::MidiNotRecorded("3 notes played while the master was stopped were not recorded.".to_string()),
+        Reason::KeptBeforeClip("1 note played just before the restarted take is kept before the clip's start.".to_string()),
         Reason::RecoveredLead(crate::take_placement::recovered_lead_note(0.25, false)),
         Reason::LeadOnly(crate::take_placement::lead_only_note("Bass", 0.5, "1.1.1")),
         Reason::MidiUnrecovered,
@@ -58,6 +69,28 @@ fn each_reason_says_the_records_words_and_has_its_own_class() {
     let ids: Vec<&str> = reasons().iter().map(|r| r.class().id.0).collect();
     assert!(ids.iter().enumerate().all(|(k, id)| !ids[..k].contains(id)), "one class per reason: {ids:?}");
     assert!(CLASSES.iter().all(|c| reasons().iter().any(|r| r.class() == *c)), "every class has its reason");
+}
+
+/// A shortened beginning is the same outcome with its size counted: how much is missing after the
+/// press, apart from whether the take's timing was estimated.
+#[test]
+fn a_counted_shortened_beginning_says_how_much_is_missing() {
+    use crate::take_origin as o;
+    let by = |estimated| Reason::ShortenedBy { frames: 1_000, rate: 48_000, estimated };
+    assert_eq!(by(false).text(), format!("{} 1000 frames (21 ms) from the Record press on are missing.", o::SHORTENED));
+    assert_eq!(by(true).text(), format!("{} 1000 frames (21 ms) from the Record press on are missing.", o::SHORTENED_ESTIMATED));
+    assert_eq!((by(false).class(), by(true).class()), (SHORTENED, SHORTENED_ESTIMATED));
+}
+
+/// What a kept file's notice says of audio from before the press: that it may be there, and how much.
+#[test]
+fn a_kept_files_notice_discloses_audio_from_before_the_press_and_what_is_not_known() {
+    let held = transit_model::Capture { rate: 48_000, known: true, before_press: 192_000, ..transit_model::Capture::default() };
+    let text = |c| Reason::UnplacedCapture(PathBuf::from("Vox_01 unplaced.wav"), c).text();
+    let said = text(held);
+    assert!(said.ends_with("The recording is complete; up to its first 192000 frames (4000 ms) may be from before Record was pressed."), "{said}");
+    let said = text(transit_model::Capture { known: false, ..held });
+    assert!(said.contains("Whether it is complete is not known; up to its first 192000 frames"), "{said}");
 }
 
 /// Every recording class, its events said for several tracks at once: no class id appears in any
@@ -142,4 +175,42 @@ fn saying_the_same_identity_again_is_not_a_second_event() {
     let events: Vec<&Event> = e.notices().events().collect();
     assert_eq!(events.len(), 2, "another pass is another event");
     assert_eq!(summary(&grouped(events.iter().copied())[0]), "Recording start shortened (2): Track 0 (2 takes)");
+}
+
+/// Audio from before a placed take was kept beside it, the press in it not being located: the notice
+/// says where it is, never that it was unavailable.
+#[test]
+fn earlier_audio_kept_beside_a_take_is_never_said_to_be_unavailable() {
+    let kept = Reason::EarlierKept(PathBuf::from("Audio Files/Vox_01 before.wav"));
+    let said = "Recording starts slightly after you pressed Record. Earlier audio was kept in a separate file at Audio Files/Vox_01 before.wav.";
+    assert_eq!((kept.text().as_str(), kept.class()), (said, LOST));
+    let apart = Apart {
+        placed: true,
+        beginning: true,
+        frames: 10_344,
+        rate: 48_000,
+        file: Some(PathBuf::from("Audio Files/Vox_01 before.wav")),
+        held: 10_344,
+        known: false,
+    };
+    let listed = "audio from before a recorded take: holds the 10344 frames (216 ms) before it; where in them Record was pressed is not known";
+    assert_eq!(crate::take_origin::apart_reason(&apart), listed);
+}
+
+/// An outcome of a session that was replaced since: its track number names another track in the new
+/// one, so it is said of the track it was recorded on, by the name it had, and of its file.
+#[test]
+fn an_outcome_of_a_replaced_session_never_names_the_new_sessions_track() {
+    let mut e = Engine::default();
+    let track = tracks(&mut e, 1)[0];
+    let before = e.document_number();
+    let mut other = transit_model::Session::default();
+    let same = other.add_track(transit_model::TrackKind::Audio, transit_model::ChannelFormat::Mono, Some("Unrelated"));
+    e.replace_session(other);
+    assert_ne!(e.document_number(), before, "another document");
+    assert_eq!(same, track, "the number is used again");
+    let file = PathBuf::from("Audio Files/Vox_01 unplaced.wav");
+    e.say_recording_outcomes(None, &[Said::new(track, Reason::Unplaced(file.clone())).of_file(&file).recorded_on("Vox")]);
+    let names: Vec<&str> = e.notices().events().map(|event| event.subject.name()).collect();
+    assert_eq!(names, ["Vox (Vox_01 unplaced.wav)"]);
 }

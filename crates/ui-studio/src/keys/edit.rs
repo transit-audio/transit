@@ -33,8 +33,8 @@ impl StudioApp {
         Ok(out)
     }
 
-    /// Move the selection by `ticks` and `semitones` (clamped so no note leaves its clip's start or
-    /// the pitch range), one command per clip, one undo step.
+    /// Move the selection by `ticks` and `semitones` (clamped so no note goes earlier than its clip's
+    /// material or leaves the pitch range), one command per clip, one undo step.
     pub fn keys_move(&mut self, ticks: i64, semitones: i64) -> Result<(), String> {
         let Some(all) = self.keys_all() else { return Err("no clip".into()) };
         let sel = self.keys.selection.clone();
@@ -44,7 +44,7 @@ impl StudioApp {
             self.keys.selection = self.scale_apply_move(&pairs)?;
             return Ok(());
         }
-        let (dt, ds) = clamp_move(&sel, all.local_min(&sel), ticks, semitones);
+        let (dt, ds) = clamp_move(&sel, all.room(&sel), ticks, semitones);
         let groups = all.groups(&sel);
         if groups.is_empty() || (dt == 0 && ds == 0) {
             return Ok(());

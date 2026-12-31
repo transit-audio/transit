@@ -4,6 +4,7 @@
 //! (or a Cancel) keeps the stems already written and leaves no part file of the one it was on.
 
 use super::*;
+use crate::silent_stem_notice::{SilentStem, silent_stems};
 
 /// Export Stems a slice at a time.
 pub struct StemsJob {
@@ -17,6 +18,7 @@ pub struct StemsJob {
     current: Option<Bounce>,
     written: Vec<String>,
     report: Vec<String>,
+    silent: Vec<SilentStem>,
 }
 
 impl StemsJob {
@@ -32,6 +34,7 @@ impl StemsJob {
         let ids: Vec<TrackId> = tracks.iter().map(|x| x.0).collect();
         DiskReads::refuse(s, "file.bounce_stems", Some(&ids), r)?;
         make_dir(dir)?;
+        let silent = silent_stems(s, ids, r);
         let ext = transit_audio_io::encode_extension(opts.format);
         let stems = tracks
             .into_iter()
@@ -49,6 +52,7 @@ impl StemsJob {
             current: None,
             written: Vec::new(),
             report: Vec::new(),
+            silent,
         };
         job.begin()?;
         Ok(job)
@@ -72,6 +76,11 @@ impl StemsJob {
     /// Every file the job writes, in order.
     pub fn files(&self) -> Vec<PathBuf> {
         self.stems.iter().map(|(_, p)| p.clone()).collect()
+    }
+
+    /// The stems of [`Self::files`] that a muted group, VCA or aux leaves silent (#942).
+    pub fn silent_stems(&self) -> &[SilentStem] {
+        &self.silent
     }
 
     /// How far along the export is, from 0 to 1.

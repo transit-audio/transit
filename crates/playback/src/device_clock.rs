@@ -657,6 +657,13 @@ impl MaintainedClock {
     ) -> Result<crate::record::start::mapping::InputStart, &'static str> {
         self.service.prepare_recording(start)
     }
+    pub(crate) fn prepare_recording_with_edges(
+        &mut self,
+        start: crate::record::start::Reader,
+        edges: usize,
+    ) -> Result<(crate::record::start::mapping::InputStart, crate::record::start::edges::EdgeAsker), &'static str> {
+        self.service.prepare_recording_with_edges(start, edges)
+    }
     pub(crate) fn key(&self) -> ClockKey {
         self.service.key()
     }

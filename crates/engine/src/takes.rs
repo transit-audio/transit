@@ -179,6 +179,13 @@ fn drop_emptied(s: &mut Session, track: TrackId, had: &[bool]) {
     }
 }
 
+/// Remove the playlists a pass added past the first `before` that hold nothing: a take with nothing
+/// under it moved onto the active playlist and left its own empty.
+pub(crate) fn drop_new_empties(s: &mut Session, track: TrackId, before: usize) {
+    let had: Vec<bool> = s.track(track).map(|t| (0..t.playlists.len()).map(|i| i >= before).collect()).unwrap_or_default();
+    drop_emptied(s, track, &had);
+}
+
 fn had_clips(s: &Session, track: TrackId) -> Vec<bool> {
     s.track(track).map(|t| t.playlists.iter().map(|p| !p.clips.is_empty()).collect()).unwrap_or_default()
 }

@@ -22,6 +22,7 @@
 
 pub(crate) mod card;
 mod fake_json;
+pub(crate) mod input_monitoring;
 pub(crate) mod jack_buffer;
 mod jack_calibration;
 pub(crate) mod jack_inputs;
@@ -105,6 +106,9 @@ pub struct AudioDevicesLayout {
     pub calibration_measure: CalibrationLayout,
     /// The Output latency line (ADR 0072 section 5.1), while an output is open.
     pub output_latency: Option<String>,
+    /// The status on the row under it: estimating, or delay compensation off; `None` leaves the
+    /// row empty.
+    pub output_latency_status: Option<String>,
     /// The drivers of the chosen system that failed to load, as said under the Output list
     /// (native ASIO's per-driver diagnostics).
     pub diagnostics: Vec<String>,
@@ -212,6 +216,10 @@ pub struct AudioDevicesState {
     calibration_result: String,
     #[cfg(test)]
     pub(crate) fake_probe: Option<crate::hardware_measure::FakeProbe>,
+    /// What the open input's System Audio capture is taken to be (tests, without a loopback):
+    /// [`StudioApp::system_audio_monitoring`] reads it first.
+    #[cfg(test)]
+    pub(crate) test_system_monitoring: Option<Option<transit_playback::system_audio::Monitoring>>,
     /// How long the window's measurement counts as having run (tests): the waits of
     /// `poll_measure` read this instead of the wall clock.
     #[cfg(test)]
@@ -230,6 +238,8 @@ pub struct AudioDevicesState {
     pub(crate) injected_backend: Option<(Option<transit_playback::telemetry::StreamStats>, Option<transit_playback::telemetry::StreamStats>)>,
     /// The wake counters sampled at the last panel refreshes (output, input), for the rates.
     wake_rates: (WakeRate, WakeRate),
+    /// Keeps the Output latency line's estimating status readable while timing flickers.
+    pub(crate) estimating: output_latency::EstimatingHold,
     /// A native ASIO driver's settings panel that is open; its result arrives when it closes.
     pub(crate) panel: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     /// The driver whose settings the window's "Driver settings" opened with fake devices (tests).
@@ -502,26 +512,29 @@ impl StudioApp {
 
     /// Why the native ASIO Calibration line's Measure is off, `None` when it can run: it times
     /// the driver as it is open, so the window's choices must be the open ones.
-    pub(crate) fn calibration_blocker(&self, draft: &AudioConfig) -> Option<&'static str> {
+    pub(crate) fn calibration_blocker(&self, draft: &AudioConfig) -> Option<String> {
         if self.measuring_kind() == Some(crate::hardware_measure::MeasureKind::Insert) {
-            return Some("A hardware insert measurement is running.");
+            return Some("A hardware insert measurement is running.".into());
         }
         #[cfg(test)]
         if self.audio_devices.fake_probe.is_some() {
             return None;
         }
-        let Some(player) = self.player.as_ref().filter(|p| !p.silent) else { return Some("Measuring needs the open audio device.") };
+        if let Some(dead) = self.dead_refusal() {
+            return Some(dead);
+        }
+        let Some(player) = self.player.as_ref().filter(|p| !p.silent) else { return Some("Measuring needs the open audio device.".into()) };
         if !(player.native_backend && devices::is_asio_system(Some(&player.device_system))) {
-            return Some("Apply Native ASIO first: Measure times the open driver.");
+            return Some("Apply Native ASIO first: Measure times the open driver.".into());
         }
         if player.calibration_key.is_none() {
-            return Some("The driver's input is not open with its output: there is no loop to time.");
+            return Some("The driver's input is not open with its output: there is no loop to time.".into());
         }
         if !self.draft_is_open(draft) {
-            return Some("Apply the changes first: Measure times the driver as it is open.");
+            return Some("Apply the changes first: Measure times the driver as it is open.".into());
         }
         if self.exclusive_blocked_by_playback() {
-            return Some("Stop the transport to measure.");
+            return Some("Stop the transport to measure.".into());
         }
         None
     }
@@ -575,18 +588,20 @@ impl StudioApp {
             self.status.set(NULL_AUDIO_SAVED);
             return Ok(());
         }
-        let (opened, captured) = if self.player.is_some() || self.audio_devices.fake.is_some() {
+        let (opened, captured, recording) = if self.player.is_some() || self.audio_devices.fake.is_some() {
+            let recording = self.ended_recording();
             let captured = match self.reconnect_with_player(true) {
                 Ok(captured) => {
                     self.reopen.reconnected();
                     captured
                 }
                 Err(error) => {
-                    self.player_requests.fail(&mut self.status, error.clone());
+                    let line = recording.map_or_else(|| error.clone(), |recording| format!("{recording} {error}"));
+                    self.player_requests.fail(&mut self.status, line);
                     return Err(error);
                 }
             };
-            (self.opened(), captured)
+            (self.opened(), captured, recording)
         } else {
             self.audio_devices.notes.clear();
             self.status.set("Audio devices saved. Audio is off in this run (--no-audio); they open at the next start.");
@@ -608,7 +623,7 @@ impl StudioApp {
         if !captured {
             said.push_str(" Audio recovered from the document state; live plug-in state was unavailable after the audio fault.");
         }
-        self.status.set(said);
+        self.say_reopened(recording, said);
         self.audio_devices.notes = notes; // pitch: kept device notes (text), not a note list
         Ok(())
     }

@@ -7,6 +7,7 @@ mod tempo_scene;
 mod clip_width;
 mod compressor_detector;
 mod filter_zero_latency_golden;
+mod multiband_meters;
 mod offline_goldens;
 mod plan_parity;
 mod prepared_params;

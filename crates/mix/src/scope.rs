@@ -372,6 +372,14 @@ impl ScopeTap {
         self.write.store(w.wrapping_add(frames), Ordering::Release);
     }
 
+    /// Frames written in all (wrapping): unchanged between two looks means the render wrote nothing
+    /// in between (bypassed, stopped or switched off), and `now.wrapping_sub(before)` is how many it
+    /// wrote, also across the wrap.
+    #[must_use]
+    pub fn written(&self) -> usize {
+        self.write.load(Ordering::Acquire)
+    }
+
     /// Copies the last `out.len()` frames (at most the ring holds; older ones read 0.0) in time
     /// order, the newest last. Returns how many frames the ring has ever received, saturated at
     /// `out.len()`.
@@ -468,6 +476,13 @@ impl ScopeHub {
         self.get_samples(track, uid).map_or(0, |t| t.read(out))
     }
 
+    /// Frames the render has written to an insert's tap in all (see [`ScopeTap::written`]); `None`
+    /// with no tap.
+    #[must_use]
+    pub fn frames_written(&self, track: TrackId, uid: u64) -> Option<usize> {
+        self.get(track, uid).map(|t| t.written())
+    }
+
     /// Copies the last `out.len()` frames of an insert's tap (see [`ScopeTap::read`]); 0 with no tap.
     pub fn frames(&self, track: TrackId, uid: u64, out: &mut [f32]) -> usize {
         self.get(track, uid).map_or(0, |t| t.read(out))
@@ -545,6 +560,30 @@ mod tests {
         assert_eq!(t.read(&mut out), 8);
         assert!(out.iter().all(|x| (*x - 0.5).abs() < 1e-6));
         assert!((t.gain_reduction_db() - 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_frames_written_are_counted_while_enabled_and_their_difference_holds_across_the_wrap() {
+        let t = Arc::new(ScopeTap::new());
+        let hub = ScopeHub::default();
+        hub.register(TrackId(4), 7, &t);
+        t.push(&block(0.25, 64), 64, 0.0, None);
+        assert_eq!(hub.frames_written(TrackId(4), 7), Some(0), "a disabled tap counts nothing");
+        assert_eq!(hub.frames_written(TrackId(5), 7), None, "another track has no tap");
+        t.set_enabled(true);
+        t.push(&block(0.25, 64), 64, 0.0, None);
+        assert_eq!(hub.frames_written(TrackId(4), 7), Some(64));
+        t.set_enabled(false);
+        t.set_enabled(true);
+        assert_eq!(t.written(), 64, "switching the tap leaves the count");
+        // 20 frames before the count wraps: 64 more end at 44, 64 on.
+        t.write.store(usize::MAX - 19, Ordering::Relaxed);
+        let before = t.written();
+        t.push(&block(0.5, 64), 64, 0.0, None);
+        assert_eq!((t.written(), t.written().wrapping_sub(before)), (44, 64));
+        let mut out = [0.0f32; 65];
+        t.read(&mut out);
+        assert!(out[0] < 0.9 && out[1..].iter().all(|x| (*x - 1.0).abs() < 1e-6), "the newest 64 are those written across the wrap");
     }
 
     #[test]

@@ -47,7 +47,9 @@ impl StudioApp {
         let mut out = Vec::new();
         for (part, indices) in self.quantize_groups(&all) {
             let mut local: Vec<Note> = indices.iter().map(|i| all.notes[part.base + i]).map(|n| Note { start: n.start - part.off, ..n }).collect();
-            transit_midi::ops::quantize(&mut local, &self.ui.keys.quantize.options());
+            // The command's own limits: a note stays where the clip plays it (#991).
+            let options = QuantizeOptions { earliest: part.first, latest: part.last.unwrap_or(i64::MAX), ..self.ui.keys.quantize.options() };
+            transit_midi::ops::quantize(&mut local, &options);
             out.extend(local.into_iter().map(|n| Note { start: n.start + part.off, ..n }));
         }
         out

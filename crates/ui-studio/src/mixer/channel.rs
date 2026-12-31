@@ -193,8 +193,19 @@ fn name_row(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: 
         let r = tag(p, tag_row, right, "FX", TOKENS.text_muted);
         right = r.min.x - 4.0;
     }
-    // A muted or inactive channel dims its name.
-    let ink = if t.inactive || t.mixer.mute { TOKENS.text_faint } else { TOKENS.text };
+    // A track silenced by a plug-in the engine took out: the circle-alert, left of the tags, for
+    // as long as it is silenced; its tooltip says what happened and how to get the track back.
+    if let Some(tip) = app.silenced_tip(id) {
+        let size = cs::UNRESPONSIVE_SIZE;
+        let mark = crate::host::silenced::paint_mark(p, pos2(right - size / 2.0, row.center().y));
+        let resp = ui.interact(mark.intersect(clip), ui.id().with(("strip_silenced", id.0)), Sense::hover());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &tip));
+        resp.on_hover_text(&tip);
+        (sl.silenced, sl.silenced_tip) = (r4(mark), tip);
+        right = mark.min.x - 4.0;
+    }
+    // A muted or inactive channel dims its name (the main bus has no mute: `Track::muted`).
+    let ink = if t.inactive || t.muted() { TOKENS.text_faint } else { TOKENS.text };
     let name_r = Rect::from_min_max(row.min, pos2(right, row.max.y));
     text_in(p, &NAME, &t.name, ink, name_r, Align2::LEFT_CENTER);
     sl.name_rect = r4(row);
@@ -426,8 +437,10 @@ fn pan(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &Trac
     sl.pan_text = pan_text;
 }
 
-/// M S / R I: the kit's toggles. The main bus has M, Mono, Dim and Ref ([`super::main_bus`]); an
-/// unavailable toggle stays, ghosted, so every strip keeps its layout.
+/// M S / R I: the kit's toggles. The main bus has Mono, Dim and Ref ([`super::main_bus`]) beside a
+/// ghosted M: it has no mute (ADR 0058 decision 12), so its M takes no click, shows no state and
+/// offers no MIDI mapping, whatever the session stores. An unavailable toggle stays, ghosted, so
+/// every strip keeps its layout.
 #[allow(clippy::too_many_arguments)]
 fn toggles(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &Track, a: &Anatomy, sl: &mut StripLayout, menu: &mut Vec<MenuItem>) {
     let id = t.id;
@@ -442,7 +455,7 @@ fn toggles(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &
         None => (own(m.record_arm), own(m.input_monitor), !main && t.kind.has_playlist(), !main && t.kind == TrackKind::Audio),
     };
     let cells: [(&str, Role, Lit, &str, bool); 4] = [
-        ("M", Role::Mute, own(m.mute), "mix.mute", true),
+        ("M", Role::Mute, own(t.muted()), "mix.mute", t.can_mute()),
         ("S", Role::Solo, own(m.solo), "mix.solo", !main),
         ("R", Role::Arm, arm, "mix.record_arm", can_arm),
         ("I", Role::Monitor, monitor, "mix.input_monitor", can_monitor),
@@ -462,6 +475,7 @@ fn toggles(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &
             ui,
             &resp,
             match (label, group.is_some()) {
+                ("M", _) if main => crate::help::Id::MixerStripMasterMute,
                 ("M", _) => crate::help::Id::MixerStripMute,
                 ("S", _) => crate::help::Id::MixerStripSolo,
                 ("R", false) => crate::help::Id::MixerStripArm,
@@ -473,6 +487,10 @@ fn toggles(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &
         let resp = match (&group, label) {
             (Some(g), "R" | "I") => resp.on_hover_text(g.tip(label == "R")),
             (None, "R") => match crate::group_arm::frozen_arm_tip(t) {
+                Some(tip) => resp.on_hover_text(tip),
+                None => resp,
+            },
+            (None, "I") => match crate::system_audio_monitor::tip(app, t) {
                 Some(tip) => resp.on_hover_text(tip),
                 None => resp,
             },
@@ -505,6 +523,7 @@ fn toggles(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &
     }
     if !main && group.is_none() {
         sl.placement = crate::placement_surface::paint(app, ui, p, t, a.toggles[2], TOKENS.surface_panel, clip);
+        sl.not_monitored = crate::system_audio_monitor::paint(app, ui, p, t, a.toggles[3], TOKENS.surface_panel, clip);
     }
     if main {
         super::main_bus::monitor_toggles(app, ui, p, clip, [a.toggles[1], a.toggles[2], a.toggles[3]], sl);
@@ -517,7 +536,7 @@ fn toggles(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &
 fn fader_and_meter(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &Track, a: &Anatomy, vol_db: f32, sl: &mut StripLayout) {
     let id = t.id;
     let main = t.kind == TrackKind::Master;
-    let lay = kit_fader::paint(p, a.fader, kit_fader::Variant::Channel, vol_db, t.mixer.mute);
+    let lay = kit_fader::paint(p, a.fader, kit_fader::Variant::Channel, vol_db, t.muted());
     let travel = rect(lay.track);
     let column = Rect::from_min_max(a.fader.min, pos2(a.fader.min.x + kit_fader::CHANNEL_FADER_W, a.fader.max.y));
     let me = Target::Fader(id);

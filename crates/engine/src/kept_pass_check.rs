@@ -588,10 +588,11 @@ pub(crate) fn check_raw_records(journal: &Journal, manifest: &Manifest) -> Resul
     if h.device_rate == 0 {
         return damage("the journal has no device rate");
     }
-    if journal.records.iter().any(|r| !h.tracks.contains(&r.track)) {
+    let of_parts = || journal.parts.events.iter().map(|e| e.track);
+    if journal.records.iter().map(|r| r.track).chain(of_parts()).any(|t| !h.tracks.contains(&t)) {
         return damage("a journal record is on a track its header does not name");
     }
-    let raw: BTreeSet<_> = journal.records.iter().map(|r| r.track).collect();
+    let raw: BTreeSet<_> = journal.records.iter().map(|r| r.track).chain(of_parts()).collect();
     let kept: BTreeSet<_> = manifest.midi_tracks.iter().map(|t| t.track).collect();
     if raw != kept {
         return damage("the journal's tracks are not the manifest's");

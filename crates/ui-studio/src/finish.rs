@@ -529,7 +529,7 @@ impl StudioApp {
         if f.without_external {
             p["without_external"] = json!(true);
         }
-        self.capture_plugin_states()?;
+        self.capture_for_command()?;
         match transit_engine::cmd::bounce_job(&self.engine, &p) {
             Ok(job) => {
                 self.finish.job = Some(job);
@@ -558,7 +558,7 @@ impl StudioApp {
         if f.without_external {
             p["without_external"] = json!(true);
         }
-        self.capture_plugin_states()?;
+        self.capture_for_command()?;
         match transit_engine::cmd::bounce_consolidated_job(&self.engine, &p) {
             Ok(job) if job.files().iter().any(|x| x.exists()) && self.finish.replace != Replace::Yes => {
                 self.finish.replace = Replace::Asking;
@@ -614,7 +614,7 @@ impl StudioApp {
         if f.without_external {
             p["without_external"] = json!(true);
         }
-        self.capture_plugin_states()?;
+        self.capture_for_command()?;
         match transit_engine::cmd::bounce_paths_job(&self.engine, &p) {
             Ok(job) if job.files().iter().any(|x| x.exists()) && self.finish.replace != Replace::Yes => {
                 self.finish.replace = Replace::Asking;
@@ -827,7 +827,7 @@ pub fn rename_field(app: &mut StudioApp, ctx: &egui::Context) {
     egui::Area::new(egui::Id::new("rename_area")).order(egui::Order::Foreground).fixed_pos(area.min).show(ctx, |ui| {
         let field = egui::TextEdit::singleline(&mut r.text).id(id).font(FontId::proportional(13.0)).margin(vec2(4.0, 2.0)).desired_width(w - 8.0);
         let resp = crate::chrome::field(ui, |ui| ui.add_sized(vec2(w, area.height().max(20.0)), field));
-        (lost, has) = (resp.lost_focus(), resp.has_focus());
+        (lost, has) = (resp.lost_focus(), crate::widgets::value_typing::holds_keyboard(&resp));
     });
     if esc {
         return;

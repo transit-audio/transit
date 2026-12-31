@@ -87,7 +87,7 @@ pub(super) type Scripted = (PortKey, i64, u8);
 /// which receive the master's transport over DIN and are also connected over USB, so their echoes
 /// arrive on their own inputs. Transport buttons at their default (on) for every input. With
 /// `follow` false no sync source is chosen (the buttons path as without following).
-fn rig_with_followers(name: &str, follow: bool) -> (Rig, PortKey, PortKey, PortKey) {
+pub(super) fn rig_with_followers(name: &str, follow: bool) -> (Rig, PortKey, PortKey, PortKey) {
     let fake = Fake::default();
     let drum = fake.add_input("Drum");
     let keys = fake.add_input("Keys");
@@ -100,6 +100,7 @@ fn rig_with_followers(name: &str, follow: bool) -> (Rig, PortKey, PortKey, PortK
         r.until("the followed port is open", |r| r.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|g| g.source_opening.is_some()));
     }
     r.until("every input is open", |r| r.app.player.as_ref().unwrap().midi_status().is_ok_and(|s| s.open_inputs == 3));
+    r.until_session_plays();
     (r, drum, keys, brute)
 }
 
@@ -644,6 +645,7 @@ pub(super) fn follow_with_clips(name: &str) -> (Rig, PortKey) {
     r.run("midi.sync_input", json!({"port": port_json_of(&drum), "mode": "transport_and_clock"})).unwrap();
     r.until("following", |r| r.app.follow_view(&r.app.sync_world()).state == "following");
     r.until("the followed port is open", |r| r.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|g| g.source_opening.is_some()));
+    r.until_session_plays();
     (r, drum)
 }
 
@@ -726,4 +728,34 @@ fn a_local_stop_and_panic_while_following_always_silence_transit() {
     assert!(seen.iter().any(|s| (225..260).contains(&s.0) && s.2), "the local Play did not join");
     quiet(74, 218, "after a local Stop with the master running (and Panic)");
     quiet(266, 440, "after a join, the master's Stop inside a clip, a local Stop and Panic");
+}
+
+/// #846: the followed master's Start, which the audio thread makes by itself, is the first thing that
+/// happens in a session created after another one had been followed. Where it stops is that session's
+/// position; until then the session is at its own start.
+#[test]
+fn a_followed_start_makes_the_position_the_new_sessions_own() {
+    let (mut r, drum, ..) = rig_with_followers("rig-follow-new-session", true);
+    let mut before = None;
+    frame_loop(&mut r, &drum, 420, 120.0, &mut |n, r| match n {
+        24 => vec![(drum.clone(), -1_000_000, START)],
+        120 => vec![(drum.clone(), -1_000_000, STOP)],
+        130 if before.is_none() => {
+            before = Some(r.app.player.as_ref().unwrap().position());
+            r.run("session.new", json!({})).unwrap();
+            Vec::new()
+        }
+        155 => {
+            assert_eq!((r.app.retained(), r.app.engine.transport.position), (0, 0), "the new session's start");
+            Vec::new()
+        }
+        160 => vec![(drum.clone(), -1_000_000, START)],
+        180 => vec![(drum.clone(), -1_000_000, STOP)],
+        _ => Vec::new(),
+    });
+    let before = before.unwrap();
+    assert!(before > 80_000, "the session before was followed to {before}");
+    let at = r.app.player.as_ref().unwrap().position();
+    assert!(!r.app.is_playing() && (15_000..30_000).contains(&at), "stopped at {at}: {}", r.app.status);
+    assert_eq!((r.app.retained(), r.app.engine.transport.position), (at, at));
 }

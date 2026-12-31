@@ -259,6 +259,7 @@ pub fn bar(app: &mut StudioApp, ui: &mut Ui) {
                 if button(app, ui, "record", Icon::Record, (recording && counting.is_none()) || pulse, TOKENS.record).clicked() {
                     let _ = app.run("transport.record", json!({}));
                 }
+                recording_ended_warning(app, ui);
                 if button(app, ui, "cycle", Icon::Loop, cycle, TOKENS.loop_region).clicked() {
                     let _ = app.run("options.loop_playback", json!({"value": !cycle}));
                 }
@@ -295,6 +296,18 @@ pub fn bar(app: &mut StudioApp, ui: &mut Ui) {
                 });
             });
         });
+}
+
+/// Beside Record, while the status line keeps why the last recording ended by itself: the warning glyph, with
+/// that sentence on hover.
+fn recording_ended_warning(app: &mut StudioApp, ui: &mut Ui) {
+    app.arrange.layout.transport.remove("record_warning");
+    let Some(text) = app.status.until_used().map(str::to_string) else { return };
+    let (r, resp) = ui.allocate_exact_size(vec2(16.0, BUTTON_SIZE.y), Sense::hover());
+    icons::paint(ui.painter(), r.center(), Icon::Warning, 12.0, TOKENS.text);
+    app.arrange.layout.transport.insert("record_warning".to_string(), [r.min.x, r.min.y, r.max.x, r.max.y]);
+    crate::help::hover(ui, &resp, Id::TransportRecord);
+    resp.on_hover_text(text);
 }
 
 fn readout(ui: &mut Ui, text: &str, w: f32, color: Color32, help: Id) {

@@ -181,6 +181,17 @@ impl StudioApp {
         if self.audio_devices.measuring.is_some() {
             return Err("a measurement is already running".into());
         }
+        // The engine knows a lost audio side only as a transport that is not free.
+        if let Some(dead) = self.dead_refusal() {
+            return Err(dead);
+        }
+        // An insert is timed through the mix's input, which an input that is not monitored leaves
+        // silent; a loop is timed on the device's own.
+        if kind == MeasureKind::Insert
+            && let Some(why) = self.unheard_return()
+        {
+            return Err(why);
+        }
         let (out, back) = self.engine.hardware_measurement(send, ret).map_err(|e| message(&e))?;
         // The plan must know the table (and so the pair's sinks) as it is now.
         self.sync_io();

@@ -1,8 +1,9 @@
 //! The panel's controls write the right parameters (ADR 0053 slice 3a: "controls write the right
-//! parameters"): each knob, solo and power button to its parameter and back (a stored value moves
+//! parameters"): each knob, solo and power button of the front to its parameter and back (a stored value moves
 //! the control), a drag or a toggle as one undo step, an automation lane moving the control (ADR
 //! 0053 D7: nothing else is drawn), typed values on every knob (the Value entry rule), the factory
-//! preset equal to the defaults and recalled whole, and a help entry on every control drawn.
+//! preset equal to the defaults and recalled whole. That no parameter lacks a control or a help entry
+//! is `detail_tests`'.
 
 use super::test_rig::{SLOT, T, info, mid};
 use serde_json::json;
@@ -22,7 +23,7 @@ const KNOBS: [(&str, &str); 9] = [
 ];
 
 #[test]
-fn every_control_the_panel_draws_reads_its_parameter_and_nothing_else_is_drawn() {
+fn every_control_of_the_front_reads_its_parameter() {
     let (t, tr) = T::open();
     let p = t.panel(tr);
     let knobs: Vec<(&str, &str)> = p.knobs.iter().map(|k| (k.param.as_str(), k.label.as_str())).collect();
@@ -34,16 +35,6 @@ fn every_control_the_panel_draws_reads_its_parameter_and_nothing_else_is_drawn()
     let mut buttons: Vec<&str> = p.buttons.iter().map(|b| b.param.as_str()).collect();
     buttons.sort_unstable();
     assert_eq!(buttons, ["high_on", "high_solo", "low_on", "low_solo", "mid_on", "mid_solo"]);
-    // The rows are exactly these: the crossovers, thresholds, ratios and times wait for their
-    // installments and are not exposed early.
-    let mut rows: Vec<String> = t.window(tr).rows.iter().map(|r| r.param.clone()).collect();
-    rows.sort();
-    let mut all: Vec<String> = KNOBS.iter().map(|(k, _)| k.to_string()).chain(buttons.iter().map(|b| b.to_string())).collect();
-    all.sort();
-    assert_eq!(rows, all);
-    for id in ["xover_low", "xover_high", "low_thr_down", "low_thr_up", "low_ratio_down", "low_attack"] {
-        assert!(!rows.contains(&id.to_string()), "{id} is not on the panel yet");
-    }
 }
 
 #[test]
@@ -212,19 +203,4 @@ fn neutral_is_the_defaults_over_the_top_is_apart_and_each_recall_restores_every_
     }
     seen.sort();
     assert_eq!(seen, ["Neutral", "Over the top"], "both recalled");
-}
-
-#[test]
-fn every_control_the_panel_draws_has_a_help_entry() {
-    let (t, tr) = T::open();
-    for r in t.window(tr).rows {
-        assert!(super::help(&r.param).is_some(), "{} has no help entry", r.param);
-    }
-    // Every entry the panel names is in the catalog.
-    for id in ["depth", "time", "downward", "upward", "input", "output", "low_gain", "mid_solo", "high_on"] {
-        let h = super::help(id).unwrap();
-        assert!(crate::help::entry(h).is_some(), "{id}: {} not in the catalog", h.key());
-    }
-    // Negative control: a parameter the panel does not draw has none yet.
-    assert!(super::help("low_thr_down").is_none() && super::help("xover_low").is_none());
 }

@@ -1,5 +1,6 @@
 //! Mixer, insert, send and automation commands.
 
+use super::mix_mute::noted;
 use super::*;
 use crate::cmd;
 use serde_json::json;
@@ -9,13 +10,15 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!("mix.volume", "Set Volume", [], None, "{tracks?, db: -144..12 | delta_db}", has_selection, volume),
         cmd!("mix.pan", "Set Pan", [], None, "{tracks?, pan: -1..1, index?: 0|1}", has_selection, pan),
-        cmd!("mix.mute", "Mute", [], Some("Shift+M"), "{tracks?, value?: bool}", has_selection, |e, p| toggle(
-            e,
-            p,
+        cmd!(
             "mix.mute",
-            |s, t, v| set_grouped(s, t, "mute", |tr| tr.mixer.mute = v),
-            |tr| tr.mixer.mute
-        )),
+            "Mute",
+            [],
+            Some("Shift+M"),
+            "{tracks?, value?: bool}; the Master has no mute: it is skipped and `notice` says so",
+            has_selection,
+            super::mix_mute::mute
+        ),
         cmd!("mix.solo", "Solo", [], Some("Shift+S"), "{tracks?, value?: bool, exclusive?: bool}", has_selection, solo),
         cmd!("mix.solo_safe", "Solo Safe", [], None, "{tracks?, value?: bool}", has_selection, |e, p| toggle(
             e,
@@ -35,7 +38,8 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({}))
         }),
         cmd!("mix.clear_mutes", "Clear All Mutes", [], None, "{}", always, |e, _| {
-            for t in &mut e.session_mut().tracks {
+            // The Master has no mute to clear (`mix.mute`): its stored field stays as the file has it.
+            for t in e.session_mut().tracks.iter_mut().filter(|t| t.can_mute()) {
                 t.mixer.mute = false
             }
             Ok(json!({}))
@@ -178,11 +182,19 @@ pub fn specs() -> Vec<CommandSpec> {
             "Add Automation Breakpoint",
             [],
             None,
-            "{track?, param: volume|pan|mute|send_a_level|plugin:a:<id>, at, value, from?}",
+            "{track?, param: volume|pan|mute|send_a_level|plugin:a:<id>, at, value, from?}; the Master has no Mute lane: it is skipped and `notice` says so",
             has_selection,
             set_point
         ),
-        cmd!("automation.write_range", "Write Automation", [], None, "{track?, param, start?, end?, value}", has_selection, write_range),
+        cmd!(
+            "automation.write_range",
+            "Write Automation",
+            [],
+            None,
+            "{track?, param, start?, end?, value}; the Master has no Mute lane: it is skipped and `notice` says so",
+            has_selection,
+            write_range
+        ),
         cmd!("automation.clear", "Clear Automation", [], None, "{track?, param?, start?, end?}", has_selection, clear_lane),
         cmd!(
             "automation.thin",
@@ -194,12 +206,24 @@ pub fn specs() -> Vec<CommandSpec> {
             |e, p| thin(e, p, false)
         ),
         cmd!("automation.thin_all", "Thin All", ["Edit", "Automation"], None, "{tolerance?: 0.1}", has_tracks, |e, p| thin(e, p, true)),
-        cmd!("automation.write_to_current", "Write to Current", ["Edit", "Automation"], Some("Cmd+/"), "{tracks?}", has_range, |e, p| write_current(
-            e, p, false
-        )),
-        cmd!("automation.write_to_all", "Write to All Enabled", ["Edit", "Automation"], Some("Cmd+Alt+/"), "{tracks?}", has_range, |e, p| {
-            write_current(e, p, true)
-        }),
+        cmd!(
+            "automation.write_to_current",
+            "Write to Current",
+            ["Edit", "Automation"],
+            Some("Cmd+/"),
+            "{tracks?}; a Master on its Mute view is skipped and `notice` says so",
+            has_range,
+            |e, p| write_current(e, p, false)
+        ),
+        cmd!(
+            "automation.write_to_all",
+            "Write to All Enabled",
+            ["Edit", "Automation"],
+            Some("Cmd+Alt+/"),
+            "{tracks?}; the Master gets no Mute lane and `notice` says so",
+            has_range,
+            |e, p| { write_current(e, p, true) }
+        ),
         cmd!(
             "automation.volume_to_clip_gain",
             "Convert Volume Automation to Clip Gain",
@@ -705,9 +729,14 @@ fn lane_param(p: &Value, cmd: &str) -> Result<AutoParam> {
 }
 
 /// With `from` (a write pass's previous point), the points between `from` and `at` are removed first.
+/// The Master has no Mute lane: it is left out, and `notice` says so.
 fn set_point(e: &mut Engine, p: &Value) -> Result<Value> {
-    let tracks = tracks_required(e, "automation.set_point", p)?;
+    let given = tracks_required(e, "automation.set_point", p)?;
     let param = lane_param(p, "automation.set_point")?;
+    let tracks = super::mix_mute::with_lane(e, &given, &param);
+    if tracks.is_empty() {
+        return Ok(noted(json!({}), true));
+    }
     let at = position_param(e, "automation.set_point", p, "at")?.unwrap_or(e.session().edit.selection.start).max(0);
     let from = position_param(e, "automation.set_point", p, "from")?;
     let v = p.get("value").and_then(Value::as_f64).filter(|v| v.is_finite()).ok_or_else(|| bad("automation.set_point", "`value` required"))? as f32;
@@ -721,12 +750,16 @@ fn set_point(e: &mut Engine, p: &Value) -> Result<Value> {
             lane.set_point(at, v);
         }
     }
-    Ok(json!({"at": at, "value": v}))
+    Ok(noted(json!({"at": at, "value": v}), tracks.len() < given.len()))
 }
 
 fn write_range(e: &mut Engine, p: &Value) -> Result<Value> {
-    let tracks = tracks_required(e, "automation.write_range", p)?;
+    let given = tracks_required(e, "automation.write_range", p)?;
     let param = lane_param(p, "automation.write_range")?;
+    let tracks = super::mix_mute::with_lane(e, &given, &param);
+    if tracks.is_empty() {
+        return Ok(noted(json!({}), true));
+    }
     let r = range_param(e, "automation.write_range", p)?;
     let v = p.get("value").and_then(Value::as_f64).filter(|v| v.is_finite()).ok_or_else(|| bad("automation.write_range", "`value` required"))? as f32;
     let s = e.session_mut();
@@ -736,7 +769,7 @@ fn write_range(e: &mut Engine, p: &Value) -> Result<Value> {
             tr.lane_mut(&param).write_range(r.start, r.end, v, def);
         }
     }
-    Ok(json!({}))
+    Ok(noted(json!({}), tracks.len() < given.len()))
 }
 
 /// The static (non-automated) value of a parameter on a track.
@@ -829,25 +862,40 @@ fn thin(e: &mut Engine, p: &Value, all: bool) -> Result<Value> {
 fn write_current(e: &mut Engine, p: &Value, all: bool) -> Result<Value> {
     let tracks = tracks_required(e, "automation.write_to_current", p)?;
     let r = range_param(e, "automation.write_to_current", p)?;
-    let s = e.session_mut();
+    // The lanes each track gets. The Master has no Mute lane: it is left out, and `notice` says so.
+    let mut skipped = false;
+    let mut plan: Vec<(TrackId, Vec<AutoParam>)> = Vec::new();
     for t in &tracks {
-        if let Some(tr) = s.track_mut(*t) {
-            let params: Vec<AutoParam> = if all {
-                let mut v = vec![AutoParam::Volume, AutoParam::Pan(0), AutoParam::Mute];
-                v.extend(tr.automation.iter().map(|l| l.param.clone()));
-                v.sort();
-                v.dedup();
-                v
-            } else {
-                vec![AutoParam::parse(&tr.view).unwrap_or(AutoParam::Volume)]
-            };
+        let Some(tr) = e.session().track(*t) else { continue };
+        let mut params: Vec<AutoParam> = if all {
+            let mut v = vec![AutoParam::Volume, AutoParam::Pan(0), AutoParam::Mute];
+            v.extend(tr.automation.iter().map(|l| l.param.clone()));
+            v.sort();
+            v.dedup();
+            v
+        } else {
+            vec![AutoParam::parse(&tr.view).unwrap_or(AutoParam::Volume)]
+        };
+        let before = params.len();
+        params.retain(|param| !super::mix_mute::no_mute_lane(tr, param));
+        skipped |= params.len() < before;
+        if !params.is_empty() {
+            plan.push((*t, params));
+        }
+    }
+    if plan.is_empty() {
+        return Ok(noted(json!({}), skipped));
+    }
+    let s = e.session_mut();
+    for (t, params) in plan {
+        if let Some(tr) = s.track_mut(t) {
             for param in params {
                 let v = current_value(tr, &param);
                 tr.lane_mut(&param).write_range(r.start, r.end, v, v);
             }
         }
     }
-    Ok(json!({}))
+    Ok(noted(json!({}), skipped))
 }
 
 /// Clip-gain envelope value in dB. An empty envelope contributes nothing, and the last point holds.

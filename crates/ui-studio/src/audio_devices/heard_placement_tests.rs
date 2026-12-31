@@ -164,8 +164,7 @@ fn pass(tag: &str, setup: Setup, apply: bool, onset_frame: u64) -> Landing {
         // The heard delay reaches the plan on the host once the audio thread published it: waited
         // for itself, never assumed after a number of blocks. A pass that ended first (a refused
         // start) is said with its reason below.
-        transit_rt::testing::stall::until("the heard shift is latched into the plan", || {
-            t.frames(1);
+        super::placement_rig::wait_for_a_thread(&mut t, "the heard shift is latched into the plan", |t| {
             t.app.take_plan.as_ref().is_none_or(|p| p.takes.iter().all(|k| k.placement.is_some_and(|p| p.shift.is_some())))
         });
         super::placement_rig::assert_starts_placed(&t, tag);

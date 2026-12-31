@@ -123,7 +123,7 @@ impl EditorWanted {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::RefCell;
     thread_local! { static LOG: RefCell<Vec<(log::Level, String)>> = const { RefCell::new(Vec::new()) }; }
@@ -137,12 +137,20 @@ mod tests {
         }
         fn flush(&self) {}
     }
-    fn setup(pending: bool) -> StudioApp {
+    /// What this thread logs from here on is kept for [`logged`].
+    pub(crate) fn capture_log() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             log::set_logger(&Capture).unwrap();
             log::set_max_level(log::LevelFilter::Info);
         });
+        LOG.with(|l| l.borrow_mut().clear());
+    }
+    pub(crate) fn logged() -> Vec<String> {
+        LOG.with(|l| l.borrow().iter().map(|(_, text)| text.clone()).collect())
+    }
+    fn setup(pending: bool) -> StudioApp {
+        capture_log();
         let mut app = crate::tests::app();
         let (request, _) = crate::ControlRequest::new(
             "audio.fake_devices",

@@ -31,7 +31,7 @@ pub(crate) use take_lanes::takes_shown;
 pub(crate) use tracks::*;
 
 use crate::StudioApp;
-use crate::theme::{self, CLIP_NAME_H, RULER_H, TOKENS};
+use crate::theme::{self, CLIP_HEADER_MIN_H, CLIP_NAME_H, RULER_H, TOKENS};
 use egui::{Align2, Color32, CursorIcon, FontId, Id, LayerId, Order, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
 use transit_model::{Clip, ClipContent, ClipId, ClipLoop, Session, Track, TrackId, TrackKind};
@@ -43,7 +43,7 @@ pub(crate) const EDGE: f32 = 6.0;
 /// Opacity of a loop-drag ghost cycle and the notes drawn in it.
 pub(crate) const GHOST_ALPHA: f32 = 0.45;
 /// Width (points) of the loop handle's hot zone, measured back from a clip's right edge.
-const LOOP_ZONE_W: f32 = 20.0;
+const LOOP_ZONE_W: f32 = 26.0;
 /// Room under the rows for the Add Track buttons: the gap, three rows of buttons, a margin.
 const ADD_STACK_H: f32 = 8.0 + 60.0 + 22.0 + 8.0;
 /// Quick-add buttons: height, the gap between them, and the reserved right-hand slot.
@@ -114,7 +114,7 @@ pub fn zone(rect: R4, pos: Pos2, audio: bool) -> DragKind {
         DragKind::TrimStart
     } else if rect[2] - pos.x <= edge {
         DragKind::TrimEnd
-    } else if rect[3] - rect[1] < 22.0 {
+    } else if rect[3] - rect[1] < CLIP_HEADER_MIN_H {
         DragKind::Move
     } else if pos.y - rect[1] <= CLIP_NAME_H && rect[2] - pos.x <= LOOP_ZONE_W.min(w / 3.0) {
         DragKind::Loop
@@ -189,9 +189,17 @@ pub struct TrackRow {
     pub monitor: R4,
     /// The recording timing badge beside R while armed (ADR 0073 rule 3.1); None without one.
     pub placement: Option<crate::placement_surface::Badge>,
+    /// The badge on I while the track's System Audio input is recorded but not monitored.
+    pub not_monitored: Option<crate::system_audio_monitor::Badge>,
     /// What R and I show: a track's own state, or a group's over its members (#779).
     pub arm_lit: crate::widgets::toggle::Lit,
     pub monitor_lit: crate::widgets::toggle::Lit,
+    /// What M shows, and whether it takes a press: the Master has no mute, so its M is a ghost
+    /// that is never lit.
+    #[serde(skip)]
+    pub mute_lit: crate::widgets::toggle::Lit,
+    #[serde(skip)]
+    pub mute_available: bool,
     pub volume: R4,
     /// The group this track sits in (slice 2c), its depth, and for a group: collapsed or not,
     /// its disclosure triangle, and how many member clips its collapsed lane summarizes.
@@ -217,6 +225,10 @@ pub struct TrackRow {
     /// The unresponsive-plug-in marker beside the subtitle (empty: none, #213), and its rect.
     pub unresponsive: String,
     pub unresponsive_rect: R4,
+    /// The marker of a track silenced by a plug-in the engine took out: its tooltip (empty:
+    /// none) and its rect (the status dot on a compact header).
+    pub silenced: String,
+    pub silenced_rect: R4,
     /// The track's automation mode on the header (#516): the chip's form, its rect (the dot's for
     /// the dot form, the ring's for the ring form; zero when not shown), the mode's word, and the
     /// chip's widget id.

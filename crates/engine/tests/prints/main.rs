@@ -14,4 +14,5 @@ mod group_solo;
 mod implied_solo_stems;
 mod long_renders;
 mod offline_latency;
+mod silent_stems;
 mod unreadable_take;

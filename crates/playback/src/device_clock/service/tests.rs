@@ -501,3 +501,38 @@ fn settled_goes_on_an_invalid_stamp_on_silence_and_on_stop() {
     assert!(!ui.poll_with(|| Some(now + SETTLE_GAP_NS + 1)).settled, "a judgment older than the gap is not taken");
     drop(pump);
 }
+
+/// The worker answers for the boundaries of a recording long after its start was placed, and gives them up when
+/// it ends.
+#[test]
+fn the_worker_places_the_boundaries_of_a_recording_after_its_start() {
+    let key = ClockKey { generation: 73, domain: 90, direction: Direction::Input };
+    let (mut observer, observations) = observation_lane(key, 48_000);
+    let reader = ClockReader { inner: Box::new(Reader { observations, fitter: ClockFitter::new(key), origin: HostOrigin::default() }) };
+    let (mut pump, _, _, mut placements) = prepare(reader);
+    let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(1));
+    let start = control.prepare().unwrap();
+    let (placement, input) = mapping::pair(start.clone(), key);
+    let (timer, mut asker) = edges::pair(key, 8, Arc::clone(&pump.state.finished));
+    placements.push(placement.with_edges(timer)).ok().unwrap();
+    let mut now = 0;
+    let mut run = |pump: &mut Pump, blocks: usize| {
+        for _ in 0..blocks {
+            now = offer(&mut observer);
+            assert!(pump.step(|| Some(now)));
+        }
+    };
+    run(&mut pump, 32);
+    let position = crate::timeline_map::Position { sample: 100, fraction: 0, denominator: 1 };
+    assert!(publisher.start(start.ticket(), start::Point { host_ns: 1_100_000_000, output_frame: 22, position }));
+    run(&mut pump, 1_000);
+    assert_eq!(input.frame(), Ok(Some(4_800)));
+    let end = edges::Edge { part: 0, end: true };
+    assert_eq!(asker.ask(end, Some(5_000_000_000)), None);
+    run(&mut pump, 400);
+    assert_eq!(asker.answers(), [edges::Heard { edge: end, input: Some(192_000), estimated: false }]);
+    asker.ask(edges::Edge { part: 1, end: false }, Some(100_000_000_000));
+    run(&mut pump, 1);
+    drop(pump);
+    assert_eq!(asker.answers().iter().map(|heard| heard.input).collect::<Vec<_>>(), [None]);
+}

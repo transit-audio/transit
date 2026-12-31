@@ -73,6 +73,7 @@ impl Rig {
             midi_expected: false,
             midi_tracks: Vec::new(),
             unplaced: None,
+            followed: None,
         });
         crate::host::testing::set_guard_recording(app, true);
         app.start_play(at, None, Some(LOOP));

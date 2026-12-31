@@ -1,4 +1,5 @@
 //! The callback's transport: start latches, record and count-in, transport changes, commands and the consumed position.
+use super::pass_boundary::{ClosedBy, EndedBy};
 use super::*;
 
 impl Transport {
@@ -310,6 +311,7 @@ impl Transport {
                 _ => None,
             };
         }
+        self.boundary_latched(ticket, point, live.engine().session());
         self.recording = true;
         self.pass = Some(ticket);
         // The press path's view of this pass's press from now on (`Audio::follow_press`).
@@ -353,6 +355,8 @@ impl Transport {
             return ActionResult::RecordingCancelled;
         }
         self.end_count_in();
+        self.boundary_closed(live.engine().session(), ClosedBy::AnotherRecord);
+        self.boundary_stopped(live.engine().session(), EndedBy::Closed);
         let was_playing = self.playing;
         if let Err(error) = self.change(Some(from), false, None) {
             self.record_start.fail(ticket, StartFailure::of(ActionResult::Timeline(error)));
@@ -467,6 +471,13 @@ impl Transport {
                     return ActionResult::InvalidPosition;
                 }
                 self.end_count_in();
+                // A real-time render starts as an offline one does, from a reset mix: a plug-in
+                // taken out earlier is tried again, so a track it silenced while the transport was
+                // stopped is not missing from the whole file. The render's Play is the one applied
+                // while its capture is armed (the transport is stopped then).
+                if self.render_tap.as_ref().is_some_and(|tap| tap.state() == crate::realtime_render::TapState::Armed) {
+                    live.reset();
+                }
                 self.change(Some(from), true, looped).map(|()| {
                     self.render_position = from;
                     self.end = end;
@@ -512,6 +523,9 @@ impl Transport {
             }
             action_lane::Event::Action { payload: Command::Recording(on), .. } => {
                 self.recording = on;
+                if !on {
+                    self.boundary_closed(live.engine().session(), ClosedBy::RecordOff);
+                }
                 // A record-off ends the pass at the frame it is applied at: the next one consumed,
                 // the first this block renders, which no longer captures (ADR 0069 section 1.5).
                 if let (false, Some(ticket)) = (on, self.pass.take()) {
@@ -523,6 +537,8 @@ impl Transport {
                 return ActionResult::Event(live.queue_event(&event));
             }
             action_lane::Event::Stop { .. } => {
+                self.boundary_closed(live.engine().session(), ClosedBy::Stop);
+                self.boundary_stopped(live.engine().session(), EndedBy::Closed);
                 self.end_count_in();
                 let result = self.change(None, false, None);
                 self.playing = false;
@@ -603,7 +619,7 @@ impl Transport {
         };
         shared.publish_position(shown, self.map_fp);
         shared.output_frame.store(self.timeline.next_output(), Ordering::Relaxed);
-        shared.playing.store(self.playing, Ordering::Relaxed);
+        shared.playing.store(self.playing, Ordering::Release);
         Ok(())
     }
 }

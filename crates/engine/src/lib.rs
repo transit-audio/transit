@@ -43,10 +43,12 @@ pub mod recording_notice;
 pub mod retime;
 pub mod score;
 pub mod shifted_writing;
+pub mod silent_stem_notice;
 pub mod slice_detect;
 pub mod step_input;
 pub mod take_laps;
 pub(crate) mod take_origin;
+pub mod take_parts;
 pub mod take_placement;
 pub mod takes;
 pub mod tempo_lock;
@@ -291,6 +293,8 @@ pub struct Engine {
     short_laps: u64,
     /// What the engine said to the musician as notices (`notice`; recording outcomes first).
     notices: notice::NoticeLog,
+    /// Documents opened so far ([`Engine::document_number`]).
+    documents: u64,
     /// What loading the open session said ([`Engine::load_notes`]).
     load_notes: Vec<String>,
     /// Ordinals given to recording passes without an identity, for their notices' occurrence.
@@ -381,6 +385,7 @@ impl Engine {
             notices: notice::NoticeLog::default(),
             load_notes: Vec::new(),
             local_passes: 0,
+            documents: 0,
             history_limit: 200,
             clipboard: Clipboard::default(),
             clipboard_before: None,
@@ -659,8 +664,15 @@ impl Engine {
         &mut Arc::make_mut(&mut self.doc).edit.zoom
     }
 
+    /// Which document this is, counted since the engine began: a track number of another one names
+    /// nothing here.
+    pub fn document_number(&self) -> u64 {
+        self.documents
+    }
+
     /// Replace the whole document (open / new); clears history.
     pub fn replace_session(&mut self, s: Session) {
+        self.documents += 1;
         self.transient_cache = cmd::TransientCache::default();
         self.acid_cache = cmd::AcidCache::default();
         log_route_loops(&s);
@@ -838,6 +850,30 @@ impl Engine {
             for entry in entries {
                 if !doc.unplaced_takes.contains(entry) {
                     Arc::make_mut(doc).unplaced_takes.push(entry.clone());
+                }
+            }
+        }
+    }
+
+    /// Store `facts` on the listed takes they are of, in every history step ([`io::describe_kept`]).
+    pub(crate) fn describe_unplaced_takes(&mut self, facts: &[io::KeptFacts]) {
+        let of = |entry: &transit_model::UnplacedTake| match entry {
+            transit_model::UnplacedTake::File { path, audio: None, .. } => facts.iter().find(|f| f.path.display().to_string() == *path),
+            _ => None,
+        };
+        let any = |doc: &Session| doc.unplaced_takes.iter().any(|entry| of(entry).is_some());
+        if !any(&self.doc) {
+            return;
+        }
+        self.session_mut();
+        for doc in std::iter::once(&mut self.doc).chain(self.undo.iter_mut().chain(&mut self.redo).map(|h| &mut h.doc)) {
+            if !any(doc) {
+                continue;
+            }
+            for entry in &mut Arc::make_mut(doc).unplaced_takes {
+                if let Some(known) = of(entry) {
+                    let held = known.capture.or_else(|| entry.capture());
+                    *entry = entry.clone().captured(held).described(known.audio.clone());
                 }
             }
         }

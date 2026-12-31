@@ -63,6 +63,9 @@ pub(crate) struct State {
     pub waiting: Vec<ButtonEvent>,
     recovering: bool,
     pub dispatching: bool,
+    /// What is dispatched is a device's own transport message (MIDI Start, Stop, MMC), not a button
+    /// the musician taught the application.
+    pub from_device: bool,
     emitted: BTreeMap<String, u64>,
     held: BTreeSet<(u64, String, u8, u8, u8)>,
     prefs: transit_model::TransportProfiles,
@@ -303,11 +306,12 @@ impl StudioApp {
                 Path::Source(message) => {
                     cut |= message == crate::host::lifecycle::SourceMessage::Stop;
                     let generation = followed.as_ref().map_or(0, |(s, _)| s.source_generation);
-                    if let Some(label) = self.admit_source_message(&event, message, generation)
-                        && let Some(line) =
-                            self.midi_transport.line(&event.device, event.raw.host_arrival_ns, format!("Transport from {}: {label}", event.device))
-                    {
-                        self.status.set(line);
+                    let kept = self.engine.session().unplaced_takes.len();
+                    if let Some(label) = self.admit_source_message(&event, message, generation) {
+                        let text = self.with_kept_since(kept, format!("Transport from {}: {label}", event.device));
+                        if let Some(line) = self.midi_transport.line(&event.device, event.raw.host_arrival_ns, text) {
+                            self.status.set(line);
+                        }
                     }
                     running = self.running_for_buttons();
                     recording = self.record_engaged_for_buttons();
@@ -337,9 +341,8 @@ impl StudioApp {
             if !prefs.transport_buttons {
                 continue;
             }
-            let action =
-                decode(event.raw.message(), prefs.mmc_device_id, self.engine.session()).or_else(|| self.midi_transport.learned(&event, &prefs));
-            let Some(action) = action else { continue };
+            let own = decode(event.raw.message(), prefs.mmc_device_id, self.engine.session());
+            let Some(action) = own.or_else(|| self.midi_transport.learned(&event, &prefs)) else { continue };
             // Duplicate filtering judges fresh state (record section 2, pending-locate
             // equivalence): drain and refresh first, then decide, before `transport.locate` moves
             // the playhead and the selection for a Locate that would be suppressed.
@@ -374,9 +377,16 @@ impl StudioApp {
             if command == "transport.record" {
                 self.press_pass.controller_arrival = Some(event.raw.host_arrival_ns);
             }
-            self.midi_transport.dispatching = true;
+            let kept = self.engine.session().unplaced_takes.len();
+            // Two facts, both needed for as long as the command runs, and only then: that a controller
+            // sent it, and that it is a device's own message and not a button taught by hand. Without the
+            // second a drum machine's Stop discards a count-in's audio
+            // (`a_stop_from_a_device_in_the_count_in_keeps_the_audio`). The count above is for the line
+            // about the command below, which must not take the place of where that audio is
+            // ([`Self::with_kept_since`]).
+            (self.midi_transport.dispatching, self.midi_transport.from_device) = (true, own.is_some());
             let result = self.run(command, params);
-            self.midi_transport.dispatching = false;
+            (self.midi_transport.dispatching, self.midi_transport.from_device) = (false, false);
             self.press_pass.controller_arrival = None;
             // An unarmed Record is refused; it keeps its own line below. Other refusals end here.
             if result.is_err() && !refused {
@@ -414,7 +424,7 @@ impl StudioApp {
                 self.record_hint = Some((self.last_frame.unwrap_or_default(), text.clone()));
                 text
             } else {
-                format!("Transport from {}: {}", event.device, action.label())
+                self.with_kept_since(kept, format!("Transport from {}: {}", event.device, action.label()))
             };
             if let Some(line) = self.midi_transport.line(&event.device, event.raw.host_arrival_ns, text) {
                 self.status.set(line);
@@ -424,6 +434,15 @@ impl StudioApp {
 }
 
 impl StudioApp {
+    /// `line`, and after it what became of a recording it ended when that is kept and not placed
+    /// (`listed`: the kept takes listed before): the line must not take the place of where it is.
+    fn with_kept_since(&self, listed: usize, line: String) -> String {
+        match &self.pass_report {
+            Some(report) if self.engine.session().unplaced_takes.len() > listed => format!("{line}. {report}"),
+            _ => line,
+        }
+    }
+
     /// `event` still passes the Player's admission (its opening, switch, guard and cutoffs).
     fn still_admitted(&self, event: &ButtonEvent) -> bool {
         let Some(player) = &self.player else { return true };

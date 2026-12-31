@@ -65,6 +65,12 @@ semver = { workspace = true, optional = true }
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 
+# The screens' visible areas, to put the main window back where it was (`screens.rs`). The versions
+# winit draws with, with features winit already turns on: nothing is built again.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "=0.2.2", features = ["NSScreen"] }
+objc2-foundation = { version = "=0.2.2", features = ["NSArray", "NSGeometry", "NSThread"] }
+
 [build-dependencies]
 # Icon + VERSIONINFO for transit.exe; build.rs only uses it when the target is Windows.
 winresource = "0.1"

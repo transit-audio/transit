@@ -26,6 +26,7 @@ fn note(track: TrackId, frame: u64) -> CapturedEvent {
         message: transit_mix::Message::NoteOn { key: 60, velocity: 100, id: transit_mix::NoteId::NONE },
         approximate: false,
         lead: 0,
+        tempo_shift: 0,
         unmapped: false,
         press: true,
         ticket: 0,

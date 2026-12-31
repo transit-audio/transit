@@ -101,9 +101,14 @@ fn each_check_fails_when_its_filter_is_wrong() {
     let rt = c.rt.with(&["pull_request"], "NOTICE");
     fails("lists", &Checkout { rt, ..c.clone() }, "rt.yml: the push and pull_request `paths` lists differ");
 
-    for (pattern, needle) in
-        [(".gitattributes", "does not run on .gitattributes"), ("crates/time/**", "add 'crates/time/**'"), ("**/Cargo.toml", "Cargo.toml")]
-    {
+    for (pattern, needle) in [
+        (".gitattributes", "does not run on .gitattributes"),
+        ("crates/time/**", "add 'crates/time/**'"),
+        // Of transit-playback alone, and a dependency only it brings.
+        ("crates/playback/**", "add 'crates/playback/**'"),
+        ("crates/midi-io/**", "add 'crates/midi-io/**'"),
+        ("**/Cargo.toml", "Cargo.toml"),
+    ] {
         assert_ne!(c.rt.without(pattern).list("push", "paths"), c.rt.list("push", "paths"), "{pattern} is in rt.yml");
         fails("realtime", &Checkout { rt: c.rt.without(pattern), ..c.clone() }, needle);
     }

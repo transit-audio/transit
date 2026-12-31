@@ -566,6 +566,7 @@ fn a_heard_tracks_events_are_timed_at_their_arrival_converted_on_their_own() {
         message: transit_mix::Message::NoteOn { key: 60, velocity: 100, id: transit_mix::NoteId::NONE },
         approximate: false,
         lead: 128,
+        tempo_shift: 0,
         unmapped: false,
         press: false,
         ticket: 0,

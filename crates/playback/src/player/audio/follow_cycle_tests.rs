@@ -375,7 +375,7 @@ fn playhead(bpm: f64, device: (u32, usize, f64, Presentation)) {
             sent = true;
         }
         if run.audio.transport.playing && run.presented_at(run.next_frame()) > BASE + 600_000_000 {
-            shown.push(run.audio.shared.read_position().0);
+            shown.push(run.audio.shared.read_position().unwrap().0);
         }
     }
     assert!(run.audio.follow.shift >= 4.0 * 96.0, "{what}: the cycle did not wrap");

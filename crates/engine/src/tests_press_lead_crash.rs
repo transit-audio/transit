@@ -232,8 +232,17 @@ fn a_mixed_pass_whose_audio_lead_was_dropped_says_the_lost_press_once_and_places
         ..Recording::new(LATCH)
     };
     let latch = crate::midi_journal::Latch { output_frame: 100_000, position: LATCH, device_rate: 48_000, session_rate: 48_000 };
-    let rec =
-        |frame, msg, press| crate::midi_journal::Record { frame, track: keys, channel: 0, approximate: false, msg, lead: 0, unmapped: false, press };
+    let rec = |frame, msg, press| crate::midi_journal::Record {
+        frame,
+        track: keys,
+        channel: 0,
+        approximate: false,
+        msg,
+        lead: 0,
+        tempo_shift: 0,
+        unmapped: false,
+        press,
+    };
     use crate::midi_take::Msg;
     let records = [rec(99_800, Msg::NoteOn { pitch: 60, velocity: 90 }, true), rec(100_300, Msg::NoteOff { pitch: 60, velocity: 0 }, false)];
     let mut w = crate::midi_journal::Writer::new(journal);

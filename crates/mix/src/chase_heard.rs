@@ -29,6 +29,9 @@ pub enum WithheldWhy {
     Toggled,
     /// The queue to the output was full.
     Busy,
+    /// The output had no room for the bank select or program its channel needs: nothing that depends on it
+    /// is sent there until the channel's patch is selected again, playback jumps or it stops.
+    PatchRefused,
 }
 
 impl PortChase {
@@ -40,6 +43,24 @@ impl PortChase {
     /// Whether the reading needs `t`'s clips: the track can write a channel this chase may restore.
     pub(super) fn reads(&self, t: &Track) -> bool {
         self.scope == u16::MAX || channels_of(t) & self.history != 0
+    }
+
+    /// The destination channels whose bank and program group may still go.
+    pub(super) fn banks_owed(&self) -> u16 {
+        let to_go = (0..16).zip(&self.cursor).filter(|(_, k)| usize::from(**k) <= GROUP);
+        self.left & to_go.fold(0, |channels, (c, _)| channels | 1 << c)
+    }
+
+    /// Of those, the ones the output keeps other tracks' bank selects and programs back for.
+    pub(super) fn read_for(&self) -> u16 {
+        self.queued & self.banks_owed()
+    }
+
+    /// The channels whose group playback canceled: it sent a bank select or program of its own there since
+    /// the jump ([`ExternalChase::played`]), and no program is held to go with the bank.
+    fn banks_cancelled(&self) -> u16 {
+        let cancelled = |(sent, held): (&Sent, &u8)| *held == NO_PROGRAM && [0, 32, PROGRAM].iter().any(|&id| has(sent, id));
+        (0..16).zip(self.sent.iter().zip(&self.held)).filter(|(_, c)| cancelled(*c)).fold(0, |channels, (c, _)| channels | 1 << c)
     }
 
     /// Once the values are read: the channels not chased have nothing to go.
@@ -107,7 +128,8 @@ impl ExternalChase {
         }
         // Every track of a port that waited for room waits for its state.
         let waited = self.refused.iter().position(|&r| r == key).map(|i| self.refused.swap_remove(i)).is_some();
-        let new = PortChase { reference: index, scope: if waited { history } else { 0 }, ..PortChase::new(key, Jump::Heard, at, history) };
+        let scope = if waited { history } else { 0 };
+        let new = PortChase { reference: index, scope, queued: history & !scope, ..PortChase::new(key, Jump::Heard, at, history) };
         let mut new = match place.and_then(|i| self.ports.get(i)) {
             None => new,
             // What the pending chase still owes goes from the new position with it, as its own jump
@@ -117,6 +139,8 @@ impl ExternalChase {
                 scope: old.scope & old.left,
                 left: history | old.left,
                 history: history | old.left,
+                // What the output keeps already stays there; what only a jump is owed never was.
+                queued: old.left & (old.queued | !old.scope) | (new.queued & !(old.scope & old.left)),
                 ..new
             },
         };
@@ -128,6 +152,8 @@ impl ExternalChase {
                 new.scope |= history;
             }
         }
+        // The reading of what this opening writes at its own instant takes the place of any under way.
+        self.set_aside();
         if self.fill.is_some_and(|f| f.key == key) {
             self.fill = None;
         }
@@ -156,6 +182,24 @@ impl ExternalChase {
         }
     }
 
+    /// Of the port `key`, the destination channels whose bank and program group is still to come for
+    /// tracks that became heard: a bank select or program there, a neighbor's clip's or live, would
+    /// select from a bank that is not in force. The caller has the output keep them behind the group
+    /// (ADR 0071 C2: a program never lands on another bank). And every channel whose group is still to
+    /// come, a jump's too: there clips need no such care, since this chase keeps their programs
+    /// ([`Self::hold_program`]) and drops the group where a clip selects a bank itself, but it does not
+    /// see live input.
+    #[must_use]
+    pub fn banks_to_come(&self, key: u64) -> (u16, u16) {
+        let of = |p: &PortChase| (p.read_for(), p.banks_owed() & (p.read_for() | !p.banks_cancelled()));
+        self.ports.iter().find(|p| p.key == key).map_or((0, 0), of)
+    }
+
+    /// The ports being chased.
+    pub fn ports_chased(&self) -> impl Iterator<Item = u64> + '_ {
+        self.ports.iter().map(|p| p.key)
+    }
+
     /// The tracks that became heard whose port had its turn in the last [`Self::part`], as an opening's
     /// ([`Jump::Heard`]): what was pushed there so far is what their notes wait for.
     #[must_use]
@@ -178,6 +222,12 @@ impl ExternalChase {
         let bit = 1 << (channel & 15);
         self.ports.iter().any(|p| p.key == key && p.left & bit != 0 && (p.scope & bit != 0 || self.heard.contains(&(key, track))))
     }
+}
+
+/// Whether `t` plays its own clips to the port `key` on any of `channels`.
+#[must_use]
+pub fn plays_on(t: &Track, key: u64, channels: u16) -> bool {
+    reaches(t) == Some(key) && channels_of(t) & channels != 0
 }
 
 #[cfg(test)]
