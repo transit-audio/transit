@@ -698,3 +698,19 @@ bullets = [
   "Quantize in a looped clip keeps notes inside the loop's cycle, so a note no longer falls silent by landing on the loop's end.",
   "A device window's power glyph now shows when Low Latency bypasses the device, with a hover that says so. Thanks to tahakuzgun (pull request #1002).",
 ]
+
+[[entries]]
+id = "release-v0.8.1"
+kind = "release"
+date = 2026-12-31T13:07:01Z
+title = "transit v0.8.1"
+version = "v0.8.1"
+url = "https://github.com/transit-audio/transit/releases/tag/v0.8.1"
+bullets = [
+  "A hardware synth has the right sound after an unmute. The program, bank, pitch bend and controllers it missed are sent before its next note (#888).",
+  "Mute means one thing. A Mute on a group or VCA silences every track it controls, from the button or from automation, in the mix and on external hardware. A track that sounded in v0.8.0 can be silent: read the notes before you upgrade (#818).",
+  "A recording carries on when its start cannot be placed. The audio is kept until Stop, and the status line says so (#846, #954).",
+  "A recording ends cleanly when the device you follow restarts. The take is kept up to that point and the status line says why it ended (#940).",
+  "A plug-in that fails is named, and its track goes quiet until you press Stop or remove the plug-in.",
+  "Multiband Dynamics is complete. Its meters move, and every threshold, crossover, ratio and time has a control (#448).",
+]
