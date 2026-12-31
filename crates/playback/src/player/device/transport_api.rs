@@ -40,6 +40,12 @@ impl Player {
         self.owner()?.send_action(Command::Recording(on), false)
     }
     pub fn stop(&self) -> Result<action_lane::Sequence, PlayerError> {
+        let sequence = self.submit_stop()?;
+        #[cfg(feature = "test-hooks")]
+        self.run_block_after_stop();
+        Ok(sequence)
+    }
+    fn submit_stop(&self) -> Result<action_lane::Sequence, PlayerError> {
         self.cancel_record_start()?;
         #[cfg(feature = "test-hooks")]
         self.test_refusal(drain::TestRefusal::Stop)?;

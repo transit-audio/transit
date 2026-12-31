@@ -203,22 +203,43 @@ pub fn readout(level_db: f32) -> String {
     if level_db <= crate::widgets::fader::FLOOR_DB { "-inf dB".to_string() } else { format!("{level_db:.1} dB") }
 }
 
-/// The output meter's displayed level, stepped with peak fall-off from the tap's newest peak.
+/// The output meter of one insert between frames.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OutputMeter {
+    /// The displayed level in dB.
+    shown: f32,
+    /// The tap's count of frames written where the meter began to read ([`transit_mix::ScopeTap::written`]).
+    from: usize,
+}
+
+/// The output meter's displayed level, stepped with peak fall-off from the tap's newest peak. A
+/// bypassed insert, by the user or by Low Latency, writes nothing more to its tap, which keeps the
+/// last block it played: the meter does not read it and is empty. When it runs again it reads only
+/// what is written from then on, and so does the meter of a window that opens.
 fn meter_level(app: &mut StudioApp, ui: &Ui, dev: Dev) -> f32 {
+    if dev.ins.bypass || app.mode_bypassed(dev.uid()) {
+        app.builtin_editor.devices.meters.remove(&dev.uid());
+        return crate::widgets::fader::FLOOR_DB;
+    }
     let uid = crate::scope_strip::hub_uid(dev.key, dev.ins);
     let hub = app.scope_hub();
+    let written = hub.as_ref().and_then(|h| h.frames_written(dev.key.0, uid)).unwrap_or(0);
+    let floor = crate::widgets::fader::FLOOR_DB;
+    let mut meter = app.builtin_editor.devices.meters.get(&dev.uid()).copied().unwrap_or(OutputMeter { shown: floor, from: written });
     let mut frames = std::mem::take(&mut app.builtin_editor.frames);
     frames.resize(transit_mix::SCOPE_FRAMES, 0.0);
     if let Some(h) = hub.as_ref() {
         h.frames(dev.key.0, uid, &mut frames);
     }
-    let target = newest_peak_db(&frames);
+    // The count wraps, its difference does not mind. A ring's length back is far enough.
+    let new = written.wrapping_sub(meter.from).min(frames.len());
+    meter.from = written.wrapping_sub(new);
+    let target = newest_peak_db(&frames[frames.len() - new..]);
     app.builtin_editor.frames = frames;
     let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
-    let prev = app.builtin_editor.devices.meters.get(&dev.uid()).copied().unwrap_or(crate::widgets::fader::FLOOR_DB);
-    let shown = level_meter::meter_step(prev, target, dt, level_meter::Ballistics::PEAK_FALLOFF);
-    app.builtin_editor.devices.meters.insert(dev.uid(), shown);
-    shown
+    meter.shown = level_meter::meter_step(meter.shown, target, dt, level_meter::Ballistics::PEAK_FALLOFF);
+    app.builtin_editor.devices.meters.insert(dev.uid(), meter);
+    meter.shown
 }
 
 /// The preset browser's width with a field `field` wide: previous, the field, next, save.
@@ -348,15 +369,22 @@ pub(crate) fn show(
     if bresp.clicked() {
         let _ = app.toggle_bypass(dev.key.0, dev.key.1);
     }
+    // As on the mixer chip and the card: bypassed by the user or by the Low Latency mode.
+    let tip = app.mode_bypass_tip(dev.uid()).filter(|_| insert);
+    let on = insert && !dev.ins.bypass && tip.is_none();
+    if let Some(tip) = tip {
+        crate::help::hover(ui, &bresp, crate::help::Id::DeviceLowLatencyBypass);
+        bresp.on_hover_text(tip);
+    }
     let glyph = if !insert {
         t.ink_arrow
-    } else if dev.ins.bypass {
-        t.text_faint
-    } else {
+    } else if on {
         t.signal
+    } else {
+        t.text_faint
     };
     crate::icons::paint(&p, bypass.center(), crate::icons::Icon::Power, GLYPH + 4.0, glyph);
-    (tl.bypass, tl.bypass_available, tl.bypass_on) = (r4(bypass), insert, insert && !dev.ins.bypass);
+    (tl.bypass, tl.bypass_available, tl.bypass_on) = (r4(bypass), insert, on);
     x -= GAP + BUTTON;
     let link = sq(x);
     let fresp = ui.interact(link, id("follow"), Sense::click());

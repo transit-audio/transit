@@ -130,7 +130,11 @@ impl StudioApp {
     fn plan_press_decision(&self, plan: &mut transit_engine::io::Recording) -> bool {
         let Some(d) = self.recorder.as_ref().and_then(transit_playback::record::Recorder::press_decision) else { return false };
         plan.latch_id = Some(transit_engine::take_placement::LatchId { transport: d.transport, output_frame: d.latch_output_frame });
-        plan.takes.iter_mut().for_each(|t| t.press_frames = Some(d.lead_frames));
+        // What the lead lacks, apart from where it lies (#846).
+        let missing = self.recorder.as_ref().map(transit_playback::record::Recorder::press_missing).filter(|frames| *frames > 0);
+        for take in &mut plan.takes {
+            (take.press_frames, take.press_missing) = (Some(d.lead_frames), missing);
+        }
         true
     }
 

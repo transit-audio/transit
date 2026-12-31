@@ -270,7 +270,17 @@ impl DawprojectJob {
             self.left_out.join(", ")
         );
         let notice = super::midi::export_marker_notice(s, true);
-        Ok(DawprojectReport { path: self.path.clone(), tracks, clips, stems: self.stems.len(), notes, left_out: self.left_out.clone(), notice })
+        let silent_stems = crate::silent_stem_notice::silent_stems(s, self.stems.iter().map(|stem| stem.track), self.range);
+        Ok(DawprojectReport {
+            path: self.path.clone(),
+            tracks,
+            clips,
+            stems: self.stems.len(),
+            notes,
+            left_out: self.left_out.clone(),
+            notice,
+            silent_stems,
+        })
     }
 
     /// The export run to completion on this thread (the command form), waiting for the plug-in main

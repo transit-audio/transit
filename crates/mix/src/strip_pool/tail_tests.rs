@@ -42,6 +42,7 @@ fn claimed_aux_before_cell_entry_keeps_snapshot_across_render_boundary() {
     let live = LiveInput {
         input: &[],
         input_offset: 0,
+        withheld: &crate::withheld_input::NONE,
         monitor_only: false,
         follow_span: None,
         recording: false,
@@ -188,6 +189,7 @@ fn host<R>(rig: &mut PlanRig, f: impl FnOnce(&mut Host<'_, '_>, usize, usize) ->
     let live = LiveInput {
         input: &[],
         input_offset: 0,
+        withheld: &crate::withheld_input::NONE,
         monitor_only: false,
         follow_span: None,
         recording: false,

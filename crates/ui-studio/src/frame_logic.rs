@@ -46,6 +46,22 @@ impl StudioApp {
         if matches!(id, "edit.undo" | "edit.redo") {
             self.midi_transport.record_pass_pushes = None;
         }
+        // Cycle is not switched on under a recording made while following an external clock (#946).
+        if let Some(reason) = self.follow_cycle_switch_refusal(id, &params) {
+            log::warn!("{id}: {reason}");
+            // A region given with the switch is set by itself, one undo step as ever; the reply
+            // shows the switch off and carries the reason.
+            if let Some(region) = crate::midi_sync::follow_cycle::region_alone(id, &params) {
+                let mut reply = self.run_follow_up(id, region)?;
+                self.status.set(reason);
+                if let Some(fields) = reply.as_object_mut() {
+                    fields.insert("notice".into(), reason.into());
+                }
+                return Ok(reply);
+            }
+            self.status.set(reason);
+            return Err(reason.into());
+        }
         // A real-time render (ADR 0027) owns the transport while it plays, and runs on the Player.
         if let Some(r) = self.realtime_intercept(id, &params) {
             return r;
@@ -133,6 +149,15 @@ impl StudioApp {
             self.clear_clip_latches();
             return Ok(json!({"cleared": true}));
         }
+        if id == "setup.io_map"
+            && params["action"] == "use_current_ports"
+            && let Some(dead) = self.dead_refusal()
+        {
+            self.status.set(&dead);
+            return Err(dead);
+        }
+        // A save on a dead output that had to keep the plug-in states stored last says so.
+        let mut stored_states = false;
         if finish::refuses(self, id) {
             return Err(self.status.last_text());
         }
@@ -148,8 +173,17 @@ impl StudioApp {
             // literal per-instance processed check.
             if id.starts_with("session.save") {
                 self.wait_for_plan();
+                match self.capture_for_save(false) {
+                    Ok(stored) => stored_states = stored,
+                    Err(why) => {
+                        let why = format!("Not saved: {why}");
+                        self.player_requests.fail(&mut self.status, why.clone());
+                        return Err(why);
+                    }
+                }
+            } else {
+                self.capture_for_command()?;
             }
-            self.capture_plugin_states()?;
         }
         if self.drops_live_state(id, &params) {
             // The step's undo snapshot keeps the state the plug-in has now (issue #574).
@@ -168,6 +202,7 @@ impl StudioApp {
         // What a save says (a take that could not be moved onto its copy, a frozen recording's
         // report) is what the engine posts while it runs: told in the status line below.
         let save_mark = id.starts_with("session.save").then(|| self.engine.message_pushes());
+        let saving = save_mark.map(|_| self.engine.session_arc());
         let load_mark = self.engine.notices().mark();
         let result = if id == "track.change_width" {
             self.change_track_width(&params)
@@ -210,8 +245,23 @@ impl StudioApp {
                         self.dialog = None;
                     }
                 }
+                // The save may name the session anew; its plug-ins are the same.
+                if let (Some(saving), Some((stored, _))) = (&saving, &mut self.player_requests.captured)
+                    && std::sync::Arc::ptr_eq(saving, stored)
+                {
+                    *stored = self.engine.session_arc();
+                }
                 if let Some(mark) = save_mark {
                     self.say_save_notes(mark);
+                    self.player_requests.save_note = None;
+                    if stored_states {
+                        log::warn!(
+                            "the session was saved with the plug-in states stored last: the audio device has stopped, and the plug-ins could not be read"
+                        );
+                        let line = crate::host::saved_with_stored_states(self.save_notes_line(mark).as_deref());
+                        self.player_requests.say_beside(&mut self.status, &line);
+                        self.player_requests.save_note = Some(line);
+                    }
                 }
                 // Print, export, split and group arm notices reach every command path; dialogs add them to their own line.
                 if matches!(
@@ -224,12 +274,18 @@ impl StudioApp {
                         | "clip.split_to_mono"
                         | "mix.record_arm"
                         | "mix.input_monitor"
+                        | "mix.mute"
                 ) && let Some(notice) = v["notice"].as_str()
                 {
                     self.status.set(notice.to_string());
                 }
-                // Edit-locked clips a command kept out of a selection, from any command (#819).
-                if v.get("kept_locked").is_some()
+                // The click is turned, and nothing is heard of it on a dead output.
+                if id == "options.click" {
+                    self.say_dead_output();
+                }
+                // Edit-locked clips a command kept out of a selection (#819) and stems silent under a muted
+                // group, VCA or aux (#942), from any command.
+                if (v.get("kept_locked").is_some() || v.get("silent_stems").is_some())
                     && let Some(notice) = v["notice"].as_str()
                 {
                     self.status.set(notice.to_string());
@@ -328,6 +384,13 @@ impl StudioApp {
             self.status.set(crate::low_latency::REFUSED_RECORDING);
             return Err(crate::low_latency::REFUSED_RECORDING.into());
         }
+        // Sync preferences change on this route only when the sync settings commands would change
+        // them, and with their sentence (#946): following never begins under a running recording.
+        if ns.midi_sync != self.ui.midi_sync
+            && let Some(reason) = self.sync_not_exclusive()
+        {
+            return Err(reason);
+        }
         if let Some(pace) = pace {
             self.imports.pace = pace;
         }
@@ -402,6 +465,10 @@ impl StudioApp {
         // The host's monotonic time for this frame (owed-Stop deadlines): an actual monotonic
         // clock, never the window's frame time (ADR 0062 section 4, Timing).
         self.host_now = self.mono_epoch.elapsed();
+        #[cfg(test)]
+        if let Some(now) = self.test_host_now {
+            self.host_now = now;
+        }
         if self.theme_applied != Some(self.ui.appearance) {
             theme::apply(ctx, self.ui.appearance);
             self.theme_applied = Some(self.ui.appearance);

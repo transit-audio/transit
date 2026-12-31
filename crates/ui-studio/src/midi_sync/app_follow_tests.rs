@@ -28,6 +28,7 @@ pub(super) fn following(name: &str) -> (Rig, PortKey) {
     assert_eq!(reply["follow"]["state"], json!("pending"), "a connected source becoming effective is pending first");
     r.until("following", |r| r.app.follow_view(&r.app.sync_world()).state == "following");
     r.until("the followed port is open", |r| r.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|g| g.source_opening.is_some()));
+    r.until_session_plays();
     (r, drum)
 }
 

@@ -25,6 +25,7 @@ fn follow_recording(name: &str) -> (Rig, PortKey) {
     r.run("midi.sync_input", json!({"port": port_json_of(&drum), "mode": "transport_and_clock"})).unwrap();
     r.until("following", |r| r.app.follow_view(&r.app.sync_world()).state == "following");
     r.until("the followed port is open", |r| r.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|g| g.source_opening.is_some()));
+    r.until_session_plays();
     (r, drum)
 }
 
@@ -165,6 +166,7 @@ fn follow_recording_with_keys_in(name: &str, block: Option<u64>) -> (Rig, PortKe
     r.until("following", |r| r.app.follow_view(&r.app.sync_world()).state == "following");
     r.until("the followed port is open", |r| r.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|g| g.source_opening.is_some()));
     r.until("every input is open", |r| r.app.player.as_ref().unwrap().midi_status().is_ok_and(|s| s.open_inputs == 2));
+    r.until_session_plays();
     (r, drum, keys, transit_model::TrackId(t))
 }
 

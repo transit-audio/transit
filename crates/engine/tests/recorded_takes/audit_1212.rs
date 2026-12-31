@@ -38,6 +38,7 @@ fn plan(end: Samples) -> Recording {
         midi_expected: false,
         midi_tracks: Vec::new(),
         unplaced: None,
+        followed: None,
     }
 }
 
@@ -86,7 +87,7 @@ fn a_last_event_stamped_at_the_pass_end_is_placed() {
     for stop in [47_936, 48_000] {
         for (what, msg) in [("note-on", Msg::NoteOn { pitch: 60, velocity: 100 }), ("controller", Msg::Cc { cc: 1, value: 64 })] {
             let (mut e, t) = midi_engine();
-            let events = [RecEvent { track: t, channel: 0, offset: 48_000, msg }];
+            let events = [RecEvent { track: t, channel: 0, offset: 48_000, tempo_shift: 0, msg }];
             let ids = place_midi_recording_wrapping(&mut e, &plan(48_001), &events, stop, None);
             let (notes, ctrls) = placed(&e, t);
             eprintln!("A2-F4 observed: stop {stop}, {what}: clips {}, notes {notes:?}, controllers {ctrls}", ids.len());
@@ -109,7 +110,7 @@ fn a_last_event_stamped_at_the_pass_end_is_placed() {
 fn a_last_event_before_the_consumed_endpoint_is_placed() {
     for msg in [Msg::NoteOn { pitch: 60, velocity: 100 }, Msg::Cc { cc: 1, value: 64 }] {
         let (mut e, t) = midi_engine();
-        let events = [RecEvent { track: t, channel: 0, offset: 47_935, msg }];
+        let events = [RecEvent { track: t, channel: 0, offset: 47_935, tempo_shift: 0, msg }];
         let ids = place_midi_recording_wrapping(&mut e, &plan(47_936), &events, 47_936, None);
         let (notes, ctrls) = placed(&e, t);
         assert_eq!((ids.len(), notes.len() + ctrls), (1, 1), "{msg:?}");
@@ -131,8 +132,8 @@ fn a_whole_lap_plan_latched_after_the_cycle_start_cuts_its_laps_at_the_actual_wr
     let laps = transit_engine::take_laps::laps(512, Some(51_200), Some(wrap), 0, 51_088, 64_000).unwrap();
     let cut: Vec<(Samples, Samples, Samples, Samples)> =
         laps.laps.iter().map(|l| (l.window.start, l.window.end, l.range.start, l.range.end)).collect();
-    let on = RecEvent { track: t, channel: 0, offset: 50_988, msg: Msg::NoteOn { pitch: 60, velocity: 100 } };
-    let off = RecEvent { track: t, channel: 0, offset: 51_088, msg: Msg::NoteOff { pitch: 60, velocity: 0 } };
+    let on = RecEvent { track: t, channel: 0, offset: 50_988, tempo_shift: 0, msg: Msg::NoteOn { pitch: 60, velocity: 100 } };
+    let off = RecEvent { track: t, channel: 0, offset: 51_088, tempo_shift: 0, msg: Msg::NoteOff { pitch: 60, velocity: 0 } };
     let ids = place_midi_recording_wrapping(&mut e, &plan, &[on, off], 64_000, Some(wrap));
     let s = e.session();
     let mut at = Vec::new();

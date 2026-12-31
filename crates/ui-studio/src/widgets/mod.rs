@@ -10,6 +10,7 @@ pub mod bipolar_amount;
 pub mod caps_pair;
 pub mod display_well;
 pub mod fader;
+pub mod frequency_axis;
 pub mod hatch;
 pub mod knob;
 pub mod level_meter;

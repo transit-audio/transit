@@ -19,11 +19,13 @@
 pub mod action_lane;
 pub mod backend;
 mod band_limited;
+mod delivered;
 pub mod device_clock;
 pub mod devices;
 pub mod external_probe;
 pub mod hardware_probe;
 pub mod heard;
+pub mod input_source;
 pub mod live_controllers;
 pub mod loop_probe;
 pub mod midi_capture;
@@ -51,6 +53,8 @@ mod no_machine_scan_tests;
 pub(crate) use backend::cpal::OutputCallback;
 pub use devices::{AudioConfig, Backend, LoopbackCalibration};
 pub use player::ButtonEvent;
+#[cfg(any(test, feature = "test-hooks"))]
+pub use player::KeptForTest;
 pub use player::{
     ActionResult, CountIn, MapMsg, MidiInputs, MidiTake, PlayedMidi, PlayedNote, Player, PlayerCommand, PlayerError, PlayerNotice, SlotLoad,
     StartFailure,
@@ -58,6 +62,7 @@ pub use player::{
 #[cfg(any(test, feature = "test-hooks"))]
 pub use player::{Clock, Deferred, Factory, PluginTestHooks};
 pub use player::{EditorOpened, LoadedIn};
+pub use player::{KeptEvent, KeptNews, RecordingOver};
 pub use player::{MapHeard, MapSpec};
 /// What a reopen holds of the device's links between the old Player and its replacement
 /// ([`Player::snapshot_links`]).
@@ -145,6 +150,12 @@ struct FollowCycle {
     /// The host's local Play requests while following (slice 4, ADR 0043 follow amendment 5.8):
     /// counted; the callback joins a running master at the first boundary after a new one.
     joins: AtomicU64,
+    /// The sessions the host opened in place of another one (#928), counted: where following stopped
+    /// before a new one is of the session before it. Written after `resume`.
+    sessions: AtomicU64,
+    /// Where the host's session stands, in its samples: where a master's Continue resumes in a session
+    /// that replaced another one and was not followed yet.
+    resume: AtomicI64,
     /// S7, a punch-out while following: the record-off that ended a pass latched at a followed
     /// position, applied while following played: its ticket's sequence (0: none, or a write under
     /// way) and the FOLLOWED session sample of the frame it was applied at, the MIDI's end (the
@@ -155,6 +166,11 @@ struct FollowCycle {
     /// present or missing: a Record from stopped waits for the master's Start even while no
     /// follower runs. Written by control every frame.
     owned: AtomicBool,
+    /// The host follows no clock (Transport and Clock is not in force): whatever the ingress worker
+    /// still publishes about a followed source is of a source the host gave up, and the callback
+    /// adopts none of it. Written by control every frame and before it submits a transport
+    /// command, so a command never meets the follow state of the settings before it.
+    released: AtomicBool,
 }
 
 impl FollowCycle {
@@ -190,6 +206,34 @@ impl FollowCycle {
     /// The callback: [`FollowCycle::set_owned`]'s latest value.
     fn owned(&self) -> bool {
         self.owned.load(Ordering::Relaxed)
+    }
+
+    /// Control: whether the host follows no clock.
+    fn set_released(&self, released: bool) {
+        self.released.store(released, Ordering::Relaxed);
+    }
+
+    /// The callback: [`FollowCycle::set_released`]'s latest value.
+    fn released(&self) -> bool {
+        self.released.load(Ordering::Relaxed)
+    }
+
+    /// Control: another session begins, at `at`.
+    fn begin_session(&self, at: transit_time::Samples) {
+        self.resume.store(at, Ordering::Relaxed);
+        self.sessions.fetch_add(1, Ordering::Release);
+    }
+
+    /// Control: where the session stands ([`Self::resume`]).
+    fn set_resume(&self, at: transit_time::Samples) {
+        self.resume.store(at, Ordering::Relaxed);
+    }
+
+    /// The callback: the sessions begun so far, and where the current one stands (read after the count,
+    /// so never a place of the session before the one counted).
+    fn session(&self) -> (u64, transit_time::Samples) {
+        let sessions = self.sessions.load(Ordering::Acquire);
+        (sessions, self.resume.load(Ordering::Relaxed))
     }
 
     /// Control: a local Play while following (the join's request).
@@ -236,19 +280,29 @@ impl Shared {
     }
 
     /// The position and its map's fingerprint as one pair (control side: retries while the audio
-    /// thread is between its two stores, a few instructions).
-    fn read_position(&self) -> (i64, u64) {
-        loop {
+    /// thread is between its two stores, a few instructions). `None` when every one of
+    /// [`POSITION_READ_TRIES`] reads overlapped a write: an audio thread that was suspended or
+    /// ended between its two stores never completes it, and the reader must not wait for it (the
+    /// caller keeps the last pair it read, [`player::Player::position_and_map`]).
+    fn read_position(&self) -> Option<(i64, u64)> {
+        for _ in 0..POSITION_READ_TRIES {
             let before = self.position_seq.load(Ordering::Acquire);
             let pair = (self.position.load(Ordering::Relaxed), self.position_map.load(Ordering::Relaxed));
             std::sync::atomic::fence(Ordering::Acquire);
             if before.is_multiple_of(2) && self.position_seq.load(Ordering::Relaxed) == before {
-                return pair;
+                return Some(pair);
             }
             std::hint::spin_loop();
         }
+        None
     }
 }
+
+/// How many times the control side reads the published position before it gives up on a
+/// publication that stays half done ([`Shared::read_position`]). A live audio thread finishes its
+/// two stores within a few instructions, so a retry or two is all a running output ever costs;
+/// the bound is the one the follow slot's reader uses.
+const POSITION_READ_TRIES: usize = 16;
 
 /// The click's level and the record count-in, shared between Main and the audio thread. Plain
 /// atomics: neither side allocates or waits.
@@ -339,7 +393,8 @@ enum HeldInput {
     Failed(String),
 }
 
-/// How long a playing output may go without a block before it counts as stalled.
+/// How long a playing output, or an input that records, may go without a block before it counts as
+/// stalled; and how long the host may not have looked at one and still know that it runs.
 const STALL: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// True once the block count `beats` has stood still for `STALL` while playing; `seen` is the

@@ -230,7 +230,7 @@ fn a_click_elsewhere_commits_the_typed_value_and_hands_the_keyboard_on() {
     assert_eq!(typed.as_deref(), Some("440 Hz"), "a click elsewhere commits the typing");
     let (out, field) = rig.idle(|ui| with_field(ui, &k, &mut other));
     assert!(!out.layout.editing, "the value field closed");
-    assert!(field.has_focus(), "the clicked field has the keyboard");
+    assert!(crate::widgets::value_typing::holds_keyboard(&field), "the clicked field has the keyboard");
     rig.frame(vec![Event::Text("kick".into())], |ui| with_field(ui, &k, &mut other));
     assert_eq!(other, "kick", "typing goes to the clicked field");
     // A click on empty space releases the keyboard altogether.

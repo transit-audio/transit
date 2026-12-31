@@ -4,8 +4,10 @@ Releases are tag-driven. `.github/workflows/release.yml` does the building.
 
 1. Bump `[workspace.package] version` in the root `Cargo.toml` (for example `0.3.0`; the app and
    every crate inherit it) and refresh `Cargo.lock` with `cargo metadata`. Update the README's two current-release sentences (the intro note and the Downloads paragraph: the tag link and the asset names) in the same commit. Write the release notes in
-   `docs/releases/vX.Y.Z.md` with a `## Highlights` section first (see `docs/releases/README.md`). Commit
-   both, push, and wait for CI to be green. A commit that changes only files `ci.yml` skips, such as the release
+   `docs/releases/vX.Y.Z.md` with a `## Highlights` section first (see `docs/releases/README.md`). Commit both and land
+   that commit as a code landing ([hardware and CI](contributing/evidence/hardware-and-ci.md#documentation-only-landings)):
+   it waits for CI on a gate branch before the push. Then wait for CI on `main` to be green before the tag, and
+   push nothing else to `main` until its CI and Realtime runs have ended: a later push cancels them. A commit that changes only files `ci.yml` skips, such as the release
    notes, has no CI run of its own: when the commit to be tagged is one, read the result of the last commit before
    it that has a run ([what CI may skip](contributing/evidence/ci-path-filters.md)).
 2. Refresh the screenshots (`docs/images` and `site/static/assets`) at every release that changes the UI. Take them
@@ -37,7 +39,8 @@ Releases are tag-driven. `.github/workflows/release.yml` does the building.
    git push origin v0.2.0-alpha.1
    ```
 
-6. `release.yml` builds the archives and attaches them to the GitHub release for the tag. A tag with a suffix (for example `v0.8.0-rc.1`) is published as a GitHub pre-release; a plain tag is a normal release, so GitHub shows the newest one as "Latest". While transit is alpha the workflow puts a fixed "Alpha software" block at the top of the body:
+6. `release.yml` builds the archives and attaches them to the GitHub release for the tag, once everything in
+   [what a release needs before it publishes](#what-a-release-needs-before-it-publishes) has passed. A tag with a suffix (for example `v0.8.0-rc.1`) is published as a GitHub pre-release; a plain tag is a normal release, so GitHub shows the newest one as "Latest". While transit is alpha the workflow puts a fixed "Alpha software" block at the top of the body:
    - Windows x86_64 (one download, a `.msi` installer and a portable `.zip`): `windows-x86_64`
      (native WASAPI and native ASIO; see below). Signed with Azure
      Artifact Signing (see below). SmartScreen may still ask for "More info", then "Run anyway".
@@ -61,6 +64,40 @@ Releases are tag-driven. `.github/workflows/release.yml` does the building.
    skips, and a Discord failure never fails the release (`continue-on-error`). To test the webhook
    without a release, run the workflow by hand with `discord_test` set; only the test post runs.
    A minor release (`vX.Y.0`) pings @everyone; a patch release (`vX.Y.Z`, Z above 0) never does, and the test run never does. Discord has no webhook permission for mentions, so `allowed_mentions` in the payload is the only control: patch releases and the test job set `parse: []` explicitly, and a stray "@everyone" in the release notes cannot ping.
+
+## What a release needs before it publishes
+
+The `publish` job of `release.yml` runs only for a pushed tag, and only after these jobs of the same run have
+passed. A manual run of the workflow never publishes and never runs the evidence job. The full oracle
+comparison runs in a manual run started on a tag, not in a manual run from a branch.
+
+- **The builds**: every platform and the macOS DMG.
+- **`qualify`**, on Linux: the [release-only sweeps](contributing/evidence/gates.md#release-only-sweeps), and with
+  `TRANSIT_FULL_ORACLE=1` every sweep point of the ported instruments against their references. CI compares every
+  tenth.
+- **`evidence`**: `ci.yml` and `rt.yml` are green on the tagged commit. It runs after the jobs above, so that a run
+  which fails while they work is seen, and it reports even when one of them failed.
+
+What the evidence job counts:
+
+- Every push run and every manual run of the two workflows on the exact commit, and every attempt of each. It waits
+  for runs in progress (the tag starts a Realtime run of its own), up to 170 minutes, and reads both workflows a
+  second time before it passes. Pull request runs do not count: they test a merge.
+- **A failure blocks the release for good,** a failed setup step included, whatever a later run or attempt says. The
+  way out is a new commit and a new tag.
+- A commit without a CI run, because it changes only files `ci.yml` skips, is judged by the nearest earlier commit
+  that has one.
+- A job that GitHub canceled with zero steps run, for lack of a runner, is excused by another green run or attempt of
+  the same workflow on the identical commit. Without one, repeat that job as the
+  [rule on reruns](contributing/evidence/gates.md#reruns) allows, then rerun the failed jobs of the release. The rule
+  there for a commit that changes only Markdown does not apply to a release.
+- A run that a later push canceled is excused by another run of the same workflow on the identical commit that is
+  green in every job. Nothing in the canceled run may have failed before that, a test in the log of an unfinished
+  step included. The complete run on the gate branch counts, and for Realtime the tag's own run does. Without a
+  complete CI run, start `ci.yml` by hand on the tag, and when it is green rerun the failed jobs of the release. Do
+  not start `rt.yml` on the tag while the tag's own run is in progress: that cancels it, and a cancellation by a
+  manual run is not excused.
+- Any other cancellation blocks like a failure: by hand, by a time limit, or by the rerun of an older run.
 
 ## Latest news on the website
 
@@ -88,6 +125,7 @@ repeated `id` or an unknown `kind`, so a bad entry never reaches the site. Previ
 
 ## Released
 
+- `v0.8.1`, 2026-12-31, commit `b62247a4` (the tag commit; the `Release v0.8.1` commit is `107fe49f`): patch: a hardware synth gets the program, bank, pitch bend and controllers it missed when its track is unmuted, a Mute on a group or VCA silences every track it controls in the mix and on external hardware, a recording whose start cannot be placed goes on until Stop and is kept, a recording made while following an external clock ends where the device stops or restarts and is kept up to there, a plug-in that puts out invalid audio is silenced and named, and the Multiband Dynamics panel has working meters and all its controls; Changed: a track inside a muted group that sounded in v0.8.0 can be silent, cycle recording while following an external clock is refused, on Linux an input that may carry the computer's own playback is monitored only when switched on, and on Windows System Audio from the output the session plays to is recorded but not monitored. Not run by hand on a Linux desktop before release. Body from `docs/releases/v0.8.1.md`.
 - `v0.8.0`, 2026-12-20, commit `bfe05d5f` (the tag commit; the `Release v0.8.0` commit is `81006c22`): feature release, the sync and recording release: MIDI Clock, Transport and Song Position sent to hardware and an external clock followed, recordings placed where they were heard under plug-in latency with the click and count-in on the compensated timeline, controller chase for hardware synths, recording loss notices, sample-accurate volume automation, the first step of the audio editor, the editable MIDI Mappings window, extra instrument outputs, a pitch bend lane and locked clips; Breaking: clip group files and track presets saved before v0.7.0 are refused, and a controller on a note's own tick applies before the note. Body from `docs/releases/v0.8.0.md`.
 - `v0.7.6`, 2026-12-01, commit `ee3c76dd` (the tag commit; the `Release v0.7.6` commit is `a687d296`): patch: opening a .dawproject brings in its audio clips, DAWproject stems are written at their real channel count (a mono track no longer loses 3 dB), the built-in instruments' notes and sustain pedal follow one ownership rule shared with hosted VST3 and CLAP instruments, monitoring switches fade, plug-ins are probed in a background pass after the list is in; fixes for stale note-offs and pedal values on hosted instruments, the freeze redo, MIDI Learn, track name trimming and JACK under PipeWire; url and zip updated for two advisories. JACK under PipeWire not yet confirmed on a PipeWire desktop at release. Body from `docs/releases/v0.7.6.md`.
 - `v0.7.5`, 2026-11-26, commit `7e2dd8f4` (the tag commit; the `Release v0.7.5` commit is `88938fb8`): patch: Split to Mono Tracks (contributed), modal dialogs hold the app, a Scale menu for plug-in editors on Windows, hardware insert and External Instrument latency aligned at a converted device rate, the new Bounce in Place dialog, an armed track's meter shows its input unmonitored; fixes for the graphics fallback, mono strip meters, MIDI inputs across an audio reopen and the JACK under PipeWire reopen loop. Shipped with five hands-on checks outstanding, named in the notes. Body from `docs/releases/v0.7.5.md`.

@@ -20,9 +20,11 @@ pub(crate) enum Offer {
 /// The popup's width.
 pub(crate) const WIDTH: f32 = 300.0;
 
-/// The mixer controls of a track, as (control, target text tail).
+/// The mixer controls of a track, as (control, target text tail). The Master has no mute, so none
+/// is offered for it.
 fn mixer_controls(t: &transit_model::Track) -> Vec<Control> {
     let mut v = vec![Control::Volume, Control::Pan, Control::Mute, Control::Solo, Control::Arm];
+    v.retain(|c| *c != Control::Mute || t.can_mute());
     for (i, s) in t.mixer.sends.iter().enumerate() {
         if s.is_some()
             && let Ok(n) = u8::try_from(i)
@@ -283,5 +285,22 @@ impl StudioApp {
         if let Err(e) = r {
             self.status.set(e);
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use transit_model::{ChannelFormat, Session, TrackKind};
+
+    /// The Master has no mute (#944): the picker lists none for it, and a track's as before.
+    #[test]
+    fn the_picker_offers_no_mute_for_the_master() {
+        let mut s = Session::default();
+        let a = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Gtr"));
+        let m = s.add_track(TrackKind::Master, ChannelFormat::Stereo, Some("Master"));
+        assert_eq!(mixer_controls(s.track(m).unwrap()), [Control::Volume, Control::Pan, Control::Solo, Control::Arm]);
+        assert_eq!(mixer_controls(s.track(a).unwrap()), [Control::Volume, Control::Pan, Control::Mute, Control::Solo, Control::Arm]);
     }
 }

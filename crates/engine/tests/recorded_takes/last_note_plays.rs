@@ -33,11 +33,11 @@ fn render(e: &Engine) -> Vec<Vec<f32>> {
 fn recorded(with_last: bool) -> Engine {
     let (mut e, t) = instrument();
     let mut events = vec![
-        RecEvent { track: t, channel: 0, offset: 40_000, msg: Msg::NoteOn { pitch: 48, velocity: 100 } },
-        RecEvent { track: t, channel: 0, offset: 41_000, msg: Msg::NoteOff { pitch: 48, velocity: 0 } },
+        RecEvent { track: t, channel: 0, offset: 40_000, tempo_shift: 0, msg: Msg::NoteOn { pitch: 48, velocity: 100 } },
+        RecEvent { track: t, channel: 0, offset: 41_000, tempo_shift: 0, msg: Msg::NoteOff { pitch: 48, velocity: 0 } },
     ];
     if with_last {
-        events.push(RecEvent { track: t, channel: 0, offset: 48_000, msg: Msg::NoteOn { pitch: 60, velocity: 100 } });
+        events.push(RecEvent { track: t, channel: 0, offset: 48_000, tempo_shift: 0, msg: Msg::NoteOn { pitch: 60, velocity: 100 } });
     }
     let plan = Recording { end: Some(48_001), count_in: Some(0), rate: 48_000, ..Recording::new(0) };
     assert_eq!(place_midi_recording_wrapping(&mut e, &plan, &events, 47_936, None).len(), 1);

@@ -97,9 +97,10 @@ fn the_press_lead_is_written_at_once_without_waiting_for_main() {
 }
 
 /// Part 6, the writer's pre-start buffer stays bounded: when the latch is placed only after the
-/// buffer let go of the lead's first frames, the lead starts at the earliest frame it still holds,
-/// marked approximate and shortened (said by its descriptor), every frame after it once; nothing
-/// held, nothing dropped silently.
+/// buffer let go of the lead's first frames, and the disk refused them, the lead starts at the earliest frame it still holds,
+/// shortened (said by its descriptor, and counted), every frame after it once; nothing held, nothing
+/// dropped silently. The latch is Exact and the frames kept run up to it, so where they lie is known:
+/// a shorter lead is an incomplete take, never an approximate one.
 #[test]
 fn a_latch_placed_after_the_buffer_let_go_of_the_leads_start_keeps_what_it_holds_shortened() {
     let (_fake, recorder) = pumped(40, 4);
@@ -109,6 +110,8 @@ fn a_latch_placed_after_the_buffer_let_go_of_the_leads_start_keeps_what_it_holds
     let (reader, input_start, mut mapping, observed, now) = late_clocked_start(latch, arm - 500);
     let (path, mut takes) = take("press-buffer-full");
     let mut gate = gate(&reader, input_start);
+    // The disk refuses what the buffer lets go of (#846): those frames are really gone.
+    gate.refuse_spill_for_test();
     let held = 4 * RATE + 1_000;
     let end = arm + held + 4 * BLOCK;
     for first in (arm..arm + held).step_by(BLOCK as usize) {
@@ -127,7 +130,8 @@ fn a_latch_placed_after_the_buffer_let_go_of_the_leads_start_keeps_what_it_holds
     let decision = recorder.press_decision().expect("decided");
     assert_eq!((decision.flags & transit_audio_io::take_origin::flags::SHORTENED != 0, decision.lead_frames), (true, latch - kept));
     assert_eq!(decode(&path)[0], frames(kept..end), "from the earliest frame held, each once");
-    assert!(approximate(&reader));
+    assert!(!approximate(&reader), "what is kept is placed exactly");
+    assert_eq!(recorder.press_missing(), kept - (arm - 500), "and what is missing from the press on is counted");
 }
 
 /// The writer's pre-start buffer holds exactly the span the input's history holds, at every rate
@@ -201,7 +205,7 @@ fn a_late_latch_with_one_frame_before_it_still_held_keeps_a_one_frame_shortened_
     assert_eq!(l.decision, (flags::SHORTENED, 1), "shortened, not lost");
     assert_eq!(l.descriptor, (flags::SHORTENED, 1), "the take's own descriptor says it");
     assert_eq!(l.file, l.held, "from the one frame held before the latch, each frame once");
-    assert!(l.approximate);
+    assert!(!l.approximate, "what is kept is placed exactly");
 }
 
 /// Nothing before the latch still held (the buffer's oldest frame is the latch): the press is
@@ -224,7 +228,7 @@ fn late_clocked_start(latch: u64, press: u64) -> (start::Reader, start::mapping:
 }
 
 /// Never a refusal: a press older than what the history keeps starts the take at the earliest
-/// frame kept, marked approximate.
+/// frame kept. That is where the frames kept lie, exactly; what is missing from the press on is counted.
 #[test]
 fn a_press_the_history_no_longer_holds_starts_at_the_earliest_frame_kept() {
     // Four seconds of history at 48 kHz: 750 blocks of 256. Pump 800 before the arm.
@@ -239,7 +243,8 @@ fn a_press_the_history_no_longer_holds_starts_at_the_earliest_frame_kept() {
     assert!(error.is_none(), "{error:?}");
     assert_eq!(takes.len(), 1);
     assert_eq!(decode(&path)[0], frames(kept_from..(armed_at + after) * BLOCK));
-    assert!(approximate(&reader));
+    assert!(!approximate(&reader));
+    assert_eq!(recorder.press_missing(), 1_000);
 }
 
 /// A press placed after its latch (its clock put it there): the take starts at the latch, marked.

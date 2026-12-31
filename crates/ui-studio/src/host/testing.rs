@@ -137,11 +137,13 @@ pub(crate) fn nothing_records(app: &StudioApp) -> bool {
 pub(crate) struct WatchClock {
     origin: std::time::Instant,
     elapsed: std::cell::Cell<Duration>,
+    /// While true, rig frames leave the clock where it is ([`Self::stand`]).
+    stands: std::cell::Cell<bool>,
 }
 
 impl Default for WatchClock {
     fn default() -> Self {
-        Self { origin: std::time::Instant::now(), elapsed: std::cell::Cell::new(Duration::ZERO) }
+        Self { origin: std::time::Instant::now(), elapsed: std::cell::Cell::new(Duration::ZERO), stands: std::cell::Cell::new(false) }
     }
 }
 
@@ -153,14 +155,20 @@ impl WatchClock {
     pub(crate) fn advance(&self, by: Duration) {
         self.elapsed.set(self.elapsed.get() + by);
     }
+
+    /// Whether rig frames leave the clock where it is: frames that only wait for a thread stand for
+    /// no driver block, so the device is not silent in them, however many there are (#954).
+    pub(crate) fn stand(&self, stands: bool) {
+        self.stands.set(stands);
+    }
 }
 
 /// One rig driver block (256 frames at 48 kHz) on the watchdogs' clock.
 pub(crate) const RIG_BLOCK: Duration = Duration::from_nanos(5_333_333);
 
-/// A rig frame on the watchdogs' clock, when the rig installed one.
+/// A rig frame on the watchdogs' clock, when the rig installed one that does not stand.
 pub(crate) fn step_watch(app: &StudioApp) {
-    if let Some(clock) = &app.test_watch {
+    if let Some(clock) = app.test_watch.as_ref().filter(|clock| !clock.stands.get()) {
         clock.advance(RIG_BLOCK);
     }
 }

@@ -11,7 +11,7 @@
 
 use super::{Player, PlayerError};
 use crate::action_lane::Sequence;
-use crate::realtime_render::{RealtimeError, RealtimeSpec, RenderProgress, RenderReport, RenderSink, RenderStops, Rendered, TapState};
+use crate::realtime_render::{RealtimeError, RealtimeSpec, RenderProgress, RenderReport, RenderSink, RenderStops, Rendered, SilencedTrack, TapState};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use transit_model::TrackId;
@@ -21,7 +21,11 @@ type Writer = std::thread::JoinHandle<Result<Rendered, RealtimeError>>;
 /// A real-time render under way.
 pub(super) struct Job {
     tracks: Vec<TrackId>,
+    start: i64,
     len: u64,
+    /// The tracks a plug-in silenced inside the range, read when the capture is complete, before
+    /// the Stop whose reset brings them back.
+    silenced: Vec<SilencedTrack>,
     cancel: Arc<AtomicBool>,
     done: Arc<AtomicU64>,
     writer: Option<Writer>,
@@ -38,10 +42,12 @@ pub(super) struct Job {
 }
 
 impl Job {
-    fn new(tracks: Vec<TrackId>, len: u64, cancel: Arc<AtomicBool>, done: Arc<AtomicU64>, writer: Writer) -> Self {
+    fn new(tracks: Vec<TrackId>, range: (i64, u64), cancel: Arc<AtomicBool>, done: Arc<AtomicU64>, writer: Writer) -> Self {
         Self {
             tracks,
-            len,
+            start: range.0,
+            len: range.1,
+            silenced: Vec::new(),
             cancel,
             done,
             writer: Some(writer),
@@ -146,7 +152,7 @@ impl Player {
                 return Err(format!("the file writer could not start: {e}"));
             }
         };
-        let mut job = Job::new(spec.stems.iter().map(|s| s.track).collect(), spec.len, cancel, done, writer);
+        let mut job = Job::new(spec.stems.iter().map(|s| s.track).collect(), (spec.start, spec.len), cancel, done, writer);
         let play = match self.play(spec.start.saturating_sub(spec.preroll.max(0)), None, None) {
             Ok(play) => play,
             Err(e) => {
@@ -214,6 +220,9 @@ impl Player {
         let state = tap.state();
         if !job.stopped && matches!(state, TapState::Captured | TapState::Failed(_)) {
             job.stopped = true;
+            if state == TapState::Captured {
+                job.silenced = self.silenced_in(job.start, job.len);
+            }
             let tracks = job.tracks.clone();
             let stop = if matches!(state, TapState::Failed(_)) { self.stop_and_release(&tracks) } else { self.stop() };
             // Kept from the moment it is submitted, before the unfinished-writer return below.
@@ -221,15 +230,38 @@ impl Player {
         }
         let stops = job.report();
         if !job.writer_finished() {
-            return Some(RenderReport { stops, result: None });
+            return Some(RenderReport { stops, ..RenderReport::default() });
         }
-        let Some(mut job) = slot.take() else { return Some(RenderReport { stops, result: None }) };
+        let Some(mut job) = slot.take() else { return Some(RenderReport { stops, ..RenderReport::default() }) };
         let lost = job.lost;
         let result = job.abandon();
         let _ = self.owner().and_then(|mut o| o.full_chain(false));
-        let Some(result) = result else { return Some(RenderReport { stops, result: None }) };
+        let Some(result) = result else { return Some(RenderReport { stops, ..RenderReport::default() }) };
         tap.cancel();
-        Some(RenderReport { stops, result: Some(if lost { Err(RealtimeError::DeviceLost) } else { result }) })
+        let result = if lost { Err(RealtimeError::DeviceLost) } else { result };
+        let silenced = if result.is_ok() { std::mem::take(&mut job.silenced) } else { Vec::new() };
+        Some(RenderReport { stops, result: Some(result), silenced })
+    }
+
+    /// The tracks a plug-in has silenced before the end of the range that starts at `start` and is
+    /// `len` long, as the strips' meters say now. The render began from a reset mix, so each was
+    /// silenced during this render: in its pre-roll (the track is then missing from the start of
+    /// the files) or inside the range. One silenced after the range's end, while the transport ran
+    /// on to its Stop, is left out; one with no position (a processing error) is kept.
+    fn silenced_in(&self, start: i64, len: u64) -> Vec<SilencedTrack> {
+        let mut meters = crate::MeterSnapshot::default();
+        if self.copy_meters(&mut meters).is_err() {
+            return Vec::new();
+        }
+        let end = start.saturating_add(i64::try_from(len).unwrap_or(i64::MAX));
+        let mut out: Vec<SilencedTrack> = meters
+            .tracks
+            .iter()
+            .filter_map(|(track, m)| m.contained.map(|by| SilencedTrack { track: *track, by }))
+            .filter(|s| s.by.at.is_none_or(|at| at < end))
+            .collect();
+        out.sort_by_key(|s| (s.by.at, s.track));
+        out
     }
 
     /// Cancel the render (Cancel, the window closing, a device reopen): playback stops, every
@@ -263,7 +295,8 @@ impl Player {
         let lost = job.lost;
         let result = job.abandon().filter(|_| finished).map(|r| if lost { Err(RealtimeError::DeviceLost) } else { r });
         let _ = self.owner().and_then(|mut o| o.full_chain(false));
-        RenderReport { stops: job.report(), result }
+        let silenced = if matches!(result, Some(Ok(_))) { std::mem::take(&mut job.silenced) } else { Vec::new() };
+        RenderReport { stops: job.report(), result, silenced }
     }
 
     /// The running render's writer has finished (tests: a cancel after the writer is done).

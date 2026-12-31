@@ -153,7 +153,7 @@ fn note(pitch: u8, start: i64, length: i64) -> Note {
 }
 
 fn ev(t: TrackId, offset: i64, msg: Msg) -> RecEvent {
-    RecEvent { track: t, channel: 0, offset, msg }
+    RecEvent { track: t, channel: 0, offset, tempo_shift: 0, msg }
 }
 
 fn on(t: TrackId, offset: i64, pitch: u8) -> RecEvent {
@@ -565,6 +565,7 @@ fn recovered_punch_places_the_same_controller_state() {
             approximate: false,
             msg: Msg::NoteOn { pitch: 60, velocity: 90 },
             lead: 0,
+            tempo_shift: 0,
             unmapped: false,
             press: false,
         },
@@ -575,6 +576,7 @@ fn recovered_punch_places_the_same_controller_state() {
             approximate: false,
             msg: Msg::NoteOff { pitch: 60, velocity: 0 },
             lead: 0,
+            tempo_shift: 0,
             unmapped: false,
             press: false,
         },

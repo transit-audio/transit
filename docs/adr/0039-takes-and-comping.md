@@ -3,7 +3,7 @@ title: Takes and comping: a take stack is clips across a track's playlists that 
 -->
 # ADR 0039: Takes and comping: take stacks, the active take, take lanes and Flatten
 
-- **Status:** proposed 2026-10-31 (#25 slice 1); amendment 2026-12-06 accepted by delegation after three judging rounds: swipe comping (#25 slice 2); the maintainer may overturn the seven listed product defaults; amendment 2026-12-07 accepted by delegation after four judging rounds: swipe comping surface and slice 2 installments; the maintainer may overturn the listed delegated decisions; amendment 2026-12-08 accepted by delegation after seven judging rounds: durable ownership of a refused recording pass; see the amendments at the end
+- **Status:** proposed 2026-10-31 (#25 slice 1); amendment 2026-12-06 accepted by delegation after three judging rounds: swipe comping (#25 slice 2); the maintainer may overturn the seven listed product defaults; amendment 2026-12-07 accepted by delegation after four judging rounds: swipe comping surface and slice 2 installments; the maintainer may overturn the listed delegated decisions; amendment 2026-12-08 accepted by delegation after seven judging rounds: durable ownership of a refused recording pass; amendment 2026-12-28 accepted by the maintainer on 2026-12-30 after two judging rounds: an interrupted recording over a followed clock (#940); see the amendments at the end
 - **Date:** 2026-10-31
 - **Implementation:** #317 landed derived played-span labels in take-lane headers and take numbers in arrangement clip labels. The amendment of 2026-12-06 has four slices: slice 1 implemented at 7437e347, slices 2 to 4 not started (slice 2's installments: amendment 2026-12-07).
 - **Reopen when:** a user asks for saved alternate comps (several comps of one stack to switch between), which needs a comp kept apart from the takes (**Amended 2026-12-06**: this replaces "swipe comping lands", which the amendment answers); a user needs a take's material to play on two tracks at once; the "copy of a clip on the active playlist is no take" rule hides a take someone recorded on purpose; or a comp crossfade is heard as a defect on material where a hard cut was wanted and the Off setting is not enough.
@@ -2632,3 +2632,63 @@ The judge's note on the Discard-while-storing test lapses with the two-window te
    unavailable ("has changed since") although the origin is still there: a safe refusal, not proof that the
    origin is gone. The routes back are a document that lists the pass whole (O.2.9) and later task O5. Known
    limitation, not a blocker.
+
+## Amendment 2026-12-28: an interrupted recording over a followed clock
+
+**Status:** Accepted by the maintainer on 2026-12-30 after two judging rounds (proposed 2026-12-28, #940).
+
+A recording made while following an external clock ends where following takes the playback away: at the master's
+Stop, at a Start with no Stop before it, or where the clock or its source is lost. A Continue ends nothing by
+itself. After a Stop a recording without parts has already ended, and while the master runs a Continue moves
+nothing. A recording with parts goes on over a Stop or a Start instead (item 5; there are none in shipped
+builds). The recording's take files run on past that place until transit has finished them. So the end of an
+interrupted one cannot be told from how long its files are, as the end of any other interrupted recording is.
+
+1. **Where keeping recordings over restarts is disabled, recovery places a recording over a followed clock only
+   up to a saved end or saved progress.** Its recording plan says that a clock was followed, and has the end
+   once it is known: the audio's in samples since the latch, and the MIDI's as the followed clock counted them,
+   which differ at another tempo than the session's. Until then the plan is written marked as one that is not
+   placed.
+2. **While it records, transit saves how far it has come.** At each block the audio thread tells the frame and
+   the session position the recording has reached (of one with parts only up to its first Stop or Start, and
+   recovery does not read it); it tells them only while the recording goes on, so whatever ends it lies at or
+   past them. The host reads both, hands the MIDI journal's lines to the file, and then gives both to the
+   autosave's thread at most once in 250 ms. That thread appends one line to `recording-reached.jsonl` beside
+   the plan, about 80 bytes, not synced, as the journal's lines are not.
+3. **Recovery without a written end places the recording up to the newest line,** the audio and the MIDI each by
+   its own figure, as it places one that ended there, and says so. A take whose file holds less is placed with
+   what it holds. What came after the newest usable saved line is not placed. The host hands over progress at
+   most once in 250 ms, but a delayed or missing write can leave a longer interval unplaced. The audio of
+   what is not placed stays in the take's file, past the clip's edge. Its notes are never moved to the end: when
+   the journal holds any, a copy of it is kept beside it and listed with the session, since recovery deletes the
+   journal it placed.
+4. **With neither, a recording whose plan says that a clock was followed is not placed:** the files and the
+   journal are kept and listed, with the reason (A.4). This includes a recording interrupted before the first
+   host look after its latch, or before any usable progress line reached the file. Its audio can be imported by
+   hand; nothing in transit places the MIDI of a kept journal yet.
+5. **Exactly one owner is responsible for ending a recording across the master's Stop or Start.** Without parts
+   the audio thread ends it at that event. With parts the boundary records describe the parts and say when the
+   recording is over, and the host ends it then, or when the musician does. A part is one stretch of a recording
+   that is kept over its master's restarts. A recording has parts if and only if boundary records are installed
+   for that pass and its first part began at a followed latch. It cannot acquire parts later.
+   - *With parts,* the records say where each part ends. They close, and the recording is over, when the master
+     does not start again within two seconds, when it has started again too often, when the source is
+     withdrawn, or when the audio output fails. Where recordings are kept so, the plan does not say that a clock
+     was followed, items 1, 3 and 4 do not apply, and recovery places a recording with parts by its parts.
+   - *Without parts,* the audio thread says where it ended, once. No part is recorded.
+
+   Only where following stops the playback is it asked whether the recording has parts. A followed start ends
+   whatever the transport still records, without asking; that is nothing when following stopped the playback
+   first, as it does at a Start with no Stop before it.
+
+   **In shipped builds this rule is inert.** Keeping recordings over restarts can be switched on only in test
+   builds. So no recording has parts, and the rule reduces to what the rest of this amendment says: the audio
+   thread ends every such recording. Switching it on is a decision of its own.
+
+   **Required before it is switched on:** a recording without parts that can end at a followed boundary must use
+   the saved-end recovery rules of items 1 to 4, or the transition exposing it to that boundary must be refused.
+
+A line names its pass, so one left by an earlier pass is not used; one a crash cut off is passed over for the
+line before it. An older build does not know the lines and keeps such a recording without placing it, by the
+mark in the plan. The lines are apart from the plan because writing the plan writes the whole session with it,
+synced, and apart from the MIDI journal because a recording of audio alone has none.

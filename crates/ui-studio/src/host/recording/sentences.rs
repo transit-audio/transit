@@ -17,11 +17,46 @@ pub(crate) fn refused_start_note(u: &transit_playback::record::Unplaced, midi_pl
     if u.kept.is_empty() && u.lost.is_empty() {
         note.push_str(" No audio had been captured for the take.");
     }
-    for (_, why) in &u.lost {
-        note.push_str(&format!(" Captured audio could not be kept: {why}."));
-    }
+    note.push_str(&lost_note(u));
     note
 }
+
+/// The kept audio that could not be written: " Captured audio could not be kept: why." for each.
+pub(crate) fn lost_note(u: &transit_playback::record::Unplaced) -> String {
+    u.lost.iter().map(|(_, why)| format!(" Captured audio could not be kept: {why}.")).collect()
+}
+
+/// The takes of `u` are not the pass's: others of it are `placed`, and only the disk kept these from
+/// being. No start was refused, so none is said to be.
+pub(crate) fn beside_placed(u: &transit_playback::record::Unplaced, placed: &[transit_model::ClipId]) -> bool {
+    !placed.is_empty() && u.reason == transit_playback::record::start::TAKE_FAILED
+}
+
+/// What a notice says of a part of a take that is not in its file, `placed` or not.
+pub(crate) fn apart_notice(a: &transit_playback::record::Apart, placed: bool) -> transit_engine::recording_notice::Apart {
+    transit_engine::recording_notice::Apart {
+        placed,
+        beginning: a.part != transit_playback::record::Part::Rest,
+        frames: a.frames,
+        rate: a.rate,
+        file: a.file.clone(),
+        held: a.held,
+        known: a.known,
+    }
+}
+
+/// What the status line says, while recording, of a start that cannot be placed (#846): `why` (a
+/// whole sentence), and that the recording goes on. The tracks are named: the MIDI of the same pass
+/// or another take may be a different matter. `midi`: the MIDI tracks that record nothing, for a
+/// start that failed (nothing times their events without one).
+pub(crate) fn still_recording_note(why: &str, tracks: &[String], midi: &[String]) -> String {
+    let on = if tracks.is_empty() { String::new() } else { format!(" on {}", tracks.join(", ")) };
+    let midi = if midi.is_empty() { String::new() } else { format!(" The MIDI on {} is not being recorded.", midi.join(", ")) };
+    format!("{why} The audio{on} is still being recorded: Stop keeps it, not placed.{midi}")
+}
+
+/// What a line that says why a recording stopped says of a pass that left nothing.
+pub(crate) const NOTHING_RECORDED: &str = "Nothing was recorded.";
 
 /// `report` with `note` after it: its final period dropped and `separator` between them, or the
 /// note alone when there is no report yet.
@@ -91,6 +126,24 @@ mod plural_tests {
         assert_eq!(counted(1, "note"), "1 note");
         assert_eq!(counted(2, "note"), "2 notes");
         assert_eq!(counted(1, "take"), "1 take");
+    }
+
+    #[test]
+    fn a_start_that_cannot_be_placed_names_the_tracks_still_recording() {
+        assert_eq!(
+            still_recording_note("Recording start not placed: why.", &["Vox".into(), "Bass".into()], &[]),
+            "Recording start not placed: why. The audio on Vox, Bass is still being recorded: Stop keeps it, not placed."
+        );
+    }
+
+    #[test]
+    fn a_failed_start_says_that_the_midi_is_not_recorded_only_when_it_is_not() {
+        let audio = ["Vox".to_string()];
+        assert_eq!(
+            still_recording_note("Recording could not start: why.", &audio, &["Keys".into()]),
+            "Recording could not start: why. The audio on Vox is still being recorded: Stop keeps it, not placed. The MIDI on Keys is not being recorded."
+        );
+        assert!(!still_recording_note("why.", &audio, &[]).contains("MIDI"));
     }
 
     #[test]

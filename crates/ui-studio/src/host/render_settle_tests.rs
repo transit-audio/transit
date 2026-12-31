@@ -321,6 +321,38 @@ fn a_render_leaves_the_retained_position_for_continue_in_either_order() {
     }
 }
 
+/// The same in a session opened after another one had played (#846): the render's Play is the first
+/// thing the Player does in it, and neither where the render ended nor where the session before had
+/// stopped is this session's place.
+#[test]
+fn a_render_leaves_the_retained_position_of_a_session_opened_after_another_had_played() {
+    let (mut t, dir) = rig();
+    t.app.run("transport.play", json!({})).unwrap();
+    steps(&mut t, 60);
+    let path = dir.join("Self.transit").to_string_lossy().into_owned();
+    t.app.run("session.save_as", json!({"path": path})).unwrap();
+    t.app.run("session.open", json!({"path": path})).unwrap();
+    steps(&mut t, 10);
+    let before = t.app.player.as_ref().unwrap().position();
+    assert!(before > 24_000 && !t.app.restore_pending && t.app.retained() == 0, "{before}");
+    t.app.run("transport.locate", json!({"at": 24_000})).unwrap();
+    start(&mut t, &dir).unwrap();
+    steps(&mut t, 3);
+    fake(&mut t).captured = true;
+    steps(&mut t, 3);
+    fake(&mut t).result = Some(Ok(DONE));
+    steps(&mut t, 10);
+    assert_eq!(t.app.lifecycle.phase, TransportPhase::Stopped, "{}", t.app.status);
+    assert_eq!(t.app.retained(), 24_000);
+    assert_eq!(t.app.stopped_position().map(|s| (s.position, s.reset_generation)), Some((24_000, t.app.admission.reset_generation)));
+    let player = t.app.player.as_ref().unwrap().position();
+    assert_eq!(t.app.engine.transport.position, player, "the Player's position is this session's from the render on");
+    t.app.dispatch_midi_buttons(vec![midi_continue()]);
+    steps(&mut t, 3);
+    let at = t.app.engine.transport.position;
+    assert!(t.app.is_playing() && (24_000..24_000 + 4 * 512).contains(&at), "Continue plays from the retained position: {at}");
+}
+
 /// A MIDI Continue (0xFB) from a controller.
 fn midi_continue() -> transit_playback::ButtonEvent {
     let mut raw = transit_midi_io::TransportEnvelope { bytes: [0; 13], len: 1, host_arrival_ns: 1, seq: 1 };

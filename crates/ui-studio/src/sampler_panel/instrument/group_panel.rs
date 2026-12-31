@@ -367,7 +367,7 @@ pub(crate) fn show(ui: &mut Ui, uid: u64, state: &State, z: &Zone, inputs: Group
             .on_hover_text(format!("Round-robin seed, {} to {}", tk::SEED_MIN, tk::SEED_MAX));
         let had_id = seed_id(uid).with("had");
         let had = ui.data(|d| d.get_temp::<bool>(had_id).unwrap_or(false));
-        let focused = resp.has_focus();
+        let focused = crate::widgets::value_typing::holds_keyboard(&resp);
         ui.data_mut(|d| d.insert_temp(had_id, focused));
         if focused || resp.changed() {
             *inputs.seed_text = Some(text.clone());

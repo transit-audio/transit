@@ -73,7 +73,7 @@ fn a_save_that_posts_a_frozen_recording_report_says_it_in_the_status_line_once()
 }
 
 /// A save that skips a busy plug-in (its stored state kept) and also posts a note says both: the
-/// note does not replace the plug-in notice, which is in neither the log nor the message list.
+/// note does not replace the plug-in notice, which is not in the message list.
 #[test]
 fn a_save_note_keeps_the_plugin_not_refreshed_notice() {
     let mut app = crate::tests::app();
@@ -83,4 +83,19 @@ fn a_save_note_keeps_the_plugin_not_refreshed_notice() {
     app.say_save_notes(mark);
     assert!(app.status.contains("The long take \"Guitar\" still plays from A.wav."), "{}", app.status);
     assert!(app.status.contains("State of Reverb not refreshed; stored state kept"), "{}", app.status);
+}
+
+/// What a capture left out is in the log too: the line goes with the next message (#846).
+#[test]
+fn a_plugin_whose_state_was_not_refreshed_is_in_the_log() {
+    let mut app = crate::tests::app();
+    let t = app.run("track.new", json!({"kind": "audio", "name": "Guitar"})).unwrap()["tracks"][0].as_u64().unwrap();
+    app.run("mix.insert", json!({"track": t, "slot": 0, "plugin": "texture"})).unwrap();
+    let ins = app.engine.session_mut().track_mut(transit_model::TrackId(t)).unwrap().mixer.inserts[0].as_mut().unwrap();
+    ins.params.insert("freeze".into(), 1.0);
+    crate::editors::tests::capture_log();
+    app.capture_plugin_states().unwrap();
+    let notice = "State of Guitar: Texture insert 1 (no audio callback) not refreshed; stored state kept";
+    assert_eq!(app.status, notice);
+    assert_eq!(crate::editors::tests::logged().iter().filter(|l| *l == notice).count(), 1);
 }

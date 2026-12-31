@@ -469,3 +469,58 @@ fn the_unmutes_output_is_the_same_at_every_render_worker_count() {
         }
     }
 }
+
+/// The port has the program already, and nothing else is written on the track's channel: it is not sent
+/// again at an unmute, also when that comes while a locate's chase is still reading what another
+/// channel is owed (that channel's track has the long history).
+#[test]
+#[ignore = "#888: an unmute during a locate's chase sends an unchanged program again"]
+fn an_unmute_during_a_locates_reading_does_not_send_an_unchanged_program_again() {
+    for locate in [false, true] {
+        let mut s = Session::default();
+        let synth = port("Synth");
+        let a = add_track(&mut s, &synth, CH1, vec![program(0, 9)], Vec::new());
+        add_track(&mut s, &synth, MidiOutChannel::Channel(1), long_history(1), Vec::new());
+        let mut rig = Rig::new(s, 512);
+        rig.pos = BAR;
+        rig.play(2 * BAR);
+        assert_eq!(count(&rig.received(), &[0xC0, 9]), 1, "Play sends it");
+        rig.edit(|s| mute(s, a, true));
+        rig.play(2 * BAR + 512);
+        if locate {
+            rig.pos = 3 * BAR;
+        }
+        rig.play(rig.pos + 512);
+        assert_eq!(rig.external.chase.pending(), locate, "the locate's state is still being read");
+        rig.edit(|s| mute(s, a, false));
+        rig.play(4 * BAR);
+        assert!(!rig.external.chase.pending());
+        assert_eq!(count(&rig.received(), &[0xC0, 9]), 1, "locate {locate}: the port has the program already");
+    }
+}
+
+/// Two tracks on one channel: the first wrote bank 1/2 and a program, the second changes the program
+/// alone just after the first is unmuted. The second's program selects from the bank in force, as it
+/// does when the first was never muted, however long the first one's history takes to read.
+#[test]
+fn a_neighbors_program_at_an_unmute_selects_from_the_restored_bank() {
+    for (long, silenced) in [(true, false), (false, true), (true, true)] {
+        let mut s = Session::default();
+        let synth = port("Synth");
+        let mut ctrls = vec![ctrl(0, 0, CtrlKind::Cc(0), 1), ctrl(0, 0, CtrlKind::Cc(32), 2), program(0, 9)];
+        if long {
+            ctrls.extend(long_history(0));
+        }
+        let a = add_track(&mut s, &synth, CH1, ctrls, Vec::new());
+        // 250 and 500 samples after the unmute: the block of the unmute.
+        add_track(&mut s, &synth, CH1, vec![program(2 * BAR_T + 10, 40)], vec![note(70, 0, 2 * BAR_T + 20, 480)]);
+        mute(&mut s, a, silenced);
+        let mut rig = Rig::new(s, 512);
+        rig.pos = BAR;
+        rig.play(2 * BAR);
+        rig.edit(|s| mute(s, a, false));
+        rig.play(3 * BAR);
+        let got: Vec<_> = attacks(&rig.received(), 0).into_iter().map(|(key, d)| (key, d.program, d.bank)).collect();
+        assert_eq!(got, [(70, Some(40), [Some(1), Some(2)])], "long history {long}, unmuted just before {silenced}: program and its bank");
+    }
+}

@@ -23,6 +23,7 @@ impl Player {
         if recorder.has_pending_take() {
             return Err("already recording".into());
         }
+        self.restarts_ready()?;
         let mut control = self.record_start.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())?;
         let control = control.as_mut().ok_or_else(|| PlayerError::Faulted.to_string())?;
         let reader = match press {
@@ -30,8 +31,14 @@ impl Player {
             None => control.prepare(),
         };
         let reader = reader.ok_or_else(|| PlayerError::SequenceExhausted.to_string())?;
-        if let Err(error) = recorder.prepare_origin(takes, reader, origin) {
+        let pass = origin.map(|origin| origin.pass);
+        let prepared = self.stage_restarts(reader.ticket(), Some(recorder.input_history_shared()), pass).and_then(|kept| {
+            kept.into_iter().for_each(|kept| recorder.keep_over_restarts(kept));
+            recorder.prepare_origin(takes, reader, origin)
+        });
+        if let Err(error) = prepared {
             control.cancel();
+            self.give_back_restarts();
             return Err(error);
         }
         Ok(())
@@ -78,13 +85,21 @@ impl Player {
         looped: Option<Range>,
         count_in: Option<CountIn>,
     ) -> Result<action_lane::Sequence, PlayerError> {
-        let result = {
+        let submit = || -> Result<action_lane::Sequence, PlayerError> {
+            #[cfg(feature = "test-hooks")]
+            self.test_refusal(super::drain::TestRefusal::Record)?;
             let mut owner = self.owner()?;
             owner.note_loop(looped);
+            if count_in.is_some()
+                && let Some(control) = self.record_start.try_borrow().map_err(|_| PlayerError::Busy)?.as_ref()
+            {
+                control.plan_count_in(ticket);
+            }
             owner.send_action(Command::Record { ticket, from, end, looped, count_in }, true)
         };
+        let result = submit();
         if result.is_err() {
-            self.cancel_record_start()?;
+            self.refuse_record_start();
         }
         result
     }
@@ -135,6 +150,8 @@ impl Player {
         audio: Option<record::start::Reader>,
         press: Option<record::start::Press>,
     ) -> Result<(), String> {
+        #[cfg(feature = "test-hooks")]
+        self.test_refusal(super::drain::TestRefusal::PrepareMidi).map_err(|error| error.to_string())?;
         self.owner().map_err(|error| error.to_string())?;
         let begun = self.midi_capture_begun.take().ok_or("the MIDI capture of the pass was not begun")?;
         if audio.as_ref().is_some_and(|reader| reader.ticket().sequence() <= begun) {
@@ -143,13 +160,16 @@ impl Player {
         let reader = match audio {
             Some(reader) => reader,
             None => {
+                self.restarts_ready()?;
                 let mut control = self.record_start.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())?;
                 let control = control.as_mut().ok_or_else(|| PlayerError::Faulted.to_string())?;
                 let reader = match press {
                     Some(press) => control.prepare_pressed(press),
                     None => control.prepare(),
                 };
-                reader.ok_or_else(|| PlayerError::SequenceExhausted.to_string())?
+                let reader = reader.ok_or_else(|| PlayerError::SequenceExhausted.to_string())?;
+                self.stage_restarts(reader.ticket(), None, None).inspect_err(|_| control.cancel())?;
+                reader
             }
         };
         // The snapshot copies only the streams the pass's tracks take (ADR 0069 section 4.3, S1):
@@ -164,7 +184,7 @@ impl Player {
     }
     /// The pass's routes: those at its preparation and those now, so a route made or dropped
     /// during the pass does not lose a track its snapshot.
-    fn pass_routes(&self, pass: &MidiPass) -> Vec<crate::live_controllers::Route> {
+    pub(super) fn pass_routes(&self, pass: &MidiPass) -> Vec<crate::live_controllers::Route> {
         let mut routes = pass.routes.clone();
         for route in self.snapshot_routes(&pass.tracks) {
             if !routes.contains(&route) {
@@ -284,10 +304,42 @@ impl Player {
     pub fn fail_record_start_for_test(&self, failure: super::audio::StartFailure) -> bool {
         self.record_start.try_borrow().ok().and_then(|control| control.as_ref().map(|c| c.fail_for_test(failure))).unwrap_or(false)
     }
+    /// The record start in progress is not decided yet: the audio thread has not begun the recording,
+    /// and nothing has ended it.
+    pub fn record_start_undecided(&self) -> bool {
+        self.record_start.try_borrow().is_ok_and(|control| control.as_ref().is_some_and(crate::record::start::Control::undecided))
+    }
+    /// The musician ends the count-in of the record start in progress (Stop, or the command that
+    /// cancels a pending Record), before the recording begins: nothing captured since the press is
+    /// kept. Called before that command's own transport action, and by nothing else: a stop the host
+    /// makes, a device's own Stop, a failure and a lost device or clock keep the audio (#846), and so
+    /// does the musician's while the output is not known to deliver ([`Self::delivers_at`]): the
+    /// count-in it would cancel has failed. Nothing to do when the start already ended or its
+    /// count-in is over, or while the Player is borrowed.
+    pub fn cancel_count_in_by_user(&self) {
+        if let Ok(control) = self.record_start.try_borrow()
+            && let Some(control) = control.as_ref()
+        {
+            control.cancel_count_in_by_user();
+        }
+    }
+    /// Record was refused before its start reached the audio thread (here, or by the host before it
+    /// submitted it): the audio captured since its take was armed is kept with that reason when the
+    /// take is finished (#846). Nothing to do when the start already ended or started, or while the
+    /// Player is borrowed (the audio is then kept as a recording stopped before it started).
+    pub fn refuse_record_start(&self) {
+        if let Ok(control) = self.record_start.try_borrow()
+            && let Some(control) = control.as_ref()
+        {
+            control.refuse();
+        }
+        self.give_back_restarts();
+    }
     pub(super) fn cancel_record_start(&self) -> Result<(), PlayerError> {
         if let Some(control) = self.record_start.try_borrow().map_err(|_| PlayerError::Busy)?.as_ref() {
             control.cancel();
         }
+        self.give_back_restarts();
         Ok(())
     }
 }

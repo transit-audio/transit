@@ -33,6 +33,10 @@ pub fn withheld_text(port: &str, bound_ms: u64, why: WithheldWhy) -> String {
         WithheldWhy::NoRoom => "transit was still restoring the synths on other MIDI ports".to_string(),
         WithheldWhy::Toggled => "Mute automation changed too many times across the tracks in one audio buffer".to_string(),
         WithheldWhy::Busy => "too many MIDI messages were waiting to be sent".to_string(),
+        WithheldWhy::PatchRefused => "too many MIDI messages were waiting to be sent, and a bank or program change was lost. \
+             Select the bank and program again to restore the correct sound. Stopping or moving playback may restore notes \
+             without restoring the correct sound"
+            .to_string(),
     };
     format!("Some notes were not sent to {port}: {because}")
 }
@@ -42,25 +46,10 @@ pub fn is_output(e: &Event) -> bool {
     e.class.id == WITHHELD.id
 }
 
-/// The status line's words for `events`: one sentence per distinct reason (a port), in the order
-/// first said, each with the tracks it happened on ("... took longer than 6 ms. Tracks: Bass,
-/// Lead."), past three tracks two named and the rest counted. Every event is accounted for.
+/// The status line's words for the MIDI output outcomes among `events`: one sentence per distinct
+/// reason (a port), each with the tracks it happened on ([`crate::notice::track_sentences`]).
 pub fn sentences<'a>(events: impl IntoIterator<Item = &'a Event>) -> Vec<String> {
-    let mut by_reason: Vec<(&str, Vec<&Event>)> = Vec::new();
-    for e in events.into_iter().filter(|e| is_output(e)) {
-        match by_reason.iter_mut().find(|(r, _)| *r == e.reason) {
-            Some((_, list)) => list.push(e),
-            None => by_reason.push((&e.reason, vec![e])),
-        }
-    }
-    by_reason
-        .into_iter()
-        .map(|(reason, list)| {
-            let group = crate::notice::Group { class: WITHHELD, events: list };
-            let label = if group.subjects().len() > 1 { "Tracks" } else { "Track" };
-            format!("{reason}. {label}: {}.", crate::notice::subjects_text(&group))
-        })
-        .collect()
+    crate::notice::track_sentences(events.into_iter().filter(|e| is_output(e)))
 }
 
 impl Engine {
@@ -135,10 +124,33 @@ mod tests {
     /// Each reason is its own sentence, true for a start, a locate and a track unmuted mid-song alike.
     #[test]
     fn each_reason_has_its_own_sentence() {
-        let all = [WithheldWhy::Restoring, WithheldWhy::Reading, WithheldWhy::NoRoom, WithheldWhy::Toggled, WithheldWhy::Busy];
+        let all =
+            [WithheldWhy::Restoring, WithheldWhy::Reading, WithheldWhy::NoRoom, WithheldWhy::Toggled, WithheldWhy::Busy, WithheldWhy::PatchRefused];
         let said: std::collections::BTreeSet<String> = all.iter().map(|&why| withheld_text("Synth", 6, why)).collect();
         assert_eq!(said.len(), all.len());
         assert!(said.iter().all(|t| t.starts_with("Some notes were not sent to Synth: ") && !t.contains("start")), "{said:?}");
+    }
+
+    /// A lost bank or program change keeps the channel silent, so the sentence says what puts it
+    /// right, and that a jump or a Stop does not for what is played by hand (#931: the MIDI output's tests
+    /// show both, and the sentence changes with that defect). Said after another reason in the same run, it takes that one's place: one notice for the track and port.
+    #[test]
+    fn a_lost_bank_or_program_change_says_what_puts_it_right_and_what_does_not() {
+        let mut e = Engine::default();
+        let tracks = ["Bass", "Lead"].map(|name| e.session_mut().add_track(TrackKind::Midi, ChannelFormat::Mono, Some(name)));
+        let first = e.say_output_withheld(1, 0, tracks[0], "Synth OUT", WithheldWhy::Restoring, 6);
+        let mark = e.notices().mark();
+        for track in tracks {
+            e.say_output_withheld(1, 0, track, "Synth OUT", WithheldWhy::PatchRefused, 6);
+        }
+        assert_eq!(
+            sentences(e.notices().since(mark)),
+            ["Some notes were not sent to Synth OUT: too many MIDI messages were waiting to be sent, and a bank or program change was lost. \
+              Select the bank and program again to restore the correct sound. Stopping or moving playback may restore notes \
+              without restoring the correct sound. Tracks: Bass, Lead."]
+        );
+        assert_eq!(e.notices().events().count(), 2);
+        assert_eq!(e.notices().get(first).unwrap().reason, withheld_text("Synth OUT", 6, WithheldWhy::PatchRefused));
     }
 
     /// The limit is one for every track in an audio buffer, so the sentence blames no single track: the

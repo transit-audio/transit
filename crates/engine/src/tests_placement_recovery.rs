@@ -48,6 +48,7 @@ fn scene(tag: &str, shift: Option<Samples>) -> Scene {
             approximate: false,
             msg: crate::midi_take::Msg::NoteOn { pitch, velocity: 90 },
             lead: 0,
+            tempo_shift: 0,
             unmapped: false,
             press: false,
         };
@@ -58,6 +59,7 @@ fn scene(tag: &str, shift: Option<Samples>) -> Scene {
             approximate: false,
             msg: crate::midi_take::Msg::NoteOff { pitch, velocity: 0 },
             lead: 0,
+            tempo_shift: 0,
             unmapped: false,
             press: false,
         };

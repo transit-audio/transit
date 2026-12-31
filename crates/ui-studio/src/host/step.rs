@@ -40,6 +40,7 @@ impl StudioApp {
     /// H2: the recording clock follows the transport, then the lap limit.
     pub(crate) fn step_host_clock(&mut self) {
         self.update_midi_live();
+        self.follow_kept_recording();
         // After the pass's clock followed the transport (in `update_midi_live`).
         self.end_recording_at_lap_limit();
     }

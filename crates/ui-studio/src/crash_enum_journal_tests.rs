@@ -76,6 +76,7 @@ fn journal_bytes_with(dir: &Path, keys: TrackId, pass: Option<u128>, transport: 
             approximate: false,
             msg: if on { Msg::NoteOn { pitch, velocity: 90 } } else { Msg::NoteOff { pitch, velocity: 0 } },
             lead: 0,
+            tempo_shift: 0,
             unmapped: false,
             press: false,
         })

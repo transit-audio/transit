@@ -23,7 +23,7 @@ pub(super) fn draw(app: &StudioApp, ui: &Ui, s: &Session, map: Map, tl: Rect, tr
 pub(super) fn draw_peaks(p: &egui::Painter, s: &Session, map: Map, tl: Rect, rect: Rect, origin: Samples, rate: u32, blocks: &[Vec<(f32, f32)>]) {
     let strip_end = (rect.min.y + CLIP_NAME_H).min(rect.max.y);
     let body = Rect::from_min_max(pos2(rect.min.x, strip_end), rect.max).shrink2(vec2(0.0, 2.0));
-    if rect.height() < 22.0 || body.height() <= 4.0 {
+    if rect.height() < CLIP_HEADER_MIN_H || body.height() <= 4.0 {
         return;
     }
     let block_len = transit_playback::record::LIVE_BLOCK as f64 * f64::from(s.sample_rate.hz()) / f64::from(rate.max(1));

@@ -82,7 +82,7 @@ fn recorded_sustain_survives_edit_undo_disk_roundtrip_and_audio_playback() {
         (36000, Msg::Cc { cc: 64, value: 12 }),
         (40000, Msg::Cc { cc: 11, value: 43 }),
     ]
-    .map(|(offset, msg)| RecEvent { track, channel: 0, offset, msg });
+    .map(|(offset, msg)| RecEvent { track, channel: 0, offset, tempo_shift: 0, msg });
     let plan = io::Recording {
         start: 0,
         pass: None,
@@ -102,6 +102,7 @@ fn recorded_sustain_survives_edit_undo_disk_roundtrip_and_audio_playback() {
         midi_expected: false,
         midi_tracks: Vec::new(),
         unplaced: None,
+        followed: None,
     };
     let clip = midi_take::place_midi_recording(&mut e, &plan, &events, 48000)[0];
     let original = points(&e, clip);
@@ -158,8 +159,10 @@ fn controller_only_recording_overdubs_and_undo_preserves_the_existing_notes() {
         midi_expected: false,
         midi_tracks: Vec::new(),
         unplaced: None,
+        followed: None,
     };
-    let events = [(6000, 127), (36000, 0)].map(|(offset, value)| RecEvent { track, channel: 3, offset, msg: Msg::Cc { cc: 64, value } });
+    let events =
+        [(6000, 127), (36000, 0)].map(|(offset, value)| RecEvent { track, channel: 3, offset, tempo_shift: 0, msg: Msg::Cc { cc: 64, value } });
     let before = e.session().clone();
     let undo = e.undo_pushes();
     let clips = midi_take::place_midi_recording(&mut e, &plan, &events, 48000);

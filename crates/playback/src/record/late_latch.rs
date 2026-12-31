@@ -35,10 +35,13 @@ pub(in crate::record) fn input_key() -> device_clock::ClockKey {
     clock.key()
 }
 
-/// A recorder on the scripted fake, its real capture callback fed `armed_at` blocks with nothing
+/// A recorder on the scripted fake, which reports a latency of zero, its real capture callback fed `armed_at` blocks with nothing
 /// armed, then `after` blocks armed: the history holds every block, the FIFO those after the arm.
 pub(in crate::record) fn pumped(armed_at: u64, after: u64) -> (ab::fake::FakeBackend, Recorder) {
-    let fake = ab::fake::FakeBackend::new(ab::Format::new(RATE as u32, 1, ab::SampleFormat::F32)).named("ASIO", "duplex").with_capture(1, false);
+    let fake = ab::fake::FakeBackend::new(ab::Format::new(RATE as u32, 1, ab::SampleFormat::F32))
+        .named("ASIO", "duplex")
+        .with_capture(1, false)
+        .with_latency(std::time::Duration::ZERO);
     let recorder = Recorder::open_through(&crate::AudioConfig::default(), &fake).expect("the fake opens");
     let format = ab::Format::new(RATE as u32, 1, ab::SampleFormat::F32);
     let pump = |k: u64| {
@@ -131,7 +134,8 @@ pub struct LateLatch {
 /// material remains. Report it as lost only when none survives." A mono punch take of `pass` on
 /// `track`, its file at `path`, whose latch (session sample `latch_sample`) is placed only after
 /// the bounded pre-start buffer let go of the input up to `held_before_latch` frames before the
-/// latch (the press 500 frames before the arm, the latch 2,000 after it). Every write goes through
+/// latch, and the disk refused them (the press 500 frames before the arm, the latch 2,000 after it):
+/// with a disk that takes them such a take is whole (#846). Every write goes through
 /// the production writer; the file's size fields are rewritten as at an orderly Stop.
 pub fn latch_with_held(path: &std::path::Path, track: TrackId, pass: PassId, latch_sample: i64, held_before_latch: u64) -> LateLatch {
     let (_fake, recorder) = pumped(40, 4);
@@ -143,6 +147,9 @@ pub fn latch_with_held(path: &std::path::Path, track: TrackId, pass: PassId, lat
     let origin = press::PassOrigin { pass, session_rate: RATE as u32 };
     let mut takes = vec![TakeWriter::create_origin(track, vec![0], path.to_path_buf(), RATE as u32, Some((0, origin))).expect("the take file")];
     let mut gate = gate(&reader, input_start);
+    // The writer keeps on disk what its buffer lets go of (#846): here the disk refuses it, so that
+    // those frames are really gone when the latch is placed.
+    gate.refuse_spill_for_test();
     // The buffer holds 4 s: once `held` frames since the arm passed it, it keeps `held - 4 s` on.
     let held = 4 * RATE + (latch - held_before_latch - arm);
     let end = arm + held + 4 * BLOCK;

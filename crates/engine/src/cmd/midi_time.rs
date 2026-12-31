@@ -86,7 +86,9 @@ pub(super) fn param(e: &Engine, p: &Value, key: &str, origin: i64, cmd: &str) ->
 
 pub(super) fn timing(e: &Engine, p: &Value, clip: ClipId, default_length: i64, cmd: &str) -> Result<(i64, i64)> {
     let origin = origin(e, clip, cmd)?;
-    let start = param(e, p, "start", origin, cmd)?.unwrap_or(0).max(0);
+    // No earlier than the clip's material starts: a copy of a note before the start of a trimmed
+    // loop is placed where it is asked for (#988).
+    let start = param(e, p, "start", origin, cmd)?.unwrap_or(0).max(super::midi::first_tick(e, clip));
     let at = origin.checked_add(start).ok_or_else(|| bad(cmd, "note start is out of range"))?;
     let length = param(e, p, "length", at, cmd)?.unwrap_or(default_length).max(1);
     start.checked_add(length).ok_or_else(|| bad(cmd, "note end is out of range"))?;

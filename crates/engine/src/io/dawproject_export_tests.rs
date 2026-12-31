@@ -468,3 +468,36 @@ fn the_mono_stem_passes_hold_one_block_at_a_time() {
     assert!(write_most > 0 && write_most <= 2_048, "the rewrite held {write_most} samples at once, more than one block");
     assert_eq!((scan_blocks, write_blocks), (30, 30));
 }
+
+/// The value of a track's `Mute` element in an exported project.
+fn written_mute(xml: &str, name: &str) -> Option<String> {
+    let doc = roxmltree::Document::parse(xml).unwrap();
+    let track = doc.descendants().find(|n| n.has_tag_name("Track") && n.attribute("name") == Some(name))?;
+    let channel = track.children().find(|n| n.has_tag_name("Channel"))?;
+    channel.children().find(|n| n.has_tag_name("Mute"))?.attribute("value").map(str::to_string)
+}
+
+/// The Master has no mute (#944): a mute an earlier build stored on it never silenced the mix, so
+/// the project says the master is not muted, and reading it back adds no mute. A track's mute is
+/// written and read as before.
+#[test]
+fn the_master_is_written_as_not_muted_whatever_the_session_stores() {
+    let mut s = Session::default();
+    let keys = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Keys"));
+    s.track_mut(keys).unwrap().mixer.mute = true;
+    let master = s.add_track(TrackKind::Master, ChannelFormat::Stereo, Some("Mix Bus"));
+    let m = s.track_mut(master).unwrap();
+    m.mixer.mute = true;
+    m.mixer.volume_db = -6.0;
+    let xml = project_xml(&s, &[]);
+    assert_eq!(written_mute(&xml, "Mix Bus").as_deref(), Some("false"), "{xml}");
+    assert_eq!(written_mute(&xml, "Keys").as_deref(), Some("true"), "a track's mute is written: {xml}");
+    let (got, report) = read(&xml);
+    let by_name = |name: &str| got.tracks.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("{name} came back"));
+    assert_eq!((by_name("Mix Bus").kind, by_name("Mix Bus").mixer.mute), (TrackKind::Master, false));
+    assert!((by_name("Mix Bus").mixer.volume_db - -6.0).abs() < 1e-6, "the master's level round trips");
+    assert!(by_name("Keys").mixer.mute, "a track's mute round trips");
+    assert!(report.iter().all(|line| !line.contains("master")), "the file holds no master mute to report: {report:?}");
+    // The export reads the session and leaves it as it was.
+    assert!(s.track(master).unwrap().mixer.mute);
+}

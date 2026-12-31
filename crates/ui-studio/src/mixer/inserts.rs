@@ -98,6 +98,9 @@ fn insert_slot(
     if refused {
         status = crate::devices::COULD_NOT_START.to_string();
     }
+    // A plug-in the engine took out, which silenced the track: the same glyph, and its tooltip
+    // says what happened and how to get the track back.
+    let silenced = if hang.is_none() { app.slot_silenced_tip(id, slot) } else { None };
     // A plug-in that does not answer reads by its glyph (the circle-alert in the power glyph's
     // place, Strip details 13) and its tooltip; a load in progress still says so after the name.
     let shown = if status.is_empty() || hang.is_some() { name.clone() } else { format!("{name} ({status})") };
@@ -106,7 +109,7 @@ fn insert_slot(
     // Latency mode), the name dimmed to `text.muted` with it.
     let mode = app.mode_bypassed(ins.uid.get());
     let on = !(ins.bypass || mode);
-    let (glyph_ink, name_ink) = if hang.is_some() {
+    let (glyph_ink, name_ink) = if hang.is_some() || silenced.is_some() {
         (TOKENS.meter_hot, TOKENS.text_muted)
     } else if on {
         (TOKENS.signal, TOKENS.text)
@@ -121,10 +124,15 @@ fn insert_slot(
         if glyph.on_hover_text(tip).clicked() {
             open_card(app, id);
         }
+    } else if let Some(tip) = &silenced {
+        crate::icons::paint(p, power.center(), crate::icons::Icon::Error, cs::INDICATOR_SIZE, glyph_ink);
+        if glyph.on_hover_text(tip).clicked() {
+            open_card(app, id);
+        }
     } else if glyph.on_hover_text(if ins.bypass { "Turn on" } else { "Bypass" }).clicked() {
         let _ = app.toggle_bypass(id, slot);
     }
-    if hang.is_none() {
+    if hang.is_none() && silenced.is_none() {
         power_glyph(p, power.center(), cs::INDICATOR_SIZE, cs::INDICATOR_STROKE, glyph_ink);
     }
     // A built-in's editor is our own window: it needs no player (the card does the same).
@@ -145,7 +153,7 @@ fn insert_slot(
     let why = match hang {
         Some(h) => format!(" {}", app.hang_tip(h, &name)),
         None if refused => format!(" {}", crate::devices::could_not_start_tip(&name)),
-        None => String::new(),
+        None => silenced.as_ref().map_or(String::new(), |tip| format!(" {tip}")),
     };
     let resp = resp.on_hover_text(format!("{name}{state}. Click for its window, right-click for more.{why}"));
     let bypass = ins.bypass;
@@ -184,7 +192,8 @@ fn insert_slot(
         glyph_color: glyph_ink.to_array(),
         name_color: name_ink.to_array(),
         status,
-        alert: hang.is_some(),
+        alert: hang.is_some() || silenced.is_some(),
+        silenced: silenced.unwrap_or_default(),
     }
 }
 
@@ -371,7 +380,13 @@ pub(super) fn fx_button(
     let (resp, text) = count_button(ui, &p, clip, r, ui.id().with(("fx_button", t.id.0)), "FX", count);
     crate::help::hover(ui, &resp, crate::help::Id::MixerStripInsert);
     let hung = hung_inserts(app, t);
-    let resp = if hung.is_empty() {
+    // An insert that silenced the track rides the button as one that does not answer does.
+    let silenced = app.silenced(t.id).filter(|c| c.slot != transit_mix::INSTRUMENT_SLOT).and_then(|_| app.silenced_tip(t.id));
+    let resp = if let (true, Some(tip)) = (hung.is_empty(), silenced) {
+        sl.fx_alert = r4(paint_alert(&ui.painter().with_clip_rect(clip.expand(6.0)), r));
+        sl.fx_alert_tip = tip.clone();
+        resp.on_hover_text(tip)
+    } else if hung.is_empty() {
         resp.on_hover_text(format!("Inserts ({count}): click for the list"))
     } else {
         // One glyph however many do not answer; the tooltip names them (Strip details 13).

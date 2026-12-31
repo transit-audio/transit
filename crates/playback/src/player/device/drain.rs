@@ -46,6 +46,10 @@ pub(super) struct DeliveryHold {
     refused: [bool; TestRefusal::COUNT],
     /// While receipts are held, how many of the held ones the next polls may still deliver.
     release: usize,
+    /// The frames of the block to run as soon as the next `stop` is submitted.
+    block_after_stop: Option<usize>,
+    /// What to run as soon as the next `replace_session` is called.
+    before_replacement: Option<Box<dyn FnOnce(&Player)>>,
 }
 
 /// A Player call a host test can make refuse with `Busy` (test-hooks only).
@@ -64,11 +68,15 @@ pub enum TestRefusal {
     SetIo,
     /// `update_session` and `replace_session`: the session's publication.
     UpdateSession,
+    /// A Record's submission, its take armed.
+    Record,
+    /// The MIDI side of a Record's preparation, its audio take armed.
+    PrepareMidi,
 }
 
 #[cfg(feature = "test-hooks")]
 impl TestRefusal {
-    const COUNT: usize = 9;
+    const COUNT: usize = 11;
 }
 
 #[cfg(feature = "test-hooks")]
@@ -119,6 +127,32 @@ impl Player {
     /// order (one start's receipt before another's).
     pub fn release_notices_for_test(&self, n: usize) {
         self.delivery.borrow_mut().release += n;
+    }
+
+    /// Test seam, device-free: the next `stop` runs one block of `frames` before it returns, as a real
+    /// device's callback can: it applies the Stop before the host has done anything after it.
+    pub fn run_block_after_next_stop_for_test(&self, frames: usize) {
+        self.delivery.borrow_mut().block_after_stop = Some(frames);
+    }
+
+    /// Test seam: the next `replace_session` first does `run`, for example the blocks a real device's
+    /// callback can run between the host's last look at it and the new session's handover.
+    pub fn run_before_next_replacement_for_test(&self, run: impl FnOnce(&Self) + 'static) {
+        self.delivery.borrow_mut().before_replacement = Some(Box::new(run));
+    }
+
+    pub(super) fn run_before_replacement(&self) {
+        let run = self.delivery.borrow_mut().before_replacement.take();
+        if let Some(run) = run {
+            run(self);
+        }
+    }
+
+    pub(super) fn run_block_after_stop(&self) {
+        let frames = self.delivery.borrow_mut().block_after_stop.take();
+        if let Some(frames) = frames {
+            self.step_device_free_frames(frames);
+        }
     }
 
     /// Test seam: the audio thread's next actions service (the first of the next callback) applies

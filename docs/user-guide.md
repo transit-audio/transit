@@ -23,6 +23,14 @@ Plug-in editor windows follow the display scale, not this zoom (each one has its
 
 See the [shortcuts reference](shortcuts.md) and **Help > Keyboard Shortcuts** for key bindings.
 
+## The window between runs
+
+The main window opens the way you left it: its size, where it was, and maximized or full screen.
+It is saved per machine in `ui.json` every two seconds while it changes and again when transit
+quits, so a crash keeps it too. The first launch opens maximized. On macOS the window opens where
+it was only on a screen that is still there: when its monitor is gone it opens centered on the
+main screen, no larger than that screen. On Windows and Linux the window manager places it.
+
 ## Typing a value
 
 Every value you can type (a knob's value, the Sampler's Start note, a mixer readout, the tempo)
@@ -108,6 +116,9 @@ a later release (#829).
 Drag the bottom edge of a track header to resize its main row from 24 to 440 points. No track
 is ever shorter than 24 points, the height where its name and buttons fit on one line; a
 session saved with shorter tracks opens with them at 24.
+A clip draws its waveform or notes on a row taller than 28 points. On a shorter row it shows only
+its name, and you can still move, trim and loop it. Take lanes are smaller than their track: they
+show waveforms and notes once the track is 67 points or taller.
 Hold **Alt** (Option on macOS) when starting the drag to resize every track together,
 including hidden tracks and tracks inside collapsed folders. Selection does not change the target.
 Returning to the starting height before release restores each original height.
@@ -205,6 +216,8 @@ Take never remove one: unlock it first.
 Click the ruler above the notes to set the playhead; drag it up or down to zoom.
 Clicking empty grid clears the selection and marks where step entry begins; it never moves the playhead or where Play starts.
 
+**While playing,** the piano roll scrolls along only while the playhead is inside the open clip. In a looped clip it stays on the cycle you are editing: through the repeats the playhead runs inside the cycle, from the loop's start to its end again and again. Zoom out to see the repeats and a second, dimmer playhead shows the one that is playing. If you scroll sideways by hand while it plays, or zoom so that the playhead goes out of view, the piano roll stops scrolling along and stays where you put it. It scrolls along again when you next start playback, move the playhead or open the clip again. Scrolling up and down through the pitches does not stop it.
+
 **Scale mode.** The Pitch menu's Scale mode highlights a key and keeps new and dragged notes in it: a dragged note sits on the scale row nearest the pointer, moving to the next one as the pointer passes halfway, and a chord keeps its shape, an accidental keeping its offset above its scale tone. Fold to scale, or the F key, shows only the scale's rows and the rows that hold notes; in the folded view every row is a place a note can go. F replaces the old hold-Shift unfold: Shift only adds to the selection and never changes the rows or the scale. To enter or drag notes outside the scale, turn Scale mode off. The rows never move while a mouse button is held; a change waits for the release.
 
 **Several clips.** Select several MIDI clips in the arrangement, then double-click one of them (or press Ctrl+Alt+K): they open together, up to the first 16 by track order and then clip time. The status line says how many were left out. The one you double-clicked is the foreground clip when admitted, named in the header with the count ("2 clips · Piano"). Each open clip has a bar in its color at the foot of the ruler and its notes in that color. Click a note of another clip, or its bar, to bring that clip to the foreground.
@@ -241,11 +254,17 @@ the editor comes in the next steps.
   playhead there, snapped to the arrangement's grid (Shift: not snapped); drag the bar ruler up or
   down to zoom.
 - **Zoom and scroll:** the wheel scrolls time, Ctrl+wheel or a pinch zooms about the pointer, +
-  and − zoom about the playhead, **Z** (or the Zoom to Clip button) fits the clip and **X** goes
-  back, Page Up and Page Down move a screen. Alt+Shift+Up and Alt+Shift+Down make the pane taller
-  or shorter, and Escape gives the keyboard back to the arrangement.
+  and − zoom about the playhead, **Z** (or the Zoom to Clip button) fits the clip (a looped clip's
+  first cycle, as opening it does) and **X** goes back, Page Up and Page Down move a screen.
+  Alt+Shift+Up and Alt+Shift+Down make the pane taller or shorter, and Escape gives the keyboard
+  back to the arrangement.
 - **While playing,** the editor scrolls along only while the playhead is inside the clip, as the
-  piano roll does; a muted clip or an inactive track shows no moving playhead.
+  piano roll does; a muted clip or an inactive track shows no moving playhead. In a looped clip it
+  stays on the first cycle: through the repeats the playhead runs inside that cycle, and a second,
+  dimmer one shows the repeat that is playing when it is on screen. If you scroll by hand
+  while it plays, or zoom so that the playhead goes out of view, the editor stops scrolling along
+  and stays where you put it. It scrolls along again when you next start playback, move the
+  playhead, open the clip again or use Zoom to Clip.
 - **Tags** at the top right of the waveform say what applies: `frozen`, `edit-locked`, `track
   inactive`, `muted`. A missing file is hatched with a card naming it.
 
@@ -574,7 +593,33 @@ and off as for Transport. In this mode the device owns transit's transport:
   MIDI notes are placed at the positions transit was following when you played them. An audio
   take starts where you pressed Record and keeps its real length: it is not stretched, so with the
   device at another tempo than the session's its later beats drift off the session's grid by the
-  tempo ratio. The device's Stop, or Clock lost, ends the take where transit stopped.
+  tempo ratio.
+- The recording ends where the device stops or moves playback: at its Stop, at a new Start or
+  Continue after it (also a Start with no Stop before it), or at Clock lost. The take is kept and
+  placed up to there. Recording does not go on after a restart, while playback does, so nothing you
+  play from there on is recorded until you press Record again. The status line says "Recording
+  stopped: the device you follow restarted. The take is kept up to there." (or "stopped"). After a
+  restart a warning sign beside Record says it too; both stay until you press Stop or Record. When
+  nothing was recorded before the end, or the take could not be placed, the line says that instead.
+  A Song Position or a Continue sent while the device is running ends nothing.
+- If transit is interrupted (a crash or a power cut) while it records this way, the next launch
+  places the take up to its end, when transit had saved it, or else up to where transit last saw it
+  recording, which it saves about four times a second. Anything recorded after that is not put on
+  the timeline, because the device may have moved playback meanwhile, and the recovery message says
+  so: the audio is still in the take's file, past the clip's edge, and notes stay in a copy of the
+  take's MIDI journal in Audio Files, which transit cannot place yet. When transit was interrupted
+  before it had saved anything of the take, its files are kept and listed as not placed.
+- Record with Cycle on is refused while transit follows a clock: nothing is armed or started, and
+  the status line says "Cannot record: Cycle is on while following an external clock. Switch Cycle
+  off, then press Record." Cycle on means the Cycle button, with or without a cycle region.
+  Following means Follow set to Transport and Clock with EXT on, whether or not the device is
+  connected or sending its clock. From the moment Record is pressed until the take has ended
+  (the wait for the device's Start included), Cycle cannot be switched on either: its button stays
+  off and the status line says "Cannot switch Cycle on: Record is on while following an external
+  clock. Press Stop, then switch Cycle on." The cycle region can still be set or moved meanwhile:
+  dragging a new region on the loop bar sets the region, leaves Cycle off and says the same.
+  Sync settings cannot be changed during a take, so following never begins under one. Playing a
+  cycle while following, without recording, works as before.
 - The tempo field shows the device's tempo, measured from its clock and refreshed a few times a
   second, and cannot be edited (its hover says "Tempo follows the external clock. Switch off EXT
   to change tempo."). EXT's hover shows it on a **Tempo** row under **Mode**.
@@ -597,8 +642,9 @@ Limits of following a clock in this version (each in [Known issues](known-issues
 - There is no mode that follows the clock alone without the device's Start and Stop, and transit
   does not follow the device's Song Position (song mode).
 - No sync is sent while following (above).
-- Cycle recording while following does not cut takes on the followed cycle: switch Cycle off to
-  record while following.
+- Cycle recording while following is refused, because the laps of a followed cycle cannot be
+  told apart yet: switch Cycle off to record while following, or switch EXT off to record in a
+  cycle.
 - Recording from a stop: a note that arrives between the device's Start and its first clock pulse
   is left out of the take.
 - The playhead and position readouts show the position transit is rendering, ahead of what you
@@ -809,7 +855,9 @@ it is; a stereo file on a mono track plays the average of its two sides (the loa
 file and track whose counts differ with more than two channels on either side are left out, never
 folded.
 Anything the importer does not support (fades, loops and stretching warps on audio clips, devices,
-sends, groups, automation) is counted in the load report. An audio clip that cannot be imported,
+sends, groups, automation) is counted in the load report. So is a muted master channel: the Master
+has no mute, so the project's master comes in playing, and a master whose only setting is its mute
+adds no master track. An audio clip that cannot be imported,
 or that links to audio elsewhere in the project (not played in this version), still covers the clips
 under it with silence, and the report says so. Opening a project exported from transit
 brings back its audio tracks; for instrument tracks the rendered sound is not imported; the notes play
@@ -826,7 +874,12 @@ stem as wide as the main output, is named in the result, and its panned level ma
 same; the devices themselves, routing, groups and parameter automation are
 not exported separately, so opening the project elsewhere, or in transit again, does not rebuild that
 processing. Track and master volume/pan automation is omitted in favor of the static
-mixer values. Muted and empty tracks have no stem; inactive tracks are omitted. External Instrument
+mixer values. The Master is always written as not muted: it has no mute. Muted and empty tracks have no stem; inactive tracks are omitted. A track whose group or
+VCA is muted keeps its stem, silent as the track is in the mix, and so does one that reaches the main
+output only through a muted group or aux; the export then ends by naming those tracks and what is
+muted, except a track that has no way to the main output at all. Every muted group a track is inside
+is named, nested ones included; along the routing only the first muted group or aux is, so unmute
+what is named and export again to get the sound or the name of the next. External Instrument
 audio cannot render offline; those tracks keep their MIDI and are named in the result. Solo is written
 for each exported track as its own button stands (a solo-safe track, or one in a solo-safe group, is written as soloed while anything is
 soloed); Solo on a group, VCA or aux is not carried, and the result names those tracks. The confirmation
@@ -881,6 +934,12 @@ exactly as long as the range you exported. Opus is mono or stereo; a surround mi
 (`mix.wav` becomes `mix.opus`). transit does not export MP3: Opus sounds better at every bitrate,
 and its encoder is BSD-licensed where MP3's is LGPL. Importing MP3 still works, and `.opus` files
 import too.
+
+The control channel command `file.bounce_stems` writes one file per audio, instrument and MIDI track
+that is active and not muted, as each sounds in the mix. A stem that is silent because the track's group
+or VCA, or a group or aux on every way from the track to the main output, is muted, by its button or by
+Mute automation over the whole range, is named with the cause in the reply: `notice` says it in short and `silent_stems` lists every one. `file.export_dawproject` replies the
+same. Consolidated tracks disregard every Mute, so they have nothing to say.
 
 The control channel's `file.bounce_mix`, `file.bounce_stems`, `file.bounce_consolidated`,
 `file.bounce_paths` and `file.export_clips` take `format: "opus"` and `bitrate` in kb/s (6 to 510; the dialog offers the
@@ -1042,8 +1101,9 @@ server lists them, and its input paths ("In 1", "In 1-2"...) are its own. The ch
 what the list shows: ticking it reopens nothing, and an input you chose stays chosen and shown when
 you untick it. With no input chosen, transit still opens a hardware input, never a virtual one.
 A sink's monitor is listed as **System Audio (monitor of ...)**; when it is the monitor of the
-output transit plays to, the entry adds ", transit's output", because monitoring it plays the
-output back into itself.
+output transit plays to, the entry adds ", transit's output": it is recorded but not monitored,
+because monitoring it would play the output back into itself. Any other virtual device or monitor is
+monitored once you turn on **Monitor this input** (see "Hearing an input that may carry playback").
 
 Choosing a virtual device can make the server change its buffer size or rate; transit then stops,
 keeps the take and reopens, as for any buffer size change. Another program's processing delay is
@@ -1068,6 +1128,40 @@ running, and Audio Devices and the status line say "The chosen input "..." is no
 opened. Use Reconnect when it is back." The Input list shows it as "... (not present: no input
 opens)". transit never records from another device instead. When it is back, press **Reconnect**.
 
+#### Hearing an input that may carry playback
+
+On Linux an input can carry whatever the sound server connects to it, the computer's own playback
+included. transit monitors an input as your tracks ask when it is a sound card chosen by its own
+name (ALSA) or a hardware device in the JACK list. Every other input is recorded and metered but not
+monitored until you say so: **default**, **pipewire**, **pulse** and the like on ALSA, the software
+cards (Loopback, Dummy), a virtual device on Native JACK, and a card chosen by its name while another
+card of the same name is connected, because transit cannot tell which of the two it opened. A track
+that would otherwise be heard shows a small struck badge on its **I** button, and Audio Devices shows
+**Monitor this input** under the Input list while the input is open (arm a track to open it; an
+External Instrument with a return opens it too). To hear such an input:
+
+1. Turn your speakers down.
+2. Arm the track, open **Audio > Audio Devices** and tick **Monitor this input**.
+
+It takes effect at once and holds for the input as it is open now. It is not saved: when the input
+or the output closes or reopens (a device change, **Apply**, **Reconnect**) or you open a session, it
+is off again. To hear a microphone without it, choose the sound card by its name in the Input list.
+That can fail while a sound server holds the card: it is then missing from the list or does not open.
+Release it there (for example, set its profile to Off in pavucontrol) or use **Monitor this input**.
+
+Hardware that returns on such an input is silent until you tick the box: an External Instrument's
+card says **Silent: the input is not monitored** and a hardware insert's card **Not monitored**.
+Rendering in real time and **Measure** are refused meanwhile, so no file is written without the
+hardware in it.
+
+The monitor of the output the session plays to is never monitored where transit can tell (on
+Native JACK). transit recognizes it by its name: when the server gives the monitor a name of its own,
+such as "Built-in Audio Monitor" (PipeWire with `jack.merge-monitor` turned off), it gets **Monitor
+this input** like any other and stays silent until you tick it. Leave it off for the output the
+session plays to. transit does not see routing made outside it: a link made in a patchbay, or a stream
+the sound server moves after you ticked the box, can bring the output back into an input that is
+monitored. The same goes for a loopback channel of an interface.
+
 ### The playhead and output latency
 
 While transit plays, the playhead and the position readouts show what Main is playing now: the
@@ -1087,11 +1181,11 @@ calibration times the round trip and is not used for the playhead.
 
 After a change of what delays the audio (inserting, removing, reordering or bypassing a device, a
 routing change, adding or deleting a track, freezing, Low Latency on or off, or a plug-in changing
-its own latency), the line says **(estimating: audio timing not settled)** for a moment, from
+its own latency), the row under the line says **Estimating: audio timing not settled** for a moment, from
 under half a second in a small session to several seconds in a large one; meanwhile the playhead
 may be off the sound by up to the compensation involved, and it waits in place while the
 compensation grows. Fader, pan, mute, solo, parameter moves and clip edits change nothing here.
-With **Delay Compensation** off the line says so: the playhead follows Main through the master
+With **Delay Compensation** off that row says so: the playhead follows Main through the master
 inserts only, and tracks with latent plug-ins sound later than it.
 
 Meters, the metronome's visual pulse and the MIDI Monitor still run slightly ahead of the playhead,
@@ -1240,6 +1334,21 @@ To sample a browser video or another app, record it as you would a microphone. I
 plays. Dragging the recording into a sampler comes in a later release; until then the take is a
 file in the project's Audio Files folder.
 
+When System Audio captures the output the session itself plays to, or transit cannot tell the two
+outputs apart (a session on an ASIO driver, for example), the input is recorded but not monitored,
+because playing it back would feed that output into itself. An armed track records and shows its
+input level as usual; a track with only **I** on records nothing and shows no level. A track that
+would otherwise be heard carries a small struck badge on its **I** button whose hover says why, and
+Audio Devices says the same under the System Audio status; you already hear what you are sampling
+on that output.
+
+transit compares the output it plays to with the output System Audio captures. It cannot see
+routing outside transit: a virtual mixer, a virtual cable or the Windows **Listen to this device**
+setting can still carry one output into the other, and monitoring System Audio would then play the
+output back into itself. If your computer is set up that way, turn **Monitor Armed Tracks** and the
+track's **I** off before you arm the track; recording is the same. An interface's own loopback
+input, or a "Stereo Mix" input, is an ordinary input to transit and is monitored like one.
+
 On Windows transit captures the output itself (WASAPI loopback), whatever driver the session uses,
 at that output's own rate, converted to the session's. The capture follows that output's clock, not
 your interface's: Audio Devices shows the latency it adds and the small drift transit measures and
@@ -1252,7 +1361,9 @@ device to ride on. On Linux the PipeWire or PulseAudio monitor of an output arri
 already and is listed as **System Audio (monitor of ...)** where transit can tell; on Native JACK,
 tick **Show virtual devices** to list monitors and applications (see "Recording an application or a
 virtual device"); otherwise route the monitor to transit's input in pavucontrol's Recording tab or
-in qpwgraph. macOS needs a virtual audio device for now.
+in qpwgraph, with your speakers turned down first. Leave **Monitor this input** off while you
+record the output the session plays to: you already hear it there. macOS needs a virtual audio
+device for now.
 
 System Audio records what the computer plays, as a loopback cable would. You are responsible for
 the rights to what you record.
@@ -1359,7 +1470,15 @@ last one's after it. A master fader stored above +12 dB plays at +12 dB.
 
 ## Main bus monitoring
 
-The main bus strip (the rightmost strip in the mixer) has a monitoring set beside its M: **Mono**,
+The Master has a fader and no mute. The **M** on the main bus strip and on the Master's
+arrangement header is grayed out and does nothing, and a MIDI control mapped to the Master's mute
+changes nothing (the status line says "The Master has no mute."). The Master has no Mute
+automation lane, and the MIDI Mappings window offers no mute for it. A session saved by an earlier
+build may hold a Master mute or a Master Mute lane, neither of which ever silenced anything:
+transit keeps them in the file as they are, shows neither, and plays, bounces and exports the
+session as it always did.
+
+The main bus strip (the rightmost strip in the mixer) has a monitoring set beside that M: **Mono**,
 **Dim** and **Ref**. They change only what you hear from your speakers or headphones, after the
 master fader. An export, a bounce, a freeze, a stem, a send and the meters never have them: a bounce made
 with Mono or Dim on is identical to one made with them off. They are settings of this computer,
@@ -1385,6 +1504,10 @@ that path feeds ("Out 1-2 · Speakers"; the path alone while no device is open).
 ## A plug-in that stops responding
 
 If a plug-in stops responding (its editor turns white), transit names it in a message. Plug-ins share one plug-in thread, so the others wait for it, and new plug-ins load one at a time after it. Audio keeps playing, **Save now** saves the session with each plug-in's last stored state, and **Hide \<plug-in>'s windows** hides the plug-in windows while transit waits; if the plug-in returns, everything works again and the hidden editors are closed (open them again from their slots), otherwise save and restart. End Task on the plug-in's window would end transit ([troubleshooting](troubleshooting.md#a-plug-in-stopped-responding)).
+
+## A plug-in that puts out invalid audio
+
+When a plug-in puts out invalid audio (a sample that is not a number, or is infinite), transit silences its track, and the status line names the plug-in and the track: "Tape Hiss on Keys put out invalid audio, so Keys is silenced. Press Stop to restore it, or remove the plug-in." On an aux or the Master, everything passing through is silent. The track stays silenced, and marked with a small circle-alert on its mixer strip, its track header and the plug-in's insert slot, until you press Stop (also when transit is already stopped) or remove or replace the plug-in; Play alone does not bring it back. Pointing at a mark says the same as the status line. An export is silent on that track from the failure on and its report names the plug-in, the track and the time; a real-time render starts with every track restored and names a plug-in that failed during it.
 
 ## Multicore mixer render
 

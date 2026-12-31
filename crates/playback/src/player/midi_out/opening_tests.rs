@@ -14,13 +14,13 @@ const MESSAGE_NS: u64 = 3 * BYTE_NS;
 pub(super) const OPENED: u64 = 1;
 pub(super) const BESIDE: u64 = 2;
 /// One on a channel of its own.
-const APART: u64 = 3;
+pub(super) const APART: u64 = 3;
 
 /// A third one on the channel of the other two.
 const THIRD: u64 = 4;
 
 /// `ids` on one DIN port, on the channels their events carry.
-fn tracks<const N: usize>(ids: [u64; N]) -> Scheduler {
+pub(super) fn tracks<const N: usize>(ids: [u64; N]) -> Scheduler {
     Scheduler::new(|key| ids.map(|t| destination(t, key, MidiOutChannel::AsRecorded, 0)).to_vec())
 }
 
@@ -577,4 +577,287 @@ fn a_jump_ends_what_an_opening_still_owes() {
     assert_eq!(wire.last().unwrap().1, [0xB0, 74, 11], "{wire:x?}");
     assert!(!wire.iter().any(|(_, m)| m[0] == 0x90));
     assert_eq!(withheld(&s), 1);
+}
+
+/// The same bound with a neighbor's program behind the first opening's group on channel 1, and every
+/// later opening there on another bank: the program was written on the first one's bank, and its note
+/// sounds on that patch, also once more is owed than the port may owe.
+#[test]
+fn more_owed_than_a_port_may_owe_never_puts_a_neighbors_program_on_the_wrong_bank() {
+    for openings in [1, 60] {
+        let mut s = tracks([OPENED, BESIDE, APART]);
+        // A note on another channel keeps the wire busy, so nothing of the state has begun to leave.
+        push(&mut s, [note_on(APART, B, 9, 80)]);
+        push(&mut s, opening(B, 16, Content::Full));
+        push(&mut s, [program(B, 0), note_on(BESIDE, B, 0, 70)]);
+        for _ in 0..openings {
+            let other_bank = opening(B, 16, Content::Full).into_iter().map(|mut e| {
+                if let Kind::RestorePatch { group, .. } = &mut e.kind {
+                    (group.selecting, group.latch) = ([Some(3), Some(4)], [Some(3), Some(4)]);
+                }
+                e
+            });
+            push(&mut s, other_bank);
+            push(&mut s, (0..16).map(|c| note_on(OPENED, B, c, 60)));
+            s.at(B);
+        }
+        run(&mut s, B, B + 2_000 * MS);
+        let wire = on_wire(&s);
+        let beside: Vec<_> = patches(&wire, 0).into_iter().filter(|n| n.0 == 70).collect();
+        assert_eq!(beside, [(70, Some(40), [Some(1), Some(2)])], "{openings} later openings: the neighbor's program and the bank it selects from");
+    }
+}
+
+/// More bank and program groups than a port may owe, a neighbor's program and note behind each: the
+/// bound holds, the oldest programs are withheld and reported with their notes, and every other one
+/// selects from its own bank. A note on another channel is not held up meanwhile.
+#[test]
+fn more_programs_waiting_than_a_port_may_owe_groups_are_withheld_never_on_another_bank() {
+    let mut s = tracks([OPENED, BESIDE, APART]);
+    push(&mut s, [note_on(APART, B, 9, 80)]);
+    let over = 104;
+    let bank = |k: usize| [Some((k / 100) as u8), Some((k % 100) as u8)];
+    for k in 0..opening::MAX_OWED + over {
+        let group = transit_mix::BankProgram { selecting: bank(k), program: Some(5), latch: bank(k) };
+        let state = OutEvent { kind: Kind::RestorePatch { quiet: false, group }, delay_ns: YIELDS, ..message(OPENED, B, [0xB0, 0, 0]) };
+        push(&mut s, [state, program(B, 0), note_on(BESIDE, B, 0, 70)]);
+        if k % 1_000 == 999 {
+            s.at(B);
+        }
+    }
+    s.at(B);
+    assert_eq!(s.worker.owed.len(), opening::MAX_OWED);
+    assert_eq!(withheld(&s), 2 * over as u64, "a program and its note each");
+    assert_eq!(s.worker.withheld_on, [(1, BESIDE, 0, WithheldWhy::Restoring)]);
+    let apart = note_on(APART, B + 50 * MS, 9, 81);
+    push(&mut s, [apart]);
+    run(&mut s, B, B + 100 * MS);
+    let wire = on_wire(&s);
+    on_time(&wire, &[apart]);
+    let notes = patches(&wire, 0);
+    assert!(notes.len() >= 5, "{notes:?}");
+    for (k, note) in notes.iter().enumerate() {
+        assert_eq!(*note, (70, Some(40), bank(over + k)), "note {k} on the wire");
+    }
+    assert_eq!(s.worker.counters.dropped.load(Ordering::Relaxed), 0);
+}
+
+/// The opened track's state is due 10 ms after a neighbor's program that arrived behind it (the two are
+/// stamped with different delays): the program and its note wait for the group.
+#[test]
+fn a_neighbors_program_waits_for_a_group_due_after_it() {
+    let mut s = port();
+    push(&mut s, opening(B + 10 * MS, 1, Content::Full));
+    push(&mut s, [program(B, 0), note_on(BESIDE, B, 0, 70)]);
+    run(&mut s, B, B + 100 * MS);
+    assert_eq!(patches(&on_wire(&s), 0), [(70, Some(40), [Some(1), Some(2)])]);
+}
+
+/// A program that waited for a group before it came keeps that one, though a newer group with another
+/// bank arrives before any of it has left; one that arrived between the two groups has it too.
+#[test]
+fn a_program_that_waited_for_a_group_to_come_keeps_that_one() {
+    let mut s = tracks([OPENED, BESIDE, APART]);
+    push(&mut s, [note_on(APART, B, 9, 80)]);
+    let banks = |channels| OutEvent { kind: Kind::Banks { port: 7, clips: channels, live: channels }, track: OPENED, ..OutEvent::default() };
+    push(&mut s, [banks(1), program(B, 0), note_on(BESIDE, B, 0, 70)]);
+    s.at(B);
+    push(&mut s, opening(B, 1, Content::Full));
+    push(&mut s, [banks(0), program(B, 0), note_on(BESIDE, B, 0, 71)]);
+    s.at(B);
+    push(
+        &mut s,
+        opening(B, 1, Content::Full).into_iter().map(|mut e| {
+            if let Kind::RestorePatch { group, .. } = &mut e.kind {
+                (group.selecting, group.latch) = ([Some(3), Some(4)], [Some(3), Some(4)]);
+            }
+            e
+        }),
+    );
+    push(&mut s, [program(B, 0), note_on(BESIDE, B, 0, 72)]);
+    run(&mut s, B, B + 200 * MS);
+    let on = |bank| (Some(40), bank);
+    let got: Vec<_> = patches(&on_wire(&s), 0).into_iter().map(|n| (n.0, (n.1, n.2))).collect();
+    let (first, second) = ([Some(1), Some(2)], [Some(3), Some(4)]);
+    assert_eq!(got, [(70, on(first)), (71, on(first)), (72, on(second))]);
+}
+
+/// The group a program waited for is a locate's too (it does not yield), and both are due in one late
+/// pass, the program first: it still goes behind the group.
+#[test]
+fn a_program_and_the_group_it_waited_for_in_one_late_pass_keep_their_order() {
+    let mut s = port();
+    let banks = |channels| OutEvent { kind: Kind::Banks { port: 7, clips: channels, live: channels }, track: OPENED, ..OutEvent::default() };
+    let bank = [Some(1), Some(2)];
+    let group = transit_mix::BankProgram { selecting: bank, program: Some(5), latch: bank };
+    let state = OutEvent { kind: Kind::RestorePatch { quiet: false, group }, ..message(OPENED, B + MS, [0xB0, 0, 0]) };
+    push(&mut s, [banks(1), program(B, 0), state, banks(0), note_on(BESIDE, B + 20 * MS, 0, 70)]);
+    s.at(B + 2 * MS);
+    run(&mut s, B + 2 * MS, B + 100 * MS);
+    assert_eq!(patches(&on_wire(&s), 0), [(70, Some(40), bank)]);
+}
+
+/// A locate's group due 10 ms after a neighbor's program that arrived behind it.
+#[test]
+#[ignore = "known defect (#931): with different track delays a locate restores the bank after the program, not before it"]
+fn a_locates_group_due_after_a_neighbors_program_goes_first() {
+    let mut s = port();
+    push(&mut s, burst(OPENED, B + 10 * MS, 1, Content::Full));
+    push(&mut s, [program(B, 0), note_on(BESIDE, B, 0, 70)]);
+    run(&mut s, B, B + 100 * MS);
+    let programs: Vec<_> = on_wire(&s).into_iter().map(|(_, m)| m).filter(|m| m[0] == 0xC0 || m[0] == 0xB0 && [0, 32].contains(&m[1])).collect();
+    assert_eq!(programs.iter().position(|m| m[..] == [0xC0, 40]), Some(programs.len() - 1), "{programs:x?}");
+}
+
+/// Past the 4,096 limit a live program and its note are withheld; the key is let go while a clip holds that pitch.
+#[test]
+fn the_key_up_of_a_live_note_withheld_at_the_limit_does_not_end_a_clips_note() {
+    let mut s = tracks([OPENED, BESIDE, APART]);
+    // The clip's note of the pitch sounds first.
+    push(&mut s, [note_on(BESIDE, B, 0, 70)]);
+    s.at(B);
+    push(&mut s, [note_on(APART, B, 9, 80)]);
+    let bank = |k: usize| [Some((k / 100) as u8), Some((k % 100) as u8)];
+    let state = |k: usize| {
+        let group = transit_mix::BankProgram { selecting: bank(k), program: Some(5), latch: bank(k) };
+        OutEvent { kind: Kind::RestorePatch { quiet: false, group }, delay_ns: YIELDS, ..message(OPENED, B, [0xB0, 0, 0]) }
+    };
+    push(&mut s, [state(0)]);
+    s.at(B);
+    assert!(s.echo.push(OutEvent { len: 2, ..message(BESIDE, 0, [0xC0, 41, 0]) }));
+    assert!(s.echo.push(message(BESIDE, 0, [0x90, 70, 101])));
+    s.at(B);
+    for k in 1..opening::MAX_OWED + 10 {
+        push(&mut s, [state(k), program(B, 0)]);
+        if k % 1_000 == 999 {
+            s.at(B);
+        }
+    }
+    s.at(B);
+    assert!(!s.worker.waiting.iter_mut().any(|w| w.item_mut().origin == Origin::Echo), "the live ones no longer wait");
+    assert!(s.echo.push(message(BESIDE, 0, [0x80, 70, 64])));
+    run(&mut s, B, B + 200 * MS);
+    let log = on_wire(&s);
+    assert!(!log.iter().any(|(_, m)| m[..] == [0x90, 70, 101] || m[..] == [0xC0, 41]), "withheld");
+    let offs = log.iter().filter(|(_, m)| m[0] == 0x80 && m[1] == 70).count();
+    assert_eq!(offs, 0, "the clip's note goes on");
+}
+
+/// As `a_program_that_waited_for_a_group_to_come_keeps_that_one`, with nothing between the two groups that needs the first.
+#[test]
+fn a_program_that_waited_keeps_its_group_when_a_newer_one_follows_at_once() {
+    let mut s = tracks([OPENED, BESIDE, APART]);
+    push(&mut s, [note_on(APART, B, 9, 80)]);
+    let banks = |channels| OutEvent { kind: Kind::Banks { port: 7, clips: channels, live: channels }, track: OPENED, ..OutEvent::default() };
+    push(&mut s, [banks(1), program(B, 0), note_on(BESIDE, B, 0, 70)]);
+    s.at(B);
+    push(&mut s, opening(B, 1, Content::Full));
+    push(&mut s, [banks(0)]);
+    push(
+        &mut s,
+        opening(B, 1, Content::Full).into_iter().map(|mut e| {
+            if let Kind::RestorePatch { group, .. } = &mut e.kind {
+                (group.selecting, group.latch) = ([Some(3), Some(4)], [Some(3), Some(4)]);
+            }
+            e
+        }),
+    );
+    run(&mut s, B, B + 200 * MS);
+    assert_eq!(patches(&on_wire(&s), 0), [(70, Some(40), [Some(1), Some(2)])]);
+}
+
+/// The bank and program groups of channel 1 are to come for live input alone, as after a jump, or not.
+pub(super) fn live_banks(live: u16) -> OutEvent {
+    OutEvent { kind: Kind::Banks { port: 7, clips: 0, live }, track: OPENED, ..OutEvent::default() }
+}
+
+/// A locate's bank and program group for channel 1: bank `bank`, program 5.
+pub(super) fn located(at_ns: u64, bank: [u8; 2]) -> OutEvent {
+    let bank = bank.map(Some);
+    let group = transit_mix::BankProgram { selecting: bank, program: Some(5), latch: bank };
+    OutEvent { kind: Kind::RestorePatch { quiet: false, group }, ..message(OPENED, at_ns, [0xB0, 0, 0]) }
+}
+
+pub(super) fn by_hand(s: &mut Scheduler, program: u8, key: u8) {
+    assert!(s.echo.push(OutEvent { len: 2, ..message(BESIDE, 0, [0xC0, program, 0]) }));
+    assert!(s.echo.push(message(BESIDE, 0, [0x90, key, 101])));
+}
+
+/// The audio side no longer names the channel, but the clip's own bank select that takes the group's place
+/// is not due yet: live input played meanwhile does not go on the bank before it.
+#[test]
+fn live_input_waits_until_the_clips_own_bank_has_gone() {
+    let mut s = port();
+    push(&mut s, [live_banks(1), message(BESIDE, B + 10 * MS, [0xB0, 0, 9]), live_banks(0)]);
+    s.at(B);
+    by_hand(&mut s, 40, 70);
+    run(&mut s, B, B + 5 * MS);
+    assert_eq!(on_wire(&s), []);
+    run(&mut s, B + 5 * MS, B + 20 * MS);
+    by_hand(&mut s, 41, 71);
+    run(&mut s, B + 20 * MS, B + 50 * MS);
+    assert_eq!(patches(&on_wire(&s), 0), [(71, Some(41), [Some(9), None])]);
+    assert_eq!(withheld(&s), 2);
+}
+
+/// A locate drops the block rendered ahead, and with it the group live input waited for: it waits on for
+/// the one the locate restores.
+#[test]
+fn a_group_a_jump_takes_back_is_waited_for_still() {
+    let mut s = port();
+    push(&mut s, [live_banks(1)]);
+    s.at(B);
+    by_hand(&mut s, 40, 70);
+    push(&mut s, [located(B + 10 * MS, [1, 2]), live_banks(0)]);
+    s.at(B);
+    push(&mut s, [OutEvent { kind: Kind::Release, at_ns: B + 5 * MS, ..OutEvent::default() }]);
+    run(&mut s, B, B + 20 * MS);
+    assert_eq!(on_wire(&s), [], "neither bank has come");
+    push(&mut s, [live_banks(1), located(B + 30 * MS, [3, 4]), live_banks(0)]);
+    run(&mut s, B + 20 * MS, B + 60 * MS);
+    assert_eq!(patches(&on_wire(&s), 0), [(70, Some(40), [Some(3), Some(4)])]);
+}
+
+/// The live route ends while a program played by hand waits for a jump's bank: it goes behind that bank.
+#[test]
+fn a_program_whose_live_route_ended_waits_on_for_the_bank() {
+    let mut s = port();
+    push(&mut s, [live_banks(1)]);
+    s.at(B);
+    by_hand(&mut s, 40, 70);
+    s.at(B);
+    let i = s.worker.tracks.iter().position(|t| t.key == BESIDE).unwrap();
+    s.worker.set_echo(i, false);
+    run(&mut s, B, B + 10 * MS);
+    assert_eq!(on_wire(&s), []);
+    push(&mut s, [located(B + 20 * MS, [3, 4]), live_banks(0), note_on(BESIDE, B + 25 * MS, 0, 71)]);
+    run(&mut s, B + 10 * MS, B + 60 * MS);
+    assert_eq!(patches(&on_wire(&s), 0), [(71, Some(40), [Some(3), Some(4)])]);
+}
+
+/// Past the limit the oldest groups go. A note of the opened track that waited for one of those waits for
+/// the group that takes its place: it sounds on that one or is withheld, never ahead of both.
+#[test]
+fn a_note_whose_group_was_given_up_waits_for_the_next() {
+    let mut s = tracks([OPENED, BESIDE, APART]);
+    push(&mut s, [note_on(APART, B, 9, 80)]);
+    let group = |channel: u8, k: usize| {
+        let group = located(B, [(k / 100) as u8, (k % 100) as u8]);
+        OutEvent { delay_ns: YIELDS, bytes: [0xB0 | channel, 0, 0], ..group }
+    };
+    push(&mut s, [group(0, 0), OutEvent { kind: Kind::Opened, track: OPENED, ..OutEvent::default() }, program(B, 0)]);
+    // The next group of its channel, then too many on another.
+    push(&mut s, [group(0, 1)]);
+    s.at(B);
+    for k in 2..opening::MAX_OWED + 10 {
+        push(&mut s, [group(1, k), program(B, 1)]);
+        if k % 1_000 == 999 {
+            s.at(B);
+        }
+    }
+    s.at(B);
+    push(&mut s, [note_on(OPENED, B, 0, 60)]);
+    run(&mut s, B, B + 5 * MS);
+    let got = patches(&on_wire(&s), 0);
+    assert!(got.is_empty() || got == [(60, Some(5), [Some(0), Some(1)])], "{got:?}");
 }

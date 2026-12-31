@@ -941,15 +941,18 @@ pub(crate) mod split_files;
 pub use disk::{add_disk_source, copy_path};
 mod disk_reads;
 pub use disk_reads::{DiskReads, unreadable_line};
+mod followed_pass;
 mod recording;
+pub use followed_pass::{END_NOT_WRITTEN, FollowedPass, PLACED_AS_FAR_AS_SEEN, Reached, hold_before};
+pub(crate) use followed_pass::{REACHED, is_left_out_copy, say_placed_as_far_as_seen};
 mod refused_start;
-pub(crate) use refused_start::{list_left_refused, start_refused};
-pub use refused_start::{list_refused_start, refused_start_reason};
+pub use refused_start::{KeptFacts, describe_kept, kept_position, list_apart, list_kept, list_refused_start, refused_start_reason};
+pub(crate) use refused_start::{describe_recovered, list_left_beside, list_left_earlier, list_left_refused, recovered_facts, start_refused};
 mod save_media;
 pub use recording::{
     KeptPass, MidiOutcome, MidiPass, PassPlaced, Recording, Take, UNREADABLE_KEPT, add_recording, add_recording_take, audio_end, frozen_refusal,
-    inconsistent_listing, input_refusal, live_span, pass_end, place_pass, place_pass_as, place_recording, place_recording_take, plan_takes,
-    plan_takes_with, takes_end,
+    inconsistent_listing, input_refusal, live_span, pass_end, place_parts, place_pass, place_pass_as, place_recording, place_recording_take,
+    plan_takes, plan_takes_with, takes_end,
 };
 pub(crate) use recording::{KeptSource, keep_pass, place_kept_core, place_recovered_pass, unreadable_kept};
 
