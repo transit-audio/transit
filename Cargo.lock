@@ -4195,7 +4195,7 @@ dependencies = [
 [[package]]
 name = "transit-audio-loudness"
 version = "0.1.0"
-source = "git+https://github.com/transit-audio/transit-libs?rev=9e5dd1c21809664b7d710fb42cbfacce532022ad#9e5dd1c21809664b7d710fb42cbfacce532022ad"
+source = "git+https://github.com/transit-audio/transit-libs?rev=ed3c2700ff359412a702fc784b9d644257e4ee4b#ed3c2700ff359412a702fc784b9d644257e4ee4b"
 dependencies = [
  "transit-math-portable",
 ]
@@ -4203,7 +4203,7 @@ dependencies = [
 [[package]]
 name = "transit-audio-pcm"
 version = "0.1.0"
-source = "git+https://github.com/transit-audio/transit-libs?rev=6dfb89fa89c16cb44842b419c1937a046e9a9ef9#6dfb89fa89c16cb44842b419c1937a046e9a9ef9"
+source = "git+https://github.com/transit-audio/transit-libs?rev=ed3c2700ff359412a702fc784b9d644257e4ee4b#ed3c2700ff359412a702fc784b9d644257e4ee4b"
 
 [[package]]
 name = "transit-audio-wasapi"
@@ -4411,7 +4411,7 @@ dependencies = [
 [[package]]
 name = "transit-math-portable"
 version = "0.1.0"
-source = "git+https://github.com/transit-audio/transit-libs?rev=9e5dd1c21809664b7d710fb42cbfacce532022ad#9e5dd1c21809664b7d710fb42cbfacce532022ad"
+source = "git+https://github.com/transit-audio/transit-libs?rev=ed3c2700ff359412a702fc784b9d644257e4ee4b#ed3c2700ff359412a702fc784b9d644257e4ee4b"
 dependencies = [
  "libm",
 ]
