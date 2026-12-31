@@ -41,7 +41,7 @@ impl FollowLog {
         let level = if changed { log::Level::Info } else { log::Level::Debug };
         log::log!(
             level,
-            "clock follow: master {:?} origin {} gen {} tick {tick} tempo {bpm:.2} BPM; callback gen {} blocks {} why {:?} presentation {:?} t-pulse {:.3} ms; transit starts {} stops {} position {:.2} ticks rate {:.6} ticks/frame phase error {:.3} ticks",
+            "clock follow: master {:?} origin {} gen {} tick {tick} tempo {bpm:.2} BPM; callback gen {} blocks {} missed reads {} why {:?} presentation {:?} t-pulse {:.3} ms; transit starts {} stops {} position {:.2} ticks rate {:.6} ticks/frame phase error {:.3} ticks",
             key.0,
             snapshot.map_or_else(
                 || "none".to_owned(),
@@ -55,6 +55,7 @@ impl FollowLog {
             snapshot.map_or(0, |s| s.generation),
             rendered.generation,
             rendered.blocks,
+            rendered.missed,
             rendered.why,
             rendered.presentation,
             rendered.since_pulse_ns as f64 / 1e6,

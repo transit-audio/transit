@@ -267,3 +267,24 @@ fn a_stop_overtaken_by_publications_is_read_at_the_last_attempt_or_the_next_bloc
         }
     }
 }
+
+/// The callback counts the reads it gave up, one per block however many attempts each made, and
+/// nothing else: not an overlap it got past, and not a slot without a source.
+#[test]
+fn the_callback_counts_the_reads_it_gave_up() {
+    let (slot, mut worker, mut blocks) = followed();
+    blocks.block(ZERO - 3 * block_ns());
+    assert_eq!(blocks.follow.missed, 0, "no source");
+    worker.start();
+    collide(&slot, &mut worker, &mut blocks, Some(BUDGET), ZERO - 2 * block_ns());
+    assert_eq!(blocks.follow.missed, 0, "read at the last attempt");
+    worker.clock(ZERO);
+    let three = || (0..3).for_each(|n| _ = blocks.block(ZERO + n * block_ns()));
+    let ((), attempts) = hold(&slot, None, || worker.pass(), three);
+    assert_eq!((blocks.follow.missed, attempts), (3, 3 * BUDGET), "a writer held over three blocks");
+    blocks.block(ZERO + 3 * block_ns());
+    assert_eq!(blocks.follow.missed, 3, "the next read");
+    worker.clock(ZERO + TICK);
+    overtake(&slot, BUDGET, || worker.clock(ZERO + TICK).pass(), || blocks.block(ZERO + 4 * block_ns()));
+    assert_eq!(blocks.follow.missed, 4, "every attempt overtaken");
+}

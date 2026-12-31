@@ -274,7 +274,7 @@ impl FollowWriter {
     }
 }
 
-const RENDERED: usize = 11;
+const RENDERED: usize = 12;
 
 /// Why the callback did what it did at its last block while a source was followed (the rig's
 /// log reads it: the first thing to look at when playback does not follow).
@@ -362,6 +362,9 @@ pub struct Rendered {
     /// arrived for a beat, and nothing has started it since (the musician is told; see
     /// `Follow::lost`).
     pub clock_lost: Option<u64>,
+    /// The block boundaries whose read of the slot was given up, every attempt overlapped by a
+    /// publication: the callback went on with the snapshot it had.
+    pub missed: u64,
 }
 
 impl FollowSlot {
@@ -394,6 +397,7 @@ impl FollowSlot {
             presentation,
             r.since_pulse_ns as u64,
             r.clock_lost.map_or(0, |g| g.wrapping_add(1)),
+            r.missed,
         ];
         for (slot, word) in self.rendered.iter().zip(words) {
             slot.store(word, Ordering::Relaxed);
@@ -421,6 +425,7 @@ impl FollowSlot {
             presentation,
             since_pulse_ns: w[9] as i64,
             clock_lost: w[10].checked_sub(1),
+            missed: w[11],
         }
     }
 

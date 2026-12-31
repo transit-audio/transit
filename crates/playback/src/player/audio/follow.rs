@@ -211,6 +211,8 @@ pub(in crate::player) struct Follow {
     /// Diagnostics: blocks stepped, why the last one did what it did, its presentation source and
     /// its presentation minus the newest pulse.
     pub(in crate::player) blocks: u64,
+    /// Diagnostics: the reads of the slot given up ([`Rendered::missed`]). The callback's own count.
+    pub(in crate::player) missed: u64,
     pub(in crate::player) why: Why,
     /// Why followed playback last stopped by itself (what a [`Step::Stop`] ends a recording for).
     stopped_for: start::EndCause,
@@ -411,7 +413,8 @@ impl Follow {
                     self.consumed = (s.transport == MasterTransport::Running).then_some(Self::key(&s)).flatten();
                 }
             }
-            Err(()) => {}
+            // Kept as it was: an overlap is not "no source".
+            Err(()) => self.missed = self.missed.wrapping_add(1),
         }
     }
 
@@ -818,6 +821,7 @@ impl Follow {
                 presentation: self.presentation,
                 since_pulse_ns: self.since_pulse_ns,
                 clock_lost: self.lost,
+                missed: self.missed,
             });
         }
     }
