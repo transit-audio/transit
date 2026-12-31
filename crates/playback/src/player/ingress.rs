@@ -116,6 +116,9 @@ struct Shared {
     /// Tests: the worker takes no step (its update queue fills), as a starved thread would.
     #[cfg(test)]
     stall: AtomicBool,
+    /// Tests: the worker is held by `stall` (its last step is over).
+    #[cfg(test)]
+    stalled: AtomicBool,
     /// Tests: the worker is parked on its idle timeout (set just before the park, cleared when it
     /// returns), so a wake test can deliver to a worker that only the input callback can wake.
     #[cfg(test)]
@@ -450,9 +453,13 @@ impl Worker {
             let mut linger = 0u32;
             while !pump.shared.stop.load(Ordering::Acquire) {
                 #[cfg(test)]
-                if pump.shared.stall.load(Ordering::Acquire) {
-                    std::thread::park_timeout(Duration::from_millis(1));
-                    continue;
+                {
+                    let stall = pump.shared.stall.load(Ordering::Acquire);
+                    pump.shared.stalled.store(stall, Ordering::Release);
+                    if stall {
+                        std::thread::park_timeout(Duration::from_millis(1));
+                        continue;
+                    }
                 }
                 if pump.step() {
                     linger = LINGER;
@@ -824,6 +831,12 @@ impl Worker {
     pub(super) fn stall(&self, on: bool) {
         self.shared.stall.store(on, Ordering::Release);
         self.thread.thread().unpark();
+    }
+
+    /// Tests: the worker takes no step now, until [`Self::stall`] lets it go.
+    #[cfg(test)]
+    pub(super) fn stalled(&self) -> bool {
+        self.shared.stalled.load(Ordering::Acquire)
     }
 }
 impl Drop for Worker {

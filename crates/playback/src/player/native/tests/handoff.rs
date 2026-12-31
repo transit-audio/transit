@@ -181,3 +181,53 @@ fn a_carried_midi_side_follows_into_the_replacements_slot() {
     assert!(new.native.follow_sent.is_none(), "the followed source is not handed to the worker again");
     new.finish();
 }
+
+/// The replacement slot's one writer reaches the carried worker: straight away when the fresh worker
+/// followed nothing (it never took the writer), and, when it did, once that worker has ended. A full
+/// queue at the first try changes nothing but the time. The replaced slot then has no source.
+#[test]
+fn the_carried_worker_gets_the_replacement_slots_writer() {
+    use crate::player::audio::follow::FollowSlot;
+    let config = |generation| Some(ingress::FollowConfig { input: 1, generation, provisional_ns_per_tick: None });
+    let generation = |slot: &FollowSlot| slot.read().ok().flatten().map(|s| s.generation);
+    for (fresh_followed, full) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("fresh worker followed: {fresh_followed}, queue full: {full}");
+        let fake = Fake::default();
+        fake.add_input("Keys");
+        let mut session = Session::default();
+        track(&mut session, MidiInput::default());
+        let mut old = Fixture::new(session.clone(), fake.io());
+        old.ready(1, 1);
+        let (replaced, replacement) = (Arc::new(FollowSlot::default()), Arc::new(FollowSlot::default()));
+        old.native.bind_follow_slot(Some(Arc::clone(&replaced)));
+        old.native.worker.set_follow(config(1)).unwrap();
+        until(|| generation(&replaced) == Some(1));
+        let carried = old.hand_over();
+        let mut new = Fixture::on(session, fake.io(), ingress::IDLE, EngineEpoch(EPOCH.0 + 1), |mut fresh| {
+            fresh.bind_follow_slot(Some(Arc::clone(&replacement)));
+            if fresh_followed {
+                fresh.worker.set_follow(config(7)).unwrap();
+                until(|| generation(&replacement) == Some(7));
+            } else {
+                assert!(FollowSlot::writer(&replacement).is_some(), "{what}: the fresh worker took a writer it had no use for");
+            }
+            Native::adopt(fresh, carried)
+        });
+        if full {
+            new.native.worker.stall(true);
+            until(|| new.native.worker.stalled());
+            while new.native.worker.set_buttons(Vec::new()).is_ok() {}
+            assert!(new.native.worker.set_follow(config(2)).is_err(), "{what}");
+            new.native.worker.stall(false);
+        } else if !fresh_followed {
+            new.native.worker.set_follow(config(2)).expect("nobody holds the writer");
+        }
+        if full || fresh_followed {
+            until(|| new.native.worker.set_follow(config(2)).is_ok());
+        }
+        until(|| generation(&replacement) == Some(2));
+        assert_eq!(replaced.read(), Ok(None), "{what}: the replaced slot still has a source");
+        assert!(FollowSlot::writer(&replaced).is_some(), "{what}: the replaced slot's writer was not given back");
+        new.finish();
+    }
+}

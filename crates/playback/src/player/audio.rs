@@ -1136,6 +1136,8 @@ mod follow_end_tests;
 #[cfg(test)]
 mod follow_external_tests;
 #[cfg(test)]
+mod follow_handover_tests;
+#[cfg(test)]
 mod follow_join_tests;
 #[cfg(test)]
 mod follow_order_tests;
