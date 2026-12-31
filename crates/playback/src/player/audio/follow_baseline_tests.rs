@@ -235,8 +235,8 @@ fn a_replaced_port_under_the_same_generation_plays_its_start_only_if_the_callbac
     }
 }
 
-/// The same replacement under a new generation: the Start plays whatever the callback saw, unless
-/// its first look already finds it running.
+/// The same replacement under a new generation: the Start plays whatever the callback saw, if its
+/// first look comes before the new count runs.
 #[test]
 fn a_replaced_port_under_a_new_generation_plays_its_start_once_seen_before_it_runs() {
     for saw_the_gap in [true, false] {
@@ -253,5 +253,28 @@ fn a_replaced_port_under_a_new_generation_plays_its_start_once_seen_before_it_ru
         let start = t + 2 * TICK;
         new.start().clock(start).clock(start + TICK).pass();
         assert!(matches!(blocks.block(start + TICK), Step::Start(_)), "saw the gap: {saw_the_gap}");
+    }
+}
+
+/// The same, and the callback's first look at the new generation already finds its count running: the
+/// Start is ignored. If the callback saw the gap it is silent; if it did not, it plays on from where it
+/// was, under the new source.
+#[test]
+fn a_replaced_port_under_a_new_generation_already_running_when_first_seen_has_its_start_ignored() {
+    for saw_the_gap in [true, false] {
+        let (slot, old, mut blocks) = four_clocks();
+        let t = ZERO + 3 * TICK + block_ns();
+        old.withdraw();
+        if saw_the_gap {
+            assert_eq!(blocks.block(t), Step::Stop);
+        }
+        let mut new = Worker::open(&slot, 2, 2, None);
+        let start = t + TICK;
+        new.start().clock(start).clock(start + TICK).pass();
+        assert_eq!(read(&slot).generation, 2);
+        let steps: Vec<Step> = (0..20).map(|n| blocks.block(start + TICK + n * block_ns())).collect();
+        let expected = |s: &Step| if saw_the_gap { *s == Step::Idle } else { matches!(s, Step::Play(_)) };
+        assert!(steps.iter().all(expected), "saw the gap: {saw_the_gap}: {steps:?}");
+        assert_eq!((blocks.follow.starts, blocks.follow.stops), (1, u64::from(saw_the_gap)), "saw the gap: {saw_the_gap}");
     }
 }
