@@ -214,6 +214,9 @@ pub struct FollowSlot {
     seq: AtomicU64,
     words: [AtomicU64; WORDS],
     rendered: [AtomicU64; RENDERED],
+    /// Tests only: where a test makes a publication collide with a read (`follow_slot_gate`).
+    #[cfg(all(test, debug_assertions))]
+    pub(super) gate: std::sync::OnceLock<super::follow_slot_gate::Gate>,
 }
 
 const RENDERED: usize = 11;
@@ -307,10 +310,19 @@ pub struct Rendered {
 }
 
 impl FollowSlot {
+    #[cfg(all(test, debug_assertions))]
+    fn gate_at(&self, point: super::follow_slot_gate::Point) {
+        if let Some(gate) = self.gate.get() {
+            gate.at(point);
+        }
+    }
+
     fn write(&self, words: [u64; WORDS]) {
         let seq = self.seq.load(Ordering::Relaxed);
         self.seq.store(seq.wrapping_add(1), Ordering::Relaxed);
         fence(Ordering::Release);
+        #[cfg(all(test, debug_assertions))]
+        self.gate_at(super::follow_slot_gate::Point::Held);
         for (slot, word) in self.words.iter().zip(words) {
             slot.store(word, Ordering::Relaxed);
         }
@@ -380,6 +392,8 @@ impl FollowSlot {
     /// kept overlapping the read (the caller keeps what it had).
     pub fn read(&self) -> Result<Option<FollowSnapshot>, ()> {
         for _ in 0..TRIES {
+            #[cfg(all(test, debug_assertions))]
+            self.gate_at(super::follow_slot_gate::Point::Attempt);
             let before = self.seq.load(Ordering::Acquire);
             if before % 2 == 1 {
                 std::hint::spin_loop();
@@ -387,6 +401,8 @@ impl FollowSlot {
             }
             let words: [u64; WORDS] = std::array::from_fn(|i| self.words.get(i).map_or(0, |w| w.load(Ordering::Relaxed)));
             fence(Ordering::Acquire);
+            #[cfg(all(test, debug_assertions))]
+            self.gate_at(super::follow_slot_gate::Point::Copied);
             if self.seq.load(Ordering::Relaxed) == before {
                 return Ok(decode(&words));
             }

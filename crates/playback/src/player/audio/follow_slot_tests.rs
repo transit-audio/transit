@@ -1,0 +1,78 @@
+//! The callback's follow slot under a publication that overlaps the read, attempt by attempt
+//! (`follow_slot_gate`: a real writer thread, met at barriers). These record what the reader does
+//! today: sixteen attempts, a value from the first attempt that meets a complete publication, and
+//! never a mix of two.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+use super::follow_slot::{ClockDomain, FollowSlot, FollowSnapshot, MasterPosition, MasterTransport};
+use super::follow_slot_gate::{hold, overtake};
+
+/// The attempts one read makes.
+const BUDGET: usize = 16;
+
+/// A snapshot whose every word is `n`'s: a read that mixed two would match neither.
+fn snapshot(n: u64) -> FollowSnapshot {
+    FollowSnapshot {
+        generation: n,
+        clock: ClockDomain { ticks: Some(n), newest_ns: Some(n), period_ns: Some(n as f64) },
+        transport: MasterTransport::Running,
+        master: MasterPosition {
+            origin: Some(n),
+            start_seq: Some(n),
+            continue_seq: Some(n),
+            anchor: Some(n),
+            song_position: Some((n, n)),
+            first_clock_ns: Some(n),
+        },
+    }
+}
+
+/// A writer held between its two sequence stores: the read takes the new value at the attempt that
+/// finds the publication complete, up to the sixteenth; held for all sixteen, the read says so and
+/// the next one has the value.
+#[test]
+fn a_read_over_a_held_writer_takes_the_value_at_the_attempt_that_finds_it_complete() {
+    for attempt in 2..=BUDGET {
+        let slot = FollowSlot::default();
+        slot.publish(&snapshot(1));
+        let (read, attempts) = hold(&slot, Some(attempt), || slot.publish(&snapshot(2)), || slot.read());
+        assert_eq!((read, attempts), (Ok(Some(snapshot(2))), attempt), "let go at attempt {attempt}");
+    }
+    let slot = FollowSlot::default();
+    slot.publish(&snapshot(1));
+    let (read, attempts) = hold(&slot, None, || slot.publish(&snapshot(2)), || slot.read());
+    assert_eq!((read, attempts), (Err(()), BUDGET), "held for the whole read");
+    assert_eq!(slot.read(), Ok(Some(snapshot(2))), "the next read");
+}
+
+/// A writer that completes a publication inside an attempt: that attempt is rejected and the next one
+/// has the newest value, up to fifteen in a row; sixteen in a row exhaust the read.
+#[test]
+fn a_read_overtaken_by_whole_publications_retries_until_one_attempt_is_left_alone() {
+    for times in 1..=BUDGET {
+        let slot = FollowSlot::default();
+        slot.publish(&snapshot(1));
+        let mut n = 1;
+        let write = || {
+            n += 1;
+            slot.publish(&snapshot(n));
+        };
+        let (read, attempts) = overtake(&slot, times, write, || slot.read());
+        let newest = times as u64 + 1;
+        let expected = if times < BUDGET { (Ok(Some(snapshot(newest))), times + 1) } else { (Err(()), BUDGET) };
+        assert_eq!((read, attempts), expected, "{times} publications in a row");
+        assert_eq!(slot.read(), Ok(Some(snapshot(newest))), "the next read");
+    }
+}
+
+/// A withdrawal held half way is not "no source": the read reports the overlap, and only a complete
+/// withdrawal reads as empty.
+#[test]
+fn a_held_withdrawal_is_an_overlap_and_a_complete_one_is_empty() {
+    let slot = FollowSlot::default();
+    assert_eq!(slot.read(), Ok(None), "never published");
+    slot.publish(&snapshot(1));
+    assert_eq!(hold(&slot, None, || slot.clear(), || slot.read()), (Err(()), BUDGET));
+    assert_eq!(slot.read(), Ok(None));
+    slot.publish(&snapshot(2));
+    assert_eq!(hold(&slot, Some(BUDGET), || slot.clear(), || slot.read()), (Ok(None), BUDGET));
+}

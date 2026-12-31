@@ -1141,6 +1141,10 @@ mod follow_record_tests;
 mod follow_recovery_tests;
 #[cfg(test)]
 mod follow_session_tests;
+#[cfg(all(test, debug_assertions))]
+mod follow_slot_gate;
+#[cfg(all(test, debug_assertions))]
+mod follow_slot_tests;
 #[cfg(test)]
 mod follow_spp_tests;
 #[cfg(test)]
