@@ -165,4 +165,71 @@ mod tests {
             assert!(!player.delivers_at(at(0)));
         }
     }
+
+    /// The audio thread's first half of a position publication and no more, as a thread suspended
+    /// or ended between its two sequence stores leaves it: the sequence odd, the position already
+    /// the new one, the map still the old one.
+    fn publish_half(player: &Player, position: i64) {
+        use std::sync::atomic::Ordering;
+        let shared = &player.shared;
+        shared.position_seq.store(shared.position_seq.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
+        shared.position.store(position, Ordering::Relaxed);
+    }
+
+    /// A publication that stays half done never holds the reader (#1005): it answers the last
+    /// complete pair it read, and the pair of a fresh runtime before it read any.
+    #[test]
+    fn a_position_publication_left_half_done_answers_the_last_complete_pair() {
+        use std::sync::atomic::Ordering;
+        let (player, _access, _clock) = Player::prepare(Arc::new(Session::default()), 48_000, transit_model::IoMap::default()).unwrap();
+        publish_half(&player, 7_000);
+        assert_eq!(player.shared.read_position(), None, "the guarded read gives up");
+        assert_eq!(player.position_and_map(), (0, 0), "nothing was read yet: a fresh runtime's pair");
+        // The publication completes, and another one is read whole.
+        player.shared.position_seq.fetch_add(1, Ordering::Release);
+        player.shared.publish_position(48_000, 0xfeed);
+        assert_eq!(player.position_and_map(), (48_000, 0xfeed));
+        publish_half(&player, 96_000);
+        assert_eq!(player.position_and_map(), (48_000, 0xfeed), "never the new position with the old map");
+        assert_eq!(player.position_and_map(), (48_000, 0xfeed), "and the same at every later read");
+        // The audio thread goes on after all: the reader follows it again.
+        player.shared.position_map.store(0xbeef, Ordering::Relaxed);
+        player.shared.position_seq.fetch_add(1, Ordering::Release);
+        assert_eq!(player.position_and_map(), (96_000, 0xbeef));
+    }
+
+    /// The host reads the position and then asks what is wrong with the output. With the audio
+    /// thread dead inside a publication the read returns, and the stalled driver is still said:
+    /// both the backend watchdog's report and the host's own 2 s watchdog (#1005).
+    #[test]
+    fn a_stalled_driver_is_said_while_a_position_publication_is_half_done() {
+        use crate::OutputTrouble;
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+        let origin = Instant::now();
+        let at = |ms: u64| origin + Duration::from_millis(ms);
+        let stuck = || {
+            let (mut player, _access, _clock) = Player::prepare(Arc::new(Session::default()), 48_000, transit_model::IoMap::default()).unwrap();
+            player.silent = false;
+            player.shared.publish_position(48_000, 3);
+            player.shared.playing.store(true, Ordering::Release);
+            // The host's frame before the audio thread died read this pair.
+            assert_eq!(player.position_and_map(), (48_000, 3));
+            publish_half(&player, 48_512);
+            player
+        };
+        // The backend's watchdog found the driver had stopped calling back.
+        let player = stuck();
+        player.fault.driver_stalled.store(true, Ordering::Release);
+        super::super::device_gone(&player.fault, &player.shared, player.failure_signal.as_ref());
+        assert_eq!(player.position_and_map(), (48_000, 3));
+        assert_eq!(player.reopen_cause(), Some(crate::reopen::ReopenCause::DriverStalled));
+        assert_eq!(player.trouble_at(at(0)), Some(OutputTrouble::Stalled));
+        // No report from the backend: the block count stands still for 2 s while playing.
+        let player = stuck();
+        assert_eq!(player.position_and_map(), (48_000, 3));
+        assert_eq!(player.trouble_at(at(0)), None);
+        assert_eq!(player.position_and_map(), (48_000, 3));
+        assert_eq!(player.trouble_at(at(2_000)), Some(OutputTrouble::Stalled));
+    }
 }

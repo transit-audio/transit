@@ -99,7 +99,7 @@ impl Recorded {
         self.run.block(&self.script, true);
         let audio = &self.run.audio;
         let playing = audio.transport.playing && audio.transport.hold.is_none();
-        self.seen.push((self.run.next_frame(), audio.shared.read_position().0, playing, received + RECEIVED as u64));
+        self.seen.push((self.run.next_frame(), audio.shared.read_position().unwrap().0, playing, received + RECEIVED as u64));
     }
 
     /// One callback after a fault: silence, and no error again.

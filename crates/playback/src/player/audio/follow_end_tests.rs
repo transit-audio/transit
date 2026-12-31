@@ -74,7 +74,7 @@ impl Recorded {
         // Where it latched, for a pass on the followed clock: only that says how far it has come.
         let latch = self.run.audio.transport.follow_pass.map(|(_, latch, _)| latch);
         for _ in 0..400 {
-            let before = (self.run.next_frame(), self.run.audio.shared.read_position().0);
+            let before = (self.run.next_frame(), self.run.audio.shared.read_position().unwrap().0);
             self.run.block(&self.script, true);
             let reached = self.reader.reached(latch.unwrap_or(0));
             if self.reader.ended().is_none() {

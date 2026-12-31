@@ -121,6 +121,9 @@ pub struct Player {
     /// The last record-start ticket issued when the next MIDI pass's capture was begun
     /// ([`Self::begin_midi_capture`]), until the pass is prepared on it.
     midi_capture_begun: Cell<Option<u64>>,
+    /// The last complete position and map fingerprint [`Self::position_and_map`] read: what it
+    /// answers while a publication stays half done. A fresh runtime's pair until the first read.
+    position_read: Cell<(Samples, u64)>,
     state: Option<Anchor<Audio>>,
     #[cfg(feature = "test-hooks")]
     test_output: RefCell<Option<DeviceOutput>>,
@@ -524,9 +527,14 @@ impl Player {
     /// The position with the fingerprint of the tempo map it is a sample of
     /// ([`transit_time::TempoMap::fingerprint`]; 0 before the first plan that changed the tempos),
     /// read as one pair: a host that edits the tempo converts a position read under an older map
-    /// (ADR 0066, the automation stamp).
+    /// (ADR 0066, the automation stamp). Never waits for the audio thread: while a publication
+    /// stays half done (an audio thread suspended or ended between its two stores) this is the
+    /// last complete pair read, and before any was read the pair of a fresh runtime.
     pub fn position_and_map(&self) -> (Samples, u64) {
-        self.shared.read_position()
+        if let Some(pair) = self.shared.read_position() {
+            self.position_read.set(pair);
+        }
+        self.position_read.get()
     }
     /// The newest heard record (ADR 0072 rule 2.12): the position of the audio leaving Main, with
     /// its plan, heard frame, play state and whether it is approximate. `None` without an open

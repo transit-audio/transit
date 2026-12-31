@@ -240,6 +240,8 @@ impl Player {
             midi_pass: RefCell::new(None),
             restarts: RefCell::new(None),
             midi_capture_begun: Cell::new(None),
+            // What `Self::shared` starts at.
+            position_read: Cell::new((0, 0)),
             state: None,
             #[cfg(feature = "test-hooks")]
             test_output: RefCell::new(None),

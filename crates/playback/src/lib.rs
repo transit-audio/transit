@@ -280,19 +280,29 @@ impl Shared {
     }
 
     /// The position and its map's fingerprint as one pair (control side: retries while the audio
-    /// thread is between its two stores, a few instructions).
-    fn read_position(&self) -> (i64, u64) {
-        loop {
+    /// thread is between its two stores, a few instructions). `None` when every one of
+    /// [`POSITION_READ_TRIES`] reads overlapped a write: an audio thread that was suspended or
+    /// ended between its two stores never completes it, and the reader must not wait for it (the
+    /// caller keeps the last pair it read, [`player::Player::position_and_map`]).
+    fn read_position(&self) -> Option<(i64, u64)> {
+        for _ in 0..POSITION_READ_TRIES {
             let before = self.position_seq.load(Ordering::Acquire);
             let pair = (self.position.load(Ordering::Relaxed), self.position_map.load(Ordering::Relaxed));
             std::sync::atomic::fence(Ordering::Acquire);
             if before.is_multiple_of(2) && self.position_seq.load(Ordering::Relaxed) == before {
-                return pair;
+                return Some(pair);
             }
             std::hint::spin_loop();
         }
+        None
     }
 }
+
+/// How many times the control side reads the published position before it gives up on a
+/// publication that stays half done ([`Shared::read_position`]). A live audio thread finishes its
+/// two stores within a few instructions, so a retry or two is all a running output ever costs;
+/// the bound is the one the follow slot's reader uses.
+const POSITION_READ_TRIES: usize = 16;
 
 /// The click's level and the record count-in, shared between Main and the audio thread. Plain
 /// atomics: neither side allocates or waits.
