@@ -166,6 +166,7 @@ impl Run {
     }
 
     /// Whether what came at host time `at` has arrived when the next callback runs.
+    #[cfg(debug_assertions)]
     pub(super) fn arrives(&self, at: u64) -> bool {
         at <= self.presented_at(self.next_frame()).saturating_sub(LATENCY)
     }
