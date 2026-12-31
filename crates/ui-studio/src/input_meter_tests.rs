@@ -16,6 +16,38 @@ fn eight_inputs(app: &mut StudioApp, levels: Value) {
     }))
     .unwrap();
     app.engine.set_io_map(transit_model::IoMap::for_device("Test", "Interface 8in", 8, 2));
+    app.ui.input_levels = true;
+}
+
+/// Off by default, a menu is a menu: no levels, no heading, no note, and the input is never asked.
+#[test]
+fn the_levels_are_off_until_the_option_turns_them_on() {
+    assert!(!crate::UiState::default().input_levels, "off for a new user");
+    assert!(!serde_json::from_str::<crate::UiState>(r#"{"unrelated":42}"#).unwrap().input_levels, "and for one with an older file");
+    let (mut app, ctx, mut time, t) = mixer_app();
+    eight_inputs(&mut app, json!([0.5]));
+    app.ui.input_levels = false;
+    let mut look = |app: &mut StudioApp, playing: bool| {
+        app.engine.transport.playing = playing;
+        frames(app, &ctx, 3, &mut time);
+        let at = mid(strip(app, t).input);
+        click(app, at);
+        frames(app, &ctx, 6, &mut time);
+        assert!(!app.mixer.layout.menu.is_empty(), "the menu is open");
+        let mixer = inspect(app, &ctx);
+        let noted = !text_inks(&frame_shapes(app, &ctx, &mut time), crate::mixer::INPUT_LEVELS_WAIT).is_empty();
+        let seen = (is_open(app), tries(app), !mixer["input_device"].is_null(), noted);
+        key(app, "Escape");
+        frames(app, &ctx, 3, &mut time);
+        seen
+    };
+    assert_eq!(look(&mut app, false), (false, 0, false, false));
+    assert_eq!(look(&mut app, true), (false, 0, false, false), "nor does it say why there are none");
+    let before = app.engine.session_arc();
+    assert_eq!(app.run("options.input_levels", json!({})).unwrap(), json!({"value": true}), "omitted: toggles");
+    assert!(std::sync::Arc::ptr_eq(&before, &app.engine.session_arc()), "never a session edit");
+    assert_eq!(look(&mut app, false), (true, 1, true, false), "on: from the first look");
+    assert!(app.run("options.input_levels", json!({"value": "yes"})).is_err());
 }
 
 fn inspect(app: &StudioApp, ctx: &egui::Context) -> Value {

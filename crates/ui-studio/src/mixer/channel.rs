@@ -271,7 +271,8 @@ fn input_row(
         // The open input's levels beside each input while the menu is open (input_levels): read
         // only then, so a closed menu leaves the audio side measuring nothing.
         let open = menu_open(ui.ctx(), &resp);
-        let device = if open || resp.clicked() {
+        let shows_levels = app.ui.input_levels && (open || resp.clicked());
+        let device = if shows_levels {
             app.open_input_for_meters();
             app.metered_input()
         } else {
@@ -284,7 +285,7 @@ fn input_row(
         let mut drawn = input_levels::DrawnMeters::default();
         let meters =
             device.as_deref().map(|device| input_levels::PickerMeters { view: &app.mixer.input_levels, io: app.engine.io_map(), device, now });
-        let note = (open && meters.is_none() && app.input_levels_wait()).then_some(input_levels::WAITS_FOR_STOP);
+        let note = (shows_levels && meters.is_none() && app.input_levels_wait()).then_some(input_levels::WAITS_FOR_STOP);
         let picked = choice_menu_with(&resp, &cur, &choices, menu, meters.as_ref(), note, &mut drawn);
         app.mixer.input_levels.drawn.absorb(drawn);
         if let Some(v) = picked {

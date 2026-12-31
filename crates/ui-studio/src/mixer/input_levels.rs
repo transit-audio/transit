@@ -3,12 +3,14 @@
 //! shows which input it is on, routed or not. The menu names the input device above its inputs.
 //!
 //! The levels come from the open input ([`transit_playback::record::InputLevels`]): the audio side
-//! measures only while a read renews its lease, and the menu reads only while it is open, so a
-//! closed menu costs nothing. Opening the menu opens the configured input when nothing has yet, and
-//! an input it had to open is closed again with the menu, unless a track was armed or monitored
-//! meanwhile: capture lasts as long as somebody looks. While the transport runs the menu opens
-//! nothing (what that does to a playing device is the driver's business) and says why it shows no
-//! levels. Display only; nothing here touches routing or recording.
+//! measures only while a read renews its lease, and the menu reads only while it is open, so a closed
+//! menu costs nothing. All of it is behind Audio > Input Levels in the Input Menu
+//! (`UiState::input_levels`), off by default: off, the menu shows no levels and opens nothing. On,
+//! opening the menu opens the configured input when nothing has yet, and an input it had to open is
+//! closed again with the menu, unless a track was armed or monitored meanwhile: capture lasts as long
+//! as somebody looks. While the transport runs the menu opens nothing (what that does to a playing
+//! device is the driver's business) and says why it shows no levels. Display only; nothing here touches
+//! routing or recording.
 //!
 //! The meter is the design language's level meter (Components > Level meter): a 4 px bar per
 //! channel on a `line` track, radius 2, filled along the fader's taper with peak fall-off, in
@@ -194,6 +196,17 @@ impl PickerMeters<'_> {
 }
 
 impl StudioApp {
+    /// `options.input_levels {value?}`: Audio > Input Levels in the Input Menu, set to `value` or
+    /// flipped without it. Per machine (`ui.json`), never in the session. Answers `{value}`.
+    pub(crate) fn set_input_levels(&mut self, p: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let value = match p.get("value") {
+            None | Some(serde_json::Value::Null) => !self.ui.input_levels,
+            Some(v) => v.as_bool().ok_or("options.input_levels: value must be a boolean")?,
+        };
+        self.ui.input_levels = value;
+        Ok(serde_json::json!({"value": value}))
+    }
+
     /// An input menu opened: the picker meters the open input, so the configured input opens now
     /// if nothing has opened it yet, as arming a track opens it ([`Self::ensure_input`]; a failure
     /// is said once and not retried). Not without a device (`--no-audio`), on the silent fallback or

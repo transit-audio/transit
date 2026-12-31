@@ -28,6 +28,7 @@ ids! {
     TransportLowLatency => "transport.low_latency",
     OptionsLowLatency => "options.low_latency",
     OptionsMonitorArmed => "options.monitor_armed",
+    OptionsInputLevels => "options.input_levels",
     OptionsMiddleC => "options.middle_c",
     AudioDevicesLowLatencyLimit => "audio_devices.low_latency_limit",
     DeviceLowLatencyBypass => "device.low_latency_bypass",

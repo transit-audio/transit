@@ -1325,6 +1325,18 @@ The checkbox is saved on this machine, leaves inserts active, and is ignored by 
 
 **Audio > Monitor Armed Tracks** is on by default: an armed audio track is heard while the transport is stopped and while you record, and plays what it already holds during playback. Turn it off when your interface has its own direct monitoring, so you do not hear the input twice (once from the interface, once through transit). With it off, arming an audio track does not monitor it, recording is unchanged (the take still holds the input), the track plays what it already holds while you record, as an unarmed track does, and a track's **Input Monitoring** button (I) still monitors it when you turn that on. Either way, an armed audio track's meter shows its input level whenever the track is not playing its own material: while the transport is stopped and while you record. When the track is not monitored (the option off and Input Monitoring off), that reading is the input as the take records it, before the track's inserts and fader, and nothing you hear changes; when it is monitored, the meter shows the monitored input after the inserts and fader, as it always has. During playback that is not recording, the meter shows what the track plays. Instrument and MIDI tracks are not affected: an armed instrument track still plays what you play into it. Low Latency follows the same rule: a track that is not monitored does not count as a live path. Whenever an armed or monitored track switches between its input and what it otherwise plays (the option, Input Monitoring or arm turned on or off, a recording starting or stopping, the transport stopping), the switch fades over 5 ms instead of happening at once; when playback starts, the track's clips start at full level on their first sample. A frozen track plays its render and never monitors its input. The choice is saved on this machine in ui.json, never in the session, and opening a session does not change it.
 
+### Input levels in the input menu
+
+**Audio > Input Levels in the Input Menu** is off by default. Turn it on to find out which input a
+microphone is on: open a track's input menu, tap the microphone, and the input it is plugged into
+lights up, whether or not a track uses it. The menu also names the input device.
+
+To show levels the input has to be open. If it was closed, the menu opens it, which on some systems
+brings up a microphone prompt or indicator, and closes it again when the menu closes; if you armed or
+monitored a track meanwhile, it stays open for that track. While the transport runs, a closed input
+is left alone and the menu says "Levels show when stopped". The choice is saved on this machine in
+ui.json, never in the session.
+
 ## Sampling what the computer plays
 
 To sample a browser video or another app, record it as you would a microphone. In

@@ -15,3 +15,9 @@ text = "The name MIDI note 60 carries in every transit window: C3 (the default) 
 id = "options.monitor_armed"
 name = "Monitor Armed Tracks"
 text = "On (the default): an armed audio track is heard while stopped and while recording. Off: arming does not monitor it, so an interface with its own direct monitoring is not heard twice; the take still records the input, and a track's Input Monitoring button (I) still monitors it. While recording with it off, an armed audio track plays what it already holds, as an unarmed track does. Either way, an armed audio track's meter shows its input level while stopped and while recording; unmonitored, that is the level the take records, before inserts and fader. Instrument and MIDI tracks are not affected. Saved on this machine, never in the session."
+
+[[entry]]
+id = "options.input_levels"
+name = "Input Levels in the Input Menu"
+link = "user-guide.md#input-levels-in-the-input-menu"
+text = "Off by default. On: while a track's input menu is open, every input in it shows its level, so tapping a microphone shows which input it is on. If the input is closed, the menu opens it, which can bring up the system's microphone prompt or indicator, and closes it again with the menu unless a track was armed or monitored meanwhile. While the transport runs, a closed input stays closed and the menu says that levels show when stopped. Saved on this machine, never in the session."

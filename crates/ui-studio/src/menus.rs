@@ -460,6 +460,14 @@ pub fn menu_bar(app: &mut StudioApp, ui: &mut egui::Ui) {
                         let _ = app.run("options.monitor_armed", json!({}));
                         ui.close();
                     }
+                    // Off by default: looking at a menu opens no input unless this says so.
+                    let b = ui.add(crate::chrome::MenuRow::new("Input Levels in the Input Menu").checked(app.ui.input_levels));
+                    crate::help::hover(ui, &b, crate::help::Id::OptionsInputLevels);
+                    audio_items.push(crate::mixer::MenuItem::at(ui, "Input Levels in the Input Menu".into(), "options.input_levels".into(), b.rect));
+                    if b.clicked() {
+                        let _ = app.run("options.input_levels", json!({}));
+                        ui.close();
+                    }
                     if ui.add(crate::chrome::MenuRow::new("Scan Plug-ins")).clicked() {
                         crate::plugin_scan::rescan();
                         ui.close();
