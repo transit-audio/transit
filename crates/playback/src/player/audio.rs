@@ -1120,6 +1120,10 @@ pub(crate) fn next_loop_revision() -> u64 {
 #[cfg(test)]
 mod follow_audio_tests;
 #[cfg(test)]
+mod follow_baseline_tests;
+#[cfg(test)]
+mod follow_blocks;
+#[cfg(test)]
 mod follow_compensation_tests;
 #[cfg(test)]
 mod follow_cycle_tests;
