@@ -121,7 +121,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "To Current Automation Type",
             ["Edit", "Paste Special"],
             None,
-            "{tracks?, at?, param?} — pastes copied automation into the shown lane (track view) or `param`, rescaled to its range",
+            "{tracks?, at?, param?} — pastes copied automation into the shown lane (track view) or `param`, rescaled to its range; the Master has no Mute lane: it is skipped and `notice` says so",
             has_automation_clipboard,
             paste_to_current_automation
         ),
@@ -530,13 +530,23 @@ fn paste_to_current_automation(e: &mut Engine, p: &Value) -> Result<Value> {
         None => None,
     };
     let cb = e.clipboard.clone();
+    // The Master has no Mute lane: a paste into it is left out, and `notice` says so.
+    let lane_of = |tr: &transit_model::Track| forced.clone().unwrap_or_else(|| AutoParam::parse(&tr.view).unwrap_or(AutoParam::Volume));
+    let refused = |t: &TrackId| e.session().track(*t).is_some_and(|tr| super::mix_mute::no_mute_lane(tr, &lane_of(tr)));
+    let skipped = tracks.iter().any(refused);
+    if tracks.iter().all(refused) {
+        return Ok(super::mix_mute::noted(json!({"points": 0}), true));
+    }
     let s = e.session_mut();
     let mut written = 0;
     for (i, t) in tracks.iter().enumerate() {
         let Some(lanes) = cb.automation.get(i % cb.automation.len().max(1)) else { continue };
         let Some(src) = lanes.iter().max_by_key(|l| l.points.len()).filter(|l| !l.points.is_empty()) else { continue };
         let Some(tr) = s.track_mut(*t) else { continue };
-        let dst = forced.clone().unwrap_or_else(|| AutoParam::parse(&tr.view).unwrap_or(AutoParam::Volume));
+        let dst = lane_of(tr);
+        if super::mix_mute::no_mute_lane(tr, &dst) {
+            continue;
+        }
         let lane = tr.lane_mut(&dst);
         lane.clear_range(at, at.saturating_add(cb.length));
         for pt in &src.points {
@@ -544,7 +554,7 @@ fn paste_to_current_automation(e: &mut Engine, p: &Value) -> Result<Value> {
             written += 1;
         }
     }
-    Ok(json!({"points": written}))
+    Ok(super::mix_mute::noted(json!({"points": written}), skipped))
 }
 
 fn duplicate_extend(e: &mut Engine, p: &Value) -> Result<Value> {

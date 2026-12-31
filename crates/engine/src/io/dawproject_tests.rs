@@ -673,3 +673,41 @@ fn a_long_dense_clip_under_thousands_of_short_clips_imports_in_one_sweep() {
     assert_eq!(notes, 1 + (1_920_000 - 8_001) + 8_000, "a loop note on every visible tick, one note per short clip");
     assert!(report.iter().any(|r| r.ends_with("8000 overlapping clips (the later one covers the earlier)")), "{report:?}");
 }
+
+/// A master channel in a project: `settings` are its `Volume`, `Pan` and `Mute` elements.
+fn master_channel(settings: &str) -> String {
+    format!(r#"<Track contentType="audio" id="m" name="Mix Bus"><Channel role="master" id="c5">{settings}</Channel></Track>"#)
+}
+
+const MASTER_MUTE_NOTE: &str = "Not imported from the DAWproject: 1 muted master channels (the Master has no mute)";
+
+/// The Master has no mute (#944): a master channel whose only setting off its defaults is its
+/// mute adds no master track, and the load report counts the mute that was not imported.
+#[test]
+fn a_master_that_is_only_muted_adds_no_master_track() {
+    let structure = master_channel(r#"<Mute value="true"/><Pan unit="normalized" value="0.5"/><Volume unit="linear" value="1"/>"#);
+    let (s, report) = read(&project(&structure, ""));
+    assert!(s.tracks.is_empty(), "{:?}", s.tracks.iter().map(|t| (&t.name, t.kind)).collect::<Vec<_>>());
+    assert_eq!(report, vec![MASTER_MUTE_NOTE]);
+    // Control: the same channel off unity is a master track, as before.
+    let structure = master_channel(r#"<Mute value="false"/><Volume unit="linear" value="0.5"/>"#);
+    let (s, report) = read(&project(&structure, ""));
+    assert_eq!(s.tracks.iter().map(|t| t.kind).collect::<Vec<_>>(), [TrackKind::Master]);
+    assert!(report.is_empty(), "{report:?}");
+}
+
+/// A muted master channel off unity becomes a master track at its level, not muted; a regular
+/// track's mute beside it is imported as before.
+#[test]
+fn a_muted_master_off_unity_comes_in_at_its_level_and_not_muted() {
+    let structure = format!(
+        "{}{}",
+        r#"<Track contentType="notes" id="t1" name="Keys"><Channel role="regular" id="c1"><Mute value="true"/></Channel></Track>"#,
+        master_channel(r#"<Mute value="true"/><Volume unit="linear" value="0.5"/>"#)
+    );
+    let (s, report) = read(&project(&structure, ""));
+    let seen: Vec<_> = s.tracks.iter().map(|t| (t.name.as_str(), t.kind, t.mixer.mute)).collect();
+    assert_eq!(seen, [("Keys", TrackKind::Instrument, true), ("Mix Bus", TrackKind::Master, false)]);
+    assert!((s.tracks[1].mixer.volume_db - -6.0206).abs() < 1e-3);
+    assert_eq!(report, vec![MASTER_MUTE_NOTE]);
+}

@@ -260,7 +260,11 @@ impl PressMidi {
                                 publisher.mark_press_lost(ticket);
                             }
                             if r.replay && r.arrival >= press && exact && (r.write.is_some() || !crate::live_controllers::held(&r.event.message)) {
-                                capture.push(crate::midi_capture::CapturedEvent { press: true, ticket: ticket.sequence(), ..r.event });
+                                capture.push(crate::midi_capture::CapturedEvent {
+                                    press: true,
+                                    ticket: crate::midi_capture::ticket_of(ticket.sequence()),
+                                    ..r.event
+                                });
                                 #[cfg(test)]
                                 {
                                     self.work.replayed += 1;
@@ -297,10 +301,23 @@ impl PressMidi {
                 continue;
             }
             // Its arrival stamp is the latch too (no lead): a HEARD take is placed by arrival.
-            capture.push(crate::midi_capture::CapturedEvent { ticket, frame: latch, lead: 0, ..r.event });
+            capture.push(crate::midi_capture::CapturedEvent { ticket: crate::midi_capture::ticket_of(ticket), frame: latch, lead: 0, ..r.event });
         }
         self.filled = 0;
         self.evicted = None;
+    }
+
+    /// Gives `take` the events kept that arrived at or after `from`, each with when it did, in order. Controllers only if
+    /// `controllers`. They stay kept.
+    pub(super) fn kept_since(&self, from: u64, controllers: bool, mut take: impl FnMut(u64, crate::midi_capture::CapturedEvent)) {
+        for k in 0..self.filled {
+            let at = (self.next + RECENT - self.filled + k) % RECENT;
+            let Some(Some(r)) = self.recent.get(at) else { continue };
+            let controller = r.write.is_some() || crate::live_controllers::held(&r.event.message);
+            if r.replay && r.arrival >= from && (controllers || !controller) {
+                take(r.arrival, r.event);
+            }
+        }
     }
 
     /// Tests: an admitted live event no capture took, kept for a press that may yet be seen.

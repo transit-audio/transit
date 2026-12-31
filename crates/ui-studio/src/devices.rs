@@ -297,8 +297,13 @@ fn card_body(
     let hang = if load.is_none() { app.slot_hang(t, key_slot, &plugin) } else { None };
     // A live plug-in that refused to activate when it was made (ADR 0018 E.4): silent, and said.
     let refused = load.is_none() && hang.is_none() && ins.is_some() && app.player.as_ref().is_some_and(|pl| pl.could_not_start(t, key_slot));
+    // A plug-in the engine took out, which silenced the track: the same marker, and its hover
+    // says what happened and how to get the track back.
+    let silenced = if load.is_none() && hang.is_none() && !refused { app.slot_silenced_tip(t, key_slot) } else { None };
     let kind = if hang.is_some() {
         UNRESPONSIVE.to_string()
+    } else if silenced.is_some() {
+        crate::host::silenced::SILENCED.to_string()
     } else if refused {
         COULD_NOT_START.to_string()
     } else {
@@ -307,7 +312,7 @@ fn card_body(
     // Unresponsive and Could not start are errors (#326): the message in `text` after a
     // `meter.hot` triangle.
     let kind_at = pos2(r.min.x + 8.0, title.max.y + 12.0);
-    let kind_r = if hang.is_some() || refused {
+    let kind_r = if hang.is_some() || refused || silenced.is_some() {
         crate::chrome::status_text(&pc, kind_at, &kind, FontId::proportional(10.0), crate::chrome::Severity::Error)
     } else {
         pc.text(kind_at, Align2::LEFT_CENTER, &kind, FontId::proportional(10.0), TOKENS.text_dim)
@@ -317,6 +322,9 @@ fn card_body(
     }
     if refused {
         ui.interact(kind_r.intersect(lane), ui.id().with(("could_not_start", t.0, salt)), Sense::hover()).on_hover_text(could_not_start_tip(&name));
+    }
+    if let Some(tip) = silenced {
+        ui.interact(kind_r.intersect(lane), ui.id().with(("silenced", t.0, salt)), Sense::hover()).on_hover_text(tip);
     }
     if let Some(load) = load {
         // How long so far, the phase and how long it took last time (#67), on the status text itself.
@@ -484,7 +492,12 @@ fn hardware_state(
 ) {
     let rate = app.engine.session().sample_rate.hz();
     let report = app.hardware_reports().into_iter().find(|r| r.track == t && r.slot == slot);
+    let runs = report.as_ref().is_some_and(|r| matches!(r.state, transit_mix::HardwareState::Ready | transit_mix::HardwareState::Unmeasured));
+    let silent = crate::audio_devices::input_monitoring::silent_return(app).filter(|_| runs);
     let text = report.as_ref().map_or_else(String::new, |r| {
+        if silent.is_some() {
+            return crate::hardware_ui::NOT_MONITORED.to_string();
+        }
         // A round trip measured through another input is not used (amendment for #431, rule 13).
         if r.state == transit_mix::HardwareState::Unmeasured && app.engine.io_map().hardware_latency_elsewhere(&r.send, &r.ret, rate) {
             crate::hardware_ui::MEASURE_AGAIN.to_string()
@@ -496,10 +509,16 @@ fn hardware_state(
     let disabled = h.disabled.is_some();
     let resp = ui.interact(eb.intersect(lane), ui.id().with(("hardware_state", t.0, slot)), Sense::click());
     pc.rect_filled(eb, crate::theme::RADIUS, if resp.hovered() && disabled { TOKENS.button_hover } else { TOKENS.button });
-    let ink = if disabled || report.as_ref().is_some_and(|r| r.state != transit_mix::HardwareState::Ready) { TOKENS.text_dim } else { TOKENS.text };
+    let ink = if disabled || silent.is_some() || report.as_ref().is_some_and(|r| r.state != transit_mix::HardwareState::Ready) {
+        TOKENS.text_dim
+    } else {
+        TOKENS.text
+    };
     pc.with_clip_rect(eb.intersect(lane)).text(eb.center(), Align2::CENTER_CENTER, &text, FontId::proportional(10.5), ink);
     let resp = resp.on_hover_text(if disabled {
         "Make the insert again to switch it on"
+    } else if let Some(why) = silent {
+        why
     } else if text.ends_with(crate::hardware_ui::MEASURE_AGAIN_RATE) {
         crate::hardware_ui::RATE_HINT_TIP
     } else if text.ends_with(crate::hardware_ui::TIMING_CHANGED) {

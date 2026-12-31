@@ -330,7 +330,7 @@ fn crossfade(
         .inner
         .on_hover_text(&tip);
     (out.crossfade_text, out.crossfade_ink, out.crossfade_tip) = (text.clone(), t.text, tip);
-    if resp.has_focus() || resp.changed() {
+    if crate::widgets::value_typing::holds_keyboard(&resp) || resp.changed() {
         v.play.typing = Some((z.zone, text.clone()));
     }
     if resp.lost_focus() {
@@ -341,7 +341,7 @@ fn crossfade(
         {
             commit(app, dev, v, z, &typed);
         }
-    } else if !resp.has_focus() {
+    } else if !crate::widgets::value_typing::holds_keyboard(&resp) {
         // Not being typed (the field went away without giving up its focus here): no text is kept.
         v.play.typing = None;
     }

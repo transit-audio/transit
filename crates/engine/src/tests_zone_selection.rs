@@ -106,7 +106,7 @@ fn a_take_placed_under_a_stored_cycle_before_the_session_start_wraps_at_the_floo
     let t = TrackId(run(&mut e, "track.new", json!({"kind": "midi"}))["tracks"][0].as_u64().unwrap());
     e.session_mut().edit.loop_playback = true;
     e.session_mut().edit.loop_range = Range::new(-BAR, BAR);
-    let ev = |offset, msg| RecEvent { track: t, channel: 0, offset, msg };
+    let ev = |offset, msg| RecEvent { track: t, channel: 0, offset, tempo_shift: 0, msg };
     let events = [
         ev(1_000, Msg::NoteOn { pitch: 60, velocity: 90 }),
         ev(2_000, Msg::NoteOff { pitch: 60, velocity: 0 }),

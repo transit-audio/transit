@@ -1,20 +1,31 @@
 //! The harness of Multiband Dynamics' panel tests: the app driven the way a user drives it,
 //! synthetic input one frame at a time (no player, no sleeps, no wall clock: each frame advances a
-//! fixed 1/60 s).
+//! fixed step, 1/60 s unless a test sets another).
 
 use super::MultibandLayout;
 use crate::builtin_editor::{EditorLayout, RowLayout};
 use crate::{Services, StudioApp};
 use serde_json::{Value, json};
+use std::sync::Arc;
+use transit_mix::{ScopeHub, ScopeTap};
 use transit_model::TrackId;
 
 pub struct T {
     pub app: StudioApp,
     pub ctx: egui::Context,
     pub time: f64,
+    /// The seconds from one frame to the next (1/60 unless a test sets another rate).
+    pub dt: f64,
     pub shapes: Vec<egui::epaint::ClippedShape>,
     /// The screen the frames run on (1400 by 900 unless a test sets another).
     pub screen: egui::Vec2,
+    /// The inserts Low Latency bypasses in the adopted plan, as the player would report them (the
+    /// headless app has no player, so its poll reports none).
+    pub low_latency: Vec<u64>,
+    /// How soon the last frame asked for the next one.
+    pub repaint: std::time::Duration,
+    /// The accessible names of the widgets the keyboard focus moved to.
+    pub focused: Vec<String>,
 }
 
 pub fn mid(r: [f32; 4]) -> (f32, f32) {
@@ -36,14 +47,24 @@ impl T {
         let ctx = egui::Context::default();
         // The shipped fonts, as the app installs them (they apply from the next frame).
         ctx.set_fonts(crate::fonts::bundled_for_tests());
-        let mut t = T { app, ctx, time: 0.0, shapes: Vec::new(), screen: egui::vec2(1400.0, 900.0) };
+        let mut t = T {
+            app,
+            ctx,
+            time: 0.0,
+            dt: 1.0 / 60.0,
+            shapes: Vec::new(),
+            screen: egui::vec2(1400.0, 900.0),
+            low_latency: Vec::new(),
+            repaint: std::time::Duration::MAX,
+            focused: Vec::new(),
+        };
         t.frames(3);
         t
     }
 
     pub fn frames(&mut self, n: usize) {
         for _ in 0..n {
-            self.time += 1.0 / 60.0;
+            self.time += self.dt;
             let mut raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen)),
                 time: Some(self.time),
@@ -51,13 +72,32 @@ impl T {
             };
             self.app.raw_input_hook(&mut raw);
             let app = &mut self.app;
+            let bypassed = &self.low_latency;
             let mut out = self.ctx.run_ui(raw, |ui| {
                 app.logic(ui.ctx());
+                app.low_latency.bypass.extend(bypassed);
                 app.ui(ui);
             });
             self.shapes = out.shapes;
+            self.focused.extend(out.platform_output.events.iter().filter_map(|e| match e {
+                egui::output::OutputEvent::FocusGained(info) => info.label.clone(),
+                _ => None,
+            }));
+            self.repaint = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
             out.textures_delta.clear();
         }
+    }
+
+    /// The device's scope tap in a headless hub, switched on by the open window as the app does;
+    /// what is pushed into it is what the panel meters.
+    pub fn tap(&mut self, t: TrackId) -> Arc<ScopeTap> {
+        let uid = self.window(t).uid;
+        let (hub, tap) = (Arc::new(ScopeHub::default()), Arc::new(ScopeTap::new()));
+        hub.register(t, uid, &tap);
+        self.app.builtin_editor.hub = Some(hub);
+        self.frames(3);
+        assert!(tap.enabled(), "the open window switches the tap on");
+        tap
     }
 
     pub fn send(&mut self, id: &str, p: Value) {
@@ -73,6 +113,28 @@ impl T {
 
     pub fn drag(&mut self, from: (f32, f32), to: (f32, f32), shift: bool) {
         self.send("ui.drag", json!({"x": from.0, "y": from.1, "to_x": to.0, "to_y": to.1, "shift": shift}));
+    }
+
+    /// Presses at `at` and holds.
+    pub fn press(&mut self, at: (f32, f32)) {
+        self.button(at, true);
+    }
+
+    pub fn release(&mut self, at: (f32, f32)) {
+        self.button(at, false);
+    }
+
+    fn button(&mut self, at: (f32, f32), pressed: bool) {
+        let (pos, button) = (egui::pos2(at.0, at.1), egui::PointerButton::Primary);
+        self.app.synthetic.push(egui::Event::PointerMoved(pos));
+        self.app.synthetic.push(egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE });
+        self.frames(3);
+    }
+
+    /// Moves the pointer to `at`, a held button with it.
+    pub fn move_to(&mut self, at: (f32, f32)) {
+        self.app.synthetic.push(egui::Event::PointerMoved(egui::pos2(at.0, at.1)));
+        self.frames(2);
     }
 
     pub fn key(&mut self, key: &str) {

@@ -2,14 +2,26 @@ use super::*;
 
 /// The MIDI journal of a recording pass.
 mod journal;
+/// What the session records of the files a pass kept.
+mod kept;
+/// The notice of a take whose place in its input is not decided yet.
+mod pending_place;
+/// A recording kept over its followed master's restarts.
+mod restarts;
 /// The status line's sentences of a recording pass.
 mod sentences;
 use journal::held_of;
-use sentences::refused_report;
+pub(crate) use kept::PassDocument;
+#[cfg(test)]
+pub(crate) use restarts::KeptPass;
+pub(crate) use restarts::Restarts;
+pub(crate) use sentences::NOTHING_RECORDED;
+pub(crate) use sentences::still_recording_note;
 pub(crate) use sentences::{
     HALF_SPEED_WHILE_RECORDING, PLACEMENT_PENDING, PLACEMENT_PENDING_AFTER, append_note, before_count_in_note, counted, events_lost,
     record_speed_refusal, refused_start_note,
 };
+use sentences::{apart_notice, beside_placed, lost_note, refused_report};
 
 impl StudioApp {
     /// Adapted from `SoundApp::start_recording`: without Cycle, recording starts at the cursor
@@ -132,7 +144,17 @@ impl StudioApp {
         let takes = match self.arm_recorder() {
             Ok(takes) => takes,
             Err(err) => {
-                let text = format!("Cannot record: {err}");
+                let mut text = format!("Cannot record: {err}");
+                // An audio take armed by then does not go on recording: refused, its audio kept.
+                if self.take_plan.is_some()
+                    && let Some(kept) = self.end_refused_record()
+                {
+                    text = format!("{text} {kept}");
+                }
+                // The input went with a dead output: what to do about it is that output's line.
+                if let Some(dead) = &self.player_requests.dead_output {
+                    text = format!("{}. {dead}", text.trim_end_matches('.'));
+                }
                 self.status.set(&text);
                 return Err((RecordPrep::Cannot, text));
             }
@@ -225,6 +247,7 @@ impl StudioApp {
     ) {
         let rate = self.recorder.as_ref().map_or(0, |r| r.sample_rate);
         self.admission.pass_reader = None;
+        self.note_pass_document();
         self.record_clock = None;
         self.sim_laps = 0;
         // The loop this pass records under; Cycle edits made while it runs wait for its end (#81).
@@ -261,6 +284,7 @@ impl StudioApp {
             // journal cannot be read (the coordinator's R1, 2026-12-16).
             midi_tracks: if self.midi_journal.is_some() { self.midi_armed() } else { Vec::new() },
             unplaced: None,
+            followed: self.follows_with_a_player().then(Default::default),
         });
     }
 
@@ -351,7 +375,13 @@ impl StudioApp {
                     } else {
                         self.press_pass.take_pending().map(|p| transit_playback::record::start::Press { fallback: None, ..p })
                     };
-                    player.prepare_midi_recording_pressed(midi.clone(), latch, press)?;
+                    if let Err(why) = player.prepare_midi_recording_pressed(midi.clone(), latch, press) {
+                        // The audio take is armed: planned, so what it captured is kept for its track.
+                        if audio {
+                            self.plan_take(takes, None, None, None);
+                        }
+                        return Err(why);
+                    }
                     // The ticket the pass latches by: its journal's header names it (part 7).
                     self.midi_ticket = player.midi_recording_reader().map(|r| r.ticket().sequence());
                     self.midi_journal = Some(transit_engine::midi_journal::Writer::new(self.midi_journal_path()));
@@ -414,15 +444,19 @@ impl StudioApp {
     /// Rebuild the provisional MIDI clip and notes of a pass under way from what the audio thread
     /// has captured so far. Control side only; with a long event list it runs every other frame.
     pub(crate) fn update_midi_live(&mut self) {
+        self.read_kept_recording();
         self.observe_recording();
+        let reach = self.followed_reach();
         let take = self.player.as_ref().and_then(Player::midi_recording_snapshot);
         #[cfg(test)]
         let take = take.or_else(|| self.finished_test_midi.clone());
         let (Some(take), Some(plan)) = (take, self.take_plan.clone()) else {
             self.midi_live = None;
+            self.save_followed_reach(reach);
             return;
         };
         self.journal_midi(&take, &plan, false);
+        self.save_followed_reach(reach);
         self.midi_live_tick = self.midi_live_tick.wrapping_add(1);
         if take.events.len() > 2_000 && self.midi_live_tick % 2 == 1 && self.midi_live.is_some() {
             return;
@@ -431,6 +465,10 @@ impl StudioApp {
             self.midi_live = None;
             return;
         };
+        if let Some(live) = self.live_part(&take.tracks, plan.punch) {
+            self.midi_live = Some(live);
+            return;
+        }
         let pressed = self.take_plan.as_ref().is_some_and(|p| p.press.is_some());
         let events: Vec<_> = take
             .timed(self.engine.session().sample_rate.hz())
@@ -469,7 +507,8 @@ impl StudioApp {
             return;
         }
         if let Some(now) = self.pass_clock() {
-            let reach = self.record_clock.map_or(now.reach, |c| c.reach.max(now.reach));
+            // A part after the master's restart has its own start: the pass's clock begins again there.
+            let reach = self.record_clock.filter(|c| c.start == now.start).map_or(now.reach, |c| c.reach.max(now.reach));
             self.record_clock = Some(RecordClock { start: now.start, reach });
         }
     }
@@ -489,7 +528,8 @@ impl StudioApp {
         let latch = self.pass_latch()?;
         // Clock follow (S7 B3): the reach is the followed playhead, not elapsed time (no laps, B6).
         if self.following_clock() {
-            return Some(RecordClock { start: latch.position.sample, reach: latch.position.sample.max(p.position()) });
+            let start = self.restarts.pass.part_begin().unwrap_or(latch.position.sample);
+            return Some(RecordClock { start, reach: start.max(p.position()) });
         }
         let since = p.samples_since(latch, self.engine.session().sample_rate.hz())?;
         Some(RecordClock { start: latch.position.sample, reach: latch.position.sample.saturating_add(since.max(0)) })
@@ -502,25 +542,13 @@ impl StudioApp {
         self.recorder.as_ref().and_then(transit_playback::record::Recorder::applied_start).or_else(|| p.midi_recording_latch())
     }
 
-    /// The record-off that ended a pass while playback continued was applied at output frame
-    /// `frame` (its receipt, ADR 0069 section 1.5): the pass's end, latch-relative in session
-    /// samples by the conversion the pass clock uses. Only for the pass under way, whose record
-    /// start is `ticket`: a receipt naming another pass's ticket never sets this pass's end.
-    pub(crate) fn note_record_off_applied(&mut self, ticket: transit_playback::record::start::Ticket, frame: u64) {
-        if self.admission.pass_reader.as_ref().map(transit_playback::record::start::Reader::ticket) != Some(ticket) {
-            return;
-        }
-        let (Some(p), Some(latch)) = (&self.player, self.pass_latch()) else { return };
-        self.admission.pass_end = p.samples_to(latch, frame, self.engine.session().sample_rate.hz()).map(|end| end.max(1));
-    }
-
     /// Where the pass under way latched and how far it has run, laps included, as of now: the
     /// frame's [`StudioApp::observe_recording`] ran before the transport moved this frame, so a
     /// drawing reads the clock again, never behind what it has already seen (#634).
     pub(crate) fn live_clock(&self) -> Option<RecordClock> {
         let now = if self.pass_clock_running() { self.pass_clock() } else { None };
         match (self.record_clock, now) {
-            (Some(seen), Some(now)) => Some(RecordClock { start: now.start, reach: seen.reach.max(now.reach) }),
+            (Some(seen), Some(now)) if seen.start == now.start => Some(RecordClock { start: now.start, reach: seen.reach.max(now.reach) }),
             (seen, now) => now.or(seen),
         }
     }
@@ -570,6 +598,9 @@ impl StudioApp {
         let watched = self.player.as_ref().and_then(Player::midi_recording_reader);
         let plan = self.take_plan.take();
         let pass_id = self.pass_id.take();
+        // The recording is over: its report says what became of a start that was not placed.
+        self.status.recording_ended();
+        let replaced = self.take_replaced_document();
         // What the engine says while this pass is placed; the lap notes among it end the status line.
         let said = self.lap_mark();
         // The MIDI pass is collected and its journal flushed before the audio take writer is
@@ -577,6 +608,7 @@ impl StudioApp {
         // the last live journal update, and the drain survives a failing audio finalization. The
         // final journal update reads only what the plan holds before `finish` (its start is the
         // MIDI latch; the audio's press decision and lead never enter the header).
+        self.read_kept_recording();
         let midi = self.player.as_ref().and_then(Player::finish_midi_recording);
         #[cfg(test)]
         let midi = midi.or_else(|| self.finished_test_midi.take());
@@ -599,6 +631,7 @@ impl StudioApp {
             midi_expected: false,
             midi_tracks: Vec::new(),
             unplaced: None,
+            followed: None,
         });
         let mut journal = self.midi_journal.take();
         if let Some(midi) = &midi {
@@ -612,11 +645,16 @@ impl StudioApp {
                 plan.midi_journal = Some(j.path().to_path_buf());
             }
         }
+        self.save_followed_end(&mut plan);
         #[cfg(test)]
         if let Some(hook) = self.test_at_writer_join.take() {
             hook(self);
         }
         let finished = self.recorder.as_mut().filter(|r| r.has_pending_take()).map(transit_playback::record::Recorder::finish);
+        // The parts of a pass whose master restarted under it, from what was written down as it was played.
+        let parts = self.parts_of_pass(midi.as_ref(), finished.is_some(), &plan, &mut journal);
+        // What each file holds, as its writer closed it and the input's losses say.
+        let mut files = finished.as_ref().and(self.recorder.as_ref()).map(|r| r.files().to_vec()).unwrap_or_default();
         // Tests substitute only the device's finished files; placement and stop ordering stay real.
         #[cfg(test)]
         let finished = finished.or_else(|| self.finished_test_takes.take());
@@ -624,6 +662,13 @@ impl StudioApp {
         let refused = self.recorder.as_mut().and_then(transit_playback::record::Recorder::take_unplaced);
         #[cfg(test)]
         let refused = refused.or_else(|| self.finished_test_refused.take());
+        if let Some(unplaced) = refused.as_ref().filter(|_| files.is_empty()) {
+            files.clone_from(&unplaced.files);
+        }
+        // What of the takes is not in their own files (the disk failed): said beside each take.
+        let apart = self.recorder.as_mut().map(transit_playback::record::Recorder::take_apart).unwrap_or_default();
+        #[cfg(test)]
+        let apart = [apart, std::mem::take(&mut self.finished_test_apart)].concat();
         #[cfg(test)]
         if finished.is_some() && self.test_approximate_at_finish {
             self.test_approximate_start = true;
@@ -645,9 +690,11 @@ impl StudioApp {
             log::warn!("recording: {why}: {}", r.start_figures(output.and_then(|o| o.0), output.and_then(|o| o.1)));
         }
         if finished.is_none() && midi.is_none() {
+            self.restarts.pass = Default::default();
             if let Some(journal) = journal {
                 journal.discard();
             }
+            self.pass_not_placed = Some(NOTHING_RECORDED.to_string());
             return;
         }
         let audio = finished.is_some();
@@ -674,6 +721,7 @@ impl StudioApp {
         let tracked = self.record_clock.take();
         // A pass punched out while playback continued ends at its record-off's applied frame
         // (ADR 0069 section 1.5), whatever the clock, the take files or the MIDI captured since.
+        let ended_by_master = self.settle_followed_end(&mut plan, latch);
         let applied = self.admission.pass_end.take();
         let end = applied.map_or_else(|| tracked.map_or(self.engine.transport.position, |c| c.reach), |e| plan.start.saturating_add(e));
         // The pass's end, once for every track, audio and MIDI, so they all decide from it whether
@@ -681,13 +729,13 @@ impl StudioApp {
         // whichever is furthest; the applied frame alone for a pass punched out.
         let rate = self.engine.session().sample_rate.hz();
         // Each take from its origin on (ADR 0073 rule 3.3), as crash recovery's end counts it.
-        let files =
+        let audio_end =
             finished.as_ref().map(|(takes, _)| transit_engine::io::audio_end(&self.engine, &plan, takes.iter().map(|(t, p)| (*t, p.as_path()))));
         // A HEARD MIDI track's events, and a MONITORED one's echoed to an external port, at their
         // arrival (ADR 0073 amendment 2026-12-12, Part 1.1 as amended 2026-12-13).
         let arrival = self.arrival_midi_tracks().to_vec();
         let played = midi.as_ref().and_then(|m| m.timed_by(rate, &arrival).iter().map(|(offset, _)| offset.saturating_add(1)).max());
-        plan.end = Some(applied.unwrap_or_else(|| [Some(end - plan.start), files.flatten(), played].into_iter().flatten().fold(1, Samples::max)));
+        plan.end = Some(applied.unwrap_or_else(|| [Some(end - plan.start), audio_end.flatten(), played].into_iter().flatten().fold(1, Samples::max)));
         let (midi_applied, midi_plan) = self.follow_midi_cut(&plan, applied);
         let pushes = self.engine.undo_pushes();
         // The placement's report, built here and said once at the end (tables E).
@@ -703,12 +751,15 @@ impl StudioApp {
             })
             .unwrap_or_default();
         crate::midi_sync::follow_record::cut_midi(&mut events, midi_applied, midi_plan.is_some());
+        let midi = midi.map(|m| self.restarts.pass.without_queue_losses(m));
         // The live controller snapshot of the pass's tracks, read at a punch edge (S2).
         let held = midi.as_ref().map(held_of).unwrap_or_default();
         let midi_end = match midi_applied {
             Some(m) => plan.start.saturating_add(m),
             None => tracked.map_or_else(|| self.position().max(plan.start), |c| c.reach.max(plan.start)),
         };
+        let midi_to = midi_applied.unwrap_or_else(|| (midi_end - plan.start).max(played.unwrap_or(0)));
+        self.save_end(&mut plan, midi_to);
         let (takes, problem) = finished.unwrap_or((Vec::new(), None));
         let new_take = self.takes_over(&plan, &takes, end);
         // The audio and the MIDI are numbered as one pass, from the session before either is
@@ -729,7 +780,11 @@ impl StudioApp {
             wrap: self.take_cycle,
             held: &held,
         });
-        let pass = transit_engine::io::place_pass(&mut self.engine, &plan, takes, true, midi_pass);
+        let pass = match &parts {
+            Some(parts) => transit_engine::io::place_parts(&mut self.engine, &plan, takes, midi_pass, parts, false),
+            None => transit_engine::io::place_pass(&mut self.engine, &plan, takes, true, midi_pass),
+        };
+        self.restarts.pass.note_count = parts.as_ref().map(|_| pass.midi_notes);
         // An interruption the audio thread already marked is said with this pass's outcomes; one
         // marked later, at the pass's receipts (B3).
         if let (Some(reader), Some(m)) = (watched, midi.as_ref().filter(|m| m.start.is_some())) {
@@ -807,6 +862,7 @@ impl StudioApp {
             if let Some(midi) = &midi {
                 warnings.extend(self.midi_warnings(&plan, midi, &events));
             }
+            warnings.extend(kept::not_known_notes(self.engine.session(), replaced.as_ref(), &plan, &files, why));
             report = refused_report(why, &warnings);
             if let Err(not_stored) = self.retain_refused(journal, &plan) {
                 log::warn!("recording: {not_stored}");
@@ -861,7 +917,7 @@ impl StudioApp {
                     outcomes.push(Said::new(track, Reason::StartEstimated));
                 }
             }
-        } else if audio && refused.is_none() && !pass.audio.is_empty() {
+        } else if audio && refused.as_ref().is_none_or(|u| beside_placed(u, &pass.audio)) && !pass.audio.is_empty() {
             let tracks = self.clip_track_names(&pass.audio);
             self.record_start_outcome(format!("Exact on {}", tracks.join(", ")));
         }
@@ -873,20 +929,59 @@ impl StudioApp {
         }
         if let Some(unplaced) = &refused {
             // Listed (never placed, never retried), and each kept file said once, by its path.
-            let kept: Vec<std::path::PathBuf> = unplaced.kept.iter().map(|(_, path)| path.clone()).collect();
-            transit_engine::io::list_refused_start(&mut self.engine, &kept, &unplaced.reason);
-            self.record_start_outcome(format!("Unplaced: {}", unplaced.reason));
+            // With what each holds of the recording: complete or not is another fact than placed or not.
+            let held = |path: &std::path::PathBuf| files.iter().find(|file| file.path == *path).map(|file| file.capture);
+            let kept: Vec<_> = unplaced.kept.iter().map(|(_, path)| path.clone()).collect();
+            if unplaced.reason == transit_playback::record::start::TAKE_FAILED {
+                transit_engine::io::list_kept(&mut self.engine, &kept, &unplaced.reason);
+            } else {
+                transit_engine::io::list_refused_start(&mut self.engine, &kept, &unplaced.reason);
+            }
+            if !beside_placed(unplaced, &pass.audio) {
+                self.record_start_outcome(format!("Unplaced: {}", unplaced.reason));
+            }
             // A kept file whose last part could not be written is said once: kept, but incomplete.
             outcomes.extend(unplaced.kept.iter().map(|(track, path)| {
-                let reason =
-                    if unplaced.incomplete.contains(path) { Reason::UnplacedIncomplete(path.clone()) } else { Reason::Unplaced(path.clone()) };
+                let reason = match held(path) {
+                    Some(held) => Reason::UnplacedCapture(path.clone(), held),
+                    None if unplaced.incomplete.contains(path) => Reason::UnplacedIncomplete(path.clone()),
+                    None => Reason::Unplaced(path.clone()),
+                };
                 Said::new(*track, reason).of_file(path)
             }));
         }
+        let on_timeline = self.clip_tracks(&pass.audio);
+        for part in &apart {
+            let notice = apart_notice(part, on_timeline.contains(&part.track));
+            transit_engine::io::list_apart(&mut self.engine, &notice);
+            if !self.earlier_audio_said(part, said) {
+                outcomes.push(Said::new(part.track, Reason::Apart(notice)));
+            }
+        }
+        if let Some(document) = &replaced {
+            document.say_by_name(&mut outcomes);
+        }
+        if parts.is_some() {
+            self.finish_kept_recording(midi.as_ref(), pass.refused.is_none() && !pass.audio.is_empty(), &mut outcomes);
+        }
         self.engine.say_recording_outcomes(plan.pass_id, &outcomes);
+        let ended = kept::Ended {
+            plan: &plan,
+            files: &files,
+            refused: refused.as_ref(),
+            apart: &apart,
+            on_timeline: &on_timeline,
+            approximate,
+            pass_refused: pass.refused.is_some(),
+            replaced: replaced.as_ref(),
+        };
+        self.describe_kept(&ended, said);
         self.show_pickups(&placed, plan.start);
         self.report_lap_notes(&mut report, said);
-        if let Some(unplaced) = &refused {
+        if let Some(unplaced) = refused.as_ref().filter(|u| beside_placed(u, &pass.audio)) {
+            // The other takes' report stands; the notices say of these where they are.
+            report.push_str(&lost_note(unplaced));
+        } else if let Some(unplaced) = &refused {
             // The landed refused-pass shape: the refusal FIRST, then what the lap notes put before
             // the report (each kept path, once) and the report itself with every warning prepared
             // for the pass (the MIDI report's, the audio's problem); placed after the lap notes,
@@ -895,10 +990,27 @@ impl StudioApp {
             let refusal = refused_start_note(unplaced, midi_placed);
             report = if report.is_empty() { refusal } else { format!("{refusal} {report}") };
         }
+        report = self.report_kept_recording(&report);
         if !report.is_empty() {
             self.status.set(report.as_str());
         }
+        self.pass_not_placed = if refused.is_some() || kept::says_more(&apart, &on_timeline) || plan.unplaced.is_some() || pass.refused.is_some() {
+            Some(report.clone())
+        } else {
+            placed.is_empty().then(|| NOTHING_RECORDED.to_string())
+        };
+        let whole = plan.takes.iter().all(|take| on_timeline.contains(&take.track));
+        self.say_followed_end(ended_by_master, whole, problem.as_deref(), &report);
         self.pass_report = Some(report);
+    }
+
+    /// What became of the recording an event of the device or the disk just ended, for the line that
+    /// says why it stopped: "The take is kept up to there." only when all of it is on the timeline.
+    pub(super) fn ended_take(&mut self) -> String {
+        match self.pass_not_placed.take() {
+            Some(said) => format!("{}.", said.trim_end_matches('.')),
+            None => "The take is kept up to there.".to_string(),
+        }
     }
 
     /// #707: a take whose count-in pickups start it before where recording began, and before the
@@ -1055,37 +1167,6 @@ impl StudioApp {
         self.status.set(append_note(&report, ". ", &format!("{note}.")));
     }
 
-    /// Design commit 14: once a started audio pass's input placement has been pending for
-    /// [`PLACEMENT_PENDING_AFTER`] (the watchdogs' clock), the status line says
-    /// [`PLACEMENT_PENDING`]; the notice goes when the placement is decided (or the pass ends)
-    /// unless something else has been said since. No promise is made about when it decides.
-    pub(crate) fn watch_placement(&mut self, recording: bool, now: std::time::Instant) {
-        let pending = recording && self.placement_pending();
-        match self.placement_pending_since {
-            None if pending => self.placement_pending_since = Some((now, false)),
-            Some((since, false)) if pending && now.saturating_duration_since(since) >= PLACEMENT_PENDING_AFTER => {
-                self.status.set(PLACEMENT_PENDING);
-                self.placement_pending_since = Some((since, true));
-            }
-            Some((_, shown)) if !pending => {
-                if shown && self.status.shown() == PLACEMENT_PENDING {
-                    self.status.clear();
-                }
-                self.placement_pending_since = None;
-            }
-            _ => {}
-        }
-    }
-
-    /// Whether the recorder's started take waits for its input placement.
-    fn placement_pending(&self) -> bool {
-        #[cfg(test)]
-        if let Some(pending) = self.test_placement_pending {
-            return pending;
-        }
-        self.recorder.as_ref().is_some_and(transit_playback::record::Recorder::placement_pending)
-    }
-
     /// The opened input's identity (`Recorder::opening`), when an input is open.
     fn input_opening(&self) -> Option<u64> {
         #[cfg(test)]
@@ -1218,8 +1299,9 @@ impl StudioApp {
                 }
             }
         }
-        let notes: usize =
+        let in_clips: usize =
             placed.iter().map(|(_, c)| if let transit_model::ClipContent::Midi { sequence } = &c.content { sequence.notes.len() } else { 0 }).sum();
+        let notes = self.restarts.pass.note_count.unwrap_or(in_clips);
         // The pass's takes: the distinct laps its new clips came from, across every track (B.7).
         let passes = takes;
         if passes > 1 {
@@ -1322,7 +1404,7 @@ impl StudioApp {
         // The pass's takes: the distinct laps its new clips came from, across every track (B.7).
         let passes = takes;
         // Cut into laps: loop recording, or a take that ran past the end of the loop it cycled over (#567).
-        if plan.pass.is_some() || (plan.cycle.is_some() && passes > 1) {
+        if plan.pass.is_some() || passes > 1 {
             self.show_new_takes(ids);
             *report = if passes > 0 { format!("Recorded {}", counted(passes, "take")) } else { "Loop-recorded 0 takes".into() };
             return false;
@@ -1387,9 +1469,15 @@ thread_local! {
 /// A captured live message as the engine's recorder takes it; controllers it cannot keep (14-bit
 /// pairs, which ingress does not produce) are left out.
 fn rec_event(offset: Samples, e: &transit_playback::midi_capture::CapturedEvent) -> Option<transit_engine::midi_take::RecEvent> {
+    let msg = msg_of(e.message)?;
+    Some(transit_engine::midi_take::RecEvent { track: e.track, channel: e.channel, offset, tempo_shift: e.tempo_shift.into(), msg })
+}
+
+/// A captured message as a take keeps it.
+fn msg_of(message: transit_mix::Message) -> Option<transit_engine::midi_take::Msg> {
     use transit_engine::midi_take::Msg;
     use transit_mix::Message;
-    let msg = match e.message {
+    Some(match message {
         Message::NoteOn { key, velocity, .. } => Msg::NoteOn { pitch: key, velocity },
         Message::NoteOff { key, velocity, .. } => Msg::NoteOff { pitch: key, velocity },
         Message::Control { cc, value } => Msg::Cc { cc, value },
@@ -1398,6 +1486,5 @@ fn rec_event(offset: Samples, e: &transit_playback::midi_capture::CapturedEvent)
         Message::PolyPressure { key, value, .. } => Msg::PolyPressure { pitch: key, value },
         Message::Program { program } => Msg::Program { program },
         Message::Control14 { .. } => return None,
-    };
-    Some(transit_engine::midi_take::RecEvent { track: e.track, channel: e.channel, offset, msg })
+    })
 }

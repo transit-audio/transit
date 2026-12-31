@@ -13,7 +13,7 @@ use transit_playback::system_audio::{self, Report};
 pub const SWITCH_NOTE: &str = "System Audio records what this computer plays, as a loopback cable would. You are responsible for the rights to what you record. A 5.1 or 7.1 output is folded to its front pair and the center channel (the dialogue) is dropped, so a stereo output is the better pick.";
 /// What the block says where transit has no capture of its own (Linux, macOS).
 pub const ELSEWHERE_NOTE: &str = if cfg!(target_os = "linux") {
-    "On Linux what an output plays arrives as an input already: the PipeWire or PulseAudio monitor source of that output, listed as System Audio (monitor of <output>) where transit can tell. If none is listed, route the monitor to transit's input in pavucontrol (Recording tab) or qpwgraph."
+    "On Linux what an output plays arrives as an input already: the PipeWire or PulseAudio monitor of that output, listed as System Audio (monitor of <output>) where transit can tell. If none is listed, route the monitor to transit's input in pavucontrol (Recording tab) or qpwgraph; turn your speakers down first. Leave Monitor this input off while you record the output this session plays to: you already hear it there, and monitoring it would feed the output back into itself."
 } else if cfg!(target_os = "macos") {
     "On macOS System Audio needs a virtual audio device (a loopback driver) chosen as the input; transit's own capture comes with the Core Audio backend."
 } else {
@@ -68,6 +68,13 @@ pub fn status_line(view: &View, draft_on: bool) -> String {
     }
 }
 
+/// The line under the status while the running capture is recorded but not monitored, with its
+/// reason ([`crate::system_audio_monitor::note`]); none otherwise.
+pub fn monitoring_note(view: &View, draft_on: bool) -> Option<&'static str> {
+    let report = view.report.as_ref().filter(|r| draft_on && view.running_on && r.state == "running")?;
+    crate::system_audio_monitor::note(report.monitoring)
+}
+
 /// The Input list's label of a device: a Linux monitor source as System Audio, else as it is.
 pub fn input_label(d: &DeviceInfo) -> String {
     match system_audio::monitor_label(&d.name, &d.channel_names) {
@@ -114,6 +121,11 @@ pub fn section(
     let line = status_line(view, draft.system_audio);
     let r = ui.add(egui::Label::new(egui::RichText::new(&line).color(TOKENS.text_dim).size(11.5)).wrap());
     controls.push(MenuItem::at(ui, line, "system_audio_status".into(), r.rect));
+    // A running capture that is not monitored says so, and why, where it is chosen.
+    if let Some(note) = monitoring_note(view, draft.system_audio) {
+        let r = ui.add(egui::Label::new(egui::RichText::new(note).color(TOKENS.text).size(11.5)).wrap());
+        controls.push(MenuItem::at(ui, note.into(), "system_audio_monitoring".into(), r.rect));
+    }
     if let Some(report) = view.report.as_ref().filter(|r| r.state == "running") {
         for (shown, peak) in meter.iter_mut().zip(report.peak) {
             *shown = peak.max(*shown * 0.85).clamp(0.0, 1.0);
@@ -161,6 +173,11 @@ impl crate::StudioApp {
             Some(r) => Some(r.system_audio_report()),
             None => self.player.as_ref().and_then(|p| p.with_held_input(transit_playback::record::Recorder::system_audio_report)),
         };
+        #[cfg(test)]
+        let report = match self.audio_devices.test_system_monitoring {
+            Some(Some(monitoring)) => Some(Report { state: "running", text: "Speakers".into(), monitoring, ..Report::default() }),
+            _ => report,
+        };
         View { offered, outputs: self.audio_devices.system_outputs.clone().unwrap_or_default(), report, running_on: self.ui.audio.system_audio }
     }
 }
@@ -201,6 +218,32 @@ mod tests {
         let lossy = Report { underrun_frames: 120, overflow_frames: 3, rate: 48_000, ..running() };
         assert!(
             status_line(&view(Some(lossy), true), true).ends_with("· 48000 Hz · latency 40.0 ms · drift +12.3 ppm · 120 frames silent, 3 dropped")
+        );
+    }
+
+    #[test]
+    fn a_running_capture_that_is_not_monitored_says_so_and_a_heard_or_idle_one_says_nothing() {
+        use system_audio::Monitoring;
+        let view = |state: &'static str, monitoring| View {
+            offered: true,
+            outputs: Vec::new(),
+            report: Some(Report { state, monitoring, ..running() }),
+            running_on: true,
+        };
+        assert_eq!(monitoring_note(&view("running", Monitoring::OwnOutput), true), Some(crate::system_audio_monitor::OWN_OUTPUT_NOTE));
+        assert_eq!(monitoring_note(&view("running", Monitoring::Unknown), true), Some(crate::system_audio_monitor::UNKNOWN_NOTE));
+        assert_eq!(monitoring_note(&view("running", Monitoring::Heard), true), None);
+        // Only a capture that runs: a refused, pending or stopped one records nothing to monitor.
+        for state in ["refused", "pending", "stopped", "off"] {
+            assert_eq!(monitoring_note(&view(state, Monitoring::OwnOutput), true), None, "{state}");
+        }
+        // Not while the switch waits for Apply, and not without an open input.
+        assert_eq!(monitoring_note(&view("running", Monitoring::OwnOutput), false), None);
+        assert_eq!(monitoring_note(&View { running_on: false, ..view("running", Monitoring::OwnOutput) }, true), None);
+        assert_eq!(monitoring_note(&View { report: None, ..view("running", Monitoring::OwnOutput) }, true), None);
+        assert_eq!(
+            crate::system_audio_monitor::OWN_OUTPUT_NOTE,
+            "Recorded but not monitored: this is the output the session plays to, and monitoring it would play the output back into itself."
         );
     }
 

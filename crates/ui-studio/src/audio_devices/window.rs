@@ -142,6 +142,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     }
     if !app.audio_devices.open {
         app.cancel_measure("");
+        app.audio_devices.estimating = Default::default();
         // A refused sync row's error line goes when the window closes.
         app.midi_sync.error = None;
         return;
@@ -215,7 +216,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     // One measurement at a time: the running one's progress shows where it was started.
     let loop_running = app.measuring_kind() == Some(crate::hardware_measure::MeasureKind::Loop);
     let (progress, cal_progress) = if loop_running { (None, app.measure_progress()) } else { (app.measure_progress(), None) };
-    let blocker = if loop_running { Some("The calibration measurement is running.") } else { app.measure_blocker() };
+    let blocker = if loop_running { Some("The calibration measurement is running.".into()) } else { app.measure_blocker() };
     let cal_blocker = app.calibration_blocker(&draft);
     let (mut cal_send, mut cal_ret) = (app.audio_devices.calibration_send.clone(), app.audio_devices.calibration_return.clone());
     let cal_result = app.audio_devices.calibration_result.clone();
@@ -225,8 +226,9 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     // The output transit plays to when none is chosen (the JACK monitor label, amendment for #431,
     // rule 13), and whether Use the current ports may run (rule 5).
     let running_output = app.player.as_ref().filter(|p| !p.silent).map(|p| p.device_name.clone());
-    let stopped = !recording && !app.is_playing();
+    let ports_blocker = app.use_ports_blocker();
     let mut virtual_toggled = None;
+    let mut input_monitored = None;
     let system_view = app.system_audio_view();
     let mut system_meter = app.audio_devices.system_meter;
     let mut open = true;
@@ -483,6 +485,9 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                                                         virtual_toggled = Some(on);
                                                     }
                                                 }
+                                                if let Some(now) = app.shown_input_monitoring(&draft) {
+                                                    input_monitored = super::input_monitoring::rows(ui, now, &mut controls);
+                                                }
                                                 if asio {
                                                     ui.label("");
                                                     ui.label(
@@ -568,7 +573,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                                                             ui,
                                                             &io,
                                                             (&draft, &mut cal_send, &mut cal_ret),
-                                                            cal_blocker,
+                                                            cal_blocker.as_deref(),
                                                             cal_progress,
                                                             &cal_result,
                                                             (&mut controls, &mut lay.items),
@@ -586,11 +591,17 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                                                     label(ui, "Output latency");
                                                     ui.vertical(|ui| {
                                                         ui.set_max_width(ui.available_width());
-                                                        let text = egui::RichText::new(&line).color(TOKENS.text_dim).size(11.5);
-                                                        let shown = ui.add(egui::Label::new(text).wrap());
-                                                        controls.push((line.clone(), "output_latency", shown.rect));
+                                                        let shown = super::output_latency::show(ui, &line);
+                                                        controls.push((line.sentence.clone(), "output_latency", shown.sentence));
+                                                        if let (Some(status), Some(rect)) = (line.status, shown.status) {
+                                                            controls.push((status.into(), "output_latency_status", rect));
+                                                        }
                                                     });
-                                                    lay.output_latency = Some(line);
+                                                    if app.audio_devices.estimating.wants_frame() {
+                                                        ui.ctx().request_repaint();
+                                                    }
+                                                    lay.output_latency = Some(line.sentence);
+                                                    lay.output_latency_status = line.status.map(str::to_owned);
                                                     ui.end_row();
                                                 }
 
@@ -699,7 +710,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                                                 &mut editor,
                                                 &mut io_items,
                                             );
-                                            if let Some(edit) = super::jack_inputs::ports_row(ui, &io, stopped, &mut io_items) {
+                                            if let Some(edit) = super::jack_inputs::ports_row(ui, &io, ports_blocker.as_deref(), &mut io_items) {
                                                 io_edit = Some(edit);
                                             }
                                             crate::audio_devices_system::section(
@@ -715,7 +726,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                                                 ui,
                                                 &io,
                                                 (rate, timing),
-                                                blocker,
+                                                blocker.as_deref(),
                                                 progress,
                                                 &mut editor,
                                                 &mut io_items,
@@ -745,6 +756,10 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
         if let Some(base) = app.audio_devices.base.as_mut() {
             base.jack_show_virtual = on;
         }
+    }
+    // Monitor this input acts on the open input at once and is kept nowhere.
+    if let Some((connection, on)) = input_monitored {
+        app.monitor_open_input(connection, on);
     }
     app.audio_devices.draft = draft.clone();
     app.audio_devices.layout = lay;

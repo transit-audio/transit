@@ -55,7 +55,8 @@ fn track_json(e: &Engine, t: &Track, full: bool) -> Value {
         .collect();
     let mut v = json!({
         "id": t.id, "name": t.name, "kind": t.kind.id(), "format": t.format.label(),
-        "volume_db": t.mixer.volume_db, "pan": t.mixer.pan, "surround": t.mixer.surround, "mute": t.mixer.mute, "solo": t.mixer.solo,
+        // `mute` is what the track shows: the Master has no mute, whatever its file stores.
+        "volume_db": t.mixer.volume_db, "pan": t.mixer.pan, "surround": t.mixer.surround, "mute": t.muted(), "solo": t.mixer.solo,
         "record_arm": t.mixer.record_arm, "input": t.mixer.input, "output": t.mixer.output,
         // ADR 0068 decision 1.7: the input shown is the effective input.
         "input_label": e.session().track_index(t.id).and_then(|i| e.session().audio_route_label(i)),
@@ -152,7 +153,7 @@ pub fn session_text(e: &Engine) -> String {
             t.name,
             t.comments,
             if t.inactive { "Inactive " } else { "" },
-            if t.mixer.mute { "Muted " } else { "" },
+            if t.muted() { "Muted " } else { "" },
             if t.mixer.solo { "Solo" } else { "" }
         ));
         out.push_str("CHANNEL\tEVENT\tCLIP NAME\tSTART TIME\tEND TIME\tDURATION\tSTATE\n");

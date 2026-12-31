@@ -151,7 +151,13 @@ pub(crate) fn accounted(
 /// never made a member of it (`member_of`), so the O.4.3 consistency check and the recovery of
 /// the pass's members by index see only what the plan itself names. An untagged entry claims no
 /// pass: only a verified descriptor names one.
+///
+/// The facts of the takes the document already lists for the pass are stored with them here too:
+/// this is recovery's last step for a pass, placed or refused.
 pub(crate) fn keep(e: &mut Engine, d: Discovery, pass: Option<PassId>) {
+    if let Some(pass) = pass {
+        crate::io::describe_recovered(e, pass);
+    }
     for f in d.found {
         let shown = crate::file_access::plain(f.path);
         let ours = match (f.origin, pass) {
@@ -159,7 +165,12 @@ pub(crate) fn keep(e: &mut Engine, d: Discovery, pass: Option<PassId>) {
             _ => false,
         };
         let why = if ours { OWN_PASS } else { UNACCOUNTED };
-        let entry = transit_model::UnplacedTake::new(shown.display().to_string(), why.to_string(), None, false);
+        let track = match f.origin {
+            Origin::Verified(o) if ours => Some(transit_model::TrackId(o.track)),
+            _ => None,
+        };
+        let entry = transit_model::UnplacedTake::new(shown.display().to_string(), why.to_string(), None, false)
+            .described(crate::io::recovered_facts(&shown, track));
         let entry = match (ours, pass) {
             (true, Some(p)) => entry.tagged(p),
             _ => entry,

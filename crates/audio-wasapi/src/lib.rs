@@ -293,7 +293,11 @@ impl ab::Backend for WasapiBackend {
             origin: ab::HostOrigin::default(),
             calibration: None,
         };
-        let (stream, achieved) = NativeStream::open_loopback(OpenParams { id, request, loopback: Some(name) }, capture, error)?;
+        // The stream says which render endpoint it captures: the one resolved here, at this open
+        // (the default output of this moment when none was named), whatever the default becomes.
+        let captured = ab::CaptureEndpoint { id: id.clone(), name: name.clone() };
+        let (mut stream, achieved) = NativeStream::open_loopback(OpenParams { id, request, loopback: Some(name) }, capture, error)?;
+        stream.opened_capture = Some(captured);
         Ok((Box::new(stream), achieved))
     }
 

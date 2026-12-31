@@ -1007,8 +1007,9 @@ pub(crate) struct NativeStream {
     priority: Arc<AtomicU8>,
     latency: Option<Duration>,
     stats: Arc<LoopStats>,
-    /// The capture endpoint a duplex open resolved from its render endpoint (see
-    /// [`ab::Stream::opened_capture`]); `None` for a render stream or a capture endpoint opened as itself.
+    /// The capture endpoint a duplex open resolved from its render endpoint, or the render endpoint
+    /// a loopback capture records (see [`ab::Stream::opened_capture`]); `None` for a render stream
+    /// or a capture endpoint opened as itself.
     pub(crate) opened_capture: Option<ab::CaptureEndpoint>,
 }
 

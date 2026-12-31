@@ -9,10 +9,10 @@ use crate::player::midi_out::Destination;
 use crate::{MeterSnapshot, fold_gains, publication, record::InputRing, session_has_hosted};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use transit_mix::{
-    Adoption, CompileError, CompileMode, EnvelopeState, InstanceSpec, MAX_CHANNELS, MixEngine, NewInstance, PlanCompiler, PlanEnvelope,
-    PlanGeneration, PlanLimits, PlanStatus, RenderTarget, SlotBinding, SlotGen, StripMeter, main_channels,
+    Adoption, CompileError, CompileMode, Contained, ContainedCause, EnvelopeState, INSTRUMENT_SLOT, InstanceSpec, MAX_CHANNELS, MixEngine,
+    NewInstance, PlanCompiler, PlanEnvelope, PlanGeneration, PlanLimits, PlanStatus, RenderTarget, SlotBinding, SlotGen, StripMeter, main_channels,
 };
 use transit_model::{IoMap, MAX_DEVICE_CHANNELS, Session, TrackId, TrackKind};
 use transit_time::{Range, Samples};
@@ -34,8 +34,41 @@ struct AtomicMeter {
     reduction: AtomicU32,
     failures: AtomicU32,
     last_failure: AtomicUsize,
+    last_failure_input: AtomicBool,
     errors: AtomicU32,
     error_slot: AtomicUsize,
+    /// The strip's silenced state in one word ([`contained_word`]), so a reader never pairs one
+    /// failure's slot with another's cause.
+    contained: AtomicU64,
+    /// The position that goes with it ([`NO_POSITION`] for none), stored before the word.
+    contained_at: AtomicI64,
+}
+
+/// [`AtomicMeter::contained_at`] when the silenced state carries no position.
+const NO_POSITION: i64 = i64::MIN;
+
+/// `None` is 0; else the cause (1 to 3) above the slot's low 32 bits (the instrument slot is all ones).
+fn contained_word(contained: Option<Contained>) -> u64 {
+    contained.map_or(0, |c| {
+        let cause = match c.cause {
+            ContainedCause::Invalid => 1u64,
+            ContainedCause::Input => 2,
+            ContainedCause::Error => 3,
+        };
+        let slot = if c.slot == INSTRUMENT_SLOT { u64::from(u32::MAX) } else { (c.slot as u64).min(u64::from(u32::MAX) - 1) };
+        cause << 32 | slot
+    })
+}
+
+fn contained_of(word: u64, at: i64) -> Option<Contained> {
+    let cause = match word >> 32 {
+        1 => ContainedCause::Invalid,
+        2 => ContainedCause::Input,
+        3 => ContainedCause::Error,
+        _ => return None,
+    };
+    let slot = word & u64::from(u32::MAX);
+    Some(Contained { slot: if slot == u64::from(u32::MAX) { INSTRUMENT_SLOT } else { slot as usize }, cause, at: (at != NO_POSITION).then_some(at) })
 }
 
 impl AtomicMeter {
@@ -48,8 +81,11 @@ impl AtomicMeter {
             reduction: AtomicU32::new(0),
             failures: AtomicU32::new(0),
             last_failure: AtomicUsize::new(0),
+            last_failure_input: AtomicBool::new(false),
             errors: AtomicU32::new(0),
             error_slot: AtomicUsize::new(0),
+            contained: AtomicU64::new(0),
+            contained_at: AtomicI64::new(NO_POSITION),
         }
     }
 
@@ -67,8 +103,11 @@ impl AtomicMeter {
         self.reduction.store(source.gain_reduction_db.to_bits(), Ordering::Relaxed);
         self.failures.store(source.plugin_failures.count, Ordering::Relaxed);
         self.last_failure.store(source.plugin_failures.last, Ordering::Relaxed);
+        self.last_failure_input.store(source.plugin_failures.last_input, Ordering::Relaxed);
         self.errors.store(source.plugin_failures.errors, Ordering::Relaxed);
         self.error_slot.store(source.plugin_failures.error_slot, Ordering::Relaxed);
+        self.contained_at.store(source.contained.and_then(|c| c.at).unwrap_or(NO_POSITION), Ordering::Relaxed);
+        self.contained.store(contained_word(source.contained), Ordering::Release);
     }
 
     fn clear(&self) {
@@ -95,8 +134,16 @@ impl AtomicMeter {
         out.gain_reduction_db = f32::from_bits(self.reduction.load(Ordering::Relaxed));
         out.plugin_failures.count = self.failures.load(Ordering::Relaxed);
         out.plugin_failures.last = self.last_failure.load(Ordering::Relaxed);
+        out.plugin_failures.last_input = self.last_failure_input.load(Ordering::Relaxed);
         out.plugin_failures.errors = self.errors.load(Ordering::Relaxed);
         out.plugin_failures.error_slot = self.error_slot.load(Ordering::Relaxed);
+        // The position is read between two reads of the word: when the word changed meanwhile the
+        // newer word is taken with the position read after it.
+        let word = self.contained.load(Ordering::Acquire);
+        let at = self.contained_at.load(Ordering::Relaxed);
+        let again = self.contained.load(Ordering::Acquire);
+        let at = if again == word { at } else { self.contained_at.load(Ordering::Relaxed) };
+        out.contained = contained_of(again, at);
     }
 }
 
@@ -150,6 +197,9 @@ struct Buffers {
     /// The device channel of each sink channel, which follow Main's in `output` (ADR 0015).
     sink_dest: Vec<u16>,
     input_storage: Vec<Vec<f32>>,
+    /// The meter's storage for live input channels withheld from the mix (the System Audio pair,
+    /// or an input that may carry the computer's own playback); it travels with `input_storage`.
+    withheld_storage: Vec<Vec<f32>>,
     input: Option<Arc<InputRing>>,
     meters: Arc<MeterBank>,
     fold: [(f32, f32); MAX_CHANNELS],
@@ -170,9 +220,14 @@ impl Buffers {
         let sinks = transit_mix::plan_sinks(session, io, target.out_channels);
         let sink_channels = sinks.channels();
         let input_channels = input.as_ref().map_or(0, |r| r.channels.load(Ordering::Relaxed).clamp(1, u16::MAX as usize));
+        // Room to meter the input's channels that can be withheld from the mix (the System Audio
+        // pair, or an input that may carry the computer's own playback): whether they are can
+        // change while this plan plays, so the room is there whenever the channels are.
+        let withheld_channels = input.as_ref().map_or(0, |r| r.withholdable_channels());
         let block = target.max_block.clamp(16, 16_384) as usize;
         let bytes = channels
             .checked_add(input_channels)
+            .and_then(|n| n.checked_add(withheld_channels))
             .and_then(|n| n.checked_add(sink_channels))
             .and_then(|n| {
                 block
@@ -202,6 +257,7 @@ impl Buffers {
             main_dest: main_destination(io, channels, usize::from(target.out_channels)),
             sink_dest: sinks.destinations(),
             input_storage: vec![vec![0.0; block]; input_channels],
+            withheld_storage: vec![vec![0.0; block]; withheld_channels],
             monitoring: session.tracks.iter().any(|t| {
                 (t.mixer.input_monitor || t.mixer.record_arm) && (input.is_some() || matches!(t.kind, TrackKind::Instrument | TrackKind::Midi))
             }),
@@ -575,6 +631,7 @@ pub fn pair(target: RenderTarget, limits: PlanLimits) -> (Control, Audio) {
         main_dest: Vec::new(),
         sink_dest: Vec::new(),
         input_storage: Vec::new(),
+        withheld_storage: Vec::new(),
         input: None,
         meters: Arc::clone(&meters),
         fold: [(0.0, 0.0); MAX_CHANNELS],
@@ -1068,6 +1125,9 @@ impl Audio {
                 std::mem::swap(&mut mix.input, &mut buffers.input_storage);
                 // input_storage belongs to the displaced plan and travels back in the envelope.
                 std::mem::swap(&mut buffers.input_storage, &mut env.buffers.input_storage);
+                // The withheld channels' meter storage, the same way.
+                mix.swap_withheld_storage(&mut buffers.withheld_storage);
+                std::mem::swap(&mut buffers.withheld_storage, &mut env.buffers.withheld_storage);
                 // The envelope now holds the displaced Session; the engine holds the adopted one.
                 let old = Arc::clone(env.plan.plan().session());
                 adopted(Adopted { old: &old, new: &new, looped: env.looped, mix });
@@ -1275,6 +1335,11 @@ impl Audio {
             }
             (None, _) => false,
         };
+        // Input that records the output this plan plays to, or that may, is taken out of the
+        // mix's input here, where the input enters it (recorded and metered, not played): no
+        // route, send, bus or hardware output can then carry it. One answer per block, from the ring.
+        let withheld = self.buffers.input.as_ref().and_then(|input| input.withheld_channels());
+        self.mix.withhold_input(withheld, frames);
         self.mix.render_active(position, frames, &mut self.buffers.output);
         self.buffers.meters.publish(&self.mix);
         // Full means an older report still awaits control. The next render tries its current

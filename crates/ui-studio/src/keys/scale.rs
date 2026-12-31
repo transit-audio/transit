@@ -66,9 +66,7 @@ impl StudioApp {
     /// note; keyboard moves pass `None` and the lowest note leads.
     pub(super) fn scale_move(&self, notes: &[Note], ticks: i64, degrees: i64, anchor: Option<u8>) -> Vec<(Note, Note)> {
         let mode = self.keys_scale();
-        // How far left they may go: to their own clips' starts.
-        let min = self.keys_all().map_or_else(|| notes.iter().map(|n| n.start).min().unwrap_or(0), |all| all.local_min(notes));
-        let ticks = ticks.max(-min);
+        let ticks = ticks.max(-self.keys_all().map_or(0, |all| all.room(notes)));
         let pitches: Vec<u8> = notes.iter().map(|n| n.pitch).collect();
         let lowest = pitches.iter().copied().min().unwrap_or(0);
         let anchor = anchor.filter(|a| pitches.contains(a)).unwrap_or(lowest);

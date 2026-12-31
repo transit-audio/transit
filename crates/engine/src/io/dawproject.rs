@@ -376,6 +376,12 @@ fn track<'a>(cx: &mut Cx, s: &mut Session, t: Node<'a, '_>, ids: &mut BTreeMap<&
     // Bitwig writes a group as contentType="tracks" with role="master": nesting makes it a group.
     let group = has("tracks") || kids(t, "Track").next().is_some();
     let role = ch.and_then(|c| c.attribute("role")).unwrap_or("regular");
+    // transit's Master has no mute (ADR 0058 decision 12): a master channel's Mute is not
+    // imported, and it is no reason to add a master track.
+    let master = role == "master" && !group;
+    if master && ch.is_some_and(muted) {
+        cx.skip("muted master channels (the Master has no mute)", 1);
+    }
     let audio_only = t.attribute("id").and_then(|x| held.get(x)).is_some_and(|h| h.audio && !h.notes);
     let kind = match role {
         _ if group => {
@@ -419,6 +425,9 @@ fn track<'a>(cx: &mut Cx, s: &mut Session, t: Node<'a, '_>, ids: &mut BTreeMap<&
             }
             if let Some(c) = ch {
                 mixer(cx, &mut tr.mixer, c);
+                if master {
+                    tr.mixer.mute = false;
+                }
             }
         }
         if let Some(x) = t.attribute("id") {
@@ -436,14 +445,19 @@ fn channel_extras(cx: &mut Cx, c: Node) {
     cx.skip("sends", child(c, "Sends").map_or(0, |d| kids(d, "Send").count()));
 }
 
-/// A channel at unity volume, centered and not muted.
+/// Whether a channel's Mute is on.
+fn muted(c: Node) -> bool {
+    boolean(child(c, "Mute").and_then(|m| m.attribute("value"))) == Some(true)
+}
+
+/// A master channel at unity volume and centered. Its Mute is not read: the Master has none.
 fn default_channel(c: Node) -> bool {
     let at = |tag, want: f64| child(c, tag).and_then(|n| num(n, "value")).is_none_or(|v| (v - want).abs() < 1e-6);
     let unity = match child(c, "Volume").and_then(|v| v.attribute("unit")) {
         Some("decibel") => at("Volume", 0.0),
         _ => at("Volume", 1.0),
     };
-    unity && at("Pan", 0.5) && boolean(child(c, "Mute").and_then(|m| m.attribute("value"))) != Some(true)
+    unity && at("Pan", 0.5)
 }
 
 /// A channel's volume (linear or dB), pan (normalized, as a balance on stereo tracks), mute and solo.
@@ -473,7 +487,7 @@ fn mixer(cx: &mut Cx, m: &mut transit_model::Mixer, c: Node) {
             _ => cx.skip("pans in other units", 1),
         }
     }
-    m.mute = boolean(child(c, "Mute").and_then(|n| n.attribute("value"))) == Some(true);
+    m.mute = muted(c);
     m.solo = boolean(c.attribute("solo")) == Some(true);
 }
 

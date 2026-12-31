@@ -50,6 +50,8 @@ pub(crate) struct Mapping {
     /// The start's observed placement, from the first service that sees it Started (its deadline
     /// is set there, before any branch).
     placing: Option<Start>,
+    /// The boundaries of a recording kept over its master's restarts, for the worker to take over with this start.
+    edges: Option<super::edges::EdgeTimer>,
 }
 
 /// Where the press of a punch in on the fly lies on the input (ADR 0073 rule 3.13), placed with its
@@ -76,10 +78,20 @@ pub(crate) fn pair(start: Reader, input: ClockKey) -> (Mapping, InputStart) {
         #[cfg(test)]
         placing: std::sync::Mutex::new((None, None)),
     });
-    (Mapping { start, input, shared: Arc::clone(&shared), placing: None }, InputStart { shared, finished: None })
+    (Mapping { start, input, shared: Arc::clone(&shared), placing: None, edges: None }, InputStart { shared, finished: None })
 }
 
 impl Mapping {
+    /// The worker answers for this recording's boundaries too.
+    pub(crate) fn with_edges(mut self, edges: super::edges::EdgeTimer) -> Self {
+        self.edges = Some(edges);
+        self
+    }
+
+    pub(crate) fn take_edges(&mut self) -> Option<super::edges::EdgeTimer> {
+        self.edges.take()
+    }
+
     /// Called by the clock worker after each drain, never by the audio callback or disk writer,
     /// with the input generation's observation history and the step's host time. Returns true
     /// after the one immutable result has been published.

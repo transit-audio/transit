@@ -28,6 +28,8 @@ const BEFORE_PRESS: u64 = OBSERVATIONS as u64 + 22;
 const STOP_SETTLES: u64 = 2;
 /// Blocks recorded from the press on, the worker still held.
 const TAKE: u64 = 40;
+/// Blocks played after the refusal, before Stop.
+const AFTER_REFUSAL: u64 = 10;
 const LANE: u64 = OBSERVATIONS as u64;
 /// The refusal's reason, as the product words it.
 const REASON: &str = "the audio device reported no usable timing at the start";
@@ -133,8 +135,7 @@ impl Rig {
         self.t.app.run("transport.record", json!({})).unwrap();
         self.run(TAKE, true);
         let t = &mut self.t;
-        transit_rt::testing::stall::until("the start is placed, or its pass ends", || {
-            t.frames(1);
+        super::wait_for_a_thread(t, "the start is placed, or its pass ends", |t| {
             t.app.take_plan.is_none() || t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
         });
         assert!(t.app.take_plan.is_some(), "the start was not placed: {}", t.app.status.last_text());
@@ -181,19 +182,23 @@ fn a_start_among_dropped_observations_is_refused_kept_and_the_next_one_is_placed
     // refused every later one, the start's own among them.
     assert_eq!(rig.settle(), BEFORE_PRESS + TAKE - LANE, "observations dropped by the full lane");
 
-    // The next block's observation shows the worker the hole. It is delivered whole before the
-    // worker may take it, so the refusal cannot stop the capture inside it.
+    // The next block's observation shows the worker the hole.
     let held = gate.hold();
     rig.run(1, false);
     drop(held);
     let t = &mut rig.t;
-    transit_rt::testing::stall::until("the refused start ends the pass, or the start is placed", || {
-        t.frames(1);
-        t.app.take_plan.is_none() || t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
+    super::wait_for_a_thread(t, "the refusal is said, or the start is placed", |t| {
+        t.app.status.last_text().contains(REASON) || t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
     });
 
-    // (2) Refused, and the musician is told so with the reason, in the product's own sentence.
-    assert!(t.app.take_plan.is_none(), "the start was placed, not refused");
+    // (2) Refused, and the musician is told so at once with the reason. A refused start does not
+    // end the recording: it goes on until Stop, whose report says it in the product's own sentence.
+    assert!(t.app.status.last_text().contains(REASON), "the start was placed, not refused");
+    assert!(t.app.take_plan.is_some(), "a refused start does not end the recording");
+    rig.run(AFTER_REFUSAL, true);
+    let t = &mut rig.t;
+    t.app.run("transport.stop", json!({})).unwrap();
+    super::wait_for_a_thread(t, "Stop ends the pass", |t| t.app.take_plan.is_none());
     let session = t.app.engine.session();
     let [UnplacedTake::File { path, reason, .. }] = session.unplaced_takes.as_slice() else {
         panic!("one take kept unplaced: {:?}", session.unplaced_takes)
@@ -207,10 +212,9 @@ fn a_start_among_dropped_observations_is_refused_kept_and_the_next_one_is_placed
     assert!(status.contains(&path.display().to_string()), "and names the kept file: {status:?}");
     assert_eq!(t.app.status.shown(), status, "that report is the line on screen");
 
-    // (3) The audio is preserved, whole and unplaced: every frame from the press to the block that
-    // ended the pass.
+    // (3) The audio is preserved, whole and unplaced: every frame from the press to Stop.
     assert!(rig.clips().is_empty(), "nothing is placed");
-    let expected: Vec<f32> = (pressed..pressed + (TAKE + 1) * BLOCK).map(sample).collect();
+    let expected: Vec<f32> = (pressed..pressed + (TAKE + 1 + AFTER_REFUSAL) * BLOCK).map(sample).collect();
     let kept = decoded(&path);
     assert_eq!(kept.len(), expected.len(), "the kept file's length in frames");
     assert_eq!(kept.iter().zip(&expected).position(|(a, b)| a != b), None, "the first kept frame that is not what was played");

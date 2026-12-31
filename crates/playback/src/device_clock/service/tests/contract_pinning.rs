@@ -14,6 +14,7 @@
 use super::contract::{Reason::*, refused, row};
 use super::displaced::{Cadence, Case, Kind, MS, OPENED, Shift};
 use super::displaced_stream::{RESOLVE_NS, Run, Stream};
+use super::edges;
 use super::observed_feed::fed;
 
 /// The latch: the middle of block 19.
@@ -89,4 +90,21 @@ fn a_pending_start_pins_a_record_pruned_in_a_stalled_drain() {
 fn the_first_step_after_the_latch_pins_before_its_drain() {
     let (run, stall_end) = run(false, true);
     check("Pin before the first drain", &run, stall_end);
+}
+
+/// A boundary of a recording is asked for where the start of the other tests latches: the record it needs is pinned
+/// in the same stalled drain, or it would be placed by stamps that are off.
+#[test]
+fn a_pending_boundary_pins_a_record_pruned_in_a_stalled_drain() {
+    active_pruning_removes_the_record_unpinned();
+    let mut case = r3_case();
+    let (cadence, stall_end) = stalled(&case, true);
+    case.cadence = cadence;
+    let mut stream = Stream::open(&case);
+    let (_take, mut asker) = stream.arm_with_edges();
+    stream.run_until(case.at());
+    let edge = edges::Edge { part: 1, end: false };
+    assert_eq!(asker.ask(edge, Some(case.at())), None);
+    stream.run_until(stall_end);
+    assert_eq!(asker.answers(), [edges::Heard { edge, input: None, estimated: false }]);
 }

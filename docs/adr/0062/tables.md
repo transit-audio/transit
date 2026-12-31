@@ -57,6 +57,7 @@ For pass-ending transitions that request Stop, including take-safe Locate, `!` m
 | O5 stage Cancelled: retires Record | — | — | — | `!`, by 4; deferred released once | same | `!`, by 4; deferred released once - D1/D2 | — | — | — | — | — |
 | O6 Player stopped by itself, no Stop tracked or owed | retained := the observed position | retained := the observed position; the group decides | S, speed Normal; retained := the observed position | retained := the observed position; `!`, by 4; deferred released once | — | retained := the observed position; `!`, by 4; deferred released once | S!; retained := the observed position | — | — | — | — |
 | O7 playback observed, nothing tracked, not faulted | P (adopted, logged) | — | — | — | — | — | — | — | — | — | — |
+| O8 the audio thread ended the pass itself, its start's receipts read: following a clock took the playback away from under it | — | — | — | — | — | — | `!`, the take placed with the end the audio thread gave; then P ("Playing") when fresh playback is observed, else S | — | — | — | — |
 
 **Render, device, loop, timers, owed Stops, Resume**
 
@@ -97,6 +98,7 @@ Entered from Recording only, by C7 (Record while recording): the record-off is s
 | R13, V3, V4b | as the R column |
 | O1 to O5, O7 | — |
 | O6 Player stopped by itself | S!; retained := the observed position; the pass's end is the record-off's applied frame if its receipt has arrived, else as today; deferred released once, in order, in S |
+| O8 the audio thread ended the pass itself | as the R column; deferred released once, in order, in that phase |
 | E1 | Tx |
 | E2 to E5, W1, T1, H2 | — |
 | V1, V2 | STp!, deferred discarded, msg |

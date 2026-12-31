@@ -143,6 +143,8 @@ pub enum Event {
     StageCancelled(Ticket),
     StoppedByItself,
     PlaybackObserved,
+    /// The audio thread ended the pass itself: following took the playback away from under it (#940).
+    PassEndedByCallback,
     RenderStart,
     RenderCancel(CancelReason),
     RenderPoll,
@@ -201,6 +203,7 @@ impl Event {
             Event::StageCancelled(_) => Row::O5,
             Event::StoppedByItself => Row::O6,
             Event::PlaybackObserved => Row::O7,
+            Event::PassEndedByCallback => Row::O8,
             Event::RenderStart => Row::E1,
             Event::RenderCancel(_) => Row::E2,
             Event::RenderPoll => Row::E3a,

@@ -178,6 +178,7 @@ fn on(frame: u64, track: TrackId, key: u8) -> transit_playback::midi_capture::Ca
         message: transit_mix::Message::NoteOn { key, velocity: 100, id: transit_mix::NoteId::NONE },
         approximate: false,
         lead: 0,
+        tempo_shift: 0,
         unmapped: false,
         press: false,
         ticket: 0,

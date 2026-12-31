@@ -131,6 +131,48 @@ fn a_finished_or_failed_render_is_said_on_the_status_line() {
     assert!(t.app.finish.realtime.running.is_none());
 }
 
+/// A finished render in which a plug-in was taken out says so with its result, in the words an
+/// offline export's report uses: the track, the plug-in by its name and its slot, what happened,
+/// where, and that the track is silent from there on. The bounce it leaves carries the entries.
+/// A render that reports nothing says nothing more.
+#[test]
+fn a_finished_render_says_which_plugin_silenced_which_track_and_where() {
+    use transit_mix::{Contained, ContainedCause};
+    use transit_playback::realtime_render::SilencedTrack;
+    let mut t = rig();
+    let keys = transit_model::TrackId(t.app.run("track.new", json!({"kind": "audio", "name": "Keys"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let pad = transit_model::TrackId(t.app.run("track.new", json!({"kind": "audio", "name": "Pad"})).unwrap()["tracks"][0].as_u64().unwrap());
+    t.app.engine.session_mut().track_mut(keys).unwrap().mixer.inserts[0] = Some(transit_model::Insert::new("gain"));
+    t.app.engine.session_mut().track_mut(pad).unwrap().mixer.inserts[2] = Some(transit_model::Insert::new("plate_reverb"));
+    let (gain, reverb) = (transit_dsp::plugin_info("gain").unwrap().name, transit_dsp::plugin_info("plate_reverb").unwrap().name);
+    let done = Rendered { frames: 192_000, latency: 960, peak: 0.5 };
+    t.ask();
+    t.click(t.app.finish.realtime_button);
+    t.fake().silenced = vec![
+        SilencedTrack { track: keys, by: Contained { slot: 0, cause: ContainedCause::Invalid, at: Some(72_000) } },
+        SilencedTrack { track: pad, by: Contained { slot: 2, cause: ContainedCause::Input, at: Some(3 * 48_000 + 24) } },
+    ];
+    t.fake().result = Some(Ok(done));
+    t.frames(3);
+    let said = t.app.status.to_string();
+    let entries = [
+        format!("Keys: {gain} (insert 1) put out invalid audio at 0:01.500; the track is silent from there on."),
+        format!("Pad: {reverb} (insert 3) was fed invalid or far too loud audio at 0:03.000; the track is silent from there on."),
+    ];
+    assert!(said.starts_with("Rendered in real time to "), "{said}");
+    assert!(said.ends_with(&format!("dBFS). {} {}", entries[0], entries[1])), "{said}");
+    assert_eq!(t.app.finish.layout.last_bounce.as_ref().unwrap()["plugin_issues"], json!(entries));
+
+    // The next render reports nothing: nothing of the last one is said again.
+    t.ask();
+    t.click(t.app.finish.realtime_button);
+    t.fake().result = Some(Ok(done));
+    t.frames(3);
+    let said = t.app.status.to_string();
+    assert!(said.starts_with("Rendered in real time to ") && said.ends_with("dBFS)."), "{said}");
+    assert!(t.app.finish.layout.last_bounce.as_ref().unwrap().get("plugin_issues").is_none());
+}
+
 /// ADR 0027 decision 2: every refusal is shown in the question before starting, the button is off,
 /// and "Render without hardware (offline, faster)" stays.
 #[test]

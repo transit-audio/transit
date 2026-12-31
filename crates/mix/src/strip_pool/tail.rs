@@ -56,6 +56,7 @@ impl TailWork<'_> {
         let Some(t) = b.session.tracks.get(usize::from(st.track)).filter(|t| live(t)) else { return };
         crate::input_meter::measure_strip(t, st, b.live, b.frames, self.host_frame);
         st.meter.plugin_failures = st.failures;
+        st.meter.contained = st.contained;
         let need = route_into(
             t,
             st,

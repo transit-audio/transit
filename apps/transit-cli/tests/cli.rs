@@ -195,3 +195,34 @@ fn the_mcp_open_tool_returns_what_the_open_changed() {
     let reply: Value = serde_json::from_str(text(&replies[0])).unwrap();
     assert_eq!(reply["notes"], serde_json::json!(CORRECTED), "{reply}");
 }
+
+/// The command-line export says which stems a muted group and a muted VCA leave silent, on the reply it
+/// prints (#942): one notice, and the full list.
+#[test]
+fn a_stem_export_says_which_stems_a_muted_group_or_vca_silences() {
+    let base = tmpdir("silent-stems");
+    let script = base.join("silent.txt");
+    let dir = base.join("stems");
+    let lines = [
+        r#"track.new {"kind": "audio", "name": "Kick"}"#.to_string(),
+        r#"track.new {"kind": "audio", "name": "Vocal"}"#.to_string(),
+        r#"track.new {"kind": "audio", "name": "Bass"}"#.to_string(),
+        r#"track.new {"kind": "folder", "name": "Drums"}"#.to_string(),
+        r#"track.new {"kind": "vca", "name": "Voices"}"#.to_string(),
+        r#"track.move_to_folder {"tracks": ["Kick"], "folder": "Drums"}"#.to_string(),
+        r#"track.vca {"tracks": ["Vocal"], "vca": "Voices"}"#.to_string(),
+        r#"mix.mute {"tracks": ["Drums", "Voices"], "value": true}"#.to_string(),
+        format!("file.bounce_stems {}", serde_json::json!({"dir": dir.to_string_lossy(), "start": 0, "end": 4800})),
+    ];
+    std::fs::write(&script, lines.join("\n")).unwrap();
+    let o = run(&["script", script.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let stdout = String::from_utf8(o.stdout).unwrap();
+    let reply: Value = serde_json::from_str(stdout.lines().find_map(|l| l.strip_prefix("file.bounce_stems: ")).unwrap()).unwrap();
+    assert_eq!(reply["files"].as_array().unwrap().len(), 3, "{reply}");
+    assert_eq!(
+        reply["notice"],
+        "Stem silent because the VCA \"Voices\" is muted. Track: Vocal. Stem silent because the group \"Drums\" is muted. Track: Kick."
+    );
+    assert_eq!(reply["silent_stems"], serde_json::json!(["Vocal: the VCA \"Voices\" is muted", "Kick: the group \"Drums\" is muted"]));
+}

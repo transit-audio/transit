@@ -168,6 +168,29 @@ fn later_hides_the_message_for_that_thread_and_save_now_saves() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Save now with the audio output dead too: the line gives both reasons why plug-in settings may be missing.
+#[test]
+fn save_now_on_a_dead_output_keeps_what_it_says_of_the_output() {
+    let mut t = T::stuck();
+    let dir = transit_test_support::TestDir::new("host-hang-dead");
+    std::fs::create_dir_all(&dir).unwrap();
+    t.app.run("session.save_as", json!({"path": dir.join("hang.transit"), "replace": true})).unwrap();
+    let track = t.app.run("track.new", json!({"kind": "audio"})).unwrap()["tracks"][0].as_u64().unwrap();
+    let mut texture = transit_model::Insert::new("texture");
+    texture.params.insert("freeze".into(), 1.0);
+    t.app.engine.session_mut().track_mut(transit_model::TrackId(track)).unwrap().mixer.inserts[0] = Some(texture);
+    t.frames(5);
+    t.app.player.as_ref().unwrap().fault_runtime();
+    t.frames(3);
+    t.app.run("track.new", json!({"kind": "audio"})).unwrap();
+    t.frames(1);
+    let save = t.app.host_hang.layout.save.expect("Save now");
+    t.click(save);
+    let line = t.app.status.last_text();
+    assert!(line.starts_with("Saved; Tape Hiss Pro and the plug-ins waiting for it keep"), "{line}");
+    assert!(line.contains(crate::host::SAVED_WITH_STORED_STATES), "{line}");
+}
+
 /// The dialog layout gate (#735) on the plug-in-not-responding window, at 1x and 1.5x, with a
 /// plug-in name long enough to wrap every line of the message and the Hide label.
 #[test]

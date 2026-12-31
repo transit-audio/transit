@@ -191,7 +191,14 @@ fn transact(e: &mut Engine, v: &Validated, pass: PassId, target: Target) -> Resu
         (Some(_), None) => return Err(Stop::Damaged(Damage("the Stop held notes end at is not set".into()))),
         (None, _) => None,
     };
-    let placed = crate::io::place_kept_core(e, &plan, audio.clone(), midi).map_err(Stop::NotPlaced)?;
+    // A pass over a followed clock: its takes lie where its own lines say, as when it was stopped.
+    let mut parts = v.journal.as_ref().and_then(|j| j.parts.of_pass(j.header.session_rate));
+    parts.iter_mut().flat_map(|p| &mut p.events).for_each(|ev| ev.track = to(ev.track));
+    let parts = crate::take_parts::read::of_pass(audio.iter().map(|(_, k)| k.path.as_path()), parts);
+    if let Some(why) = parts.as_ref().and_then(|parts| parts.unread.clone()) {
+        return Err(Stop::NotPlaced(why));
+    }
+    let placed = crate::io::place_kept_core(e, &plan, audio.clone(), midi, parts.as_ref()).map_err(Stop::NotPlaced)?;
     let midi_ids = match placed.midi {
         crate::io::MidiOutcome::Placed(ids) => ids,
         crate::io::MidiOutcome::Empty => Vec::new(),

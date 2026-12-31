@@ -29,6 +29,9 @@ mod also;
 mod cc;
 mod cc_entry;
 pub use cc::LaneKind;
+mod clip_view;
+pub(crate) use clip_view::ghost_colors;
+use clip_view::{ClipView, MAX_GHOSTS, NOTE_MIN_ALPHA, clip_view};
 mod edit;
 mod multi;
 use multi::{Composite, Part};
@@ -245,6 +248,7 @@ pub enum KeysGesture {
         ppq: f32,
         anchor: f64,
         press: Pos2,
+        done: crate::follow::RulerDrag,
     },
     Keyboard {
         key_h: f32,
@@ -292,6 +296,8 @@ pub struct KeysState {
     /// Bring the open clips back into view on the next frame, zoom and pitch kept (a double-click
     /// on the clip already open, #785).
     reveal: bool,
+    /// Whether the view follows the playhead: not after a move by hand while playing.
+    pub(crate) hand: crate::follow::Hand,
     pub active: bool,
     /// Auditioned notes still sounding: (track, pitch, earliest release time).
     held: Vec<(TrackId, u8, f64)>,
@@ -345,6 +351,7 @@ impl Default for KeysState {
             top: 0.0,
             fit: false,
             reveal: false,
+            hand: crate::follow::Hand::default(),
             active: false,
             held: Vec::new(),
             auditions: 0,
@@ -373,119 +380,6 @@ fn r4(r: Rect) -> R4 {
 
 fn is_black(p: u8) -> bool {
     matches!(p % 12, 1 | 3 | 6 | 8 | 10)
-}
-
-/// The clip's track, start tick, length in ticks, notes and name. The notes and controllers are
-/// the ones the roll may show and edit: an unlooped clip's events before its left edge (a stored
-/// tick before 0) are hidden (ADR 0052 decision 17) and left out, so a view index is not the
-/// sequence index note commands address; `note_src` and `ctrl_src` map one to the other.
-struct ClipView {
-    track: TrackId,
-    c0: i64,
-    /// The span the roll edits: the arrangement length, or the first pass `0..loop.end` of a looped clip.
-    len: i64,
-    /// The arrangement length in ticks (equal to `len` unless looped).
-    full: i64,
-    /// The loop cycle `(start, end)` in ticks from the clip start, when the clip has a valid loop.
-    cycle: Option<(i64, i64)>,
-    notes: Vec<Note>,
-    /// The sequence index of each of `notes`.
-    note_src: Vec<usize>,
-    ctrls: Vec<transit_midi::CtrlEvent>,
-    /// The sequence index of each of `ctrls`.
-    ctrl_src: Vec<usize>,
-    /// How many of the clip's notes its left edge hides (not in `notes`).
-    hidden_notes: usize,
-    name: String,
-}
-
-fn clip_view(s: &Session, clip: ClipId) -> Option<ClipView> {
-    let (track, c) = s.find_clip(clip)?;
-    let ClipContent::Midi { sequence } = &c.content else { return None };
-    let c0 = s.tempo.samples_to_ticks(c.start, s.sample_rate);
-    let full = s.tempo.samples_to_ticks(c.end(), s.sample_rate) - c0;
-    // A valid loop: the roll edits the first pass and the cycle (the tick frame playback and the arranger use).
-    let cycle = c
-        .looping
-        .filter(|l| l.is_valid())
-        .map(|l| {
-            let frame = transit_mix::loop_frame(s, c.start, l);
-            let (origin, f) = (frame.origin, frame.range);
-            let o = s.tempo.samples_to_ticks(origin, s.sample_rate);
-            let tick = |x: i64| s.tempo.samples_to_ticks(origin.saturating_add(x), s.sample_rate) - o;
-            (tick(f.start), tick(f.end))
-        })
-        .filter(|(a, b)| b > a && *b > 0);
-    let len = cycle.map_or(full, |(_, end)| end.min(full));
-    let shown = |tick: i64| !transit_mix::left_hidden(c, tick);
-    let (note_src, notes): (Vec<usize>, Vec<Note>) = sequence.notes.iter().enumerate().filter(|(_, n)| shown(n.start)).map(|(i, n)| (i, *n)).unzip();
-    let (ctrl_src, ctrls) = sequence.ctrls.iter().enumerate().filter(|(_, e)| shown(e.tick)).map(|(i, e)| (i, *e)).unzip();
-    let hidden_notes = sequence.notes.len() - note_src.len();
-    Some(ClipView { track, c0, len, full, cycle, notes, note_src, ctrls, ctrl_src, hidden_notes, name: c.name.clone() })
-}
-
-/// Most ghost notes drawn for a clip's repeats (a degenerate cycle could ask for millions).
-const MAX_GHOSTS: usize = 4096;
-/// Most repeat cycles one frame walks for the ghosts.
-const MAX_GHOST_CYCLES: usize = 4096;
-/// A ghost repeat is a faint fill with a thin outline. The arranger's `GHOST_ALPHA` reads dim over a dark clip
-/// body but near full over the grid (a real note is never fainter than 0.45), so the roll uses its own.
-const GHOST_FILL_ALPHA: f32 = 0.16;
-const GHOST_LINE_ALPHA: f32 = 0.5;
-/// The faintest fill a real note draws with (velocity 0 in `paint_notes`).
-const NOTE_MIN_ALPHA: f32 = 0.45;
-
-/// The fill and outline of a ghost repeat.
-fn ghost_colors() -> (egui::Color32, egui::Color32) {
-    (TOKENS.accent.gamma_multiply(GHOST_FILL_ALPHA), TOKENS.accent.gamma_multiply(GHOST_LINE_ALPHA))
-}
-
-impl ClipView {
-    /// The sequence indices of `want` (each note matched once): the indices note commands address.
-    fn sources(&self, want: &[Note]) -> Vec<usize> {
-        resolve(&self.notes, want).into_iter().map(|i| self.note_src[i]).collect()
-    }
-
-    /// The controller at sequence index `index`, when the view shows it.
-    fn ctrl_at(&self, index: usize) -> Option<&transit_midi::CtrlEvent> {
-        self.ctrl_src.iter().position(|i| *i == index).map(|k| &self.ctrls[k])
-    }
-
-    /// The repeats of a looped clip's cycle from `loop.end` to the arrangement length (ADR 0019): the
-    /// notes that start inside the cycle, shifted one cycle per repeat, each cut at its seam and at the end.
-    /// Only the repeats that touch the view `view.0..view.1` (ticks) are built, at most `MAX_GHOST_CYCLES`
-    /// cycles and `MAX_GHOSTS` notes; the second value is the number of cycles walked.
-    fn ghosts(&self, view: (i64, i64)) -> (Vec<GhostNote>, usize) {
-        let Some((start, end)) = self.cycle else { return (Vec::new(), 0) };
-        let cycle = end - start;
-        let (lo, hi) = (view.0.max(end), view.1.min(self.full));
-        if lo >= hi {
-            return (Vec::new(), 0);
-        }
-        let cycle_notes: Vec<&Note> = self.notes.iter().filter(|n| n.start >= start && n.start < end).collect();
-        let mut out = Vec::new();
-        // Repeat k covers `end + (k - 1) * cycle .. end + k * cycle`; start at the first one in view.
-        let first = ((lo - end) / cycle + 1).max(1);
-        let mut walked = 0;
-        for k in first.. {
-            if end + (k - 1) * cycle >= hi || walked >= MAX_GHOST_CYCLES {
-                break;
-            }
-            walked += 1;
-            for n in &cycle_notes {
-                let at = n.start + k * cycle;
-                if at >= self.full {
-                    continue;
-                }
-                let seam = end + k * cycle;
-                out.push(GhostNote { pitch: n.pitch, start: at, length: n.length.min(seam - at).min(self.full - at).max(1) });
-                if out.len() >= MAX_GHOSTS {
-                    return (out, walked);
-                }
-            }
-        }
-        (out, walked)
-    }
 }
 
 /// The clip-length readout: "Clip length 1.00 bars", and for a looped clip ", looped to 4.00".
@@ -517,6 +411,8 @@ struct Map {
     gy0: f32,
     ppt: f64,
     scroll: f64,
+    /// The earliest left edge.
+    least: f64,
     top: f32,
     kh: f32,
     c0: i64,
@@ -529,6 +425,9 @@ struct Map {
 }
 
 impl Map {
+    fn view(&self) -> crate::follow::TimeView {
+        (self.scroll, 1.0 / self.ppt)
+    }
     fn x(&self, t: i64) -> f32 {
         self.gx0 + ((t as f64 - self.scroll) * self.ppt) as f32
     }
@@ -694,9 +593,16 @@ impl StudioApp {
         if let Some(p) = &self.player
             && self.player_requests.result(&mut self.status, p.note(track, pitch, velocity)).is_none()
         {
+            self.say_dead_output();
             return;
         }
         self.keys.held.push((track, pitch, now + 0.15));
+    }
+
+    /// Tests: [`Self::audition_on`], as a note drawn or pressed in the editor plays it.
+    #[cfg(test)]
+    pub(crate) fn audition_for_test(&mut self, track: TrackId, pitch: u8) {
+        self.audition_on(track, pitch, 0.0);
     }
 
     /// Release auditioned notes that have sounded long enough, once the pointer is up.
@@ -729,12 +635,13 @@ fn shifted(n: &Note, dt: i64, ds: i64) -> Note {
     Note { start: n.start + dt, pitch: (i64::from(n.pitch) + ds).clamp(0, 127) as u8, ..*n }
 }
 
-/// Clamp a move so every note stays at or after its clip's start (`min_start` is the earliest
-/// selected start in its own clip, [`Composite::local_min`]) and inside 0..=127.
-fn clamp_move(sel: &[Note], min_start: i64, dt: i64, ds: i64) -> (i64, i64) {
+/// Clamp a move so no note goes further left than its clip allows (`room` ticks,
+/// [`Composite::room`]) and every pitch stays inside 0..=127. A move that asks for no time change
+/// gets none.
+fn clamp_move(sel: &[Note], room: i64, dt: i64, ds: i64) -> (i64, i64) {
     let lo = sel.iter().map(|n| i64::from(n.pitch)).min().unwrap_or(0);
     let hi = sel.iter().map(|n| i64::from(n.pitch)).max().unwrap_or(127);
-    (dt.max(-min_start), ds.clamp(-lo, 127 - hi))
+    (dt.max(-room), ds.clamp(-lo, 127 - hi))
 }
 
 /// The piano roll's keys. Runs before the arrangement's shortcuts, so Delete, Ctrl+A/D, the
@@ -873,7 +780,7 @@ fn preview(app: &StudioApp, ui: &Ui, map: &Map, vel: Rect, all: &Composite) -> O
     let pairs = match kind {
         NoteDrag::Move => {
             let dt = round(anchor.start as f64 + raw) - anchor.start;
-            let (dt, _) = clamp_move(&sel, all.local_min(&sel), dt, 0);
+            let (dt, _) = clamp_move(&sel, all.room(&sel), dt, 0);
             let pitches: Vec<u8> = sel.iter().map(|n| n.pitch).collect();
             let moved = rows::drag_pitches(map, &pitches, anchor.pitch, pos.y);
             sel.iter().zip(moved).map(|(n, pitch)| (*n, Note { pitch, ..shifted(n, dt, 0) })).collect()
@@ -886,11 +793,11 @@ fn preview(app: &StudioApp, ui: &Ui, map: &Map, vel: Rect, all: &Composite) -> O
         NoteDrag::ResizeStart => {
             let min = if free { 1 } else { map.grid.unwrap_or(1).max(1) };
             let dt = round(anchor.start as f64 + raw).saturating_sub(anchor.start);
-            // Each note stops at its own clip's start.
+            // Each note stops where its own clip's material starts.
             sel.iter()
-                .zip(all.offsets(&sel))
-                .map(|(n, off)| {
-                    let start = n.start.saturating_add(dt).clamp(off, n.end().saturating_sub(min).max(off));
+                .zip(all.earliest(&sel))
+                .map(|(n, first)| {
+                    let start = n.start.saturating_add(dt).clamp(first, n.end().saturating_sub(min).max(first));
                     (*n, Note { start, length: n.end().saturating_sub(start).max(min), ..*n })
                 })
                 .collect()
@@ -974,13 +881,15 @@ fn grid_input(app: &mut StudioApp, ui: &mut Ui, map: &Map, grid: Rect, vel: Rect
             None => {
                 let pitch = map.pitch(pos.y);
                 let start = map.floor(map.tick(pos.x));
+                // The cell a cycle starts in can begin before it: the note starts with the cycle.
+                let start = if start < cv.first && map.tick(pos.x) >= cv.first as f64 { cv.first } else { start };
                 if app.keys.focus && all.target(start).is_none_or(|part| part.clip != all.parts[0].clip) {
                     app.status.set("Outside the focused clip: draw inside it");
                 } else if !all.several() && start >= cv.len {
                     app.status.set("Outside the clip: drag the clip end to extend");
                 } else if all.several() && all.target(start).is_none() {
                     app.status.set("Outside the open clips: draw inside one of them");
-                } else if (0..=127).contains(&pitch) && (start >= 0 || all.several()) {
+                } else if (0..=127).contains(&pitch) && (start >= cv.first || all.several()) {
                     let n = Note {
                         pitch: rows::entry_pitch(map, pitch as u8),
                         velocity: app.ui.keys.velocity.clamp(1, 127),
@@ -1311,7 +1220,11 @@ fn wheel(app: &mut StudioApp, ui: &Ui, map: &Map, body: Rect) {
             let anchor = map.tick(pos.x);
             let z = (app.ui.keys.px_per_quarter * zoom).clamp(8.0, 800.0);
             app.ui.keys.px_per_quarter = z;
-            app.keys.scroll = anchor - f64::from(pos.x - map.gx0) / (f64::from(z) / PPQ as f64);
+            let ppt = f64::from(z) / PPQ as f64;
+            app.keys.scroll = (anchor - f64::from(pos.x - map.gx0) / ppt).max(map.least);
+            if crate::follow::changed(map.view(), (app.keys.scroll, 1.0 / ppt)) {
+                app.keys.hand.zoomed();
+            }
         }
         return;
     }
@@ -1324,7 +1237,13 @@ fn wheel(app: &mut StudioApp, ui: &Ui, map: &Map, body: Rect) {
     }
     // Shift+vertical arrives as a horizontal delta already (see `arrange::wheel_pan`).
     if delta.x.abs() > 0.1 {
-        app.keys.scroll -= crate::arrange::wheel_pan(ui, delta.x) * f64::from(body.max.x - map.gx0) / map.ppt;
+        let by = crate::arrange::wheel_pan(ui, delta.x) * f64::from(body.max.x - map.gx0) / map.ppt;
+        app.keys.scroll = (map.scroll - by).max(map.least);
+        if crate::follow::changed(map.view(), (app.keys.scroll, 1.0 / map.ppt)) {
+            app.keys.hand.wheeled(delta);
+        }
+    } else if delta.y.abs() <= 0.1 {
+        app.keys.hand.wheel_rests();
     }
     if delta.y.abs() > 0.1 {
         app.keys.top = map.rows.pitch(map.rows.rank(app.keys.top) + delta.y / map.kh);
@@ -1353,49 +1272,4 @@ pub fn lane_hints(app: &mut StudioApp, ui: &Ui, tl: Rect, tracks: &[crate::arran
         }
     }
     app.keys.layout.hint_tracks = ids;
-}
-
-#[cfg(test)]
-mod ghost_tests {
-    use super::*;
-
-    #[test]
-    fn a_degenerate_cycle_on_a_long_clip_walks_a_bounded_number_of_cycles() {
-        let bar = PPQ * 4;
-        let notes: Vec<Note> =
-            (0..500).map(|i| Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: i % 4, length: 1 }).collect();
-        let cv = ClipView {
-            track: TrackId(1),
-            c0: 0,
-            len: 4,
-            full: 600 * bar,
-            cycle: Some((0, 4)),
-            note_src: (0..notes.len()).collect(),
-            notes,
-            ctrls: Vec::new(),
-            ctrl_src: Vec::new(),
-            hidden_notes: 0,
-            name: String::new(),
-        };
-        let (ghosts, walked) = cv.ghosts((0, 600 * bar));
-        assert!(walked <= MAX_GHOST_CYCLES, "walked {walked} cycles");
-        assert!(ghosts.len() <= MAX_GHOSTS);
-        // Off screen (before the repeats or past the end): nothing is built.
-        assert_eq!(cv.ghosts((0, 4)), (Vec::new(), 0));
-        assert_eq!(cv.ghosts((600 * bar, 601 * bar)), (Vec::new(), 0));
-    }
-}
-
-#[cfg(test)]
-mod ghost_style_tests {
-    use super::*;
-
-    #[test]
-    fn a_ghost_paints_fainter_and_outlined_next_to_the_faintest_real_note() {
-        let (fill, line) = ghost_colors();
-        let faintest_note = TOKENS.accent.gamma_multiply(NOTE_MIN_ALPHA);
-        assert_ne!(fill, faintest_note);
-        assert!(u32::from(fill.a()) * 2 < u32::from(faintest_note.a()), "the ghost fill is well under any real note's");
-        assert!(line.a() > fill.a(), "outlined, so the repeat stays legible");
-    }
 }

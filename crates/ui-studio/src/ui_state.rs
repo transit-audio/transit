@@ -69,9 +69,16 @@ pub struct UiState {
     /// between the headers and the timeline. A width stored below the minimum loads as it.
     #[serde(deserialize_with = "crate::arrange::deserialize_header_width")]
     pub header_width: f32,
-    /// The main window's size (logical points) and maximized state.
+    /// The main window's size (logical points) and maximized state. On macOS the window is never
+    /// saved as maximized: egui does not report that state there once the window exists, so the
+    /// frame is saved as it is (the app's `window_place`).
     pub window_size: [f32; 2],
     pub window_maximized: bool,
+    /// Where the main window's frame was (its top left, logical points from the top left of the
+    /// main screen). `null` until it has been seen; restored only onto a screen that is there.
+    pub window_position: Option<[f32; 2]>,
+    /// The main window was full screen; the size and position are the ones it returns to.
+    pub window_fullscreen: bool,
     /// The mixer as a pane under the arrangement (Ableton's Ctrl+Alt+M).
     pub show_mixer: bool,
     /// The device chain of the focused track under the arrangement (Ableton's detail view, Ctrl+Alt+L).
@@ -211,6 +218,8 @@ impl Default for UiState {
             header_width: crate::tokens::track_header::WIDTH_DEFAULT,
             window_size: [1600.0, 1000.0],
             window_maximized: false,
+            window_position: None,
+            window_fullscreen: false,
             show_mixer: false,
             show_devices: true,
             midi_monitor: midi_monitor::Prefs::default(),
@@ -377,6 +386,7 @@ mod round_trip_tests {
         ui.input_maps.push(input);
         ui.recent_files.push(super::recent::RecentFile { path: "C:/a/b.transit".into(), opened_at: 7 });
         ui.last_session_dir = Some("C:/a".into());
+        ui.window_position = Some([10.0, 20.0]);
         let mut v = save(&ui);
         v["plugin_windows"] = json!([[3, 1]]);
         v["editor_follow"] = json!([[4, 2]]);

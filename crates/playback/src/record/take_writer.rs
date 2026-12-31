@@ -22,6 +22,8 @@ pub(super) struct TakeWriter {
     pub(super) rate: u32,
     pub(super) frames: u64,
     pub(super) error: Option<String>,
+    /// Frames this file was to hold after its last one: the write that failed, and every later one.
+    pub(super) missed: u64,
     pub(super) live: Arc<Mutex<LiveTake>>,
     /// The longest exact-zero stretch between signal so far (#184).
     pub(super) zeros: loss::ZeroRun,
@@ -95,7 +97,7 @@ impl TakeWriter {
             }
         };
         let live = Arc::new(Mutex::new(vec![Vec::new(); inputs.len()]));
-        let mut take = TakeWriter { id, inputs, path, file, rate, frames: 0, error: None, live, zeros: loss::ZeroRun::default(), origin };
+        let mut take = TakeWriter { id, inputs, path, file, rate, frames: 0, error: None, missed: 0, live, zeros: loss::ZeroRun::default(), origin };
         take.write_header();
         if let Some(d) = take.origin.as_mut() {
             d.state = Published::Pending;
@@ -107,11 +109,13 @@ impl TakeWriter {
     pub(super) fn write(&mut self, block: &[f32], channels: usize) {
         let channels = channels.max(1);
         if self.error.is_some() {
+            self.missed += (block.len() / channels) as u64;
             return;
         }
         if self.origin.as_ref().is_some_and(|d| d.state != Published::Final) {
             // Never an audio byte before the finalized descriptor (part 2.6): a writer defect,
             // reported; nothing is appended that recovery could place from a pending origin.
+            self.missed += (block.len() / channels) as u64;
             return self.fail("audio arrived before the take's origin was written");
         }
         let bytes: Vec<u8> = block
@@ -126,7 +130,50 @@ impl TakeWriter {
                 }
                 self.frames += (block.len() / channels) as u64;
             }
-            Err(e) => self.fail(e),
+            Err(e) => {
+                self.missed += (block.len() / channels) as u64;
+                self.fail(e);
+            }
+        }
+    }
+
+    /// Append `data`, already this take's own channels, interleaved ([`Self::read_back`]).
+    pub(super) fn write_own(&mut self, data: &[f32]) {
+        let own = (0..self.inputs.len()).collect();
+        let inputs = std::mem::replace(&mut self.inputs, own);
+        self.write(data, inputs.len());
+        self.inputs = inputs;
+    }
+
+    /// `frames` frames of this file from its frame `from`, read from disk through a handle of its
+    /// own (the writer's stands at the end). For a file without a take-origin descriptor.
+    pub(super) fn read_back(&self, from: u64, frames: u64) -> Result<Vec<f32>, String> {
+        let read = || -> std::io::Result<Vec<f32>> {
+            let width = self.inputs.len() as u64 * 4;
+            let header = transit_audio_io::wav_float_header(self.inputs.len(), self.rate, 0).map_err(std::io::Error::other)?.len() as u64;
+            let mut bytes = vec![0; usize::try_from(frames * width).map_err(std::io::Error::other)?];
+            let mut file = File::open(&self.path)?;
+            file.seek(SeekFrom::Start(header + from * width))?;
+            std::io::Read::read_exact(&mut file, &mut bytes)?;
+            Ok(bytes.as_chunks::<4>().0.iter().copied().map(f32::from_le_bytes).collect())
+        };
+        read().map_err(|e| format!("could not be read back: {e}"))
+    }
+
+    /// Keep only the first `frames` frames: nothing is appended afterwards. The header is shortened
+    /// first, so a crash in between leaves a file that reads as the shorter one.
+    pub(super) fn cut(&mut self, frames: u64) {
+        if frames >= self.frames {
+            return;
+        }
+        self.frames = frames;
+        self.write_header();
+        let cut = || -> std::io::Result<()> {
+            let header = transit_audio_io::wav_float_header(self.inputs.len(), self.rate, 0).map_err(std::io::Error::other)?.len() as u64;
+            std::fs::OpenOptions::new().write(true).open(&self.path)?.set_len(header + frames * self.inputs.len() as u64 * 4)
+        };
+        if let Err(error) = cut() {
+            log::warn!("recording: {}: what follows frame {frames} stays in the file, past its header's length: {error}", self.path.display());
         }
     }
 

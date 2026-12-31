@@ -61,11 +61,16 @@ pub(super) struct Target {
 }
 
 /// The preset's routing-independent settings on track `t`: the track keeps its own input, output,
-/// VCA, arm state and (when the channel count differs) pan.
+/// VCA, arm state and (when the channel count differs) pan. A track with no mute (the Master)
+/// keeps the `mute` it stores: the preset neither sets nor clears it (#944).
 pub(super) fn apply(s: &mut Session, t: &Target) {
     let Some(tr) = s.track_mut(t.track) else { return };
     let keep = (tr.mixer.input.clone(), tr.mixer.output.clone(), tr.mixer.vca, tr.mixer.record_arm, tr.mixer.pan.clone());
+    let mute = tr.mixer.mute;
     tr.mixer = t.mixer.clone();
+    if !tr.can_mute() {
+        tr.mixer.mute = mute;
+    }
     tr.mixer.input = keep.0;
     tr.mixer.output = keep.1;
     tr.mixer.vca = keep.2;

@@ -2,6 +2,26 @@
 
 use super::*;
 
+/// Fails unless the child process passed. The message says how it ended: a shutdown that ends the
+/// process fails no assertion, so its exit code (`transit_engine::emergency`) or signal is the
+/// evidence, with the log lines on its standard error ([`log_to_stderr`]).
+fn assert_child_passed(child: &std::process::Output) {
+    assert!(
+        child.status.success(),
+        "the child process ended with {}\n--- child stdout\n{}\n--- child stderr\n{}",
+        child.status,
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
+
+/// In the child: log lines go to standard error, which the parent prints when the child fails. They
+/// name the closing step reached and what ended the process, each with its time.
+fn log_to_stderr() {
+    let args = logging::LogArgs { log: Some(logging::DEFAULT_FILTER.into()), stderr: true, ..Default::default() };
+    assert!(logging::install(&args).is_some(), "the child has no other logger");
+}
+
 #[test]
 fn review_quit_before_verification_keeps_previous_good_audio() {
     const CHILD: &str = "TRANSIT_AUDIO_REVIEW_QUIT_CHILD";
@@ -16,10 +36,11 @@ fn review_quit_before_verification_keeps_previous_good_audio() {
             .output()
             .unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(result.status.success(), "{}\n{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+        assert_child_passed(&result);
         return;
     }
 
+    log_to_stderr();
     let path = prefs_path().unwrap();
     let mut studio = StudioApp::new(Engine::default(), None, Services::default());
     studio.ui.audio.output = Some("previous verified output".into());
@@ -59,9 +80,10 @@ fn desktop_logic_saves_preferences_before_exit_and_keeps_future_audio() {
             .env_remove("TRANSIT_NO_PREFS")
             .output()
             .unwrap();
-        assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert_child_passed(&output);
         return;
     }
+    log_to_stderr();
     let path = prefs_path().unwrap();
     let future_audio = serde_json::json!({"backend": "future-driver", "future_calibration": [1, 2, 3]});
     std::fs::write(&path, serde_json::to_vec(&serde_json::json!({"audio": future_audio})).unwrap()).unwrap();

@@ -96,6 +96,7 @@ impl T {
             midi_expected: false,
             midi_tracks: Vec::new(),
             unplaced: None,
+            followed: None,
         };
         self.app.place_takes(&plan, vec![(t, path)], start + 48_000, 1);
         self.frames(3);
@@ -361,6 +362,7 @@ mod midi {
             message: Message::NoteOn { key, velocity: 100, id: NoteId::NONE },
             approximate: false,
             lead: 0,
+            tempo_shift: 0,
             unmapped: false,
             press: false,
             ticket: 0,
@@ -400,6 +402,7 @@ mod midi {
             midi_expected: false,
             midi_tracks: Vec::new(),
             unplaced: None,
+            followed: None,
         });
         crate::host::testing::set_guard_recording(&mut t.app, true);
         t.app.start_play(4 * BEAT, None, None);

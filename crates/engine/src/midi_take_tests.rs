@@ -10,7 +10,7 @@ const T: TrackId = TrackId(1);
 // The default session: 120 bpm, 4/4, 48 kHz, so a quarter note is 24,000 samples and
 // 960 ticks.
 fn ev(offset: Samples, msg: Msg) -> RecEvent {
-    RecEvent { track: T, channel: 0, offset, msg }
+    RecEvent { track: T, channel: 0, offset, tempo_shift: 0, msg }
 }
 fn on(offset: Samples, pitch: u8) -> RecEvent {
     ev(offset, Msg::NoteOn { pitch, velocity: 90 })
@@ -191,6 +191,7 @@ fn journal_recovery_resumes_a_held_note_across_two_wraps() {
                 approximate: false,
                 msg: Msg::NoteOn { pitch: 67, velocity: 103 },
                 lead: 0,
+                tempo_shift: 0,
                 unmapped: false,
                 press: false,
             },
@@ -201,6 +202,7 @@ fn journal_recovery_resumes_a_held_note_across_two_wraps() {
                 approximate: false,
                 msg: Msg::NoteOff { pitch: 67, velocity: 75 },
                 lead: 0,
+                tempo_shift: 0,
                 unmapped: false,
                 press: false,
             },
@@ -258,6 +260,7 @@ fn plan(start: Samples, pass: Option<Samples>) -> Recording {
         midi_expected: false,
         midi_tracks: Vec::new(),
         unplaced: None,
+        followed: None,
     }
 }
 fn two_notes(t: TrackId) -> Vec<RecEvent> {
@@ -649,6 +652,7 @@ fn journal_recovery_places_the_same_count_in_notes_as_the_live_take() {
             approximate: false,
             msg: r.msg,
             lead: 0,
+            tempo_shift: 0,
             unmapped: false,
             press: false,
         })

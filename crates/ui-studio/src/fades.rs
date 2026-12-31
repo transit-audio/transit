@@ -28,7 +28,7 @@
 
 use crate::StudioApp;
 use crate::arrange::{DragKind, EDGE, Gesture, Layout, Map, R4};
-use crate::theme::CLIP_NAME_H;
+use crate::theme::{CLIP_HEADER_MIN_H, CLIP_NAME_H};
 use egui::{Color32, Pos2, Stroke, Ui, pos2};
 use serde_json::{Value, json};
 use transit_model::{Clip, ClipContent, ClipId, Fade, FadeShape, Session, TrackId};
@@ -479,7 +479,7 @@ pub(crate) fn grab_at(s: &Session, map: Map, layout: &Layout, pos: Pos2, kind: D
     let under = layout.clips.iter().rev().filter(|c| pos.x >= c.rect[0] && pos.x <= c.rect[2] && pos.y >= c.rect[1] && pos.y <= c.rect[3]);
     let mut top: Option<&Clip> = None;
     for (i, r) in under.enumerate() {
-        if r.rect[3] - r.rect[1] < 22.0 {
+        if r.rect[3] - r.rect[1] < CLIP_HEADER_MIN_H {
             continue;
         }
         let Some(c) = s.find_clip(ClipId(r.id)).map(|x| x.1) else { continue };

@@ -157,7 +157,9 @@ impl ExternalChase {
                         return false;
                     }
                     for (k, l) in self.last.written() {
-                        if l.at.saturating_add(offset) >= port.at {
+                        // A bank select or program the output keeps behind the group cancels nothing.
+                        let queued = is_bank_or_program(k % IDS) && port.queued & (1 << (k / IDS)) != 0;
+                        if l.at.saturating_add(offset) >= port.at && !queued {
                             mark(&mut port.sent, k / IDS, k % IDS);
                         }
                     }

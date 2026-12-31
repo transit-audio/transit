@@ -1,6 +1,7 @@
 //! The processing-error status line (#284, ADR 0059 Decision 2): an instrument gets its own
 //! message, since it stays silent until Stop; an effect insert keeps the message whose output
-//! returns when the error ends.
+//! returns when the error ends. And the line for a plug-in taken out for invalid audio, which
+//! silences its track until playback is stopped.
 
 use super::plugin_error_status;
 use transit_model::{ChannelFormat, Insert, Session, TrackKind};

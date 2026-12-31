@@ -253,7 +253,7 @@ fn own_input_problems(c: &Checkout) -> Found {
 }
 
 /// The step of `indexes.yml` that runs these checks.
-const GUARD_STEP: &str = "- run: cargo xtask ci-filters";
+const GUARD_STEP: &str = "- run: cargo --locked xtask ci-filters";
 
 /// The jobs of `indexes.yml`: the condition and the keys of each. The two conditions cover every event.
 const INDEX_JOBS: &[(&str, &str, &[&str])] = &[
@@ -320,8 +320,8 @@ fn guard_problems(c: &Checkout) -> Found {
 
 // ---- 2. the Realtime workflow runs on what it builds ----
 
-/// The folders of `transit-rt`, `transit-mix` and `xtask` and of every path dependency they build. A dependency's
-/// own development dependencies are not built with it.
+/// The folders of `transit-rt`, `transit-mix`, `transit-playback` and `xtask` and of every path dependency they
+/// build. A dependency's own development dependencies are not built with it.
 fn realtime_folders(c: &Checkout) -> Result<BTreeSet<String>, String> {
     #[derive(serde::Deserialize)]
     struct Metadata {
@@ -353,7 +353,7 @@ fn realtime_folders(c: &Checkout) -> Result<BTreeSet<String>, String> {
     for package in &metadata.packages {
         packages.insert(relative(&package.manifest_path)?.trim_end_matches("/Cargo.toml").to_string(), package);
     }
-    let roots = ["transit-rt", "transit-mix", "xtask"];
+    let roots = ["transit-rt", "transit-mix", "transit-playback", "xtask"];
     let mut todo: Vec<String> = packages.iter().filter(|(_, p)| roots.contains(&p.name.as_str())).map(|(folder, _)| folder.clone()).collect();
     if todo.len() != roots.len() {
         return Err(format!("the crates {roots:?} are in {todo:?}"));
