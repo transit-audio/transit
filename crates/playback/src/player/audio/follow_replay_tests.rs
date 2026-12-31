@@ -248,13 +248,36 @@ fn recorded_clock_traces_replay_through_the_follower() {
         println!("TRANSIT_CLOCK_TRACES is not set: no recorded trace to replay");
         return;
     };
-    let mut files = if path.is_dir() { std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()).collect() } else { vec![path] };
+    let mut files: Vec<std::path::PathBuf> =
+        if path.is_dir() { std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()).collect() } else { vec![path.clone()] };
     files.retain(|p| p.extension().is_some_and(|e| e == "txt"));
     files.sort();
-    for file in files {
-        let events = parse(&std::fs::read_to_string(&file).unwrap());
-        print(&file.file_stem().unwrap_or_default().to_string_lossy(), &replay(&events));
+    let named = files.iter().map(|p| (p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), std::fs::read_to_string(p).unwrap()));
+    for (name, events) in traces(named).unwrap_or_else(|why| panic!("{}: {why}", path.display())) {
+        print(&name, &replay(&events));
     }
+}
+
+/// The events of each named trace; an error when there is nothing to replay in any of them.
+fn traces(files: impl Iterator<Item = (String, String)>) -> Result<Vec<(String, Vec<(u64, Ev)>)>, &'static str> {
+    let traces: Vec<_> = files.map(|(name, text)| (name, parse(&text))).collect();
+    if traces.is_empty() {
+        return Err("no .txt file");
+    }
+    if traces.iter().all(|(_, events)| events.is_empty()) {
+        return Err("no trace line with a Clock or a transport message");
+    }
+    Ok(traces)
+}
+
+/// A wrong folder or file is not a clean run. One trace with nothing in it, among others, is.
+#[test]
+fn nothing_to_replay_is_an_error() {
+    let file = |text: &str| ("trace".to_string(), text.to_string());
+    let clock = "callback trace: arrival_ns 80 bytes f8\n";
+    assert_eq!(traces([].into_iter()).unwrap_err(), "no .txt file");
+    assert_eq!(traces([file(""), file("# notes\n")].into_iter()).unwrap_err(), "no trace line with a Clock or a transport message");
+    assert_eq!(traces([file(""), file(clock)].into_iter()).unwrap()[1].1, [(80, Ev::Clock)]);
 }
 
 #[test]
