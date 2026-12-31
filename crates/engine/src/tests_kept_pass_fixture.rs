@@ -45,6 +45,7 @@ pub(in crate::kept_pass) fn note(track: TrackId) -> [Record; 2] {
         approximate: false,
         msg: Msg::NoteOn { pitch: 60, velocity: 90 },
         lead: 0,
+        tempo_shift: 0,
         unmapped: false,
         press: false,
     };

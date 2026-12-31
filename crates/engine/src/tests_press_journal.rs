@@ -13,7 +13,17 @@ use transit_model::TrackId;
 const T: TrackId = TrackId(7);
 
 fn record(frame: u64, press: bool) -> Record {
-    Record { frame, track: T, channel: 0, approximate: false, msg: Msg::NoteOn { pitch: 60, velocity: 90 }, lead: 0, unmapped: false, press }
+    Record {
+        frame,
+        track: T,
+        channel: 0,
+        approximate: false,
+        msg: Msg::NoteOn { pitch: 60, velocity: 90 },
+        lead: 0,
+        tempo_shift: 0,
+        unmapped: false,
+        press,
+    }
 }
 
 /// The offsets the journal gives back, written with a press (`pressed`) or without one.
@@ -149,6 +159,7 @@ fn a_journal_found_by_identity_is_found_again_by_a_second_recovery_and_retired_o
         approximate: false,
         msg: if on { Msg::NoteOn { pitch, velocity: 90 } } else { Msg::NoteOff { pitch, velocity: 0 } },
         lead: 0,
+        tempo_shift: 0,
         unmapped: false,
         press: false,
     };

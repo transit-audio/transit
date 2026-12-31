@@ -448,7 +448,14 @@ fn session_identity_tracks_view_cow_and_same_rate_replace_keeps_the_device_clock
     assert!(!player.has_requested_session(&view));
     player.update_session(Arc::clone(&view)).unwrap();
     assert!(player.has_requested_session(&view));
+    // Neither ends what following keeps, nor moves where the host's session stands: by now the new
+    // session may have been followed (#928).
+    player.set_followed_session_position(48_000);
+    let (followed, _) = player.shared.follow_cycle.session();
+    player.update_session(Arc::clone(&view)).unwrap();
+    assert_eq!(player.shared.follow_cycle.session(), (followed, 48_000));
     player.replace_session(Arc::clone(&view)).unwrap();
+    assert_eq!(player.shared.follow_cycle.session(), (followed, 48_000));
     player.service().unwrap();
     callback.fill(&mut [0.0f32; 2048]);
     player.service().unwrap();

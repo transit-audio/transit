@@ -206,6 +206,7 @@ pub(crate) fn audition(app: &mut StudioApp, dev: Dev, note: u8) {
     if let Some(p) = &app.player
         && app.player_requests.result(&mut app.status, p.note(track(dev), note, velocity)).is_none()
     {
+        app.say_dead_output();
         return;
     }
     let v = view(app, dev.uid());

@@ -71,9 +71,9 @@ fn ramp(from: usize, n: usize) -> Vec<f32> {
     (from..from + n).map(|i| i as f32 / 100.0).collect()
 }
 
-/// Refused while recording: the capture stops, and the retained history (count-in audio included)
-/// plus the block in hand, plus what the capture delivered before its stop took effect, are kept,
-/// sample for sample, in one unplaced file per take. The take files, which held nothing, go. The
+/// Refused while recording: a refused start does not end the recording. The retained history
+/// (count-in audio included), the block in hand and everything the capture delivers until Stop are
+/// kept, sample for sample, in one unplaced file per take. The take files, which held nothing, go. The
 /// refusal is reported once as a clock trouble, never as a disk trouble.
 #[test]
 fn a_start_refused_while_recording_keeps_its_captured_audio_as_an_unplaced_file() {
@@ -91,8 +91,8 @@ fn a_start_refused_while_recording_keeps_its_captured_audio_as_an_unplaced_file(
     assert!(!pass.mapping.service(Some(&empty), Some(pass.now)));
     assert!(pass.mapping.service(Some(&empty), Some(pass.now + start::mapping::WAIT_NS)));
     pass.deliver(116, &ramp(16, 8));
-    assert!(!pass.shared.armed(), "the refusal stops the capture");
-    // Delivered by the capture before its stop took effect: kept too.
+    assert!(pass.shared.armed(), "a refused start does not end the recording");
+    // Delivered by the capture after the refusal: kept too.
     write_block(&pass.shared, &mut pass.gate, &mut pass.takes, &ramp(24, 4), 1);
     let mut r = recorder(&pass.shared);
     let reason = start::INPUT_SILENT;
@@ -120,7 +120,7 @@ fn a_start_refused_before_any_audio_keeps_no_file_and_still_says_so() {
     pass.start();
     pass.mapping.refuse_for_test(3);
     pass.deliver(100, &[]);
-    assert!(!pass.shared.armed());
+    assert!(pass.shared.armed(), "a refused start does not end the recording");
     let (((takes, problem), unplaced), paths) = pass.close();
     assert!(takes.is_empty() && problem.is_none());
     let unplaced = unplaced.expect("told even when nothing was captured");

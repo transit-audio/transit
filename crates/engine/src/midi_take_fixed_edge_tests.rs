@@ -25,7 +25,7 @@ use serde_json::json;
 const T: TrackId = TrackId(1);
 
 fn ev(offset: Samples, msg: Msg) -> RecEvent {
-    RecEvent { track: T, channel: 0, offset, msg }
+    RecEvent { track: T, channel: 0, offset, tempo_shift: 0, msg }
 }
 fn on(offset: Samples, pitch: u8) -> RecEvent {
     ev(offset, Msg::NoteOn { pitch, velocity: 90 })

@@ -36,6 +36,8 @@ mod midi_sync;
 mod midi_time;
 mod mix;
 mod mix_arm;
+mod mix_mute;
+pub use mix_mute::NO_MASTER_MUTE;
 mod more_util;
 #[cfg(test)]
 #[path = "tests_multiband.rs"]

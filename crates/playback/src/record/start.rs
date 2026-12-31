@@ -7,10 +7,13 @@
 //! non-terminal state, never retried. Main's cancel retries when it loses to an advance, at most
 //! three times, and stops on a terminal stage.
 use crate::timeline_map::Position;
+pub use ended::{EndCause, PassEnd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
 use transit_mix::EngineEpoch;
 
+pub(crate) mod edges;
+mod ended;
 pub(crate) mod mapping;
 pub(crate) mod observed;
 #[cfg(test)]
@@ -49,6 +52,12 @@ const STARTED: u64 = 2;
 const COUNTING_IN: u64 = 3;
 const WAITING: u64 = 4;
 const FAILED: u64 = 5;
+/// The musician cancelled the count-in ([`Control::cancel_count_in_by_user`]). [`Status::Cancelled`]
+/// too; told apart because only that discards the audio captured since the press (#846).
+const CANCELLED_COUNT_IN: u64 = 6;
+/// Record was refused before the audio output had its start ([`Control::refuse`]). [`Status::Cancelled`]
+/// too; told apart because the audio kept since the take was armed says why.
+const REFUSED: u64 = 7;
 /// Main's cancel loses to at most two advances (Pending to CountingIn to Waiting); the third
 /// attempt meets a non-terminal state it can cancel or a terminal one it leaves.
 const CANCEL_ATTEMPTS: usize = 3;
@@ -164,6 +173,8 @@ struct Shared {
     denominator: AtomicU64,
     /// Audio input takes are part of this pass (set by Main when it prepares them).
     audio: AtomicBool,
+    /// The start has a count-in (set by Main before it submits the start).
+    count_in: AtomicBool,
     /// The input stream's next device frame and last block length, published by its callback.
     /// `u64::MAX` until the stream has delivered a block, and always for a separate input device.
     input_next: AtomicU64,
@@ -213,6 +224,8 @@ struct Shared {
     heard_bound: AtomicU64,
     /// Bit 0: approximate; bit 1: unknown.
     heard_flags: AtomicU64,
+    /// Where following an external clock ended the ticket's pass (#940).
+    end: ended::End,
 }
 
 /// The heard delay `D_L` in force at a pass's latch (ADR 0073 definition 1.3): the compensation
@@ -336,6 +349,7 @@ pub fn pair(engine: EngineEpoch) -> (Control, Publisher) {
         fraction: AtomicU64::new(0),
         denominator: AtomicU64::new(0),
         audio: AtomicBool::new(false),
+        count_in: AtomicBool::new(false),
         input_next: AtomicU64::new(NO_FRAME),
         input_block: AtomicU64::new(0),
         read_next: AtomicU64::new(NO_FRAME),
@@ -356,6 +370,7 @@ pub fn pair(engine: EngineEpoch) -> (Control, Publisher) {
         heard_latency: AtomicU64::new(0),
         heard_bound: AtomicU64::new(0),
         heard_flags: AtomicU64::new(0),
+        end: ended::End::default(),
     });
     (
         Control { shared: Arc::clone(&shared), next: 0 },
@@ -397,16 +412,32 @@ impl Control {
         self.shared.lead_len.store(0, Ordering::Relaxed);
         self.shared.lead_overflowed.store(false, Ordering::Relaxed);
         self.shared.audio.store(false, Ordering::Relaxed);
+        self.shared.count_in.store(false, Ordering::Relaxed);
         self.shared.fallback_frame.store(NO_FRAME, Ordering::Relaxed);
         self.shared.origin_frame.store(NO_FRAME, Ordering::Relaxed);
         self.shared.approximate.store(false, Ordering::Relaxed);
+        self.shared.end.open(next);
         self.shared.state.store(next | PENDING, Ordering::Release);
         Some(Reader { shared: Arc::clone(&self.shared), ticket: Ticket { engine: self.shared.engine, sequence: next } })
+    }
+
+    /// `ticket`, the current one, starts with a count-in: what [`Control::cancel_count_in_by_user`]
+    /// may cancel before the audio thread takes the start up. Main only, before the start is submitted.
+    pub fn plan_count_in(&self, ticket: Ticket) {
+        if ticket.engine == self.shared.engine && ticket.sequence == self.next {
+            self.shared.count_in.store(true, Ordering::Release);
+        }
     }
 
     /// The sequence of the last ticket issued (0 before any): a ticket prepared later has a greater one.
     pub fn issued(&self) -> u64 {
         self.next
+    }
+
+    /// The last ticket issued waits for the audio thread: to take its start up, to count it in, or for
+    /// the clock to place it. An output that delivers no block then never decides it.
+    pub fn undecided(&self) -> bool {
+        rank(self.shared.state.load(Ordering::Acquire) & FLAGS).is_some()
     }
 
     /// The handle a duplex device's input callback publishes its position through.
@@ -419,6 +450,48 @@ impl Control {
     pub fn cancel(&self) {
         let ticket = Ticket { engine: self.shared.engine, sequence: self.shared.state.load(Ordering::Acquire) & !FLAGS };
         cancel(&self.shared, ticket);
+    }
+
+    /// The current ticket's Record was refused: it never reached the audio output. What was captured
+    /// since its take was armed is kept with that reason ([`Reader::start_refused`]). False when the
+    /// ticket already ended, or started. Main only.
+    pub fn refuse(&self) -> bool {
+        let mut current = self.shared.state.load(Ordering::Acquire);
+        for _ in 0..CANCEL_ATTEMPTS {
+            if rank(current & FLAGS).is_none() {
+                return false;
+            }
+            match self.shared.state.compare_exchange(current, (current & !FLAGS) | REFUSED, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return true,
+                // Lost to a stage advance: look again.
+                Err(seen) => current = seen,
+            }
+        }
+        false
+    }
+
+    /// The musician ends the current ticket's count-in, clicking or only asked for, before the
+    /// recording begins: nothing of it is kept ([`Reader::count_in_cancelled_by_user`]). The ticket
+    /// does not know whether the output still counts: the caller asks that first. The only
+    /// way to that stage: every other cancel, and every failure, keeps the audio (#846). Nothing
+    /// changes, and false returns, when the ticket already ended (it failed, or something else
+    /// cancelled it), when the count-in is over, or when there is none. Main only, before the
+    /// cancel every stop makes.
+    pub fn cancel_count_in_by_user(&self) -> bool {
+        let mut current = self.shared.state.load(Ordering::Acquire);
+        for _ in 0..CANCEL_ATTEMPTS {
+            let stage = current & FLAGS;
+            if !(stage == COUNTING_IN || stage == PENDING && self.shared.count_in.load(Ordering::Acquire)) {
+                return false;
+            }
+            let cancelled = (current & !FLAGS) | CANCELLED_COUNT_IN;
+            match self.shared.state.compare_exchange(current, cancelled, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return true,
+                // Lost to a stage advance: look again.
+                Err(seen) => current = seen,
+            }
+        }
+        false
     }
 
     /// Tests: end the current ticket as Failed with `failure`, as the audio thread's refusal does
@@ -828,6 +901,18 @@ impl Reader {
     pub fn cancel(&self) {
         cancel(&self.shared, self.ticket);
     }
+    /// Did the musician cancel this ticket's count-in ([`Control::cancel_count_in_by_user`])? False
+    /// for a superseded ticket: which it was is no longer known, and audio is then kept rather than
+    /// dropped.
+    pub fn count_in_cancelled_by_user(&self) -> bool {
+        self.shared.state.load(Ordering::Acquire) == self.ticket.sequence | CANCELLED_COUNT_IN
+    }
+
+    /// Was this ticket's Record refused ([`Control::refuse`])? False for a superseded ticket.
+    pub fn start_refused(&self) -> bool {
+        self.shared.state.load(Ordering::Acquire) == self.ticket.sequence | REFUSED
+    }
+
     /// Mark the pass as carrying audio input takes. Main only, before the start is applied.
     pub(crate) fn mark_audio(&self) {
         self.shared.audio.store(true, Ordering::Relaxed);
@@ -928,8 +1013,44 @@ impl Reader {
     }
 }
 
+/// Why the audio of a recording stopped before its start was applied is kept not placed: the start
+/// waited for the device clock, or the output took it up in none of its callbacks.
+pub const STOPPED_WAITING: &str = "recording stopped before the audio output had started it";
+
+/// Why the audio captured by then is kept not placed when Record was refused: the start never reached
+/// the audio output, or could not be prepared.
+pub const START_REFUSED: &str = "the recording start was refused";
+
+/// Why a take is kept not placed when Stop gave up waiting for the input clock's worker.
+pub const UNANSWERED: &str = "the audio input's clock did not answer before Stop";
+
+/// Why the audio of a take whose own file could not be written is kept in the file beside it.
+pub const TAKE_FAILED: &str = "the take file could not be written";
+
+/// What kind of reason `reason` is, for the kept file's record.
+pub(crate) fn kept_for(reason: &str) -> transit_model::KeptFor {
+    use transit_model::KeptFor;
+    match reason {
+        START_REFUSED => KeptFor::StartRefused,
+        STOPPED_WAITING => KeptFor::StoppedWaiting,
+        TAKE_FAILED => KeptFor::DiskError,
+        _ => KeptFor::StartFailed,
+    }
+}
+
 /// The take writer's refusal of a start before the first retained input frame.
 pub const OUTSIDE_HISTORY: &str = "recording start fell outside retained input history";
+
+/// Where a start lies in the audio held ([`History::reach`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reach {
+    /// At or after the oldest frame held.
+    Held,
+    /// Just before the first frame captured after arm: the take begins at that frame.
+    Moved,
+    /// Before everything held: it cannot be placed on this audio.
+    Outside,
+}
 
 /// Writer-only bounded pre-start history. Device ordinals, never callback counts,
 /// decide which samples precede the applied output boundary.
@@ -950,7 +1071,7 @@ pub(super) struct History {
     /// The cap on that tolerance (100 ms in a recorder; 0, no move, until set).
     max_early: u64,
     /// The start was moved to the first retained frame: the take is approximate.
-    moved: bool,
+    moved: Option<u64>,
 }
 
 impl History {
@@ -967,7 +1088,7 @@ impl History {
             arm_first: None,
             early: 0,
             max_early: 0,
-            moved: false,
+            moved: None,
         }
     }
 
@@ -1009,13 +1130,67 @@ impl History {
 
     /// Was the start moved to the first retained frame (see [`History::set_block`])?
     pub(super) fn moved(&self) -> bool {
-        self.moved
+        self.moved.is_some()
+    }
+
+    /// By how many frames: that much of the take's beginning was never captured.
+    pub(super) fn moved_by(&self) -> u64 {
+        self.moved.unwrap_or_default()
     }
 
     /// The frames held for a start not placed yet, interleaved, oldest first: what a refused
     /// start captured (the most recent of it, up to the history's capacity).
     pub(super) fn retained(&mut self) -> &[f32] {
         self.data.make_contiguous()
+    }
+
+    pub(super) fn channels(&self) -> usize {
+        self.channels
+    }
+
+    /// The samples [`History::push`] of `data` would let go of, oldest first: none once a start is
+    /// set. The writer keeps them elsewhere while the start is undecided (#846).
+    pub(super) fn evicting(&self, data: &[f32]) -> Vec<f32> {
+        if self.start.is_some() {
+            return Vec::new();
+        }
+        let keep = data.len().min(self.capacity);
+        let evict = self.data.len().saturating_add(keep).saturating_sub(self.capacity);
+        self.data.iter().take(evict).chain(data.iter().take(data.len() - keep)).copied().collect()
+    }
+
+    /// The samples [`History::push`] of `data` at input frame `first` would drop because they lie
+    /// before the start, oldest first: none for a start before everything held, and none once the
+    /// take has begun.
+    pub(super) fn before_start(&self, first: u64, data: &[f32]) -> Vec<f32> {
+        let before = self.start.map_or(0, |start| start.saturating_sub(self.first.unwrap_or(first)));
+        let samples = usize::try_from(before).unwrap_or(usize::MAX).saturating_mul(self.channels);
+        self.data.iter().chain(data).take(samples).copied().collect()
+    }
+
+    /// Where a start at input frame `start` lies in audio held from `oldest` on. Only before the
+    /// first frame captured after arm (`arm`, until this buffer received one) is it moved, never
+    /// before frames that were let go of: moving the start there would drop captured audio.
+    pub(super) fn reach(&self, start: u64, oldest: u64, arm: u64) -> Reach {
+        if start >= oldest {
+            Reach::Held
+        } else if self.arm_first.unwrap_or(arm) == oldest && oldest - start <= self.early.min(self.max_early) {
+            Reach::Moved
+        } else {
+            Reach::Outside
+        }
+    }
+
+    /// The take writer wrote every frame before `next` itself: everything held is dropped and every
+    /// contiguous frame from `next` on belongs to the take.
+    pub(super) fn resume_at(&mut self, next: u64) {
+        self.data.clear();
+        (self.first, self.next, self.start) = (Some(next), Some(next), Some(next));
+    }
+
+    /// How many frames captured after arm this buffer let go of.
+    pub(super) fn let_go(&self) -> u64 {
+        self.first.zip(self.arm_first).map_or(0, |(first, arm)| first.saturating_sub(arm))
     }
 
     pub(super) fn push(&mut self, first: u64, data: &[f32], mut write: impl FnMut(&[f32])) -> Result<(), &'static str> {
@@ -1032,9 +1207,7 @@ impl History {
         }
         if let Some(mut start) = self.start {
             let oldest = self.first.unwrap_or(first);
-            // Only before the first frame captured after arm, never before frames the bounded
-            // history evicted (a late writer): moving the start there would drop captured audio.
-            if start < oldest && self.arm_first == Some(oldest) && oldest - start <= self.early.min(self.max_early) {
+            if self.reach(start, oldest, oldest) == Reach::Moved {
                 // Writer thread, once per take (#587): the input captured those frames before arm,
                 // so the history never received them; the take starts at the first frame after arm,
                 // approximately.
@@ -1042,7 +1215,7 @@ impl History {
                     "recording start at input frame {start} is {} frames before the first retained frame {oldest}; the take starts there and is approximate",
                     oldest - start
                 );
-                self.moved = true;
+                self.moved = Some(oldest - start);
                 start = oldest;
             }
             if start < oldest {

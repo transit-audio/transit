@@ -137,7 +137,14 @@ impl StudioApp {
     /// The heard position while the published pair and the record both say playing (rule 2.14),
     /// else `None`: what the host publishes as `engine.transport.heard`.
     pub(crate) fn heard_shown(&self) -> Option<Samples> {
-        self.heard.shown.filter(|h| self.engine.transport.playing && h.playing).map(|h| h.position)
+        self.heard_now().map(|h| h.position)
+    }
+
+    /// The record that says so. None either while the Player still plays the session before a reset: what
+    /// is heard then is nowhere in this one (#846).
+    fn heard_now(&self) -> Option<Heard> {
+        let of_this_session = self.admission.reset_position.is_none();
+        self.heard.shown.filter(|h| of_this_session && self.engine.transport.playing && h.playing)
     }
 
     /// The drawn playhead (ADR 0072 section 3): while playing, the heard position, or the
@@ -153,7 +160,7 @@ impl StudioApp {
     /// straddles, no Player) the drawn playhead with no ordinal: the pass then floors at the first
     /// sample rendered since Play (ordinal 0), as before the heard position.
     pub(crate) fn pass_floor(&self) -> (Samples, Option<i64>) {
-        match self.heard.shown.filter(|h| self.engine.transport.playing && h.playing) {
+        match self.heard_now() {
             Some(h) => (h.position.max(0), h.ordinal),
             None => (self.heard_position().max(0), None),
         }

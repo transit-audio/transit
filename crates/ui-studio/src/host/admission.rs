@@ -78,6 +78,10 @@ pub(crate) struct Admission {
     pub(crate) record_from_stopped: bool,
     /// The record start of the pass under way: its ticket-owned reader, for the stage read.
     pub(crate) pass_reader: Option<transit_playback::record::start::Reader>,
+    /// The document the take under way records into; the placement takes it.
+    pub(crate) pass_document: Option<super::recording::PassDocument>,
+    /// The start whose failure was said while its audio goes on being recorded until Stop (#846).
+    pub(crate) failure_said: Option<transit_playback::record::start::Ticket>,
     /// The pass's end, in session samples since its latch, from the receipt of the record-off that
     /// ended it while playback continued (ADR 0069 section 1.5): the frame the audio thread applied
     /// it at. Set only for the pass whose ticket the receipt names; the placement takes it.
@@ -87,6 +91,10 @@ pub(crate) struct Admission {
     /// MIDI's end and cut (the audio's stays `pass_end`). Rewritten at every receipt that sets
     /// `pass_end`; the placement takes it only with `pass_end`.
     pub(crate) follow_midi_end: Option<Samples>,
+    /// When it was last saved how far the pass over a followed clock has come (#940).
+    pub(crate) reach_saved: Option<std::time::Duration>,
+    /// The last recording was ended by the master's Stop, moments ago: it may be starting again (#940).
+    pub(crate) master_stopped: Option<crate::midi_sync::follow_record::MasterStopped>,
     /// The application evidence reader (ADR 0043 section 5): the runtime it reads and the newest
     /// publication it applied to the ledger.
     pub(crate) evidence: lifecycle::EvidenceIntake,
@@ -97,9 +105,14 @@ pub(crate) struct Admission {
     pub(crate) evidence_owner: Option<(u64, u64)>,
     /// The Resume check (H2) is scheduled for the next H4.
     pub(crate) resume_check: bool,
-    /// After a session reset: the position main reported while stopped (it located the Player to
-    /// the new session's cursor), until playback starts again.
+    /// After a session reset, while the Player's position still belongs to the session before: the new
+    /// session's start, published in its place. Nothing of the Player's is kept or heard then (#846).
+    /// Cleared once the Player has taken the session and [`Self::position_established`] holds.
     pub(crate) reset_position: Option<Samples>,
+    /// The Player has applied a position the session established itself: a start of any kind, a
+    /// count-in, a Locate. Read from the application evidence, the one place all of them go through
+    /// ([`StudioApp::take_evidence`]).
+    pub(crate) position_established: bool,
     /// The text the Resume's local refusal showed (H2).
     pub(crate) resume_refusal: Option<String>,
     /// An admission is running: one a transition makes (a second Stop's Return to Zero) leaves its
@@ -420,7 +433,7 @@ impl StudioApp {
                 if self.player.is_some() {
                     self.lifecycle_admit(Event::OldPlayerRetired, None);
                 }
-                self.player_requests.faulted = false;
+                self.player_requests.player_replaced();
                 self.admission.pass_reader = None;
                 self.admission.resume_check = false;
                 self.admission.reset_stop = None;
@@ -493,7 +506,13 @@ impl StudioApp {
     /// Apply the queued transport requests in order, each seeing the effects of those before it.
     pub(crate) fn apply_queued_requests(&mut self) {
         let mut reqs: std::collections::VecDeque<TransportRequest> = std::mem::take(&mut self.engine.transport_requests).into();
+        if !reqs.is_empty() {
+            // The callback services these under the follow settings as they are now, not as the
+            // last frame handed them over.
+            self.push_follow_intent();
+        }
         while let Some(r) = reqs.pop_front() {
+            self.followed_end_seen(&r);
             if self.player.is_none() {
                 self.apply_sim_request(r, &mut reqs);
                 continue;
@@ -503,20 +522,27 @@ impl StudioApp {
             if self.follow_local_request(&r) {
                 continue;
             }
+            // For every request, before any of them is applied, whatever the arms below do with it: once
+            // the Stop is submitted the count-in can no longer be told to discard its audio. A Record that
+            // is refused has captured audio too, which `end_refused_record` keeps.
+            self.cancel_count_in_by_user(&r);
+            if r == TransportRequest::Record && self.record_waits_its_turn() {
+                continue;
+            }
+            self.restarts.record_waits = false;
             match r {
                 TransportRequest::ResetSession => self.reset_session(),
                 TransportRequest::Record => {
                     let (event, prepared) = self.record_event();
                     let ready = matches!(event, Event::Record(RecordPrep::Ready(_)));
                     let applied = self.lifecycle_admit(event, Some(r));
-                    if ready && applied.step.result.is_err() {
-                        // Refused before submission (a fault, a reopen): the preparation is not a
-                        // fact and is cleaned up (section 4).
-                        self.end_pass_capture();
-                        self.place_pass(None);
-                        self.admission.pass_reader = None;
-                    }
+                    let kept = if ready && applied.step.result.is_err() { self.end_refused_record() } else { None };
                     self.account(&applied, prepared);
+                    if let Some(kept) = kept {
+                        // The refusal, then what became of the audio captured by then.
+                        let line = format!("{} {kept}", self.status.last_text());
+                        self.status.set(&line);
+                    }
                 }
                 TransportRequest::AllNotesOff => {
                     self.live_clear();
@@ -531,8 +557,55 @@ impl StudioApp {
         }
     }
 
+    /// A Record refused before its submission (a fault, a reopen) or by it: the preparation is not a fact and
+    /// is cleaned up (section 4). Audio that arrived since its takes were armed is kept, not placed
+    /// (#846): the report of that, when there is any.
+    pub(super) fn end_refused_record(&mut self) -> Option<String> {
+        if let Some(player) = &self.player {
+            player.refuse_record_start();
+        }
+        let listed = self.engine.session().unplaced_takes.len();
+        self.end_pass_capture();
+        self.place_pass(None);
+        self.admission.pass_reader = None;
+        let kept = self.engine.session().unplaced_takes.len() > listed;
+        self.pass_report.clone().filter(|_| kept)
+    }
+
+    /// The musician's own cancel of a count-in: Stop, Pause, the Play/Stop key, or Record again
+    /// (which cancels a pending Record). Only here, where a command's request is applied: a stop the
+    /// host requires, a source's, a session reset, a device event and a Locate end a count-in too,
+    /// and the audio captured since the press is then kept (#846). A device's own command is not the
+    /// musician's (a drum machine reaching its end sends Stop); a button taught to the application is.
+    /// Nor is any command while the output, or the input that is recorded, is not known to deliver: a
+    /// count-in whose clicks have stopped, or that records nothing any more, failed before the musician
+    /// stopped it. The same after a hang of the application, long enough for a device to have died in it
+    /// unseen. The Player finds nothing to cancel when the start already failed or its count-in is
+    /// over.
+    fn cancel_count_in_by_user(&mut self, r: &TransportRequest) {
+        let cancels = matches!(r, TransportRequest::Stop | TransportRequest::Pause | TransportRequest::TogglePlay | TransportRequest::Record);
+        let now = self.watch_now();
+        // Only of a recording that has not begun: how an ordinary one ended is judged when it is finished.
+        let Some(player) = self.player.as_ref().filter(|player| cancels && player.record_start_undecided()) else { return };
+        let input = self.recorder.as_mut().and_then(|recorder| recorder.failing_at(now));
+        let input = input.or_else(|| player.unconfirmed_at(now).then_some(transit_playback::record::InputFailing::Unconfirmed));
+        let unheard = !player.delivers_at(now);
+        if unheard || input.is_some() {
+            // What this command leaves of the recording is said again with what is wrong.
+            (self.player_requests.unheard, self.player_requests.input_failed) = (unheard, input);
+            self.pass_not_placed = None;
+        } else if !self.midi_transport.from_device {
+            player.cancel_count_in_by_user();
+        }
+    }
+
     /// ResetSession (C12) and the host's own reset of the old document's view and capture.
     fn reset_session(&mut self) {
+        // The new session begins at 0. The audio thread keeps a place of its own for a followed
+        // master's Continue: it is told before the reset's Stop, which writes that place down (#928).
+        if let Some(player) = &self.player {
+            player.begin_followed_session(0);
+        }
         let applied = self.lifecycle_admit(Event::ResetSession, Some(TransportRequest::ResetSession));
         self.account(&applied, None);
         // The reset's Stop, while it is tracked, holds back the replacement session's
@@ -567,6 +640,9 @@ impl StudioApp {
         self.engine.transport.position = self.cursor();
         prime_disk(self.engine.session(), self.engine.transport.position);
         self.admission.reset_position = Some(self.engine.transport.position);
+        self.admission.position_established = false;
+        // What was published as heard is of the session before.
+        self.publish_heard();
         // The new session's view as it was last open here (`project_view`).
         self.project_view_reset();
         let _ = self.sync_player_session();
@@ -699,6 +775,7 @@ impl StudioApp {
         }
         self.set_cursor(at, None);
         self.locate_playing(at);
+        self.resume_following();
         self.engine.transport.position = at;
     }
 }

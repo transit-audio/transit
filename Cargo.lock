@@ -294,7 +294,7 @@ dependencies = [
  "futures-lite",
  "parking",
  "polling",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "slab",
  "windows-sys 0.61.2",
 ]
@@ -325,7 +325,7 @@ dependencies = [
  "cfg-if",
  "event-listener",
  "futures-lite",
- "rustix 1.1.5",
+ "rustix 1.1.6",
 ]
 
 [[package]]
@@ -351,7 +351,7 @@ dependencies = [
  "cfg-if",
  "futures-core",
  "futures-io",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "signal-hook-registry",
  "slab",
  "windows-sys 0.61.2",
@@ -419,7 +419,7 @@ dependencies = [
 
 [[package]]
 name = "audio-bench"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "bytemuck",
  "ctrlc",
@@ -600,7 +600,7 @@ checksum = "43b32313e937c8721c9d17ee9bf60699a6402b4b7c2cb6ac1bee0ffcaa4b4e5e"
 dependencies = [
  "bitflags 2.13.2",
  "polling",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "tracing",
 ]
 
@@ -623,7 +623,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "138efcf0940a02ebf0cc8d1eff41a1682a46b431630f4c52450d6265876021fa"
 dependencies = [
  "calloop 0.14.5",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "wayland-backend",
  "wayland-client",
 ]
@@ -1455,7 +1455,7 @@ version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1bd49230192a3797a9a4d6abe9b3eed6f7fa4c8a8a4947977c6f80025f92cbd8"
 dependencies = [
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "windows-link",
 ]
 
@@ -2809,9 +2809,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "piper"
@@ -2872,7 +2872,7 @@ dependencies = [
  "concurrent-queue",
  "hermit-abi",
  "pin-project-lite",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "windows-sys 0.61.2",
 ]
 
@@ -3294,9 +3294,9 @@ dependencies = [
 
 [[package]]
 name = "rustix"
-version = "1.1.5"
+version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "891efababe418670775f199f0d233d84843c227a0949a883ce15b37c78d6629d"
+checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
 dependencies = [
  "bitflags 2.13.2",
  "errno",
@@ -3393,9 +3393,9 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -3403,18 +3403,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3576,7 +3576,7 @@ dependencies = [
  "libc",
  "log",
  "memmap2",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "thiserror 2.0.21",
  "wayland-backend",
  "wayland-client",
@@ -3899,7 +3899,7 @@ dependencies = [
  "fastrand",
  "getrandom 0.4.3",
  "once_cell",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "windows-sys 0.61.2",
 ]
 
@@ -4096,7 +4096,7 @@ dependencies = [
 
 [[package]]
 name = "transit"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "bytemuck",
  "eframe",
@@ -4133,7 +4133,7 @@ dependencies = [
 
 [[package]]
 name = "transit-au-host"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "log",
  "num-traits",
@@ -4145,7 +4145,7 @@ dependencies = [
 
 [[package]]
 name = "transit-audio-asio"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "log",
  "transit-audio-backend",
@@ -4159,11 +4159,11 @@ dependencies = [
 
 [[package]]
 name = "transit-audio-backend"
-version = "0.8.0"
+version = "0.8.1"
 
 [[package]]
 name = "transit-audio-io"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "bytemuck",
  "libc",
@@ -4171,7 +4171,7 @@ dependencies = [
  "num-traits",
  "once_cell",
  "proptest",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "symphonia",
@@ -4183,7 +4183,7 @@ dependencies = [
 
 [[package]]
 name = "transit-audio-jack"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "libloading 0.7.4",
  "log",
@@ -4207,7 +4207,7 @@ source = "git+https://github.com/transit-audio/transit-libs?rev=6dfb89fa89c16cb4
 
 [[package]]
 name = "transit-audio-wasapi"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "log",
  "transit-audio-backend",
@@ -4221,7 +4221,7 @@ dependencies = [
 
 [[package]]
 name = "transit-automation"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "bytemuck",
  "either",
@@ -4241,7 +4241,7 @@ dependencies = [
 
 [[package]]
 name = "transit-clap-host"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "clap-sys",
  "libloading 0.8.9",
@@ -4260,7 +4260,7 @@ dependencies = [
 
 [[package]]
 name = "transit-cli"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "bytemuck",
  "either",
@@ -4285,7 +4285,7 @@ dependencies = [
 
 [[package]]
 name = "transit-dsp"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "log",
  "once_cell",
@@ -4316,7 +4316,7 @@ dependencies = [
 
 [[package]]
 name = "transit-engine"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "bytemuck",
  "craft-docpath",
@@ -4355,7 +4355,7 @@ dependencies = [
 
 [[package]]
 name = "transit-granular"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "transit-granular",
  "transit-macro-osc-oracle",
@@ -4364,7 +4364,7 @@ dependencies = [
 
 [[package]]
 name = "transit-host-common"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "log",
  "serde",
@@ -4375,7 +4375,7 @@ dependencies = [
 
 [[package]]
 name = "transit-instrument-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "libm",
  "transit-state-record",
@@ -4383,7 +4383,7 @@ dependencies = [
 
 [[package]]
 name = "transit-macro-osc"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "num-traits",
  "transit-macro-osc",
@@ -4393,14 +4393,14 @@ dependencies = [
 
 [[package]]
 name = "transit-macro-osc-oracle"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "transit-math"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "libm",
  "num-traits",
@@ -4418,13 +4418,13 @@ dependencies = [
 
 [[package]]
 name = "transit-midi"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "libc",
  "num-traits",
  "once_cell",
  "proptest",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4434,7 +4434,7 @@ dependencies = [
 
 [[package]]
 name = "transit-midi-io"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "log",
  "midir",
@@ -4447,7 +4447,7 @@ dependencies = [
 
 [[package]]
 name = "transit-mix"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "bytemuck",
  "either",
@@ -4473,7 +4473,7 @@ dependencies = [
 
 [[package]]
 name = "transit-modal-voice"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "transit-macro-osc-oracle",
  "transit-modal-voice",
@@ -4482,7 +4482,7 @@ dependencies = [
 
 [[package]]
 name = "transit-model"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "bytemuck",
  "log",
@@ -4499,14 +4499,14 @@ dependencies = [
 
 [[package]]
 name = "transit-modulator"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "transit-macro-osc-oracle",
 ]
 
 [[package]]
 name = "transit-multiband-dynamics"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "transit-math",
  "transit-state-record",
@@ -4514,7 +4514,7 @@ dependencies = [
 
 [[package]]
 name = "transit-opus"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "cc",
  "thiserror 2.0.21",
@@ -4523,7 +4523,7 @@ dependencies = [
 
 [[package]]
 name = "transit-parametric-eq"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "libm",
  "transit-state-record",
@@ -4531,7 +4531,7 @@ dependencies = [
 
 [[package]]
 name = "transit-playback"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "bytemuck",
  "cpal",
@@ -4564,7 +4564,7 @@ dependencies = [
 
 [[package]]
 name = "transit-plugin-host"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "log",
  "num-traits",
@@ -4579,7 +4579,7 @@ dependencies = [
 
 [[package]]
 name = "transit-random-sequencer"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "transit-macro-osc-oracle",
  "transit-random-sequencer",
@@ -4588,7 +4588,7 @@ dependencies = [
 
 [[package]]
 name = "transit-resample"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "transit-math",
  "transit-rt",
@@ -4597,7 +4597,7 @@ dependencies = [
 
 [[package]]
 name = "transit-resonator"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "transit-macro-osc-oracle",
  "transit-resonator",
@@ -4606,7 +4606,7 @@ dependencies = [
 
 [[package]]
 name = "transit-rt"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "block2 0.6.2",
  "libc",
@@ -4616,7 +4616,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "transit-rt",
  "transit-test-support",
  "windows-sys 0.61.2",
@@ -4625,7 +4625,7 @@ dependencies = [
 
 [[package]]
 name = "transit-sampler-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "libm",
  "transit-instrument-core",
@@ -4636,11 +4636,11 @@ dependencies = [
 
 [[package]]
 name = "transit-state-record"
-version = "0.8.0"
+version = "0.8.1"
 
 [[package]]
 name = "transit-test-support"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "memchr",
  "proc-macro2",
@@ -4652,14 +4652,14 @@ dependencies = [
 
 [[package]]
 name = "transit-texture"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "transit-macro-osc-oracle",
 ]
 
 [[package]]
 name = "transit-time"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -4668,7 +4668,7 @@ dependencies = [
 
 [[package]]
 name = "transit-ui-studio"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -4708,7 +4708,7 @@ dependencies = [
 
 [[package]]
 name = "transit-vst3-host"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "libloading 0.8.9",
  "log",
@@ -5013,7 +5013,7 @@ checksum = "38a91b4eaddff87b1cd1074985e3713da4af2c49742d1b356b2c01670a67a078"
 dependencies = [
  "cc",
  "downcast-rs",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "scoped-tls",
  "smallvec",
  "wayland-sys",
@@ -5026,7 +5026,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3c36a0f861ad76d0901f2800b46321410d9f73f2ea88aac0650d86c32688073"
 dependencies = [
  "bitflags 2.13.2",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "wayland-backend",
  "wayland-scanner",
 ]
@@ -5048,7 +5048,7 @@ version = "0.31.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a52d18780be9b1314328a3de5f930b73d2200112e3849ca6cb11822793fb34d"
 dependencies = [
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "wayland-client",
  "xcursor",
 ]
@@ -5932,7 +5932,7 @@ dependencies = [
  "libc",
  "libloading 0.8.9",
  "once_cell",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "x11rb-protocol",
 ]
 
@@ -5981,7 +5981,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "memchr",
  "proc-macro2",
@@ -6020,9 +6020,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "5.19.0"
+version = "5.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
+checksum = "2da099b19fd41254aef284ef9072100ec53f8f456bad64bd819155c333253b0b"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -6040,7 +6040,7 @@ dependencies = [
  "hex",
  "libc",
  "ordered-stream",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "serde",
  "serde_repr",
  "tracing",
@@ -6079,9 +6079,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.0"
+version = "5.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2990635d09ade6df1868f72f8cac69a876a90981e8bd3c40b1be413f8dc88f40"
+checksum = "6dc816465340e04d4ee24d162b2884cc783a034fa2ab235a7542a6cc6250abdb"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",

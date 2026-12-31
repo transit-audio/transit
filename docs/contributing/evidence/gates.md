@@ -23,7 +23,7 @@ No status check is required on `main`. The ruleset blocks deletion and force pus
 
 The requirements on these pages that nothing enforces, or that are enforced only in part. The maintainer accepted this list on 2026-12-25 as documented limitations. Acceptance records the current state. It does not withdraw the underlying decisions or authorize a reduction in assurance.
 
-1. **Full oracle comparison.** `TRANSIT_FULL_ORACLE=1` compares every sweep point of the texture synthesizer, the modal voice, the meta-modulator and the random sampler with the original; other runs compare every tenth. No workflow runs it on Windows or macOS. On Linux it belongs to the `qualify` job of `release.yml`, for release tags only, through an approved workflow change; until `release.yml` sets the variable, a full run is made by hand.
+1. **Full oracle comparison.** `TRANSIT_FULL_ORACLE=1` compares every sweep point of the texture synthesizer, the modal voice, the meta-modulator and the random sampler with the original; other runs compare every tenth. The `qualify` job of `release.yml` runs it on Linux, on a tag only, and a release publishes only after it passes. No workflow runs it on Windows or macOS, for a landing, or in a manual run of `release.yml` from a branch; there a full run is made by hand.
 2. **Status checks on `main`.** None is required by repository settings ([who enforces the gates](#who-enforces-the-gates-on-main)).
 3. **The release-mode realtime test.** The landing chain runs it; public CI does not ([who enforces the gates](#who-enforces-the-gates-on-main)).
 4. **Ignored tests.** Apart from those that a parent test starts, they run only by hand ([the list](#ignored-tests)).
@@ -76,6 +76,9 @@ Cargo unifies a dependency's features over the packages it is asked for. When on
 - Each platform is resolved as on a machine of that platform, so one run covers all three.
 - The gate models what Cargo builds from `cargo tree`; the head of `xtask/src/feature_leaks.rs` lists what it cannot see (profiles, `RUSTFLAGS`, build scripts that run again, runs of several packages or with `--features`).
 - Bisecting: the 17 commits from 3128a444 to cff8bb4c changed manifests without `Cargo.lock`, and every `--locked` command fails on them. Leave `--locked` out there, or skip them (`git bisect skip 3128a444^..cff8bb4c`); the next commit, 57ff10d4, has the lock file right.
+- Bisecting: the 90 commits from 3be13185 to 49cc67a7 (#846) do not pass `cargo check --locked --workspace --all-targets`. 3be13185 moves the take writer's start gate to `crates/playback/src/record/writer_start.rs` without the two lines that declare and import the module, so `transit-playback` does not compile, library and tests, until 55d0bd38 adds them. 55d0bd38 and 49cc67a7 then fail on errors the first had hidden: two borrows of `self` in one statement in `transit-ui-studio`, and in 55d0bd38 a hand-built recorder in playback's tests without its three new fields. Skip them (`git bisect skip 3be13185^..49cc67a7`); the next commit, 2c06231d, builds.
+- Bisecting: the 3 commits from 983ac0e9 to ccf9a122 (#846) do not build either: one change of a type, committed in parts. 983ac0e9 makes `transit-playback` report a failing input as a value of its own instead of a text while `transit-ui-studio` still stores a text, and ccf9a122 changes what is stored while one line still prints it as text. Skip them (`git bisect skip 983ac0e9^..ccf9a122`); the next commit, 2fc0b630, builds.
+- Bisecting: the 2 commits 730e01ee and 4e440d63 (#846) do not compile the tests of `transit-ui-studio`: `audio_devices/unplaced_host_tests/dead_output_words.rs` compares a path with a text. Skip them (`git bisect skip 730e01ee^..4e440d63`); the next commit, 3726440c, builds. These three ranges are accepted exceptions for commits already on main; the rule that every commit builds by itself is unchanged.
 
 ## Scratch folders in tests
 
@@ -102,7 +105,7 @@ One exemption exists: a data table. A data table is a file that only holds a loo
 | A command that silences content as a side effect (a bounce or commit that mutes, deactivates or hides its source) | A test with unselected clips on the source track, and one with muted and unmuted clips mixed | The notice covers everything the action silences, not only what was selected (`../../escapes/issue-713.md`). |
 | Tier A core or its feature graph | Headless build and tests (#236): `headless-core`, default `hosting`/`devices` off and Tier B `std` on; exact commands below | Core and built-in slots work with no UI or host crates, including in the test dependency graph. Decided, not built (#236): there is nothing to run yet. |
 | Tier B DSP/instrument code or dependencies | Bare-metal compile: `dsp-bare-metal`, `cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p <crate>` for each enrolled crate, plus existing host tests under `std` | No target dependency on std; compile only, no hardware or firmware. New DSP crates enter immediately; existing candidates enter one per retrofit slice. |
-| Anything the audio callback runs (`crates/mix`, `crates/playback`) | `crates/mix/tests/audio_thread_budget/plan_alloc_probe.rs`, `alloc_probe.rs`, `event_alloc_probe.rs`; `measure` in `crates/rt/src/testing.rs` | Zero allocations per block, counted by a counting allocator. |
+| Anything the audio callback runs (`crates/mix`, `crates/playback`) | `crates/mix/tests/audio_thread_budget/plan_alloc_probe.rs`, `event_alloc_probe.rs`, `macro_osc_alloc_probe.rs`; `measure` in `crates/rt/src/testing.rs` | Zero allocations per block, counted by a counting allocator. |
 | Rendering, routing, PDC, sinks | `crates/mix/tests/render_equivalence/plan_parity.rs` against `crates/mix/tests/golden/plan_parity`; `path_pdc.rs`, `output_sinks.rs` | The plan renderer matches the goldens. Offline against realtime is checked only for one session in `output_sinks.rs` (`only_main_falls_back_and_a_path_table_without_routes_adds_nothing`, bit for bit) and one arrival in `path_pdc.rs`; a general parity test is planned. |
 | Sidechain keys | `crates/mix/tests/render_equivalence/sidechain.rs`, `sidechain_hosted.rs` | Key tap, alignment, hosted keyed plug-ins. |
 | Plug-in hosts | Fixture plug-ins behind the `test-hooks` cargo feature (`crates/clap-host`, `crates/vst3-host`); `crates/mix/tests/strip_panics*.rs` | Host behavior (threads, faults, teardown) without third-party plug-ins. |
@@ -206,6 +209,7 @@ Some suites sweep an axis (callback sizes, sample rates and channel counts, seed
 | `TRANSIT_RELEASE_SWEEPS=1` | dsp `print_completeness`: every witness at 44.1 kHz stereo | every witness at 44.1, 48 and 96 kHz, mono and stereo |
 | `TRANSIT_RELEASE_SWEEPS=1` | engine `hostile_params` 2 random cases, `hostile_sessions` 32 | 6 and 96 |
 | `TRANSIT_SCHED_SEEDS=<n>` | 8 seeds per case (corpus 4) | 32 |
+| `TRANSIT_FULL_ORACLE=1` | [oracle null tests](#oracle-null-tests) and self floors: every tenth sweep point | every sweep point, on a tag only |
 
 Shrunk regressions stay in the default whatever the count: the `regression_*` tests in `crates/mix/tests/sched_equivalence.rs` and the `.proptest-regressions` files of the engine's hostile tests. To run a release sweep locally, set the variable for the one suite, for example `TRANSIT_RELEASE_SWEEPS=1 cargo test --locked -p transit-playback --lib system_audio`.
 
@@ -232,29 +236,35 @@ A gate class for ported DSP ([ADR 0033](../../adr/0033-built-in-instruments-muta
 
 ## Ignored tests
 
-No workflow and no landing step passes `--ignored`, so a test marked `#[ignore]` runs only by hand, or as a child process of a test that is not ignored. As of 2026-12-25 a workspace run lists 85 on Windows and 59 on Linux. By reason:
+No workflow and no landing step passes `--ignored`, so a test marked `#[ignore]` runs only by hand, or as a child process of a test that is not ignored. As of 2026-12-29 a workspace run lists 110 on Windows and 84 on Linux. By reason:
 
 | Group | Windows / Linux | Where | Owner | When it runs |
 |---|---|---|---|---|
 | Needs hardware: opens a driver, an endpoint or a MIDI port | 26 / 3 | `audio-asio` 8, `audio-wasapi` 9, `playback` 8 (`player/device/tests.rs` 6, `backend/cpal.rs`, `devices.rs`), `midi-io` 1 | The maintainer, on a machine with the device | When a claim is about a real device ([hardware evidence](hardware-and-ci.md#hardware-evidence)) |
 | Child process of another test | 10 / 7 | `macro-osc-oracle` 7, `vst3-host` 3 | The parent test | In every run of the parent, so it is covered |
 | Exhaustive sweep | 3 / 3 | `dsp/src/loudness_parity_tests.rs` 2, `math/tests/near_tie.rs` 1 | Whoever changes the loudness meter, or the gain conversion in `transit-math` | On demand with that change; no run is scheduled |
-| Timing measurement, bench or printed report | 24 / 24 | `playback` 10, `dsp` 7, `ui-studio` 3, `engine`, `mix`, `model` and `vst3-host` 1 each | Whoever makes the performance claim or needs the report | On demand; it is not a gate |
+| Timing measurement, bench or printed report | 25 / 25 | `playback` 11, `dsp` 7, `ui-studio` 3, `engine`, `mix`, `model` and `vst3-host` 1 each | Whoever makes the performance claim or needs the report | On demand; it is not a gate |
 | Writes a fixture or prints a table | 6 / 6 | `engine` 4 (corpus and fixture writers), `dsp/tests/resonator_shaper_off_digests.rs`, `math/tests/fft_pinned.rs` | The release, for `write_corpus_files` ([releasing](../../releasing.md)); for the others, whoever changes that fixture or table | At each release; otherwise on demand |
-| Known defect or stated limit: the test fails today | 15 / 15 | Listed below | The owner of the issue or known issue, where the list names one | With the fix, which removes the `#[ignore]` |
+| Known defect or stated limit: the test fails today | 39 / 39 | Listed below | The owner of the issue or known issue, where the list names one | With the fix, which removes the `#[ignore]` |
 | Documentation example, not a program | 1 / 1 | `rt/src/testing.rs` | None needed | Never |
 
 Three more need the JACK feature and are in neither count: two in `audio-jack/src/server_tests.rs` that start their own server and one in `audio-jack/src/tests.rs`. Whoever changes the JACK backend runs them by hand on Linux.
 
-The fifteen that fail today:
+The thirty-nine that fail today:
 
 - six reproductions of defects on [#808](https://github.com/transit-audio/transit/issues/808): `engine/tests/recorded_takes/audit_1212.rs`, `mix/src/audit_1212_tests.rs` (two), `playback/src/player/midi_out/sync/tests/audit_1212.rs`, `ui-studio/src/host/gates_audit_tests.rs` (two);
 - `ui-studio/src/automation/pass_gesture_tests.rs` and `pass_stop_tests.rs`, one test each: [#847](https://github.com/transit-audio/transit/issues/847) (a tempo drag splits an automation pass; Play while a stopped pass waits for its last reports drops the hold since the last report);
 - `playback/src/record/tests/start_fallback.rs`, one test: [#846](https://github.com/transit-audio/transit/issues/846);
+- `ui-studio/src/midi_sync/app_follow_session_tests.rs`, one test: [#932](https://github.com/transit-audio/transit/issues/932) (New or Open in the block of the master's Start leaves the old session playing);
+- `ui-studio/src/audio_devices/followed_take_tests.rs`, nine tests: eight on [#940](https://github.com/transit-audio/transit/issues/940) (they ask for what is played after the followed master starts again in the same recording: over a Start, with a Stop or a pause before it or without, over a Continue, over three restarts, with a note held over a Start, and after a note played in a pause; the recording ends at the first Stop or Start, and `followed_end_tests.rs` beside it tests what it keeps up to there) and one on [#941](https://github.com/transit-audio/transit/issues/941) (Record in the same frame as New or Open does nothing and says nothing);
 - `ui-studio/src/tempo_tests.rs`, one test: [#855](https://github.com/transit-audio/transit/issues/855);
 - `mix/src/chase_tests.rs`, one test: known issue [chase-latch-jump-whole-port](../../known-issues/entries/chase-latch-jump-whole-port.md);
 - `playback/src/player/audio/external_chase_tests.rs`, one test: known issue [chase-partial-bank-at-jump](../../known-issues/entries/chase-partial-bank-at-jump.md);
 - `playback/src/player/audio/external_solo_tests.rs`, one test: a muted track's clips hold back the return of pitch bend and mod wheel to rest, a known limit of [ADR 0058](../../adr/0058-one-gain-path-for-the-mixer.md) decision 6, tracked on [#818](https://github.com/transit-audio/transit/issues/818);
+- eight on [#931](https://github.com/transit-audio/transit/issues/931), a note or program on another patch: `playback/src/player/midi_out/refused_tests.rs` (five: a live bank select the output refused, forgotten at a jump and at a Stop; a live and a clip's program, forgotten at a Stop; a bank select refused by live input's own ring), `playback/src/player/audio/external_unmute_bank_tests.rs` (two: the ring full to its last slot; a program handed over before the bank select the ring refused) and `playback/src/player/midi_out/opening_tests.rs` (one: a locate's bank due after a neighbor's program);
+- `playback/src/player/audio/external_silent_release_tests.rs`, three tests of pedals on a silenced hardware track: two on [#818](https://github.com/transit-audio/transit/issues/818), and one on [#931](https://github.com/transit-audio/transit/issues/931) (a press that Stop or a locate discarded counts as sent);
+- `playback/src/player/audio/external_unmute_rule_tests.rs` and `playback/src/player/midi_out/chase_order_tests.rs`, one test each: [#888](https://github.com/transit-audio/transit/issues/888) (an unmute during a locate's reading sends an unchanged program again; the note-off of a withheld note ends a later note of its pitch early);
+- `ui-studio/src/audio_devices/followed_midi_compensation_tests.rs`, one test: a note played between the Record press and the latch of a punch, while a clock at another tempo than the session's is followed, a stated limit of [ADR 0073](../../adr/0073-takes-are-placed-by-a-per-take-placement-reference.md) Part 1.1;
 - `ui-studio/src/audio_devices/hardware_return_placement_tests.rs`, one test: known issue [master-hardware-insert-return-late](../../known-issues/entries/master-hardware-insert-return-late.md);
 - `ui-studio/src/placement_surface_tests.rs`, one test: in a track header the recording timing badge covers the right edge of S and a corner of the letter box of R.
 
@@ -269,13 +279,27 @@ The one rule on repeating a test in qualification. Every other page and record p
   2026-10-29, and no product defect. The escape records are in [`docs/escapes`](../../escapes/), and the
   process is in [`escape-record.md`](escape-record.md).
 - **The only repeats in qualification are for faults where no test ran:**
-  - a build-system fault: `os error 32`, `LNK1104`, a test binary "never executed", `E0463`;
-  - once per CI job, a runner or setup-step fault before any project code ran (checkout, toolchain install,
-    system packages, cache restore);
+  - a build-system fault in a local run: `os error 32`, `LNK1104`, a test binary "never executed", `E0463`;
   - a CI job that GitHub canceled for lack of a runner, with zero steps run: one immediate repeat, then at most
     two more, each at least 30 minutes after the one before. After that the landing is held
-    and the blocker is reported. A job that ran any step and failed is never in this group. Native ARM64
+    and the blocker is reported. A job that ran any step and failed is never in this group (next point). Native ARM64
     realtime qualification remains mandatory. No gate bypasses.
+- **A CI job that ran any step and failed is never rerun, whatever the step.** A failure in a setup step (checkout,
+  toolchain install, system packages, cache restore) is a failed job like any other: it blocks, and its cause is
+  found. What qualifies the change after that is a new commit, or a new run of the workflow on a gate branch, never
+  a rerun of that job. A release is stricter: a failure on the tagged commit blocks it even when another run there
+  is green ([what a release needs](../../releasing.md#what-a-release-needs-before-it-publishes)).
+- **A capacity cancellation on a documentation-only commit is recorded as capacity-canceled, not as passed.**
+  It does not make `main` red for the next landing when all of this holds:
+  - the commit changes only Markdown files;
+  - none of them is consumed by a behavioral, build, packaging or qualification step that needs the canceled
+    job;
+  - the commit before it is qualified;
+  - every documentation and guard check that applies passes;
+  - GitHub canceled the job before any of its steps ran, for lack of a runner.
+
+  The repeats above still apply to the job. This does not satisfy what a [release](../../releasing.md#what-a-release-needs-before-it-publishes)
+  needs before it publishes.
 - **Diagnostic reproduction is permitted, and expected, outside qualification after a failure.** It is not a
   rerun, and what clears a failure is unchanged by it. First save the original output, the commit, the
   environment and the machine's load; the failure stays failed. Then reproduce it in a separate build
@@ -317,7 +341,7 @@ The one rule on repeating a test in qualification. Every other page and record p
   deadline the test sets has no effect and no clock ends a block. A far deadline is still a clock:
   outside the armed gate, "far" only keeps a worker wake from being lost (E66). A hang is a
   guard's failure, never a counted outcome: the seam panics when a held strip is unclaimed for
-  `CLAIM_BOUND` (ten minutes); a test that can leave an unheld strip unresolved runs under a
+  `CLAIM_HANG` (ten minutes); a test that can leave an unheld strip unresolved runs under a
   no-progress guard (`HangGuard` in `crates/mix/tests/common/sched.rs`, `common::stall::HANG`)
   (E72).
 - A test that marks the ASIO host stuck (`Host::set_stuck`) holds the host thread in a request

@@ -56,6 +56,10 @@ pub enum Issue {
     CouldNotRestart,
     /// It reported a processing error (ADR 0064 7.4).
     ProcessingError,
+    /// It put out NaN or infinity and was taken out, built-in or hosted: its track is silent from
+    /// `at`, the timeline position of the first such sample, to the end of the render. `input`: the
+    /// audio it was handed was already invalid or far out of range, so it is not the cause.
+    TakenOut { at: transit_time::Samples, input: bool },
 }
 
 /// One entry of an offline render's report: a hosted insert or instrument and what it reported.
@@ -385,6 +389,11 @@ impl OfflineRender {
                 let plugin = self.specs.iter().find(|x| x.track == track && x.slot == slot).map_or_else(String::new, |x| x.id.clone());
                 out.push(PluginIssue { track, slot, plugin, issue: Issue::ProcessingError });
             }
+            // A built-in has no spec here: its entry takes the name from the session.
+            for x in r.render.taken_out() {
+                let plugin = self.specs.iter().find(|s| s.track == x.track && s.slot == x.slot).map_or_else(String::new, |s| s.id.clone());
+                out.push(PluginIssue { track: x.track, slot: x.slot, plugin, issue: Issue::TakenOut { at: x.at, input: x.input } });
+            }
         }
         // MIDI effect stages report through their own entries.
         out.retain(|x| transit_mix::midi_fx_of_slot(x.slot).is_none());
@@ -453,11 +462,19 @@ fn names(instances: &[OfflineInstance]) -> String {
 }
 
 /// A report entry's text: "Bass: <plug-in> (instrument) could not be created; its slot rendered
-/// silent." (ADR 0018 E.4; the refused state worded as possibly partial).
+/// silent." (ADR 0018 E.4; the refused state worded as possibly partial). A plug-in taken out for
+/// invalid audio: "Bass: <plug-in> (insert 2) put out invalid audio at 1:02.345; the track is
+/// silent from there on."
 #[must_use]
 pub fn issue_entry(s: &transit_model::Session, x: &PluginIssue) -> String {
     let track = s.track(x.track).map_or("A track", |t| t.name.as_str());
-    let name = crate::cmd::midi_effect::hosted_name(&x.plugin);
+    // A built-in's entry carries no id: the session's slot names it.
+    let in_session = || {
+        let t = s.track(x.track)?;
+        let ins = if x.slot == transit_mix::INSTRUMENT_SLOT { t.instrument.as_ref() } else { t.mixer.inserts.get(x.slot)?.as_ref() }?;
+        Some(transit_dsp::plugin_info(&ins.plugin).map_or_else(|| crate::cmd::midi_effect::hosted_name(&ins.plugin), |info| info.name.to_string()))
+    };
+    let name = if x.plugin.is_empty() { in_session().unwrap_or_else(|| "a plug-in".into()) } else { crate::cmd::midi_effect::hosted_name(&x.plugin) };
     let place = if x.slot == transit_mix::INSTRUMENT_SLOT { "instrument".to_string() } else { format!("insert {}", x.slot + 1) };
     let state = match x.issue {
         Issue::NotInstalled => "is not installed; its slot rendered silent",
@@ -466,6 +483,13 @@ pub fn issue_entry(s: &transit_model::Session, x: &PluginIssue) -> String {
         Issue::RefusedState => "did not accept its stored state; it rendered in whatever state it was left in, which may be partly restored",
         Issue::CouldNotRestart => "could not restart; it is silent from that point",
         Issue::ProcessingError => "reported a processing error; those blocks are silent",
+        Issue::TakenOut { at, input } => {
+            // Minutes, seconds and milliseconds from the start of the timeline, rounded down.
+            let ms = (s.sample_rate.seconds(at.max(0)) * 1000.0).floor() as u64;
+            let time = format!("{}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000);
+            let what = if input { "was fed invalid or far too loud audio" } else { "put out invalid audio" };
+            return format!("{track}: {name} ({place}) {what} at {time}; the track is silent from there on.");
+        }
     };
     format!("{track}: {name} ({place}) {state}.")
 }

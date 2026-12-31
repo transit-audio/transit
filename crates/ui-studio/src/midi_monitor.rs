@@ -739,7 +739,9 @@ pub fn led(app: &mut StudioApp, ui: &mut egui::Ui) {
     if level > 0.0 {
         ui.ctx().request_repaint();
     } else {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+        // Unlit, it only has to notice the next message, and the frame already looks for MIDI at
+        // the idle poll: asking sooner set the redraw rate of the whole idle window.
+        ui.ctx().request_repaint_after(crate::midi_learn::IDLE_POLL);
     }
     let font = egui::FontId::proportional(11.0);
     let label = ui.painter().layout_no_wrap("MIDI".into(), font.clone(), TOKENS.text_dim);

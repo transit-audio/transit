@@ -190,6 +190,13 @@ pub(crate) struct Write {
     now: Entry,
 }
 
+impl Write {
+    /// Its place among all the table's writes: larger is later.
+    pub(crate) fn order(&self) -> u64 {
+        self.now.order
+    }
+}
+
 /// One slot's entry as it stood at a press.
 #[derive(Debug, Clone, Copy)]
 struct Override {

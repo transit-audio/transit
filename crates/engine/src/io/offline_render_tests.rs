@@ -42,6 +42,8 @@ struct Log {
     fail_service: AtomicBool,
     /// From this block on (1-based, run-in counted) every block reports a processing error.
     error_from: AtomicUsize,
+    /// This block (1-based, run-in counted) comes out with NaN at its eighth frame.
+    nan_at: AtomicUsize,
     /// The service waits for this before it answers (a stuck service).
     hold_service: Mutex<Option<mpsc::Receiver<()>>>,
     /// The instance says it refused its activation (`Plugin::refused_activation`).
@@ -77,6 +79,9 @@ impl Plugin for Fake {
         log.processed.lock().unwrap().push(std::thread::current().id());
         self.inner.process(io, frames);
         let n = log.blocks.fetch_add(1, Ordering::AcqRel) + 1;
+        if n == log.nan_at.load(Ordering::Acquire) {
+            io[0][7] = f32::NAN;
+        }
         if n == log.ask_at.load(Ordering::Acquire) {
             log.pending.store(true, Ordering::Release);
         }
@@ -633,6 +638,68 @@ fn a_processing_error_during_the_render_is_reported() {
     assert!(issue_entry(&s, &issues[0]).ends_with("reported a processing error; those blocks are silent."));
     drop(render);
     assert!(host.shutdown(STALL));
+}
+
+/// A hosted insert that puts out NaN during the render is taken out as in playback: the track is
+/// silent from the failing block to the end of the render, never the insert's input, and the
+/// render's report names the plug-in, its track and slot and where it happened. An offline render
+/// never calls `MixEngine::reset`, so nothing puts the insert back. It is reported once, as taken
+/// out, not as a processing error.
+/// Negative control: `RangeRender::taken_out` returning an empty list.
+#[test]
+fn a_plugin_taken_out_during_the_render_is_reported_with_its_track_and_time() {
+    let host = host(Config::default());
+    let log = Arc::new(Log::default());
+    // The third block of the range: samples 2048 to 3071.
+    log.nan_at.store(run_in_blocks() + 3, Ordering::Release);
+    let s = session(48_000);
+    let mut render = start(&host, &log, &s, Range::new(0, 8192));
+    let out = run(&mut render).unwrap();
+    assert_eq!(out.len(), 8192);
+    assert!(out[1024..2048].iter().all(|x| *x != 0.0 && *x == out[2047]), "the insert at work before it fails");
+    assert!(out[2048..].iter().all(|x| *x == 0.0), "silent from the failing block to the end");
+    let issues = render.issues();
+    assert_eq!(issues.iter().map(|x| (x.slot, x.issue)).collect::<Vec<_>>(), vec![(0, Issue::TakenOut { at: 2048 + 7, input: false })]);
+    assert_eq!(issue_entry(&s, &issues[0]), format!("Keys: {ID} (insert 1) put out invalid audio at 0:00.042; the track is silent from there on."));
+    // An insert handed audio that was already out of range is not named as the cause; the time is
+    // minutes, seconds and milliseconds.
+    let fed = PluginIssue { issue: Issue::TakenOut { at: 62_345 * 48, input: true }, ..issues[0].clone() };
+    assert_eq!(
+        issue_entry(&s, &fed),
+        format!("Keys: {ID} (insert 1) was fed invalid or far too loud audio at 1:02.345; the track is silent from there on.")
+    );
+    drop(render);
+    assert!(host.shutdown(STALL));
+}
+
+/// The same for a built-in insert, which no hosted instance stands for: a Gain that lifts a clip at
+/// the float limit overflows, is taken out and is named from the session.
+/// Negative control: the report listing hosted plug-ins only.
+#[test]
+fn a_builtin_taken_out_during_the_render_is_named_from_the_session() {
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Keys"));
+    s.pool.insert(
+        SourceId(900),
+        Arc::new(SourceAudio::new(transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![vec![f32::MAX; 8192]] })),
+    );
+    let id = s.new_clip_id();
+    let tr = s.track_mut(t).unwrap();
+    tr.playlist_mut().unwrap().clips.push(Clip::audio(id, "loud", SourceId(900), 0, 0, 8192));
+    let mut gain = Insert::new("gain");
+    gain.params.insert("gain".into(), 6.0);
+    tr.mixer.inserts[0] = Some(gain);
+    let mut render = OfflineRender::start_on(None, hooks::production(), RangeRender::prepare(&s, None, Range::new(0, 4096), 1024), "Export");
+    let out = run(&mut render).unwrap();
+    assert!(out.iter().all(|x| *x == 0.0), "silent from the first block");
+    let issues = render.issues();
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(matches!(issues[0], PluginIssue { slot: 0, issue: Issue::TakenOut { at: 0..1024, input: false }, .. }), "{issues:?}");
+    let entry = issue_entry(&s, &issues[0]);
+    assert!(
+        entry.starts_with("Keys: Gain (insert 1) put out invalid audio at 0:00.0") && entry.ends_with("; the track is silent from there on."),
+        "{entry}"
+    );
 }
 
 /// A session without hosted plug-ins never reaches the plug-in host (`host` stays `None`).

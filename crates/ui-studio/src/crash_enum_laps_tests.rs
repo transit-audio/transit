@@ -103,7 +103,7 @@ fn a_valid_journal_beside_a_shortened_audio_lead_recovers_the_passs_take_numbers
     };
     // A note played 100 frames after the press (1,000 before the latch), released 50 later.
     let latch = Latch { output_frame: OUTPUT_FRAME, position: LATCH, device_rate: RATE, session_rate: RATE };
-    let rec = |frame, msg| Record { frame, track: keys, channel: 0, approximate: false, msg, lead: 0, unmapped: false, press: true };
+    let rec = |frame, msg| Record { frame, track: keys, channel: 0, approximate: false, msg, lead: 0, tempo_shift: 0, unmapped: false, press: true };
     let records =
         [rec(OUTPUT_FRAME - 1_000, Msg::NoteOn { pitch: 60, velocity: 90 }), rec(OUTPUT_FRAME - 950, Msg::NoteOff { pitch: 60, velocity: 0 })];
     let mut w = Writer::new(journal);

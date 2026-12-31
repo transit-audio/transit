@@ -253,6 +253,7 @@ fn recovered(name: &str, pass: &Pass, offsets: &[i64]) -> (String, usize) {
                 approximate: false,
                 msg: Msg::NoteOn { pitch, velocity: 90 },
                 lead: 0,
+                tempo_shift: 0,
                 unmapped: false,
                 press: false,
             };

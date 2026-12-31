@@ -160,7 +160,7 @@ pub fn default_button(ui: &mut Ui, text: &str) -> (Response, ButtonLayout) {
     let p = ui.painter();
     p.rect_filled(rect, c::RADIUS_CONTROL, fill);
     p.text(rect.center(), Align2::CENTER_CENTER, text, c::DEFAULT_BUTTON_FONT.font_id(ui.ctx()), ink);
-    let focused = resp.has_focus();
+    let focused = crate::widgets::value_typing::holds_keyboard(&resp);
     (resp, ButtonLayout { rect: r4(rect), fill, ink, text: text.to_string(), default: true, enabled, focused })
 }
 
@@ -197,7 +197,7 @@ fn button_sensed(ui: &mut Ui, text: &str, sense: Sense) -> (Response, ButtonLayo
         text: text.to_string(),
         default: false,
         enabled: ui.is_enabled(),
-        focused: resp.has_focus(),
+        focused: crate::widgets::value_typing::holds_keyboard(&resp),
     };
     (resp, layout)
 }
@@ -474,7 +474,8 @@ impl ContextMenu {
         let ctx = self.popup.ctx().clone();
         let id = self.popup.get_id();
         let anchor = id.with("keyboard_anchor");
-        let pressed = response.has_focus() && crate::shortcuts::pressed(&ctx, crate::shortcuts::Action::OpenContextMenu);
+        let pressed =
+            crate::widgets::value_typing::holds_keyboard(response) && crate::shortcuts::pressed(&ctx, crate::shortcuts::Action::OpenContextMenu);
         if pressed {
             ctx.data_mut(|d| d.insert_temp(anchor, at));
         } else if self.secondary || !egui::Popup::is_id_open(&ctx, id) {

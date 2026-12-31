@@ -392,9 +392,10 @@ pub(super) fn kind_params(kind: CtrlKind, mut p: Value) -> Value {
     p
 }
 
-/// The tick under `x`, on the grid when it snaps, inside the clip's edited span.
+/// The tick under `x`, on the grid when it snaps, inside the clip's edited span: the part of a
+/// trimmed loop's cycle before the clip's start included (#988).
 fn tick_at(map: &Map, cv: &ClipView, x: f32) -> i64 {
-    map.round(map.tick(x)).clamp(0, cv.len.saturating_sub(1).max(0))
+    map.round(map.tick(x)).clamp(cv.first, cv.len.saturating_sub(1).max(cv.first))
 }
 
 /// The controller lane, and the "also in this clip" chip over it (registered between the lane and
@@ -451,7 +452,7 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
             if end <= point.tick {
                 continue;
             }
-            let region = Rect::from_min_max(pos2(map.x(point.tick.max(0)), rect.min.y), pos2(map.x(end), rect.max.y)).intersect(rect);
+            let region = Rect::from_min_max(pos2(map.x(point.tick.max(cv.first)), rect.min.y), pos2(map.x(end), rect.max.y)).intersect(rect);
             if region.is_positive() {
                 painter.rect_filled(region, 0.0, TOKENS.accent.gamma_multiply(0.18));
                 layout.sustain.push(r4(region));
@@ -612,7 +613,7 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
                     let _ = app.run("midi.cc_ramp", with(p));
                 }
             }
-            None if near(pos).is_none() && rect.contains(pos) && cv.len > 0 => {
+            None if near(pos).is_none() && rect.contains(pos) && cv.len > cv.first => {
                 let value = drawn(rect, kind, pos.y, free).value;
                 let _ = app.run("midi.cc_add", with(json!({"clip": clip.0, "tick": tick, "channel": channel, "value": value})));
             }

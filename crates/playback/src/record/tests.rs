@@ -416,7 +416,12 @@ fn recorder(shared: &Arc<Shared>) -> Recorder {
         sample_format: None,
         writer: None,
         unplaced: None,
+        apart: Vec::new(),
+        files: Vec::new(),
+        restarts: pass_writer::Restarts::default(),
+        silent: false,
         seen: (0, Instant::now()),
+        delivered: None,
     }
 }
 
@@ -1065,7 +1070,9 @@ mod press_line;
 mod press_mapping;
 mod press_writer;
 mod start_fallback;
+mod starved_worker;
 mod take_origin_writer;
+mod undecided_audio;
 
 /// The duplex input ordinal is eligible only where each device cycle's capture precedes its render
 /// (ASIO, JACK): a paired input whose capture and render loops are separate (paired WASAPI) publishes
@@ -1090,10 +1097,50 @@ fn only_an_input_whose_capture_precedes_its_render_publishes_its_position() {
     }
 }
 
-/// ADR 0062 section 6: a Failed stage finishes the writer's start as Cancelled does, without
-/// waiting for an input mapping, and stops the capture; CountingIn and Waiting wait as Pending.
+/// ADR 0062 section 6, ADR 0073's amendment for #846: CountingIn and Waiting wait as Pending. A
+/// Failed stage decides the writer's start without waiting for an input mapping, and does not end
+/// the recording: the capture goes on into the take's kept file until Stop.
 #[test]
 fn failed_finishes_the_writer_start() {
+    let (key, _, now) = recording_map();
+    let shared = Shared::new(CaptureRing::new(32));
+    shared.start_capture();
+    shared.first_frame.store(0, Ordering::Release);
+    let path = transit_test_support::TestDir::file("failed-finishes-start", "wav").to_path_buf();
+    let kept = transit_model::refused_start_file(&path);
+    let mut takes = vec![TakeWriter::create(TrackId(1), vec![0], path.clone(), 48_000).unwrap()];
+    let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(5));
+    let reader = control.prepare().unwrap();
+    let ticket = reader.ticket();
+    let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
+    let mut gate = WriterStart::new(reader.clone(), start::History::new(1, 24), input_start);
+    assert_eq!(gate.finished(), Ok(false), "a pending start waits");
+    assert!(publisher.counting_in(ticket));
+    gate.write(&shared, &mut takes, &[0.25; 8], 1).unwrap();
+    assert_eq!(gate.finished(), Ok(false), "a count-in waits as Pending does");
+    assert!(publisher.waiting(ticket));
+    gate.write(&shared, &mut takes, &[0.5; 8], 1).unwrap();
+    assert_eq!(gate.finished(), Ok(false), "a clock wait waits as Pending does");
+    assert!(!mapping.service(Some(&recording_history(key)), Some(now)), "nothing to map before the start");
+    assert!(publisher.fail(ticket, Some(start::StartFailure::Clock)));
+    // No mapping was serviced since: the writer does not wait for one.
+    assert_eq!(gate.finished(), Ok(true), "Failed decides the writer's start");
+    gate.write(&shared, &mut takes, &[0.75; 8], 1).unwrap();
+    assert!(shared.armed(), "the capture goes on until Stop");
+    assert!(mapping.service(Some(&recording_history(key)), Some(now)), "the mapping ends");
+    let ((left, problem), unplaced) = close_pass(takes, Some(gate));
+    assert!(left.is_empty() && problem.is_none());
+    assert_eq!(unplaced.expect("kept").reason, start::StartFailure::Clock.reason());
+    assert_eq!(decode(&kept).remove(0), [[0.25; 8], [0.5; 8], [0.75; 8]].concat(), "before the failure and after it");
+    let _ = std::fs::remove_file(&kept);
+}
+
+/// The writer's own defense for a pass without one audio take: with nothing to keep, a Failed stage
+/// stops the capture. Arming never makes such a pass: Record with no record-enabled track is refused
+/// before a recorder is armed, which the host's
+/// `a_refused_transport_command_fails_at_once_with_its_reason` proves.
+#[test]
+fn a_failed_start_without_any_take_stops_the_capture() {
     let (key, _, now) = recording_map();
     let shared = Shared::new(CaptureRing::new(32));
     shared.start_capture();

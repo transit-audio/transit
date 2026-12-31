@@ -293,6 +293,7 @@ fn take_on(t: &mut T, track: TrackId, tag: &str, approximate: bool, at_finish: b
         midi_expected: false,
         midi_tracks: Vec::new(),
         unplaced: None,
+        followed: None,
     });
     t.app.finished_test_takes = Some((vec![(track, take.0.to_path_buf())], None));
     t.app.test_approximate_start = approximate;
@@ -375,6 +376,7 @@ fn recording_stop(count: u32) {
         midi_expected: false,
         midi_tracks: Vec::new(),
         unplaced: None,
+        followed: None,
     });
     t.app.finished_test_takes = Some((vec![(track, take.0.to_path_buf())], None));
     crate::host::testing::set_guard_recording(&mut t.app, true);
@@ -572,6 +574,7 @@ fn cycle_recording_ends_at_its_lap_limit_with_every_lap_a_take_issue_522() {
         },
         approximate: false,
         lead: 0,
+        tempo_shift: 0,
         unmapped: false,
         press: false,
         ticket: 0,

@@ -10,10 +10,10 @@ use crate::take_placement::{LeadPiece, PassPress, TrackPieces, TrackShift};
 const S: Samples = 960;
 
 fn on(track: TrackId, offset: Samples, pitch: u8) -> RecEvent {
-    RecEvent { track, channel: 0, offset, msg: Msg::NoteOn { pitch, velocity: 90 } }
+    RecEvent { track, channel: 0, offset, tempo_shift: 0, msg: Msg::NoteOn { pitch, velocity: 90 } }
 }
 fn off(track: TrackId, offset: Samples, pitch: u8) -> RecEvent {
-    RecEvent { track, channel: 0, offset, msg: Msg::NoteOff { pitch, velocity: 0 } }
+    RecEvent { track, channel: 0, offset, tempo_shift: 0, msg: Msg::NoteOff { pitch, velocity: 0 } }
 }
 
 /// Each built clip of `track` through `prepare`: (range start, note starts on the timeline), with

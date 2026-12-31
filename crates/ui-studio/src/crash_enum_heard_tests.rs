@@ -98,7 +98,7 @@ fn journal_bytes(dir: &Path, keys: TrackId, head: Head) -> (Vec<u8>, Vec<usize>,
     for (i, &(at, lead, pitch, on)) in NOTES.iter().enumerate() {
         let msg = if on { Msg::NoteOn { pitch, velocity: 90 } } else { Msg::NoteOff { pitch, velocity: 0 } };
         let frame = u64::try_from(i64::try_from(OUTPUT_FRAME).unwrap() + at).unwrap();
-        let r = Record { frame, track: keys, channel: 0, approximate: false, msg, lead, unmapped: false, press: false };
+        let r = Record { frame, track: keys, channel: 0, approximate: false, msg, lead, tempo_shift: 0, unmapped: false, press: false };
         w.append(&header, &[r], i + 1).unwrap();
         kinds.push(Kind::Record);
         if i == 1 && head == Head::Latched {

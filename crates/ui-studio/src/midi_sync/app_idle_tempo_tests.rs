@@ -32,6 +32,7 @@ impl Rig {
         r.until("the port is hosted and acknowledged", |r| {
             r.app.player.as_ref().unwrap().midi_sync_status().ports.first().is_some_and(|p| p.status == Status::Stopped)
         });
+        r.until_session_plays();
         (r, out)
     }
 

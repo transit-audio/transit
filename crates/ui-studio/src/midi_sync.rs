@@ -18,6 +18,7 @@ pub(crate) mod clock_tempo;
 pub(crate) mod commands;
 pub(crate) mod ext;
 pub(crate) mod follow;
+pub(crate) mod follow_cycle;
 pub(crate) mod follow_record;
 pub(crate) mod follow_rows;
 pub(crate) mod follow_wait;
@@ -292,7 +293,7 @@ impl StudioApp {
         Some(if self.render_in_progress() {
             crate::finish::REALTIME_REFUSED_TRANSPORT.to_owned()
         } else if self.player.is_some() && self.lifecycle.faulted {
-            transit_playback::PlayerError::Faulted.to_string()
+            self.fault_refusal()
         } else {
             REFUSED_NOT_EXCLUSIVE.to_owned()
         })
@@ -576,17 +577,25 @@ mod app_clock_tempo_tests;
 #[cfg(test)]
 mod app_follow_admission_tests;
 #[cfg(test)]
+mod app_follow_cycle_tests;
+#[cfg(test)]
 mod app_follow_ingress_tests;
 #[cfg(test)]
 mod app_follow_record_tests;
 #[cfg(test)]
 mod app_follow_recovery_tests;
 #[cfg(test)]
+mod app_follow_restart_tests;
+#[cfg(test)]
 mod app_follow_rig_tests;
 #[cfg(test)]
 mod app_follow_send_tests;
 #[cfg(test)]
+mod app_follow_session_tests;
+#[cfg(test)]
 mod app_follow_tests;
+#[cfg(test)]
+mod app_follow_view_tests;
 #[cfg(test)]
 mod app_idle_tempo_tests;
 #[cfg(test)]

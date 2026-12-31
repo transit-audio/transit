@@ -99,7 +99,7 @@ fn a_refused_pass_still_says_the_midi_press_loss_it_prepared() {
         let events = if keys_built {
             notes(keys, &[0], L / 2)
         } else {
-            vec![RecEvent { track: keys, channel: 0, offset: L / 2, msg: Msg::NoteOff { pitch: 60, velocity: 0 } }]
+            vec![RecEvent { track: keys, channel: 0, offset: L / 2, tempo_shift: 0, msg: Msg::NoteOff { pitch: 60, velocity: 0 } }]
         };
         let shifts = [TrackShift { track: keys, shift: 0 }];
         let from = e.notices().mark();

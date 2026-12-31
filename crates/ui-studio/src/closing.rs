@@ -201,8 +201,9 @@ impl StudioApp {
             // or a real-time render plays the live document and players, so the session's own
             // answer stands, and a change it had not recorded asks after the render is cancelled
             // (`answer_quit_question`).
-            let own_copy = self.finish.render.is_none() && self.finish.realtime.running.is_none();
-            let dirty = crate::automation::unfinished(self) || if own_copy { self.unsaved_changes() } else { self.engine.is_dirty() };
+            self.player_requests.saves_stored_states = None;
+            let dirty =
+                crate::automation::unfinished(self) || if self.renders_the_document() { self.engine.is_dirty() } else { self.unsaved_changes() };
             let back = self.dialog.take().map(Box::new);
             self.dialog = Some(crate::Dialog::QuitRendering { dirty, back, noun, phase: QuitPhase::Running });
             self.close.asked_at = Some(self.close_now());
@@ -601,18 +602,27 @@ pub(crate) fn quit_question_ask(app: &StudioApp) -> Option<crate::chrome::Ask<'s
     let running = running_render(app);
     let phase = if *phase == QuitPhase::Running && running.is_none() { QuitPhase::Finished } else { *phase };
     let running = running.map(|(r, _)| r).unwrap_or_default();
-    Some(quit_question_text(&app.engine.session().name, &running, noun, *dirty, phase))
+    let mut ask = quit_question_text(&app.engine.session().name, &running, noun, *dirty, phase);
+    // It offers to save: what the save would keep is said here too (#846).
+    if let (true, Some(sentence), Some(detail)) = (*dirty, app.stored_states_sentence(), &mut ask.detail) {
+        *detail = format!("{detail} {sentence}");
+    }
+    Some(ask)
 }
 
 /// The quit question while a render runs (the chrome's modal: Enter is the default, Escape is
 /// Cancel). It stays up until it is answered: when the render finishes under it, its detail says so,
 /// and from the next frame it is the save question if the render left unsaved changes (a freeze).
 pub fn quit_question(app: &mut StudioApp, ctx: &egui::Context) {
-    let Some(ask) = quit_question_ask(app) else { return };
+    if !matches!(app.dialog, Some(crate::Dialog::QuitRendering { .. })) {
+        return;
+    }
     if crate::automation::question_waits(app) {
         ctx.request_repaint();
         return;
     }
+    app.look_for_stored_states();
+    let Some(ask) = quit_question_ask(app) else { return };
     if let Some(choice) = crate::chrome::modal(ctx, quit_question_id(), &ask) {
         app.answer_quit_question(choice);
         return;
@@ -626,10 +636,21 @@ pub fn quit_question(app: &mut StudioApp, ctx: &egui::Context) {
         log::info!("close: the render finished under the quit question");
         *phase = QuitPhase::Finished;
         *dirty |= now_dirty;
+        // A print edits the session as it finishes: on an output that has stopped the plug-ins may not
+        // belong to it any more.
+        if app.output_stopped() {
+            app.player_requests.saves_stored_states = None;
+        }
     }
 }
 
 impl StudioApp {
+    /// A print or a real-time render runs, which plays the live document and its players; an export
+    /// renders its own copy of the session.
+    pub(crate) fn renders_the_document(&self) -> bool {
+        self.finish.render.is_some() || self.finish.realtime.running.is_some()
+    }
+
     /// The quit question's answer. Cancel puts the covered dialog back and cancels nothing. A
     /// quitting answer waits for a take's Stop to land, then cancels the render if it still runs (a
     /// stepped render refuses every command, the Save included) and saves when asked: a Save that
@@ -695,7 +716,9 @@ impl StudioApp {
 /// open, and the render cannot be brought back.
 pub fn save_failed_text(why: Option<&str>, noun: &str) -> String {
     match why {
-        Some(why) => format!("Not saved: {}. The {noun} was cancelled; transit stays open.", why.trim_end_matches('.')),
+        Some(why) => {
+            format!("Not saved: {}. The {noun} was cancelled; transit stays open.", why.trim_start_matches("Not saved: ").trim_end_matches('.'))
+        }
         None => format!("Not saved. The {noun} was cancelled; transit stays open."),
     }
 }

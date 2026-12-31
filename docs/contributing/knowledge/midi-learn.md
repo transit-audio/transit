@@ -77,7 +77,9 @@ resolve both stores, hand the worker the specs, take the events, apply them, wri
 epoch of the spec list; a stale one is dropped. A move uses `set_value_merged` with one key for the whole gesture (`midi:gesture`), the
 same setter a mouse drag uses, so a sweep, even of several controls together, is one undo step; it ends when the controller has been still for
 `GESTURE_END_S` (0.4 s of UI time, injected in tests) or a write pass holds the merge. A button press runs
-`mix.mute`, `mix.solo` or `mix.record_arm`. Session `midi.map` and `midi.unmap` are undoable commands; the
+`mix.mute`, `mix.solo` or `mix.record_arm`. A press mapped to the Master's mute runs no command: the Master
+has no mute, a mapping to it from an earlier build is kept and does nothing, and the status line says so at
+that mapping's first press. Session `midi.map` and `midi.unmap` are undoable commands; the
 profile is per machine and makes no undo step.
 
 ## Plug-in parameters (slice 2)

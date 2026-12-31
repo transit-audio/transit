@@ -189,6 +189,7 @@ impl Job {
             let live = LiveInput {
                 input,
                 input_offset: 0,
+                withheld: &crate::withheld_input::NONE,
                 monitor_only: *monitor_only,
                 follow_span: *follow_span,
                 recording: *recording,
@@ -1302,6 +1303,8 @@ pub(crate) mod tests;
 mod graph_tests;
 #[cfg(test)]
 mod latency_away_tests;
+#[cfg(test)]
+mod silenced_tests;
 #[cfg(test)]
 pub(crate) use tests::switches;
 

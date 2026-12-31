@@ -106,6 +106,18 @@ fn disagreeing_or_absent_pieces_give_the_files_lead_linearly_marked() {
     assert_eq!(est(&hollow), want, "an empty piece");
 }
 
+/// The file says that it is not placed (#846): no plan places it, agreeing or not.
+#[test]
+fn a_take_whose_file_says_not_placed_is_never_placed() {
+    let o = TakeOrigin { flags: flags::FINALIZED | flags::PRESS_LOST | flags::NOT_PLACED, lead_frames: 0, ..origin() };
+    let mut none = plan();
+    none.takes[0].press_lead.clear();
+    none.takes[0].press_frames = Some(0);
+    for plan in [none, plan()] {
+        assert!(matches!(run(&plan, Origin::Verified(o)), Outcome::Unplaced(_)));
+    }
+}
+
 #[test]
 fn a_zero_lead_places_from_the_latch_and_says_why() {
     let zero = TakeOrigin { flags: flags::FINALIZED | flags::ZERO_LEAD, lead_frames: 0, ..origin() };
@@ -131,11 +143,15 @@ fn a_zero_lead_places_from_the_latch_and_says_why() {
 fn a_shortened_lead_says_its_beginning_was_unavailable() {
     let short = TakeOrigin { flags: flags::FINALIZED | flags::SHORTENED, ..origin() };
     let p = placed(run(&plan(), Origin::Verified(short)));
-    assert_eq!((p.press_lead, p.approximate, p.note), (plan().takes[0].press_lead.clone(), true, Some(SHORTENED)));
+    // The lead the file holds agrees with the plan's pieces: it lies where it was played, though it is
+    // not all there.
+    assert_eq!((p.press_lead, p.approximate, p.note), (plan().takes[0].press_lead.clone(), false, Some(SHORTENED)));
+    let degraded = TakeOrigin { flags: short.flags | flags::DEGRADED_CLOCK, ..short };
+    assert!(placed(run(&plan(), Origin::Verified(degraded))).approximate, "its latch was estimated");
     let mut none = plan();
     none.takes[0].press_lead.clear();
     let p = placed(run(&none, Origin::Verified(short)));
-    assert_eq!((p.press_lead, p.note), (linear(48_000, 1_000), Some(SHORTENED_ESTIMATED)));
+    assert_eq!((p.press_lead, p.approximate, p.note), (linear(48_000, 1_000), true, Some(SHORTENED_ESTIMATED)));
 }
 
 #[test]
@@ -192,4 +208,30 @@ fn a_converted_rate_lead_agrees_at_its_q() {
     p.takes[0].press_lead = vec![LeadPiece { at: 48_000 - 1_919, len: 1_919 }];
     let est = placed(run(&p, Origin::Verified(o)));
     assert_eq!((est.press_lead, est.approximate), (linear(48_000, 2_089), true), "raw frames are not session samples");
+}
+
+/// A take that is placed is never called unplaced because a part of it is in another file: the
+/// sentence says which part, how much, and where it is or that it is lost, and only what is true.
+#[test]
+fn a_part_that_is_not_in_the_take_is_said_with_its_size_and_its_place() {
+    let file = PathBuf::from("Audio Files/Vox_01 unplaced.wav");
+    let apart = Apart { placed: true, beginning: true, frames: 3_840, rate: 48_000, file: Some(file.clone()), held: 3_840, known: true };
+    let shown = file.display();
+    assert_eq!(
+        apart_text(&apart),
+        format!("The take was placed, but its first 3840 frames (80 ms) are not in it. They were kept in a separate file at {shown}.")
+    );
+    assert_eq!(
+        apart_text(&Apart { beginning: false, held: 960, ..apart.clone() }),
+        format!(
+            "The take was placed, but its last 3840 frames (80 ms) are not in it. 2880 frames (60 ms) of them are lost; the others were kept in a separate file at {shown}."
+        )
+    );
+    assert_eq!(
+        apart_text(&Apart { placed: false, file: None, held: 0, ..apart.clone() }),
+        "The take's file does not hold everything: its first 3840 frames (80 ms) are not in it. They are lost: they could not be written."
+    );
+    // Where the recording began is not known: what is counted is said, and that more may be missing.
+    let said = apart_text(&Apart { known: false, ..apart });
+    assert!(said.contains("3840 frames (80 ms)") && said.ends_with(" Whether more of it is missing is not known."), "{said}");
 }

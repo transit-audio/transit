@@ -17,7 +17,12 @@ key = "Delete"
 [[entry]]
 id = "mixer_strip.mute"
 name = "Mute (M)"
-text = "Silences the track without changing its fader. On a group: silences every track in it, soloed or not. On a VCA: silences every track assigned to it, and every track in a group assigned to it. Right-click to map it to a MIDI controller."
+text = "Silences the track without changing its fader. On a group: silences every track in it, soloed or not. On a VCA: silences every track assigned to it, and every track in a group assigned to it. Right-click to map it to a MIDI controller. The Master has no mute."
+
+[[entry]]
+id = "mixer_strip.master_mute"
+name = "Mute (M), Master"
+text = "The Master has no mute: this M is grayed out and does nothing. A MIDI control mapped to it does nothing either, and the Master has no Mute automation lane. Mono, Dim and Ref beside it change only what you hear."
 
 [[entry]]
 id = "mixer_strip.solo"

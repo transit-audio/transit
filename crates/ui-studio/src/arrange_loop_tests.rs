@@ -4,25 +4,74 @@ use crate::tests::*;
 fn the_loop_handle_is_the_header_corner_clear_of_the_trim_edge_and_the_move_area() {
     use crate::arrange::{DragKind, loop_ghosts, zone};
     use egui::pos2;
-    // A 200-point wide clip at x 100..300, y 50..110 (the header strip is its top 14 points).
+    // A 200-point wide clip at x 100..300, y 50..110 (the header strip is its top 18 points).
     let r = [100.0, 50.0, 300.0, 110.0];
     assert_eq!(zone(r, pos2(290.0, 55.0), false), DragKind::Loop, "upper right of the header");
-    assert_eq!(zone(r, pos2(281.0, 63.0), false), DragKind::Loop, "the zone is 20 points wide, the strip tall");
+    // The zone runs from 26 points before the right edge to the trim edge, over the whole strip.
+    for y in 50..=68 {
+        for x in [274.0, 280.0, 293.5] {
+            assert_eq!(zone(r, pos2(x, y as f32), true), DragKind::Loop, "at {x}, {y}");
+        }
+        assert_eq!(zone(r, pos2(273.5, y as f32), true), DragKind::Move, "before the zone, at {y}");
+        assert_eq!(zone(r, pos2(294.0, y as f32), true), DragKind::TrimEnd, "the trim edge, at {y}");
+    }
+    assert_eq!(zone(r, pos2(290.0, 68.5), false), DragKind::Move, "just under the strip");
     assert_eq!(zone(r, pos2(299.0, 55.0), false), DragKind::TrimEnd, "the right edge still trims, in the header too");
     assert_eq!(zone(r, pos2(294.0, 55.0), false), DragKind::TrimEnd, "up to the edge width");
     assert_eq!(zone(r, pos2(290.0, 80.0), false), DragKind::Move, "below the strip: move");
     assert_eq!(zone(r, pos2(270.0, 55.0), false), DragKind::Move, "the rest of the header moves");
     assert_eq!(zone(r, pos2(200.0, 55.0), false), DragKind::Move);
     assert_eq!(zone(r, pos2(101.0, 55.0), false), DragKind::TrimStart);
-    // A narrow clip keeps a move area between the edges and the loop zone.
+    // On a narrow clip the zone is a third of the width, so a move area stays between the edges.
+    let third = [0.0, 0.0, 60.0, 60.0];
+    assert_eq!(zone(third, pos2(40.0, 5.0), false), DragKind::Loop);
+    assert_eq!(zone(third, pos2(39.5, 5.0), false), DragKind::Move);
     let n = [0.0, 0.0, 24.0, 60.0];
     assert_eq!(zone(n, pos2(12.0, 5.0), false), DragKind::Move);
     assert_eq!(zone(n, pos2(23.0, 5.0), false), DragKind::TrimEnd);
+    // A clip shorter than a row's (one in a take lane) trims at its edges and moves everywhere else.
+    for h in [16.0, 21.5] {
+        let short = [100.0, 50.0, 300.0, 50.0 + h];
+        for y in [51.0, 55.0, 60.0, 65.5] {
+            assert_eq!(zone(short, pos2(290.0, y), true), DragKind::Move, "{h} tall at {y}: no loop corner, no fade");
+        }
+        assert_eq!(zone(short, pos2(299.0, 55.0), true), DragKind::TrimEnd, "{h} tall still trims");
+    }
     // The ghosts: whole repeats, then a tail trimmed at the drop point; nothing at or before the end.
     assert_eq!(loop_ghosts(100, 100, 450), vec![(100, 200), (200, 300), (300, 400), (400, 450)]);
     assert_eq!(loop_ghosts(100, 100, 300), vec![(100, 200), (200, 300)]);
     assert!(loop_ghosts(100, 100, 100).is_empty());
     assert!(loop_ghosts(100, 100, 40).is_empty());
+}
+
+/// The clip of the shortest row (Mini, 24 points) can be looped, moved and trimmed: its loop zone is
+/// the corner of its header, the rest of the header and the points under it move, and it has no
+/// fade corner, as its body is too short to show a fade.
+#[test]
+fn a_clip_on_the_shortest_row_has_a_loop_corner_and_room_to_move_it_by() {
+    use crate::arrange::{DragKind, zone};
+    use egui::pos2;
+    let mini = f32::from(transit_model::TrackHeight::MIN_POINTS) - 2.0;
+    for w in [40.0_f32, 60.0, 200.0] {
+        let r = [100.0, 50.0, 100.0 + w, 50.0 + mini];
+        let run = 26.0_f32.min(w / 3.0);
+        for audio in [false, true] {
+            let at = |x: f32, y: f32| zone(r, pos2(x, y), audio);
+            for y in [50.0, 59.0, 68.0] {
+                assert_eq!(at(r[2] - 6.5, y), DragKind::Loop, "{w} wide, at {y}");
+                assert_eq!(at(r[2] - run + 0.5, y), DragKind::Loop, "{w} wide, at {y}");
+                assert_eq!(at(r[2] - run - 0.5, y), DragKind::Move, "{w} wide, at {y}: the header before the corner");
+            }
+            for y in [68.5, 70.0, 72.0] {
+                for x in [106.5, 100.0 + w / 2.0, r[2] - 6.5] {
+                    assert_eq!(at(x, y), DragKind::Move, "{w} wide, at {x}, {y}: under the header");
+                }
+            }
+            for y in [50.0, 60.0, 72.0] {
+                assert_eq!((at(100.0, y), at(r[2], y)), (DragKind::TrimStart, DragKind::TrimEnd), "{w} wide, at {y}");
+            }
+        }
+    }
 }
 
 /// The loop-handle rig: a bar-long clip and the point in its header corner.

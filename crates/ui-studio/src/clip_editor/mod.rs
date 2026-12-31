@@ -33,8 +33,8 @@ pub const EMPTY_TEXT: &str = "Double-click a clip, or select one, to edit it her
 /// A gesture in progress in the pane.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Gesture {
-    /// A vertical drag on the bar ruler zooms about the pointer.
-    RulerZoom { spp: f64, anchor: f64, press_y: f32 },
+    /// A vertical drag on the bar ruler zooms about the pointer; sideways it scrolls.
+    RulerZoom { spp: f64, anchor: f64, press: egui::Pos2, done: crate::follow::RulerDrag },
     /// The pane's top edge.
     Height { start: f32, press_y: f32 },
 }
@@ -59,6 +59,8 @@ pub struct ClipEditorState {
     /// Bring the clip into view at its start on the next frame, the zoom kept (a double-click on
     /// the open clip, ADR 0067 decision 9).
     pub reveal: bool,
+    /// Whether the view follows the playhead: not after a move by hand while playing.
+    pub hand: crate::follow::Hand,
     pub gesture: Option<Gesture>,
     pub probes: Probes,
     /// When the pane first saw a format read pending (UI time), for the repaint bound (N1).
@@ -161,6 +163,10 @@ pub struct Layout {
     pub source_labels: Vec<(String, f32)>,
     /// The playhead's x when drawn, and whether it moves (playing, not muted, track active).
     pub playhead: Option<f32>,
+    /// The second, dimmer playhead's x: the playing position itself, while it is in a loop repeat
+    /// on screen (`playhead` is then its place in the cycle being edited).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playhead_repeat: Option<f32>,
     pub playhead_moving: bool,
     pub view: View,
     pub zoom_limits: (f64, f64),
@@ -321,6 +327,10 @@ pub fn source_path(app: &StudioApp, src: &transit_model::Source) -> Option<Strin
 mod format_tests;
 #[cfg(test)]
 mod geometry_tests;
+#[cfg(test)]
+mod hand_tests;
+#[cfg(test)]
+mod loop_tests;
 #[cfg(test)]
 mod rig;
 #[cfg(test)]

@@ -662,3 +662,55 @@ bullets = [
   "Audio editor, first step: double-click an audio clip to see its file on the song's timeline (#515).",
   "Also new: a MIDI Mappings window you can edit in place, extra outputs of VST3 and CLAP instruments as tracks and stems, a pitch bend lane, and locked clips.",
 ]
+
+[[entries]]
+id = "landing-983b25a0"
+kind = "landing"
+date = 2026-12-29T17:58:57Z
+url = "https://github.com/transit-audio/transit/compare/d255343c406c465495ad7fef986cf6a9fd2dcd6f...983b25a00510b71dab3ece0be66721328f59858f"
+bullets = [
+  "Multiband Dynamics: the meters work now. Each band shows its gain change up and down and its level in and out. Thresholds, crossovers, ratios, attack and release have their controls too.",
+  "Clip headers are taller, and the loop corner at the top right is easier to hit.",
+  "Audio Devices: the Output latency line no longer makes the window below it jump.",
+]
+
+[[entries]]
+id = "landing-3386f120"
+kind = "landing"
+date = 2026-12-30T10:04:28Z
+url = "https://github.com/transit-audio/transit/compare/6907eee85984fc5443473566126fb688717b2c8a...3386f120b0fd3e943fe12c311111ed0b13a3b01a"
+bullets = [
+  "A plug-in that puts out invalid audio now silences only its own track, which is marked on the mixer strip, the track header and the insert slot, with a message naming the plug-in. Press Stop to restore it, or remove the plug-in.",
+  "Windows: an input that records the computer's own playback (System Audio) is recorded but no longer monitored back into the output it captures, and Audio Devices says why.",
+  "Linux: an input that may carry the computer's own playback is not monitored until you turn on \"Monitor this input\" in Audio Devices; hardware returns on such an input say why they are silent, and a real-time render is refused instead of writing a file with the hardware missing.",
+]
+
+[[entries]]
+id = "landing-11db628f"
+kind = "landing"
+date = 2026-12-30T13:52:07Z
+url = "https://github.com/transit-audio/transit/compare/3386f120b0fd3e943fe12c311111ed0b13a3b01a...11db628fbcf34a9dbf4d706702f8216b38452c99"
+bullets = [
+  "Recording while following a device's MIDI clock now ends where the device stops or restarts (its Stop, a Start with no Stop before it, or a lost clock). The take is kept and placed up to there, playback goes on with the device, and the status line and a warning sign beside Record say that recording stopped. Press Record again to go on. Before, the recording ran on after a restart and what it held was placed at the wrong position or lost.",
+  "If transit is interrupted while it records this way, the next launch places the take up to where it was last saved, about four times a second, and says what was not placed.",
+  "Piano roll and audio clip editor: while playing, the view scrolls along only while the playhead is inside the open clip. In a looped clip it stays on the cycle you are editing, with a second, dimmer playhead for the repeat that is playing.",
+  "Scroll sideways by hand while it plays and the editor stays where you put it, until you start playback again, move the playhead or open the clip again. Zoom to Clip fits a looped clip's first cycle.",
+  "Quantize in a looped clip keeps notes inside the loop's cycle, so a note no longer falls silent by landing on the loop's end.",
+  "A device window's power glyph now shows when Low Latency bypasses the device, with a hover that says so. Thanks to tahakuzgun (pull request #1002).",
+]
+
+[[entries]]
+id = "release-v0.8.1"
+kind = "release"
+date = 2026-12-31T13:07:01Z
+title = "transit v0.8.1"
+version = "v0.8.1"
+url = "https://github.com/transit-audio/transit/releases/tag/v0.8.1"
+bullets = [
+  "A hardware synth has the right sound after an unmute. The program, bank, pitch bend and controllers it missed are sent before its next note (#888).",
+  "Mute means one thing. A Mute on a group or VCA silences every track it controls, from the button or from automation, in the mix and on external hardware. A track that sounded in v0.8.0 can be silent: read the notes before you upgrade (#818).",
+  "A recording carries on when its start cannot be placed. The audio is kept until Stop, and the status line says so (#846, #954).",
+  "A recording ends cleanly when the device you follow restarts. The take is kept up to that point and the status line says why it ended (#940).",
+  "A plug-in that fails is named, and its track goes quiet until you press Stop or remove the plug-in.",
+  "Multiband Dynamics is complete. Its meters move, and every threshold, crossover, ratio and time has a control (#448).",
+]

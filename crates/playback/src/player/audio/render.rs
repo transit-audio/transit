@@ -1,6 +1,17 @@
 //! The device callback's render path: the block loop, the external MIDI block and the fill entry point.
 use super::*;
 
+/// One sample as the device gets it: within full scale, and silence for a value that is not a
+/// finite number. `f32::clamp` passes NaN through and turns an infinity into a full-scale sample,
+/// and either can be made after the mix's own checks (Mono folding channels at the float limit
+/// overflows, and its ramp then multiplies infinity by zero), so the last step before the device
+/// maps both to zero, as the mix does with every sample that is not finite. A finite value
+/// beyond full scale is clamped to it as before.
+#[inline]
+pub(super) fn device_sample(v: f32) -> f32 {
+    if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 }
+}
+
 impl Audio {
     fn render_next(&mut self, quantum: usize, actions: &mut action_lane::Budget) -> Result<(), timeline_map::MapError> {
         self.applied_basis();
@@ -258,6 +269,7 @@ impl Audio {
         plans: &mut plan_bridge::CallbackBudget,
         actions: &mut action_lane::Budget,
     ) -> Result<(), RenderError> {
+        self.transport.boundary_fill_begins(self.plans.engine().session());
         let was_faulted = self.faulted || self.plans.faulted();
         let mut error = if was_faulted {
             None
@@ -284,15 +296,17 @@ impl Audio {
             self.plans.write_fill_failed();
         } else {
             self.plans.release_write_stamps();
+            self.transport.boundary_fill_ends(true);
         }
         if was_faulted || error.is_some() {
             if let Some(publisher) = &mut self.transport.applied {
                 // A faulted runtime publishes nothing more: its consumers treat it as loss.
                 publisher.runtime_fault();
             }
+            self.transport.boundary_fill_ends(false);
             self.faulted = true;
             self.transport.playing = false;
-            self.shared.playing.store(false, Ordering::Relaxed);
+            self.shared.playing.store(false, Ordering::Release);
             self.plans.fault();
             self.actions.fault();
             self.sources.fault();
@@ -415,7 +429,7 @@ impl Audio {
                 // everything is summed per device channel first and clamped once after.
                 let main_len = self.plans.main_dest().len();
                 let sinks = self.plans.sink_dest();
-                let limit = |v: f32| if sinks.is_empty() { v.clamp(-1.0, 1.0) } else { v };
+                let limit = |v: f32| if sinks.is_empty() { device_sample(v) } else { v };
                 if main_len > 2 && channels < main_len {
                     let (mut left, mut right) = (0.0f32, 0.0f32);
                     for (channel, &(l, r)) in self.plans.fold().iter().enumerate().take(main_len) {
@@ -444,7 +458,7 @@ impl Audio {
                         }
                     }
                     for out in frame.iter_mut() {
-                        *out = out.clamp(-1.0, 1.0);
+                        *out = device_sample(*out);
                     }
                 }
             }
@@ -460,7 +474,7 @@ impl Audio {
                     probe.add_click_at(frame, at);
                 }
                 for out in frame.iter_mut() {
-                    *out = out.clamp(-1.0, 1.0);
+                    *out = device_sample(*out);
                 }
             }
             self.read.advance(step)?;

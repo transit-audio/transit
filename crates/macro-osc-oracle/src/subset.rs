@@ -2,10 +2,10 @@
 //!
 //! The full self floors and the full null sweeps cost minutes each; running every one of them on
 //! every push would double the CI time. The rule: the environment variable `TRANSIT_FULL_ORACLE=1`
-//! runs the complete sweep (the release chain sets it); without it a test runs a strided subset,
-//! every [`STRIDE`]th point of the sweep in its fixed order (indices 0, 10, 20, ...), so the subset
-//! is a fixed, documented set and a failure in it reproduces anywhere. A test that uses [`strided`]
-//! prints one line saying which of the two ran.
+//! runs the complete sweep (the `qualify` job of `release.yml` sets it, for release tags); without it
+//! a test runs a strided subset, every [`STRIDE`]th point of the sweep in its fixed order (indices 0,
+//! 10, 20, ...), so the subset is a fixed, documented set and a failure in it reproduces anywhere. A
+//! test that uses [`strided`] prints one line saying which of the two ran.
 
 /// The environment variable that selects the full sweep.
 pub const FULL_ENV: &str = "TRANSIT_FULL_ORACLE";

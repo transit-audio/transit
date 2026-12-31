@@ -24,6 +24,8 @@ pub(crate) type HostLifecycle = lc::Lifecycle<Sequence, TransportRequest>;
 pub(crate) const DEFERRED_FULL: &str = "The transport is finishing a take; try again in a moment.";
 /// Two Records while a take is finishing cancel each other (ADR 0069 section 9.5).
 pub(crate) const RECORD_CANCELLED: &str = "Record cancelled";
+/// The state while an audio take goes on whose start failed: Stop keeps it, not placed (#846).
+pub(crate) const RECORDING_NOT_PLACED: &str = "Recording, not placed";
 /// E1 in Rendering (D-3).
 const RENDER_RUNNING: &str = "A real-time render is already running.";
 /// Tx.
@@ -80,10 +82,37 @@ impl StudioApp {
     /// Playing and position read from the Player now, with what the host owns beside them.
     pub(crate) fn observed(&self) -> Observed {
         let (playing, position) = match &self.player {
-            Some(p) => (p.is_playing(), p.position()),
+            // As in [`Self::refresh_playback`]: a dead output never says that it stopped.
+            Some(p) => {
+                let playing = p.is_playing() && !self.lifecycle.faulted;
+                // Where the Player stands is then a place of the session before, which nothing may keep.
+                (playing, if self.position_of_the_session_before() { self.retained() } else { p.position() })
+            }
             None => (self.engine.transport.playing, self.engine.transport.position),
         };
         Observed { playing, position, cursor: self.cursor(), take_resources: self.take_resources(), reopen_pending: self.reopen_pending() }
+    }
+
+    /// The Player's position belongs to the session that a reset replaced: until the Player has taken the
+    /// new one, whatever it plays, and has applied a position that the new one established (#846). A silent
+    /// output can say for seconds that it plays the session before.
+    fn position_of_the_session_before(&self) -> bool {
+        self.admission.reset_position.is_some() && (self.restore_pending || !self.admission.position_established)
+    }
+
+    /// Whether `records`, in order, hold a position that the session established itself: a start of any kind, local
+    /// or by the followed clock, a count-in, a Locate; heard or not. What the callback applied before the
+    /// reset's own Stop was of the session before, and that Stop has always been drained when the Player
+    /// is given the new session.
+    fn note_established<'a>(&mut self, records: impl Iterator<Item = &'a transit_playback::player::applied::AppliedEvent>) {
+        use transit_playback::player::applied::AppliedKind;
+        for r in records {
+            match r.kind {
+                AppliedKind::Start | AppliedKind::CountIn | AppliedKind::Locate => self.admission.position_established = true,
+                AppliedKind::Stop if self.restore_pending => self.admission.position_established = false,
+                _ => {}
+            }
+        }
     }
 
     /// Admit a host event through the lifecycle with the Player port, observed now; what it shows
@@ -188,7 +217,10 @@ impl StudioApp {
             Ok(disposition) => match &applied.first_refusal {
                 Some(text) => self.admission.note_refused(text),
                 // A constituent request refused with `Faulted` is the command's refusal too.
-                None if applied.faulted => self.admission.note_refused(&transit_playback::PlayerError::Faulted.to_string()),
+                None if applied.faulted => {
+                    self.say_dead_output();
+                    self.admission.note_refused(&self.fault_refusal());
+                }
                 None => match disposition {
                     Disposition::Held => self.admission.note_held(),
                     Disposition::Deferred => self.admission.note_deferred(),
@@ -211,9 +243,9 @@ impl StudioApp {
             Refusal::Th => super::recording::HALF_SPEED_WHILE_RECORDING.into(),
             Refusal::Td => crate::audio_devices::REFUSED_RECORDING.into(),
             Refusal::Tn => crate::finish::REALTIME_REFUSED_TRANSPORT.into(),
-            Refusal::Tx => RENDER_NEEDS_STOP.into(),
+            Refusal::Tx => self.dead_refusal().unwrap_or_else(|| RENDER_NEEDS_STOP.into()),
             Refusal::RenderRunning => RENDER_RUNNING.into(),
-            Refusal::Faulted => transit_playback::PlayerError::Faulted.to_string(),
+            Refusal::Faulted => self.fault_refusal(),
             Refusal::DeferredFull => DEFERRED_FULL.into(),
         }
     }
@@ -271,6 +303,10 @@ impl StudioApp {
                 crate::midi_sync::follow_wait::Wait::Join => "Play pending",
                 crate::midi_sync::follow_wait::Wait::External => crate::midi_sync::follow_wait::WAITING,
             });
+        }
+        // The start failed and the audio goes on (#846): nothing is pending any more.
+        if self.failed_start().is_some() {
+            return Some(RECORDING_NOT_PLACED);
         }
         // S7: a Record held by the callback for the device's Start (Record pending, lit).
         if matches!(self.lifecycle.phase, TransportPhase::WaitingForClock { .. }) && self.master_owns_transport(self.followed_source().is_some()) {
@@ -400,6 +436,12 @@ impl StudioApp {
         {
             report = self.lifecycle.evidence_lane_loss(&mut self.admission.evidence, runtime, publisher, dropped);
         }
+        self.note_established(records.iter().filter(|r| Some(r.runtime) == publisher));
+        // A start or a locate the callback applied, from transit or from the followed clock.
+        use transit_playback::player::applied::AppliedKind;
+        if records.iter().any(|r| Some(r.runtime) == publisher && matches!(r.kind, AppliedKind::Start | AppliedKind::Locate)) {
+            self.resume_following();
+        }
         if !records.is_empty() {
             let drained: Vec<lc::Drained<Sequence>> = records
                 .iter()
@@ -451,6 +493,13 @@ impl StudioApp {
                     self.note_record_off_applied(ticket, output_frame);
                     self.note_follow_record_off(ticket);
                 }
+                // The audio thread publishes a failed start before it answers the Record, and both
+                // can be drained here together: the stage is the fact, and it retires the Record, so
+                // the refusal below finds nothing left to end. For a refused Record only, beside anything
+                // else that a receipt settles here.
+                if !ok && matches!(r.payload, transit_playback::PlayerCommand::Record { .. }) {
+                    self.failed_start_goes_on();
+                }
                 let event = self.lifecycle.receipt(runtime, r.sequence, kind);
                 // A Record's refusal after its Failed or Cancelled stage already retired it shows
                 // nothing new for that ticket (section 4): the stage said why.
@@ -471,6 +520,34 @@ impl StudioApp {
         &mut self.player_requests.notices
     }
 
+    /// The start of the current pass failed while audio takes record: true, and the pass goes on. The
+    /// transport did not start, but whether a recording is under way is the recorder's fact, not the
+    /// start's: its audio is kept, not placed, until the musician's Stop (#846). Said once, whichever
+    /// comes first, the failed stage or the Record's refused receipt, and the Record is retired then.
+    fn failed_start_goes_on(&mut self) -> bool {
+        let Some((ticket, failure)) = self.failed_start() else { return false };
+        if self.admission.failure_said.replace(ticket) != Some(ticket) {
+            let runtime = self.lifecycle.requests.runtime();
+            self.lifecycle.requests.terminal_stage(runtime, ticket);
+            log::warn!("recording: the start failed ({failure:?}); the audio is recorded until Stop, not placed");
+            self.say_still_recording(&super::start_failure_text(failure), true);
+        }
+        true
+    }
+
+    /// The current pass's ticket and why its start failed, while audio takes still record.
+    fn failed_start(&self) -> Option<(transit_playback::record::start::Ticket, transit_playback::StartFailure)> {
+        let ticket = match self.lifecycle.phase {
+            TransportPhase::RecordPending { ticket, .. }
+            | TransportPhase::CountIn { ticket, .. }
+            | TransportPhase::WaitingForClock { ticket, .. } => ticket,
+            _ => return None,
+        };
+        let reader = self.admission.pass_reader.as_ref().filter(|r| r.ticket() == ticket)?;
+        let Status::Failed(failure) = reader.status() else { return None };
+        self.recorder.as_ref().is_some_and(transit_playback::record::Recorder::has_pending_take).then_some((ticket, failure))
+    }
+
     /// Admission step 3's stage read: the current pass's ticket, read through its ticket-owned
     /// reader (a Failed or Cancelled stage retires its Record first).
     fn read_stage(&mut self) -> Option<Tagged<Event>> {
@@ -486,6 +563,10 @@ impl StudioApp {
             Status::CountingIn => Stage::CountingIn,
             Status::Waiting => Stage::Waiting,
             Status::Started(point) => Stage::Started(point),
+            // The transport did not start; the audio recording goes on (#846). Whether a recording
+            // is under way is the recorder's fact, not the start's: its audio is kept, not placed,
+            // until the musician's Stop. Said once.
+            Status::Failed(_) if self.failed_start_goes_on() => return None,
             Status::Failed(failure) => Stage::Failed(failure),
             Status::Cancelled => Stage::Cancelled,
         };
@@ -501,7 +582,8 @@ impl StudioApp {
             self.refresh_heard();
             return false;
         };
-        let (playing, (position, map)) = (p.is_playing(), p.position_and_map());
+        // A dead output never says that it stopped: once its fault is taken up nothing plays.
+        let (playing, (position, map)) = (p.is_playing() && !self.lifecycle.faulted, p.position_and_map());
         let ended = self.engine.transport.playing && !playing;
         if ended {
             p.set_speed(1.0);
@@ -517,17 +599,15 @@ impl StudioApp {
 
     /// Publish one sampled pair: playing, and the Player's position while playing and while
     /// stopped, except after a session reset, when the new session's start is reported until
-    /// playback starts. At a natural end this reports the resting position immediately; main
-    /// briefly reported the cursor first (the accepted S2d readout difference). Lifecycle
-    /// decisions read `observed`, not this published pair.
+    /// the Player's is one of that session ([`Self::position_of_the_session_before`]). At a natural
+    /// end this reports the resting position immediately; main briefly reported the cursor first (the
+    /// accepted S2d readout difference). Lifecycle decisions read `observed`, not this published pair.
     fn publish_pair(&mut self, playing: bool, position: Samples) {
         self.engine.transport.playing = playing;
-        if playing {
+        if !self.position_of_the_session_before() {
             self.admission.reset_position = None;
-            self.engine.transport.position = position;
-        } else {
-            self.engine.transport.position = self.admission.reset_position.unwrap_or(position);
         }
+        self.engine.transport.position = self.admission.reset_position.unwrap_or(position);
     }
 
     /// Admission steps 2 to 4 (and the step's H1): drain, refresh, read the stage, then deliver
@@ -544,22 +624,33 @@ impl StudioApp {
         for tagged in drained.into_iter().chain(stage) {
             let _ = self.lifecycle_deliver(tagged);
         }
-        if ended && !stop_owed {
+        if ended && !stop_owed && !self.recording_waits_for_its_master() {
             self.lifecycle_admit(Event::StoppedByItself, None);
         }
+        self.watch_followed_pass();
         self.follow_latch();
     }
 
     /// W1: an owed Stop retried on every host tick, its deadline checked first.
     pub(crate) fn retry_owed_stop(&mut self) {
-        if self.player.is_some() && self.lifecycle.requests.owed_since().is_some() {
+        if let Some(player) = &self.player
+            && self.lifecycle.requests.owed_since().is_some()
+        {
+            // A reset's Stop that was refused: the old session went on, and the master may have stopped
+            // and continued it since. The audio thread is told again that its place ends (#928), before
+            // the Stop, as at the reset itself.
+            if self.lifecycle.phase == (TransportPhase::StopPending { then: lc::AfterStop::Reset }) {
+                player.begin_followed_session(self.retained());
+            }
             let now = self.host_now;
             self.lifecycle_admit(Event::OwedStop { now }, None);
         }
     }
 
     /// A Player call that came back `Faulted` feeds R13 once (a runtime whose driver asked to be
-    /// reset is retired by V3 and reopened instead).
+    /// reset is retired by V3 and reopened instead). The look at the output calls it too
+    /// ([`Self::watch_output`]), in the middle of a step: whatever ends with the requests that a fault
+    /// retires must be able to end there.
     pub(crate) fn lifecycle_fault_boundary(&mut self) {
         let faulted = std::mem::take(&mut self.player_requests.faulted);
         let reopening = self.player.as_ref().is_some_and(|p| p.reopen_cause().is_some());
@@ -575,6 +666,11 @@ impl StudioApp {
         let starts = matches!(self.lifecycle.phase, TransportPhase::Stopped | TransportPhase::StartPending | TransportPhase::Playing);
         if !starts || self.lifecycle.faulted || self.reopen_pending() {
             return (Event::Record(lc::RecordPrep::Cannot), None);
+        }
+        // Cycle recording while following an external clock is refused before anything is
+        // prepared: its laps would not be told apart (#946).
+        if let Some(text) = self.follow_cycle_record_refusal() {
+            return (Event::Record(lc::RecordPrep::Cannot), Some(text));
         }
         // Punch or stopped start from the playing this admission refreshed and published (section
         // 7, step 4; tables C, B9).

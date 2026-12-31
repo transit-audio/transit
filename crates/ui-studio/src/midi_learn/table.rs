@@ -464,7 +464,7 @@ pub(super) fn draft_row(app: &mut StudioApp, tr: &mut egui_extras::TableRow, cx:
                 if let Some(stored) = app.midi_learn.edit.draft.as_mut()
                     && stored.focus
                 {
-                    if te.has_focus() {
+                    if crate::widgets::value_typing::holds_keyboard(&te) {
                         stored.focus = false;
                     } else {
                         te.request_focus();

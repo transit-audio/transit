@@ -97,8 +97,13 @@ pub struct KeysLayout {
     /// Lengths painted beside the pointer during a note gesture.
     pub drag_lengths: Vec<i64>,
     pub ruler: R4,
-    /// The moving playhead's x while playing, as drawn: the heard position (ADR 0072 section 3).
+    /// The moving playhead's x while playing, as drawn: the heard position (ADR 0072 section 3),
+    /// inside a repeat of the foreground clip folded into the cycle being edited (#966).
     pub playhead: Option<f32>,
+    /// The second, dimmer playhead's x: the heard position itself, while it is in a repeat that is
+    /// on screen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playhead_repeat: Option<f32>,
     pub keyboard: R4,
     /// Visible pitches and keyboard row rectangles, including folded accidental rows.
     pub pitch_rows: Vec<(u8, R4)>,

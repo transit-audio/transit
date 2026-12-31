@@ -48,6 +48,7 @@ fn mixed_punch(tag: &str) -> (Rig, i64) {
         message,
         approximate: false,
         lead: 0,
+        tempo_shift: 0,
         unmapped: false,
         press,
         ticket: 0,

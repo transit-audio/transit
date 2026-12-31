@@ -47,6 +47,7 @@ pub mod fades;
 pub mod filter_curve;
 pub mod fine;
 pub mod finish;
+mod follow;
 pub mod fonts;
 mod frame_logic;
 pub mod grid;
@@ -107,6 +108,7 @@ pub mod session_folder;
 pub mod shortcuts;
 pub mod splash;
 mod status;
+pub mod system_audio_monitor;
 mod takes;
 pub mod telemetry;
 pub mod tempo_edit;
@@ -176,6 +178,9 @@ pub struct MeterDisplay {
     pub peak: f32,
     pub gr: f32,
     pub plugin_failures: u32,
+    /// The plug-in that silenced the strip, as the engine last published it
+    /// (`transit_mix::StripMeter::contained`); read through `StudioApp::silenced`.
+    pub contained: Option<transit_mix::Contained>,
     /// The strip's plug-in processing error count last seen (`transit_mix::PluginFailures::errors`).
     pub plugin_errors: u32,
     /// The mixer's channel meter reading per channel (linear): the incoming peaks stepped with
@@ -254,6 +259,9 @@ pub struct StudioApp {
     pub(crate) host_now: std::time::Duration,
     /// Where `host_now` counts from in `logic`.
     mono_epoch: std::time::Instant,
+    /// Tests: what `host_now` is in `logic` in place of the monotonic clock.
+    #[cfg(test)]
+    test_host_now: Option<std::time::Duration>,
     /// Editor edits a test hands to the next drain as if `Player::idle` returned them.
     #[cfg(test)]
     test_editor_edits: Vec<transit_playback::EditorEdit>,
@@ -280,6 +288,9 @@ pub struct StudioApp {
     /// Tests: what a refused start kept, in place of the recorder's (with `finished_test_takes`).
     #[cfg(test)]
     finished_test_refused: Option<transit_playback::record::Unplaced>,
+    /// Tests: what of the finished takes is not in their files, in place of the recorder's.
+    #[cfg(test)]
+    finished_test_apart: Vec<transit_playback::record::Apart>,
     /// The writer's press lead beside `finished_test_takes` (no recorder in that seam): what
     /// `Recorder::press_lead` would have said, so the plan's pieces are kept as production keeps
     /// them when the writer wrote its lead.
@@ -314,6 +325,8 @@ pub struct StudioApp {
     /// Where the pass under way has got to, counting laps of the cycle: the transport position
     /// wraps, the capture's device time does not.
     record_clock: Option<host::RecordClock>,
+    /// A recording kept over its followed master's restarts, and a Record that waits its turn.
+    restarts: host::Restarts,
     /// The loop the pass under way records under (None: straight through), fixed at its start:
     /// the player keeps it until Stop, and its laps and MIDI clips are cut by it (#81).
     pub(crate) take_cycle: Option<Range>,
@@ -387,6 +400,10 @@ pub struct StudioApp {
     /// The report the last placed pass said (its placement, warnings and lap notes), for the lap
     /// limit's own Note (tables E: never read back from the status line).
     pub(crate) pass_report: Option<String>,
+    /// What the last ended pass left when it is not simply a take on the timeline: its report (kept,
+    /// not placed, and where), or that nothing was recorded. For the lines that say why a recording
+    /// stopped ([`Self::ended_take`]).
+    pub(crate) pass_not_placed: Option<String>,
     /// Ages the status line's message out (#203); the line keeps the last one presented for the
     /// diagnostics report.
     pub(crate) status_age: status::StatusAge,
@@ -556,6 +573,8 @@ impl StudioApp {
             host_now: std::time::Duration::ZERO,
             mono_epoch: std::time::Instant::now(),
             #[cfg(test)]
+            test_host_now: None,
+            #[cfg(test)]
             test_editor_edits: Vec::new(),
             #[cfg(test)]
             test_midi_buttons: Vec::new(),
@@ -571,6 +590,8 @@ impl StudioApp {
             finished_test_takes: None,
             #[cfg(test)]
             finished_test_refused: None,
+            #[cfg(test)]
+            finished_test_apart: Vec::new(),
             #[cfg(test)]
             test_press_lead: None,
             #[cfg(test)]
@@ -588,6 +609,7 @@ impl StudioApp {
             placement: Default::default(),
             external_return: Vec::new(),
             record_clock: None,
+            restarts: Default::default(),
             take_cycle: None,
             midi_live: None,
             midi_live_tick: 0,
@@ -624,6 +646,7 @@ impl StudioApp {
             cursor_map,
             status: host::lifecycle::StatusLine::default(),
             pass_report: None,
+            pass_not_placed: None,
             // The crate's tests hold status messages: their harnesses frame through wall-clock
             // waits, so aging there would be host-speed dependent (#203, E49).
             status_age: if cfg!(test) { status::StatusAge::held() } else { status::StatusAge::default() },
@@ -854,7 +877,7 @@ impl StudioApp {
             "audio_device": self.player.as_ref().map(|p| p.device_name.clone()),
             "editors_open": open,
             "main_meter": self.main_meter.level,
-            "status": self.status.shown(),
+            "status": self.status.line(),
             "update_notice": self.update.notice,
             "update_checking": self.update.checking(),
             "layout": self.arrange.layout,
@@ -974,6 +997,8 @@ mod layout_gate;
 mod loop_hue_tests;
 #[cfg(test)]
 mod main_monitor_tests;
+#[cfg(test)]
+mod master_mute_tests;
 #[cfg(test)]
 mod menu_gutter_tests;
 #[cfg(test)]

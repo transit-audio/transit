@@ -1,8 +1,9 @@
 //! The panel's layout against the `multibandDynamics` tokens at 1 and 1.5 pixels per point (ADR 0053
 //! slice 3a: "panel layout against tokens at 1 and 1.5 pixels per point"): the window, the columns,
 //! the strip's place, the band headers with their ranges from the used crossovers, the meter group
-//! and its empty wells, the knob row, the gutters' dividers, In and Out, the Band detail bar and its
-//! summary; and every meter empty, bypassed or not (ADR 0053 6.5).
+//! and its wells, the knob row, the gutters' dividers, In and Out, the Band detail bar and its
+//! summary; and every meter drawing what the device publishes, none while bypassed (ADR 0053 6.5;
+//! what each one draws is `meters_tests`').
 
 use super::test_rig::{SLOT, T, mid};
 use crate::tokens::{self, layout as space, multiband as mb};
@@ -82,7 +83,7 @@ fn the_layout_follows_the_tokens_at_both_scales() {
         let body_top = inner_top + mb::LABEL_ROW + mb::LABEL_ROW_GAP;
         // The label row.
         let labels: Vec<&str> = p.labels.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(labels, ["MAIN", "BANDS"]);
+        assert_eq!(labels, ["MAIN", "BANDS", "Meters"]);
         assert!(close(p.labels[1].1[0], col("in")[0]), "BANDS over In's left edge");
         // The strip's place spans Low's left to High's right, plot and label row.
         assert_eq!((p.strip[0], p.strip[2]), (col("low")[0], col("high")[2]), "@{ppp}");
@@ -110,8 +111,8 @@ fn the_layout_follows_the_tokens_at_both_scales() {
             assert_eq!(gc, ["+24", "+12", "0", "\u{2212}12", "\u{2212}24"]);
             let tm: Vec<&str> = b.tm_labels.iter().map(|(s, _)| s.as_str()).collect();
             assert_eq!(tm, ["0", "\u{2212}12", "\u{2212}24", "\u{2212}36", "\u{2212}48", "\u{2212}60"]);
-            // The ratio line's row is reserved under the group.
-            assert!(close(b.ratio_row[1], b.group[3] + mb::RATIO_GAP) && close(h(b.ratio_row), mb::RATIO_HEIGHT));
+            // The ratio line under the group.
+            assert!(close(b.ratios.1[1], b.group[3] + mb::RATIO_GAP) && close(h(b.ratios.1), mb::RATIO_HEIGHT));
         }
         // The knob row: every M knob on it at the same top, 12 under the ratio line.
         let row_top = band_top + 244.0;
@@ -152,7 +153,9 @@ fn the_band_headers_print_the_ranges_of_the_used_crossovers() {
     let ranges = |t: &T| ["Low", "Mid", "High"].map(|b| t.panel(tr).range_of(b));
     assert_eq!(ranges(&t), ["20\u{2013}90 Hz", "90 Hz\u{2013}2.5 kHz", "2.5\u{2013}20 kHz"]);
     for (name, range) in [("LOW", "20\u{2013}90 Hz"), ("MID", "90 Hz\u{2013}2.5 kHz"), ("HIGH", "2.5\u{2013}20 kHz")] {
-        let painted = |s: &str| t.painted(s).len();
+        // The strip above names the bands too.
+        let under = t.panel(tr).strip[3];
+        let painted = |s: &str| t.painted(s).iter().filter(|r| r.min.y > under).count();
         assert_eq!((painted(name), painted(range)), (1, 1), "{name} and its range painted once");
     }
     t.set(tr, "xover_low", 1250.0);
@@ -170,7 +173,7 @@ fn the_band_headers_print_the_ranges_of_the_used_crossovers() {
 }
 
 #[test]
-fn the_band_detail_bar_summarizes_ratios_and_base_times_and_takes_no_input_until_it_can_open() {
+fn the_band_detail_bar_summarizes_ratios_and_base_times() {
     let (mut t, tr) = T::open();
     // A fresh insert's ratios are 2:1 down and 1:1 up since #816 (the maintainer, 2026-12-13: "A freshly
     // inserted instance should produce no audible change until the musician adjusts a control or
@@ -181,49 +184,14 @@ fn the_band_detail_bar_summarizes_ratios_and_base_times_and_takes_no_input_until
     );
     t.set(tr, "mid_ratio_down", 4.0);
     assert!(t.panel(tr).summary.contains("Mid 4.0:1 / 1.0:1"), "{}", t.panel(tr).summary);
-    // Nothing about the row suggests it opens until slice 5: no chevron is drawn (no line shape in
-    // the room the kit's chevron takes), a click on its title changes nothing and takes no focus,
-    // and it is not in the keyboard focus order.
-    let d = t.panel(tr).detail;
-    let chevron_room = egui::Rect::from_min_max(egui::pos2(d.bar[0], d.bar[1]), egui::pos2(d.title[0], d.bar[3]));
-    let lines_in_room = |t: &T| {
-        fn walk(s: &egui::Shape, room: egui::Rect, n: &mut usize) {
-            match s {
-                egui::Shape::Path(p) if p.points.iter().all(|q| room.contains(*q)) => *n += 1,
-                egui::Shape::LineSegment { points, .. } if points.iter().all(|q| room.contains(*q)) => *n += 1,
-                egui::Shape::Vec(v) => v.iter().for_each(|x| walk(x, room, n)),
-                _ => {}
-            }
-        }
-        let mut n = 0;
-        t.shapes.iter().for_each(|c| walk(&c.shape, chevron_room, &mut n));
-        n
-    };
-    assert_eq!(lines_in_room(&t), 0, "no chevron");
-    let before = (t.panel(tr).window, t.undo_len());
-    t.click(mid(d.title), 1);
-    assert_eq!((t.panel(tr).window, t.undo_len()), before, "a click changes nothing");
-    assert_eq!(t.ctx.memory(|m| m.focused()), None, "and takes no focus");
-    // Tab through every focus stop of the window: the kit's collapse button id never takes focus.
-    let kit_button = egui::Id::new(("multiband_detail", t.window(tr).uid)).with("collapse");
-    let mut seen = Vec::new();
-    for _ in 0..40 {
-        t.key("Tab");
-        if let Some(f) = t.ctx.memory(|m| m.focused()) {
-            let rect = t.ctx.read_response(f).map(|r| r.rect);
-            seen.push(f);
-            let row = egui::Rect::from_min_max(egui::pos2(d.bar[0], d.bar[1]), egui::pos2(d.bar[2], d.bar[3]));
-            // A stop inside the row would be the row's own (an area spanning the screen is not).
-            assert!(rect.is_none_or(|r| !row.expand(0.5).contains_rect(r)), "a focus stop in the Band detail row: {rect:?}");
-        }
-    }
-    assert!(!seen.is_empty(), "negative control: Tab does move focus through the window's controls");
-    assert!(!seen.contains(&kit_button), "the Band detail row is not a focus stop");
 }
 
+/// Every meter reads the device (#448): silence draws nothing in any well, a loud block draws in all
+/// ten, and a bypassed device draws nothing and reads nothing (ADR 0053 6.5).
 #[test]
-fn every_meter_is_an_empty_well_and_none_moves_while_bypassed() {
+fn every_meter_draws_what_the_device_publishes_and_none_moves_while_bypassed() {
     let (mut t, tr) = T::open();
+    let tap = t.tap(tr);
     let wells = |t: &T| t.panel(tr).wells.iter().map(|w| (w.name.clone(), w.fills)).collect::<Vec<_>>();
     let names: Vec<String> = wells(&t).into_iter().map(|(n, _)| n).collect();
     assert_eq!(
@@ -241,13 +209,19 @@ fn every_meter_is_an_empty_well_and_none_moves_while_bypassed() {
             "out.1"
         ]
     );
-    assert!(wells(&t).iter().all(|(_, f)| *f == 0), "nothing drawn in any well: {:?}", wells(&t));
-    assert!(!t.panel(tr).meters_read, "the panel reads no band meters yet");
-    // Bypassed (the title bar's power): still nothing drawn and nothing read.
+    let loud = transit_dsp::BandMeters { bands: [[6.0, 3.0, 0.5, 0.25]; 3], io: [[0.5; 2]; 2] };
+    assert!(wells(&t).iter().all(|(_, f)| *f == 0), "silence draws nothing: {:?}", wells(&t));
+    tap.push_band_meters(&loud);
+    t.frames(1);
+    assert!(wells(&t).iter().all(|(_, f)| *f > 0), "every meter draws: {:?}", wells(&t));
+    assert!(t.panel(tr).meters_read, "the panel reads the cells every frame");
+    // Bypassed (the title bar's power): nothing drawn and nothing read, whatever the cells hold.
     let b = t.panel(tr).title.bypass;
     t.click(mid(b), 1);
     assert!(t.app.builtin_at((tr, SLOT)).unwrap().bypass, "negative control: the click did bypass the device");
-    assert!(wells(&t).iter().all(|(_, f)| *f == 0));
+    tap.push_band_meters(&loud);
+    t.frames(1);
+    assert!(wells(&t).iter().all(|(_, f)| *f == 0), "bypassed: {:?}", wells(&t));
     assert!(!t.panel(tr).meters_read);
     // The settings stay drawn: the headers and every knob.
     assert_eq!(t.panel(tr).knobs.len(), 9);

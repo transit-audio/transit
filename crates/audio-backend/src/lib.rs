@@ -570,7 +570,10 @@ pub trait Stream {
     /// The capture endpoint this stream opened, where it is not the endpoint passed to
     /// [`Backend::open_capture`]: native WASAPI opens the capture endpoint paired with a render
     /// endpoint, resolved afresh at each open. `None` (the default): the endpoint passed is the one
-    /// opened (ASIO's driver, a JACK port group, a cpal input device).
+    /// opened (ASIO's driver, a JACK port group, a cpal input device). A loopback capture
+    /// ([`Backend::open_loopback`]) reports the render endpoint it records, as resolved at its
+    /// open: the stream stays on that endpoint when the system's default output changes later.
+    /// `None` from a loopback stream: what it records is not known.
     fn opened_capture(&self) -> Option<CaptureEndpoint> {
         None
     }

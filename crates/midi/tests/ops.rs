@@ -372,3 +372,45 @@ fn poly_aftertouch_moves_in_time_with_its_note() {
     assert_eq!(seq.notes[0].start, 240);
     assert_eq!(seq.ctrls.iter().map(|c| c.tick).collect::<Vec<_>>(), vec![290, 440], "the release 0 at the end tick too");
 }
+
+/// The earliest tick bounds what every option adds up to; a note already before it stays put.
+#[test]
+fn quantize_goes_no_earlier_than_its_limit() {
+    let at = |start: i64, opts: QuantizeOptions| {
+        let mut notes = [Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start, length: 100 }];
+        quantize(&mut notes, &opts);
+        (notes[0].start, notes[0].length)
+    };
+    let limit = QuantizeOptions { grid_ticks: 960, earliest: -1680, ..Default::default() };
+    assert_eq!(at(-1680, limit), (-1680, 100));
+    assert_eq!(at(-1600, limit), (-1680, 100));
+    assert_eq!(at(-1400, limit), (-960, 100), "a line after the limit");
+    assert_eq!(at(-1800, limit), (-1800, 100), "already before it");
+    assert_eq!(at(-2500, limit), (-2500, 100));
+    assert_eq!(at(-1680, QuantizeOptions { preserve_duration: false, ..limit }), (-1680, 100));
+    for start in -1680..-1200 {
+        assert!(at(start, QuantizeOptions { random: 1.0, ..limit }).0 >= -1680);
+    }
+    assert_eq!(at(-1680, QuantizeOptions { grid_ticks: 960, ..Default::default() }), (-1920, 100), "no limit unless one is given");
+}
+
+/// The latest tick bounds the notes that start no later; one past it is quantized as if there were none.
+#[test]
+fn quantize_goes_no_later_than_its_limit() {
+    let at = |start: i64, opts: QuantizeOptions| {
+        let mut notes = [n(60, start, 100)];
+        quantize(&mut notes, &opts);
+        (notes[0].start, notes[0].length)
+    };
+    let limit = QuantizeOptions { grid_ticks: 960, latest: 3839, ..Default::default() };
+    assert_eq!(at(3839, limit), (3839, 100));
+    assert_eq!(at(3720, limit), (3839, 100));
+    assert_eq!(at(3000, limit), (2880, 100), "a line before the limit");
+    assert_eq!(at(3840, limit), (3840, 100), "past it already");
+    assert_eq!(at(3900, limit), (3840, 100));
+    assert_eq!(at(4700, limit), (4800, 100));
+    assert_eq!(at(3839, QuantizeOptions { quantize_ends: true, ..limit }), (3839, 1), "the end on its own line");
+    for start in 3500..3840 {
+        assert!(at(start, QuantizeOptions { random: 1.0, ..limit }).0 <= 3839);
+    }
+}

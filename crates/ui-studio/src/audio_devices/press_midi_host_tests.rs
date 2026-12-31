@@ -75,6 +75,7 @@ fn blocks_without_frames(r: &mut Rig, n: usize) {
             .unwrap();
         });
         r.block += 1;
+        r.input_pumped(clock);
         r.wait_for_the_clocks();
     }
 }
@@ -88,6 +89,7 @@ fn keys_event(r: &Rig, frame: u64, message: transit_mix::Message, press: bool) -
         message,
         approximate: false,
         lead: 0,
+        tempo_shift: 0,
         unmapped: false,
         press,
         ticket: 0,
@@ -410,6 +412,7 @@ fn a_pass_expecting_midi_is_recovered_from_its_journal_when_its_plan_names_none(
         approximate: false,
         msg,
         lead: 0,
+        tempo_shift: 0,
         unmapped: false,
         press: false,
     };

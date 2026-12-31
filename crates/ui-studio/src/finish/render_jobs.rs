@@ -69,7 +69,7 @@ impl StudioApp {
             self.status.set(why.clone());
             return Err(why);
         }
-        self.capture_plugin_states()?;
+        self.capture_for_command()?;
         let job = match id {
             "file.export_dawproject" => transit_engine::cmd::export_dawproject_job(&self.engine, &params).map(|j| Job::Dawproject(Box::new(j))),
             _ => Ok(Job::Print(Box::new(PrintJob::new(&self.engine, id, params)))),
@@ -134,7 +134,7 @@ pub fn step(app: &mut StudioApp, ctx: &egui::Context) {
     let more = || std::time::Instant::now() < until;
     let done: Result<Option<Value>, String> = match &mut run.job {
         Job::Print(j) => j.step(&mut app.engine, more).map_err(|e| e.to_string()),
-        Job::Dawproject(j) => j.step(more).map(|d| d.map(|r| transit_engine::cmd::dawproject_reply(&r))).map_err(|e| e.to_string()),
+        Job::Dawproject(j) => j.step(more).map(|d| d.map(|r| transit_engine::cmd::dawproject_reply(&mut app.engine, &r))).map_err(|e| e.to_string()),
     };
     let reply = match done {
         Ok(None) => {

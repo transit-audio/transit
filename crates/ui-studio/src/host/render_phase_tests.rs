@@ -115,7 +115,7 @@ fn a_fault_during_a_render_cancels_it_and_retires_its_requests() {
     assert_eq!(fake(&mut t).cancelled, 1, "the render was cancelled first");
     assert!(super::testing::requests_idle(&t.app), "{:?}", t.app.lifecycle.requests.tracked());
     assert!(t.app.finish.realtime.running.is_none() && t.app.finish.realtime.retired.is_none());
-    assert!(t.app.status.contains("faulted"), "{}", t.app.status);
+    assert!(t.app.status.contains("Reconnect Device"), "the output's line: {}", t.app.status);
 }
 
 /// Cancel against a collected result, both orders. A result collected first stands: a later

@@ -114,6 +114,7 @@ pub(super) fn row_event(row: Row, col: Col) -> Event {
         Row::O5 => Event::StageCancelled(t),
         Row::O6 => Event::StoppedByItself,
         Row::O7 => Event::PlaybackObserved,
+        Row::O8 => Event::PassEndedByCallback,
         Row::E1 => Event::RenderStart,
         Row::E2 => Event::RenderCancel(CancelReason::Dialog),
         Row::E3a => Event::RenderPoll,
@@ -238,7 +239,7 @@ pub(super) fn render(before: &TransportPhase, step: &Step) -> String {
 
 /// tables.md section A, cell by cell, in the notation of the module doc.
 #[rustfmt::skip]
-const GRID: [(Row, [&str; 11]); 49] = [
+const GRID: [(Row, [&str; 11]); 50] = [
     //          S, SP, P, RP, CI, W, R, STp, STr, STz, RND
     (Row::C1, ["SP: new group, start", "—", "—", "—", "STp: Stop, !, deferred discarded", "—", "—", "STp: hold", "STr: def", "—", "Tn"]),
     (Row::C2, ["SP: new group, start, retained:at", "SP: start, retained:at", "SP: group closed, new group, start, retained:at", "—", "STp: Stop, !, deferred discarded", "—", "—", "STp: hold", "STr: def", "—", "Tn"]),
@@ -275,6 +276,7 @@ const GRID: [(Row, [&str; 11]); 49] = [
     (Row::O5, ["—", "—", "—", "S: !, deferred released", "S: !, deferred released", "S: !, deferred released", "—", "—", "—", "—", "—"]),
     (Row::O6, ["S: retained:pos", "SP: retained:pos", "S: retained:pos, speed normal", "S: retained:pos, !, deferred released", "—", "S: retained:pos, !, deferred released", "S: retained:pos, !", "—", "—", "—", "—"]),
     (Row::O7, ["P: logged", "—", "—", "—", "—", "—", "—", "—", "—", "—", "—"]),
+    (Row::O8, ["—", "—", "—", "—", "—", "—", "S: !, \"Stopped\"", "—", "—", "—", "—"]),
     (Row::E1, ["RND: render Play", "Tx", "Tx", "Tx", "Tx", "Tx", "Tx", "Tx", "Tx", "Tx", "RenderRunning"]),
     (Row::E2, ["—", "—", "—", "—", "—", "—", "—", "—", "—", "—", "RND retired: cancel"]),
     (Row::E3a, ["—", "—", "—", "—", "—", "—", "—", "—", "—", "—", "RND: obligations"]),

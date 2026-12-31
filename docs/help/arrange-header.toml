@@ -37,7 +37,12 @@ text = "Plays only the soloed tracks. Other tracks go quiet until you turn solo 
 [[entry]]
 id = "arrange_header.mute"
 name = "Mute (M)"
-text = "Silences the track without changing its fader. On an inactive track the mute is kept, but nothing plays until Make Active."
+text = "Silences the track without changing its fader. On an inactive track the mute is kept, but nothing plays until Make Active. The Master has no mute."
+
+[[entry]]
+id = "arrange_header.master_mute"
+name = "Mute (M), Master"
+text = "The Master has no mute: this M is grayed out and does nothing. A MIDI control mapped to it does nothing either, and the Master has no Mute automation lane."
 
 [[entry]]
 id = "arrange_header.automation"

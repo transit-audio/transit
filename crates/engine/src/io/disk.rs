@@ -115,6 +115,11 @@ fn take_file_there(path: &Path) -> bool {
     }) {
         return there;
     }
+    file_there(path)
+}
+
+/// Whether there is a file at `path` that may be read (the checked file access).
+pub(crate) fn file_there(path: &Path) -> bool {
     crate::file_access::check_read(path).is_ok() && path.is_file()
 }
 
