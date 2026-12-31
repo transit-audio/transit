@@ -76,3 +76,22 @@ fn a_held_withdrawal_is_an_overlap_and_a_complete_one_is_empty() {
     slot.publish(&snapshot(2));
     assert_eq!(hold(&slot, Some(BUDGET), || slot.clear(), || slot.read()), (Ok(None), BUDGET));
 }
+
+/// The harness itself: a write that fails before it publishes fails the test, held or overtaking, and
+/// does not leave the reader waiting.
+#[test]
+fn a_failed_write_ends_the_collision_and_is_reported() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let slot = FollowSlot::default();
+    let failure = |collision: &dyn Fn()| {
+        let failed = catch_unwind(AssertUnwindSafe(collision)).unwrap_err();
+        failed.downcast_ref::<&str>().map(|said| said.to_string())
+    };
+    let write = || panic!("the write failed");
+    for let_go_at in [Some(1), Some(2), None] {
+        assert_eq!(failure(&|| _ = hold(&slot, let_go_at, write, || slot.read())).as_deref(), Some("the write failed"));
+    }
+    for times in [1, 2, BUDGET] {
+        assert_eq!(failure(&|| _ = overtake(&slot, times, write, || slot.read())).as_deref(), Some("the write failed"));
+    }
+}

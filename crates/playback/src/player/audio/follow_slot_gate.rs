@@ -104,20 +104,22 @@ pub(super) fn hold<R>(slot: &FollowSlot, let_go_at: Option<usize>, write: impl F
     gate.armed.store(true, Ordering::Release);
     let (result, published) = std::thread::scope(|scope| {
         let writer = scope.spawn(|| {
-            write();
+            // A failed write meets the reader at every barrier left, and is reported after that.
+            let written = catch_unwind(AssertUnwindSafe(write));
             // Nothing was published: meet the reader all the same, so that the test fails instead of
             // waiting for ever.
             let published = !gate.armed.load(Ordering::Acquire);
             gate.at(Point::Held);
             gate.finished.wait();
-            published
+            written.map(|()| published)
         });
         gate.held.wait();
         // A failed assertion in the reads must reach the test's report, so the writer is let go first.
         let result = catch_unwind(AssertUnwindSafe(reads));
         gate.let_go();
-        let result = result.unwrap_or_else(|failed| resume_unwind(failed));
-        (result, writer.join().is_ok_and(|published| published))
+        // The write's failure first: the reads may have failed because of it.
+        let published = writer.join().and_then(|written| written).unwrap_or_else(|failed| resume_unwind(failed));
+        (result.unwrap_or_else(|failed| resume_unwind(failed)), published)
     });
     gate.let_go_at.store(0, Ordering::Release);
     assert!(published, "the writer made no publication to hold");
@@ -132,22 +134,29 @@ pub(super) fn overtake<R>(slot: &FollowSlot, times: usize, mut write: impl FnMut
     gate.attempts.store(0, Ordering::Release);
     gate.overtakes.store(times, Ordering::Release);
     let done = AtomicBool::new(false);
-    let result = std::thread::scope(|scope| {
-        scope.spawn(|| {
+    let (result, left) = std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            // After a failed write it writes no more, and still meets the reader at every barrier.
+            let mut written = Ok(());
             loop {
                 gate.resume.wait();
                 if done.load(Ordering::Acquire) {
-                    break;
+                    return written;
                 }
-                write();
+                if written.is_ok() {
+                    written = catch_unwind(AssertUnwindSafe(&mut write));
+                }
                 gate.finished.wait();
             }
         });
         let result = catch_unwind(AssertUnwindSafe(reads));
+        let left = gate.overtakes.swap(0, Ordering::AcqRel);
         done.store(true, Ordering::Release);
         gate.resume.wait();
-        result.unwrap_or_else(|failed| resume_unwind(failed))
+        // The write's failure first: the reads may have failed because of it.
+        writer.join().and_then(|written| written).unwrap_or_else(|failed| resume_unwind(failed));
+        (result.unwrap_or_else(|failed| resume_unwind(failed)), left)
     });
-    assert_eq!(gate.overtakes.swap(0, Ordering::AcqRel), 0, "the reads ended before every publication was made");
+    assert_eq!(left, 0, "the reads ended before every publication was made");
     (result, gate.attempts.load(Ordering::Acquire))
 }
