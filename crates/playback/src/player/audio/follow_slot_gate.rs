@@ -2,42 +2,43 @@
 //! order the test decides. The writer is a real second thread; both sides meet at barriers, so no
 //! outcome depends on scheduling, a sleep or a clock.
 //!
-//! Two collisions exist, because the reader rejects a read for two reasons ([`FollowSlot::read`]):
+//! Two collisions exist, because the library rejects an attempt for two reasons:
 //!
-//! - [`hold`]: the sequence is ODD. The writer stops between its two sequence stores, and is let go
-//!   as the reader begins the attempt the test names, or only once the reads are over.
-//! - [`overtake`]: the sequence CHANGED. The writer makes one whole publication after the reader has
-//!   copied the words and before it looks at the sequence again.
+//! - [`hold`]: a publication is under way. The writer stops as it begins one, and is let go as the
+//!   reader begins the attempt the test names, or only once the reads are over.
+//! - [`overtake`]: a publication was completed during the attempt. The writer makes a whole one after
+//!   the reader's look and before the attempt is over.
 //!
-//! The slot calls [`Gate::at`] in test builds only, and it does nothing on a slot no test has put a
-//! gate on (one atomic load, no allocation). An optimized test build has no gate, and none of the
-//! tests that need one: there `follow_slot_bench` measures the slot as it ships.
+//! The library has no place to stop inside a publication or inside an attempt, so both are made
+//! around its calls, in the slot. A held writer stands just before the library's publication, and the
+//! gate itself answers the reader's attempts as the library answers them while its sequence is odd.
+//! An overtaken attempt is a real one: the library reads before and after the publication, and the
+//! attempt is rejected when its two sequences differ, which is the library's own rule. What these
+//! collisions show is what transit does with the answers, attempt by attempt. That the library gives
+//! them, and never a mix of two publications, its own tests show at every interleaving;
+//! `follow_slot_tests` also runs the two sides freely.
+//!
+//! The slot calls the gate in test builds only, and nothing happens on a slot no test has put a gate
+//! on (one atomic load, no allocation). An optimized test build has no gate, and none of the tests
+//! that need one: there `follow_slot_bench` measures the slot as it ships.
 
 use super::follow_slot::FollowSlot;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
-/// Where the slot is when it calls the gate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Point {
-    /// The writer, after its first sequence store and before any word.
-    Held,
-    /// The reader, as an attempt begins.
-    Attempt,
-    /// The reader, after it copied the words and before it looks at the sequence again.
-    Copied,
-}
+use transit_realtime_publish::Read;
 
 /// The attempts a read made, and the attempt (from 1) at which a held writer is let go.
 pub(super) struct Gate {
-    /// The next publication stops at [`Point::Held`].
+    /// The next publication stops as it begins.
     armed: AtomicBool,
     /// 0: not during the reads.
     let_go_at: AtomicUsize,
+    /// No writer is held.
     let_go: AtomicBool,
     attempts: AtomicUsize,
-    /// Whole publications still to make at [`Point::Copied`].
+    pauses: AtomicUsize,
+    /// Attempts still to overtake.
     overtakes: AtomicUsize,
     held: Barrier,
     resume: Barrier,
@@ -51,6 +52,7 @@ impl Gate {
             let_go_at: AtomicUsize::new(0),
             let_go: AtomicBool::new(true),
             attempts: AtomicUsize::new(0),
+            pauses: AtomicUsize::new(0),
             overtakes: AtomicUsize::new(0),
             held: Barrier::new(2),
             resume: Barrier::new(2),
@@ -58,29 +60,46 @@ impl Gate {
         }
     }
 
-    pub(super) fn at(&self, point: Point) {
-        match point {
-            Point::Held => {
-                if self.armed.swap(false, Ordering::AcqRel) {
-                    self.held.wait();
-                    self.resume.wait();
-                }
-            }
-            Point::Attempt => {
-                let attempt = self.attempts.fetch_add(1, Ordering::AcqRel) + 1;
-                if attempt == self.let_go_at.load(Ordering::Acquire) {
-                    self.let_go();
-                }
-            }
-            Point::Copied => {
-                let left = self.overtakes.load(Ordering::Acquire);
-                if left > 0 {
-                    self.overtakes.store(left - 1, Ordering::Release);
-                    self.resume.wait();
-                    self.finished.wait();
-                }
-            }
+    /// The writer begins a publication.
+    pub(super) fn publishing(&self) {
+        if self.armed.swap(false, Ordering::AcqRel) {
+            self.held.wait();
+            self.resume.wait();
         }
+    }
+
+    /// One attempt of the reader; `read` is the library's.
+    pub(super) fn attempt<const N: usize>(&self, read: impl Fn() -> Read<N>) -> Read<N> {
+        let attempt = self.attempts.fetch_add(1, Ordering::AcqRel) + 1;
+        if attempt == self.let_go_at.load(Ordering::Acquire) {
+            self.let_go();
+        }
+        if !self.let_go.load(Ordering::Acquire) {
+            return Read::Contended;
+        }
+        let looked = read();
+        let left = self.overtakes.load(Ordering::Acquire);
+        if left == 0 {
+            return looked;
+        }
+        self.overtakes.store(left - 1, Ordering::Release);
+        self.resume.wait();
+        self.finished.wait();
+        let sequence = |read: &Read<N>| match read {
+            Read::Value(_, sequence) | Read::Empty(sequence) => Some(*sequence),
+            Read::Contended => None,
+        };
+        if sequence(&looked) == sequence(&read()) { looked } else { Read::Contended }
+    }
+
+    /// The reader pauses.
+    pub(super) fn paused(&self) {
+        self.pauses.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// The pauses since the last collision began.
+    pub(super) fn pauses(&self) -> usize {
+        self.pauses.load(Ordering::Acquire)
     }
 
     /// Lets the held writer go and waits until its publication is complete (once).
@@ -93,12 +112,13 @@ impl Gate {
 }
 
 /// Runs `write` (one publication or more of `slot`; its first one is held) on its own thread, then
-/// `reads` on this one while the slot's sequence is odd. The writer finishes as attempt `let_go_at`
+/// `reads` on this one while that publication is under way. The writer finishes as attempt `let_go_at`
 /// of the reads begins (attempts are counted from 1 over all of `reads`), or after them. Returns
 /// what `reads` returned and the attempts made.
 pub(super) fn hold<R>(slot: &FollowSlot, let_go_at: Option<usize>, write: impl FnOnce() + Send, reads: impl FnOnce() -> R) -> (R, usize) {
     let gate = slot.gate.get_or_init(Gate::new);
     gate.attempts.store(0, Ordering::Release);
+    gate.pauses.store(0, Ordering::Release);
     gate.let_go_at.store(let_go_at.unwrap_or(0), Ordering::Release);
     gate.let_go.store(false, Ordering::Release);
     gate.armed.store(true, Ordering::Release);
@@ -109,7 +129,7 @@ pub(super) fn hold<R>(slot: &FollowSlot, let_go_at: Option<usize>, write: impl F
             // Nothing was published: meet the reader all the same, so that the test fails instead of
             // waiting for ever.
             let published = !gate.armed.load(Ordering::Acquire);
-            gate.at(Point::Held);
+            gate.publishing();
             gate.finished.wait();
             written.map(|()| published)
         });
@@ -127,11 +147,11 @@ pub(super) fn hold<R>(slot: &FollowSlot, let_go_at: Option<usize>, write: impl F
 }
 
 /// Runs `reads` on this thread while another thread makes one whole publication (`write`) inside each
-/// of the first `times` attempts, between the reader's copy of the words and its second look at the
-/// sequence. Returns what `reads` returned and the attempts made.
+/// of the first `times` attempts, between the reader's look and its second look at the sequence. Returns what `reads` returned and the attempts made.
 pub(super) fn overtake<R>(slot: &FollowSlot, times: usize, mut write: impl FnMut() + Send, reads: impl FnOnce() -> R) -> (R, usize) {
     let gate = slot.gate.get_or_init(Gate::new);
     gate.attempts.store(0, Ordering::Release);
+    gate.pauses.store(0, Ordering::Release);
     gate.overtakes.store(times, Ordering::Release);
     let done = AtomicBool::new(false);
     let (result, left) = std::thread::scope(|scope| {

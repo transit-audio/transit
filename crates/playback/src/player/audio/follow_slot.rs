@@ -2,7 +2,8 @@
 //! single lock-free slot that carries it from the ingress worker (see `follow.rs`).
 
 use super::*;
-use std::sync::atomic::{AtomicBool, AtomicU64, fence};
+use std::sync::atomic::AtomicU64;
+use transit_realtime_publish::{Read, Snapshot, Writer};
 
 /// CLOCK: what the master's pulses say about time.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -146,8 +147,10 @@ impl FollowSnapshot {
 mod bench;
 
 const WORDS: usize = 12;
+/// The single attempts one read makes, the library's own limit for a control thread. It advises one or
+/// two on a callback, but a missed first look at a source can cost its Start (`Follow::adopt`), so
+/// the callback keeps the budget it always had.
 const TRIES: usize = 16;
-const PRESENT: u64 = 1 << 63;
 
 fn encode(s: &FollowSnapshot) -> [u64; WORDS] {
     let (c, m) = (&s.clock, &s.master);
@@ -156,8 +159,7 @@ fn encode(s: &FollowSnapshot) -> [u64; WORDS] {
         MasterTransport::Pending => 1,
         MasterTransport::Running => 2,
     };
-    let flags = PRESENT
-        | transport
+    let flags = transport
         | u64::from(c.ticks.is_some()) << 2
         | u64::from(c.newest_ns.is_some()) << 3
         | u64::from(c.period_ns.is_some()) << 4
@@ -183,18 +185,15 @@ fn encode(s: &FollowSnapshot) -> [u64; WORDS] {
     ]
 }
 
-fn decode(w: &[u64; WORDS]) -> Option<FollowSnapshot> {
+fn decode(w: &[u64; WORDS]) -> FollowSnapshot {
     let flags = w[0];
-    if flags & PRESENT == 0 {
-        return None;
-    }
     let bit = |n: u32| flags >> n & 1 == 1;
     let transport = match flags & 3 {
         1 => MasterTransport::Pending,
         2 => MasterTransport::Running,
         _ => MasterTransport::Stopped,
     };
-    Some(FollowSnapshot {
+    FollowSnapshot {
         generation: w[1],
         clock: ClockDomain { ticks: bit(2).then_some(w[2]), newest_ns: bit(3).then_some(w[3]), period_ns: bit(4).then(|| f64::from_bits(w[4])) },
         transport,
@@ -206,47 +205,72 @@ fn decode(w: &[u64; WORDS]) -> Option<FollowSnapshot> {
             song_position: bit(9).then_some((w[9], w[10])),
             first_clock_ns: bit(10).then_some(w[11]),
         },
-    })
+    }
 }
 
 /// The single slot the callback reads the followed source from: one writer ([`FollowWriter`], the
-/// ingress worker's), one reader (the callback). A sequence lock over atomic words: safe Rust,
-/// lock-free, no allocation; the reader tries a bounded number of times and otherwise keeps what it
-/// has. The callback writes back a few diagnostics for the rig's log ([`Rendered`]), relaxed stores
-/// only.
-#[derive(Default)]
+/// ingress worker's), read by the callback and by control's log. The library's bounded publication:
+/// a whole snapshot, no source, or a publication that overlaps the attempt. The reader makes a
+/// bounded number of attempts and otherwise keeps what it has. The callback writes back a few
+/// diagnostics for the rig's log ([`Rendered`]), relaxed stores only.
+///
+/// The audio thread frees none of it: the callback's state, with its handle, is dropped on control
+/// once the stream has ended (`transit_rt::handoff::Anchor`).
 pub struct FollowSlot {
-    /// A [`FollowWriter`] exists.
-    claimed: AtomicBool,
-    seq: AtomicU64,
-    words: [AtomicU64; WORDS],
+    published: Arc<Snapshot<WORDS>>,
     rendered: [AtomicU64; RENDERED],
     /// Tests only: where a test makes a publication collide with a read (`follow_slot_gate`).
     #[cfg(all(test, debug_assertions))]
     pub(super) gate: std::sync::OnceLock<super::follow_slot_gate::Gate>,
 }
 
+impl Default for FollowSlot {
+    fn default() -> Self {
+        let published = const {
+            match Snapshot::new() {
+                Some(empty) => empty,
+                None => panic!("the snapshot's words are within the library's limit"),
+            }
+        };
+        Self {
+            published: Arc::new(published),
+            rendered: Default::default(),
+            #[cfg(all(test, debug_assertions))]
+            gate: std::sync::OnceLock::new(),
+        }
+    }
+}
+
 /// The one writer of a [`FollowSlot`]. The ingress worker owns it and lends it to the follower of the
 /// source followed now. Dropping it gives the right back and leaves what was published last.
 pub struct FollowWriter {
+    published: Writer<WORDS, Arc<Snapshot<WORDS>>>,
+    /// Tests only: the slot's gate.
+    #[cfg(all(test, debug_assertions))]
     slot: Arc<FollowSlot>,
 }
 
 impl FollowWriter {
     /// Publishes `snapshot`. Wait-free, allocation-free.
     pub fn publish(&mut self, snapshot: &FollowSnapshot) {
-        self.slot.write(encode(snapshot));
+        self.write(Some(&encode(snapshot)));
     }
 
     /// No source is followed.
     pub fn clear(&mut self) {
-        self.slot.write([0; WORDS]);
+        self.write(None);
     }
-}
 
-impl Drop for FollowWriter {
-    fn drop(&mut self) {
-        self.slot.claimed.store(false, Ordering::Release);
+    fn write(&mut self, words: Option<&[u64; WORDS]>) {
+        #[cfg(all(test, debug_assertions))]
+        if let Some(gate) = self.slot.gate.get() {
+            gate.publishing();
+        }
+        // Refused only after 2^63 - 1 publications, and then what was published last stays.
+        let _ = match words {
+            Some(words) => self.published.publish(words),
+            None => self.published.publish_empty(),
+        };
     }
 }
 
@@ -341,30 +365,14 @@ pub struct Rendered {
 }
 
 impl FollowSlot {
-    #[cfg(all(test, debug_assertions))]
-    fn gate_at(&self, point: super::follow_slot_gate::Point) {
-        if let Some(gate) = self.gate.get() {
-            gate.at(point);
-        }
-    }
-
-    fn write(&self, words: [u64; WORDS]) {
-        let seq = self.seq.load(Ordering::Relaxed);
-        self.seq.store(seq.wrapping_add(1), Ordering::Relaxed);
-        fence(Ordering::Release);
-        #[cfg(all(test, debug_assertions))]
-        self.gate_at(super::follow_slot_gate::Point::Held);
-        for (slot, word) in self.words.iter().zip(words) {
-            slot.store(word, Ordering::Relaxed);
-        }
-        self.seq.store(seq.wrapping_add(2), Ordering::Release);
-    }
-
     /// The right to write to this slot, which one holder has at a time: `None` while another one has
     /// it. Taken on control, never on the audio thread.
     pub fn writer(slot: &Arc<Self>) -> Option<FollowWriter> {
-        slot.claimed.compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed).ok()?;
-        Some(FollowWriter { slot: Arc::clone(slot) })
+        Some(FollowWriter {
+            published: Snapshot::writer(Arc::clone(&slot.published))?,
+            #[cfg(all(test, debug_assertions))]
+            slot: Arc::clone(slot),
+        })
     }
 
     /// The callback's diagnostics (relaxed stores; the audio thread only).
@@ -417,24 +425,36 @@ impl FollowSlot {
     }
 
     /// The newest snapshot: `Ok(None)` when no source is followed, `Err(())` when a publication
-    /// kept overlapping the read (the caller keeps what it had).
+    /// kept overlapping the read (the caller keeps what it had). Single attempts, not the library's
+    /// own repeated read: that one does not pause between them, so its budget is over sooner. It
+    /// pauses after every overlap; the library does not say whether it met a publication under way
+    /// or one that was completed meanwhile.
     pub fn read(&self) -> Result<Option<FollowSnapshot>, ()> {
         for _ in 0..TRIES {
-            #[cfg(all(test, debug_assertions))]
-            self.gate_at(super::follow_slot_gate::Point::Attempt);
-            let before = self.seq.load(Ordering::Acquire);
-            if before % 2 == 1 {
-                std::hint::spin_loop();
-                continue;
-            }
-            let words: [u64; WORDS] = std::array::from_fn(|i| self.words.get(i).map_or(0, |w| w.load(Ordering::Relaxed)));
-            fence(Ordering::Acquire);
-            #[cfg(all(test, debug_assertions))]
-            self.gate_at(super::follow_slot_gate::Point::Copied);
-            if self.seq.load(Ordering::Relaxed) == before {
-                return Ok(decode(&words));
+            match self.attempt() {
+                Read::Value(words, _) => return Ok(Some(decode(&words))),
+                Read::Empty(_) => return Ok(None),
+                Read::Contended => self.pause(),
             }
         }
         Err(())
+    }
+
+    fn attempt(&self) -> Read<WORDS> {
+        // One attempt is a budget the library accepts, so there is no error to tell apart.
+        let read = || self.published.read(1).unwrap_or(Read::Contended);
+        #[cfg(all(test, debug_assertions))]
+        if let Some(gate) = self.gate.get() {
+            return gate.attempt(read);
+        }
+        read()
+    }
+
+    fn pause(&self) {
+        #[cfg(all(test, debug_assertions))]
+        if let Some(gate) = self.gate.get() {
+            gate.paused();
+        }
+        std::hint::spin_loop();
     }
 }

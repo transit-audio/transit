@@ -33,7 +33,7 @@ fn slot() -> (Arc<FollowSlot>, FollowWriter) {
     (slot, writer)
 }
 
-/// A writer held between its two sequence stores: the read takes the new value at the attempt that
+/// A writer held in a publication: the read takes the new value at the attempt that
 /// finds the publication complete, up to the sixteenth; held for all sixteen, the read says so and
 /// the next one has the value.
 #[test]

@@ -1,6 +1,5 @@
 //! What following does when the worker's publication overlaps the callback's read of it: the real
-//! follower on a second thread, held between the slot's two sequence stores (`follow_slot_gate`)
-//! while the callback's block boundary reads (`follow_blocks`).
+//! follower on a second thread, held in a publication of the slot (`follow_slot_gate`) while the callback's block boundary reads (`follow_blocks`).
 //!
 //! Every case runs with a writer that finishes inside the read's sixteen attempts (at the second and
 //! at the last) and with one that does not. The first is the same as no collision. The second costs a

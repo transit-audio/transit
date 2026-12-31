@@ -1,7 +1,7 @@
 //! What the callback's follow slot costs: publishing and reading it, alone and against the other
 //! side. A recorded wall-clock measurement, not a gate: nothing is asserted about any time.
 //!
-//! It reads the slot's private sequence, so it is a test that measures only when `TRANSIT_SLOT_BENCH`
+//! It reads a private slot, so it is a test that measures only when `TRANSIT_SLOT_BENCH`
 //! is set, in an optimized build, where the slot is the shipped one (the test gate of
 //! `follow_slot_gate` is not compiled in):
 //! `cargo test --release -p transit-playback --lib follow_slot::bench -- --nocapture --test-threads=1`.
@@ -11,10 +11,11 @@
 //! and the average of BATCHES. A high percentile of batch averages says nothing about the tail of one
 //! operation.
 
-use super::{ClockDomain, FollowSlot, FollowSnapshot, FollowWriter, MasterPosition, MasterTransport, TRIES, WORDS, decode};
+use super::{ClockDomain, FollowSlot, FollowSnapshot, FollowWriter, MasterPosition, MasterTransport, TRIES, WORDS, decode, encode};
 use std::hint::black_box;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering, fence};
+use std::sync::atomic::Ordering::SeqCst;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 const ROUNDS: usize = 12;
@@ -38,25 +39,48 @@ fn snapshot(n: u64) -> FollowSnapshot {
     }
 }
 
-/// [`FollowSlot::read`]'s loop with a whole publication's sequence step put between the copy and the
-/// second look, on this thread: every attempt copies the words and is rejected. A copy of the loop,
-/// because the reader itself offers no such place; the injected store is part of what is timed.
-fn read_changed(slot: &FollowSlot) -> Result<Option<FollowSnapshot>, ()> {
-    for _ in 0..TRIES {
-        let before = slot.seq.load(Ordering::Acquire);
-        if before % 2 == 1 {
-            std::hint::spin_loop();
-            continue;
+/// The words of the library's snapshot and the loop of [`FollowSlot::read`] over a copy of the library's
+/// attempt, for the two ways an attempt is rejected. The library offers no place to stop a publication
+/// or an attempt, so it cannot be held in either state to be timed. "read, the copy of the reader" sets
+/// the copy beside the library's own.
+#[derive(Default)]
+struct Copied {
+    sequence: AtomicU64,
+    present: AtomicU64,
+    words: [AtomicU64; WORDS],
+}
+
+impl Copied {
+    fn publish(&self, words: &[u64; WORDS]) {
+        self.present.store(1, SeqCst);
+        for (word, value) in self.words.iter().zip(words) {
+            word.store(*value, SeqCst);
         }
-        let words: [u64; WORDS] = std::array::from_fn(|i| slot.words.get(i).map_or(0, |w| w.load(Ordering::Relaxed)));
-        fence(Ordering::Acquire);
-        slot.seq.store(before.wrapping_add(2), Ordering::Release);
-        if slot.seq.load(Ordering::Relaxed) == before {
-            return Ok(decode(&words));
-        }
-        black_box(&words);
     }
-    Err(())
+
+    /// `OVERTAKEN`: a whole publication's sequence step is put between the copy of the words and the
+    /// second look, on this thread, so every attempt copies the words and is rejected. The injected
+    /// store is part of what is timed. It is a plain release store and not the library's: the store
+    /// of a real publication is made, and paid for, on the writer's thread.
+    fn read<const OVERTAKEN: bool>(&self) -> Result<Option<FollowSnapshot>, ()> {
+        for _ in 0..TRIES {
+            let first = self.sequence.load(SeqCst);
+            if first & 1 == 0 {
+                let value = (self.present.load(SeqCst) != 0).then(|| std::array::from_fn(|i| self.words.get(i).map_or(0, |w| w.load(SeqCst))));
+                if OVERTAKEN {
+                    self.sequence.store(first.wrapping_add(2), Ordering::Release);
+                }
+                if self.sequence.load(SeqCst) == first {
+                    return Ok(value.as_ref().map(decode));
+                }
+                if OVERTAKEN {
+                    black_box(&value);
+                }
+            }
+            std::hint::spin_loop();
+        }
+        Err(())
+    }
 }
 
 #[derive(Default)]
@@ -135,7 +159,7 @@ fn against(mut other: impl FnMut(u64) + Send, measure: impl FnOnce()) {
     });
 }
 
-const CASES: [&str; 8] = [
+const CASES: [&str; 9] = [
     "one read of the clock",
     "publish, no reader",
     "publish, a reader without pause",
@@ -144,9 +168,10 @@ const CASES: [&str; 8] = [
     "read, overtaken (changed, 16 tries)",
     "read, a writer without pause",
     "read, nothing followed",
+    "read, the copy of the reader",
 ];
 
-fn case(i: usize, slot: &FollowSlot, writer: &mut FollowWriter, out: &mut Samples) {
+fn case(i: usize, slot: &FollowSlot, writer: &mut FollowWriter, copied: &Copied, out: &mut Samples) {
     if i == 7 {
         writer.clear();
         return out.measure(|| black_box(slot.read()).is_ok());
@@ -171,12 +196,13 @@ fn case(i: usize, slot: &FollowSlot, writer: &mut FollowWriter, out: &mut Sample
         }
         3 => out.measure(read),
         4 => {
-            let seq = slot.seq.load(Ordering::Relaxed);
-            slot.seq.store(seq.wrapping_add(1), Ordering::Relaxed);
-            out.measure(read);
-            slot.seq.store(seq.wrapping_add(2), Ordering::Release);
+            let sequence = copied.sequence.load(SeqCst);
+            copied.sequence.store(sequence.wrapping_add(1), SeqCst);
+            out.measure(|| black_box(copied.read::<false>()).is_ok());
+            copied.sequence.store(sequence.wrapping_add(2), SeqCst);
         }
-        5 => out.measure(|| black_box(read_changed(slot)).is_ok()),
+        5 => out.measure(|| black_box(copied.read::<true>()).is_ok()),
+        8 => out.measure(|| black_box(copied.read::<false>()).is_ok()),
         _ => against(publish, || out.measure(read)),
     }
 }
@@ -193,12 +219,14 @@ fn the_slots_cost_is_printed_when_asked_for() {
     }
     let slot = Arc::new(FollowSlot::default());
     let mut writer = FollowSlot::writer(&slot).expect("a new slot has no writer");
+    let copied = Copied::default();
+    copied.publish(&encode(&snapshot(0)));
     let mut samples: [Samples; CASES.len()] = std::array::from_fn(|_| Samples::default());
     for round in 0..ROUNDS {
         // Interleaved, in the other direction every second round.
         for k in 0..CASES.len() {
             let i = if round % 2 == 0 { k } else { CASES.len() - 1 - k };
-            case(i, &slot, &mut writer, &mut samples[i]);
+            case(i, &slot, &mut writer, &copied, &mut samples[i]);
         }
     }
     println!(
