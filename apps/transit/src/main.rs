@@ -200,7 +200,7 @@ impl eframe::App for App {
         }
         self.0.guarded(|app| app.logic(ctx));
         // What the run is doing, for the crash records (`crash_log`).
-        if self.7.due(self.0.engine.revision, ctx.input(|i| i.time)) {
+        if self.0.ui.crash_records && self.7.due(self.0.engine.revision, ctx.input(|i| i.time)) {
             self.0.guarded(|app| crash_log::observe(breadcrumb(app)));
         }
         // The shared UI installs its own fonts on its first frame; ours go in right after, once.
@@ -342,6 +342,12 @@ fn load_prefs() -> Option<UiState> {
             None
         }
     }
+}
+
+/// Whether this run keeps crash records: Help > Keep Crash Records was on when it started. Off for a
+/// first launch, for preferences from before the option and for runs without preferences.
+fn keeps_crash_records(prefs: Option<&UiState>) -> bool {
+    prefs.is_some_and(|ui| ui.crash_records)
 }
 
 fn save_prefs(ui: &UiState) -> bool {
@@ -648,12 +654,13 @@ fn main() -> eframe::Result {
         }
     }
 
-    // Crash records (`crash_log`): its panic hook before the engine's,
-    // which chains it; a dead run's marker becomes an `unclean-exit` record now.
-    crash_log::install_panic_hook();
-    if prefs_enabled()
+    let loaded = load_prefs();
+    // Crash records (`crash_log`), when Help > Keep Crash Records is on: the panic hook before the
+    // engine's, which chains it; a dead run's marker becomes an `unclean-exit` record now.
+    if keeps_crash_records(loaded.as_ref())
         && let Some(dir) = config::config_dir()
     {
+        crash_log::install_panic_hook();
         let info = crash_log::RunInfo {
             version: env!("CARGO_PKG_VERSION").into(),
             build: env!("TRANSIT_BUILD").into(),
@@ -678,7 +685,6 @@ fn main() -> eframe::Result {
     // main thread; other threads' plug-in jobs wait for its frames. Nothing elsewhere.
     transit_playback::adopt_plugin_main_thread();
     let engine = if demo { transit_engine::demo::demo_engine() } else { Engine::default() };
-    let loaded = load_prefs();
     // First launch (no preferences yet) opens maximized; later ones as the window was left, on a
     // screen that is there (`window_place`).
     let mut prefs = loaded.unwrap_or_else(|| UiState { window_maximized: true, ..UiState::default() });
@@ -820,7 +826,15 @@ struct Startup {
 
 #[cfg(test)]
 mod tests {
-    use super::{APP_USER_MODEL_ID, NULL_AUDIO_FLAG, app_icon, inside_app_bundle, launch_audio, png_icon, report_refusal};
+    use super::{APP_USER_MODEL_ID, NULL_AUDIO_FLAG, app_icon, inside_app_bundle, keeps_crash_records, launch_audio, png_icon, report_refusal};
+
+    #[test]
+    fn crash_records_are_kept_only_once_they_are_turned_on() {
+        assert!(!keeps_crash_records(None), "a first launch");
+        let read = |text: &str| serde_json::from_str::<transit_ui_studio::UiState>(text).unwrap();
+        assert!(!keeps_crash_records(Some(&read(r#"{"check_for_updates":true}"#))), "preferences from before the option");
+        assert!(keeps_crash_records(Some(&read(r#"{"crash_records":true}"#))));
+    }
 
     /// `--report` lists the machine's audio devices, so it refuses `--null-audio`; nothing else.
     #[test]

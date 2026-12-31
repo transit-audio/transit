@@ -36,9 +36,10 @@
 //! a panic's message is cut to [`MAX_MESSAGE`]. A marker keeps its paths as they are, because the next start
 //! has to find the log by them; it is no record and goes away.
 //!
-//! Nothing here panics, and a folder that cannot be written only costs the records: every
-//! failure is logged and the app goes on. Runs without preferences keep no records (as they keep no
-//! log file).
+//! Off by default: `main` starts any of this only when Help > Keep Crash Records was on
+//! (`UiState::crash_records`) as the run began. Nothing here panics, and a folder that cannot be
+//! written only costs the records: every failure is logged and the app goes on. Runs without
+//! preferences keep no records (as they keep no log file).
 
 use crate::logging;
 use serde_json::{Value, json};

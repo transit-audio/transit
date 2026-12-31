@@ -17,13 +17,17 @@ previous runs. `TRANSIT_CONFIG_DIR` moves the whole settings folder.
 
 ## After a crash
 
-transit keeps a record of each crash in `crashes`, a folder beside the log. A panic writes its own record as
-it happens (`...-panic.json`); a run that ended without quitting (a plug-in that took transit with it, a
-forced quit, a power loss) is recorded by the next start (`...-unclean-exit.json`), with the end of that
-run's log. A record says what was open: the session's path, its plug-ins and their open windows, and the
-last command. Your user name, home folder and computer name are replaced as `transit --report` replaces
-them, and nothing is sent anywhere. The newest 100 are kept. Attach the newest ones to a report of a crash;
-the plug-in names and the rest of the session's path stay readable, so look before you post them.
+**Help > Keep Crash Records**, off by default, makes transit keep a record of each crash from the next start
+on, in `crashes`, a folder beside the log. If transit crashes on you, turn it on, start transit again and
+attach the record of the next crash to your report. With it off, nothing is written.
+
+A panic writes its own record as it happens (`...-panic.json`); a run that ended without quitting (a plug-in
+that took transit with it, a forced quit, a power loss) is recorded by the next start
+(`...-unclean-exit.json`), with the end of that run's log. A record says what was open: the session's path,
+its plug-ins and their open windows, and the last command. Your user name, home folder and computer name are
+replaced as `transit --report` replaces them, and nothing is sent anywhere. The newest 100 are kept. Attach
+the newest ones to a report of a crash; the plug-in names and the rest of the session's path stay readable,
+so look before you post them.
 
 ## What the log holds by default
 
