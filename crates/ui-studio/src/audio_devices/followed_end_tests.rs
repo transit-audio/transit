@@ -412,15 +412,17 @@ fn a_take_that_is_not_all_placed_is_not_said_to_be_kept() {
 }
 
 /// What the next launch recovers when transit dies now: from a copy of what is on the disk, with the
-/// plan's paths in it; `as_main`: as a pass that followed nothing. Every take file is waited for up to
-/// `frames` first: its writer is a thread of its own.
-fn after_a_crash(app: &crate::StudioApp, tag: &str, frames: i64, as_main: bool) -> transit_engine::Engine {
+/// plan's paths in it; `as_main`: as a pass that followed nothing. The takes' writer is a thread of its own:
+/// every file is waited for up to `frames`, so the start is placed, and then the writer dies with everything the
+/// input has delivered in the files, however far behind it was.
+fn after_a_crash(app: &mut crate::StudioApp, tag: &str, frames: i64, as_main: bool) -> transit_engine::Engine {
     app.autosaver.as_ref().unwrap().flush().unwrap();
     let root = app.autosave_dir.clone().unwrap();
     for take in &app.take_plan.as_ref().unwrap().takes {
         let bytes = u64::try_from(frames).unwrap() * 8 + 4_096;
         stall::until("the take is on the disk", || std::fs::metadata(&take.path).is_ok_and(|m| m.len() >= bytes));
     }
+    app.recorder.as_mut().unwrap().kill_writer_for_test();
     let again = transit_test_support::TestDir::new(&format!("followed-end-died-{tag}-{as_main}"));
     let _ = std::fs::remove_dir_all(&again);
     let to = |path: &Path| again.join(path.strip_prefix(&root).unwrap());
