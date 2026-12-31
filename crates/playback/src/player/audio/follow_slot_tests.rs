@@ -102,3 +102,66 @@ fn a_failed_write_ends_the_collision_and_is_reported() {
         assert_eq!(failure(&|| _ = overtake(&slot, times, write, || slot.read())).as_deref(), Some("the write failed"));
     }
 }
+
+/// The reader pauses once after every attempt that met an overlap, a publication under way or one
+/// completed meanwhile (the library reports both alike), and never otherwise.
+#[test]
+fn a_read_pauses_after_each_overlapped_attempt_and_only_then() {
+    for (at, pauses) in [(Some(1), 0), (Some(2), 1), (Some(BUDGET), BUDGET - 1), (None, BUDGET)] {
+        let (slot, mut writer) = slot();
+        _ = hold(&slot, at, || writer.publish(&snapshot(1)), || slot.read());
+        assert_eq!(slot.gate.get().unwrap().pauses(), pauses, "held, let go at {at:?}");
+    }
+    for times in [1, BUDGET] {
+        let (slot, mut writer) = slot();
+        _ = overtake(&slot, times, || writer.publish(&snapshot(1)), || slot.read());
+        assert_eq!(slot.gate.get().unwrap().pauses(), times, "overtaken {times} times");
+    }
+}
+
+/// The very first publication of a slot, held: the read reports the overlap, not "no source".
+#[test]
+fn a_first_publication_under_way_is_an_overlap_and_not_an_empty_slot() {
+    let (slot, mut writer) = slot();
+    assert_eq!(hold(&slot, None, || writer.publish(&snapshot(1)), || slot.read()), (Err(()), BUDGET));
+    assert_eq!(slot.read(), Ok(Some(snapshot(1))));
+}
+
+/// The slot has one writer at a time. Given back, the right can be taken again, and what was published
+/// last stays until the next one publishes.
+#[test]
+fn a_slot_has_one_writer_at_a_time() {
+    let (slot, mut writer) = slot();
+    writer.publish(&snapshot(1));
+    assert!(FollowSlot::writer(&slot).is_none(), "a second writer");
+    drop(writer);
+    assert_eq!(slot.read(), Ok(Some(snapshot(1))));
+    let mut next = FollowSlot::writer(&slot).expect("the right was given back");
+    assert_eq!(slot.read(), Ok(Some(snapshot(1))));
+    next.publish(&snapshot(2));
+    assert_eq!(slot.read(), Ok(Some(snapshot(2))));
+}
+
+/// Both sides run freely, with no gate on the slot: every read is a whole publication no older than
+/// the one before it, or an overlap. The slot is never empty once something was published.
+#[test]
+fn reads_beside_a_free_writer_are_whole_and_never_go_back_or_find_the_slot_empty() {
+    const LAST: u64 = 20_000;
+    let (slot, mut writer) = slot();
+    writer.publish(&snapshot(1));
+    std::thread::scope(|scope| {
+        scope.spawn(|| (2..=LAST).for_each(|n| writer.publish(&snapshot(n))));
+        let mut newest = 1;
+        while newest < LAST {
+            match slot.read() {
+                Ok(Some(read)) => {
+                    assert_eq!(read, snapshot(read.generation), "a mix of two publications");
+                    assert!(read.generation >= newest, "{} after {newest}", read.generation);
+                    newest = read.generation;
+                }
+                Ok(None) => panic!("empty after {newest}"),
+                Err(()) => std::thread::yield_now(),
+            }
+        }
+    });
+}
