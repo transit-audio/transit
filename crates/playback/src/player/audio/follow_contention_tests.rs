@@ -228,14 +228,10 @@ fn a_stop_behind_a_writer_that_never_resumes_ends_as_clock_lost() {
     let newest = ZERO + 2 * TICK;
     let expiry = newest + EXPIRY_TICKS * TICK;
     let reads = || {
-        let (mut t, mut played) = (newest, 0);
-        loop {
-            t += block_ns();
-            match blocks.block(t) {
-                Step::Play(_) => played += 1,
-                step => return (step, t, played),
-            }
-        }
+        // Far past the expiry, so that a callback that never stops fails the test.
+        let steps = (1..=1_000).map(|n| (n, blocks.block(newest + n * block_ns())));
+        let (n, step) = steps.into_iter().find(|(_, step)| !matches!(step, Step::Play(_))).expect("playback stops");
+        (step, newest + n * block_ns(), n - 1)
     };
     let ((step, t, played), attempts) = hold(&slot, None, || worker.pass(), reads);
     assert_eq!(step, Step::Stop);
