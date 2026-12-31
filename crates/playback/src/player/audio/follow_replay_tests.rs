@@ -314,3 +314,45 @@ fn a_replay_finds_each_gap_and_measures_the_clocks_after_it() {
     assert_eq!(r.playback.iter().map(|(_, what)| *what).collect::<Vec<_>>(), ["start", "clock lost"]);
     assert_eq!((r.gaps[0].rendered.is_some(), r.gaps[1].rendered), (true, None));
 }
+
+/// The figures of a gap on a short trace whose truth follows from the step rules: 20 ms per Clock with
+/// one interval of 100 ms. The tempo in use after the gap is 20 (the late Clock is held out), then
+/// 60, 44 and 20 again, so the 24 intervals count as 1 + 20/60 + 20/44 + 21 Clocks. The rendered
+/// drift has no such sum (the callback holds and then corrects by at most a hundredth): its value is
+/// the present one, and `the_figures_of_a_hand_made_path` checks how it is taken.
+#[test]
+fn a_replayed_gap_has_the_drift_and_the_lowest_tempo_the_step_rules_give() {
+    let ms = [
+        0, 20, 40, 60, 80, 100, 120, 140, 160, 180, 200, 300, 320, 340, 360, 380, 400, 420, 440, 460, 480, 500, 520, 540, 560, 580, 600, 620, 640,
+        660, 680, 700, 720, 740, 760, 780, 800,
+    ];
+    let mut text = "callback trace: arrival_ns 1000000000 bytes fa\n".to_string();
+    for at in ms {
+        text += &format!("callback trace: arrival_ns {} bytes f8\n", 1_000_000_000_u64 + at * 1_000_000);
+    }
+    let r = replay(&parse(&text));
+    print("typed", &r);
+    let [g] = r.gaps[..] else { panic!("one gap: {:?}", r.gaps) };
+    let rounded = |x: f64| (x * 1e6).round() / 1e6;
+    assert_eq!((g.clock, g.long_ns, g.expired, g.current), (11, 100_000_000, false, AFTER));
+    assert_eq!((g.before, g.slowest.map(rounded)), (20e6, Some(60e6)));
+    assert_eq!(rounded(g.drift), rounded(20.0 / 60.0 + 20.0 / 44.0 - 2.0));
+    assert_eq!(g.rendered.map(rounded), Some(-1.569_998));
+    assert_eq!(g.slowest_rendered, Some(f64::INFINITY), "it holds");
+}
+
+/// The figures alone, on Clocks and a rendered path made by hand: the tempo in use is 25 ms for one
+/// interval of 20 and right for the rest (a fifth of a Clock short), and the path runs at three
+/// quarters of the master's rate, so it is six Clocks short of 24. A path with a hole has no
+/// rendered figures.
+#[test]
+fn the_figures_of_a_hand_made_path() {
+    let tick = |n: u64, used: f64| Tick { at: 1_000_000_000 + n * 20_000_000, measured: Some(used), used: Some(used), expired: false };
+    let window: Vec<Tick> = (0..=AFTER as u64).map(|n| tick(n, if n == 3 { 25e6 } else { 20e6 })).collect();
+    let mut path: Vec<(u64, f64)> = (0..120).map(|n| (990_000_000 + n * block_ns(), 7.0 + n as f64 * block_ns() as f64 * 0.75 / 20e6)).collect();
+    let rounded = |x: f64| (x * 1e6).round() / 1e6;
+    let figures = |g: Gap| (g.current, g.slowest, rounded(g.drift), g.rendered.map(rounded), g.slowest_rendered.map(|p| (p / 1e3).round()));
+    assert_eq!(figures(gap(1, 20e6, 100_000_000, &window, &path)), (AFTER, Some(25e6), -0.2, Some(-6.0), Some(26_667.0)));
+    path.remove(60);
+    assert_eq!(figures(gap(1, 20e6, 100_000_000, &window, &path)), (AFTER, Some(25e6), -0.2, None, None));
+}
