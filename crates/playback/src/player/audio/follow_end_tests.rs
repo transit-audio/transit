@@ -9,11 +9,11 @@ use transit_mix::EngineEpoch;
 use transit_model::Session;
 
 /// When, after [`BASE`], the event under test arrives, in ns.
-const EVENT: u64 = 2_000_000_000;
+pub(super) const EVENT: u64 = 2_000_000_000;
 
 /// A master at `bpm`: its Start at half a second, Clocks for 5 s or up to `silent_from`, and `events` (ns
 /// after `BASE`).
-fn master(bpm: f64, silent_from: u64, events: &[(u64, Ev)]) -> Vec<(u64, Ev)> {
+pub(super) fn master(bpm: f64, silent_from: u64, events: &[(u64, Ev)]) -> Vec<(u64, Ev)> {
     let period = 60e9 / (24.0 * bpm);
     let clocks = || (0..).map(|n| f64::from(n) * period).take_while(|t| *t < 5e9);
     let start = clocks().find(|t| *t >= 0.5e9).unwrap() as u64 - 1_000_000;
@@ -33,16 +33,16 @@ fn install_records(run: &mut Run, reader: &Reader) -> super::pass_publication::R
 }
 
 /// A run that records from the master's Start on, played until just before [`EVENT`].
-struct Recorded {
-    run: Run,
-    reader: Reader,
+pub(super) struct Recorded {
+    pub(super) run: Run,
+    pub(super) reader: Reader,
     /// Where the parts are read, when it is kept over its master's restarts.
     records: Option<super::pass_publication::Reader>,
-    script: Vec<(u64, Ev)>,
+    pub(super) script: Vec<(u64, Ev)>,
 }
 
 impl Recorded {
-    fn new(clock: Presentation, device_rate: u32, script: Vec<(u64, Ev)>) -> Self {
+    pub(super) fn new(clock: Presentation, device_rate: u32, script: Vec<(u64, Ev)>) -> Self {
         Self::with_records(clock, device_rate, script, false)
     }
 

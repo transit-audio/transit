@@ -1129,6 +1129,8 @@ mod follow_compensation_tests;
 mod follow_contention_tests;
 #[cfg(test)]
 mod follow_cycle_tests;
+#[cfg(all(test, debug_assertions))]
+mod follow_end_contention_tests;
 #[cfg(test)]
 mod follow_end_tests;
 #[cfg(test)]

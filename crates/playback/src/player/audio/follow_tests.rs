@@ -165,16 +165,26 @@ impl Run {
         self.audio.transport.timeline.next_output()
     }
 
-    /// Feeds what arrived before the next callback runs, then runs it (`measure`: under the
-    /// allocation counter).
-    pub(super) fn block(&mut self, script: &[(u64, Ev)], measure: bool) {
+    /// Whether what came at host time `at` has arrived when the next callback runs.
+    pub(super) fn arrives(&self, at: u64) -> bool {
+        at <= self.presented_at(self.next_frame()).saturating_sub(LATENCY)
+    }
+
+    /// Offers the worker what arrived before the next callback runs.
+    pub(super) fn offer(&mut self, script: &[(u64, Ev)]) {
         let now = self.presented_at(self.next_frame()).saturating_sub(LATENCY);
         while let Some(&(at, ev)) = script.get(self.next).filter(|(at, _)| *at <= now) {
             self.push(ev, at);
             self.next += 1;
         }
-        // One worker pass: everything offered so far is in the lanes (the port's horizon).
+        // Everything offered so far is in the lanes (the port's horizon).
         self.source.begin(self.seq + 1);
+    }
+
+    /// Feeds what arrived before the next callback runs, in one worker pass, then runs it (`measure`:
+    /// under the allocation counter).
+    pub(super) fn block(&mut self, script: &[(u64, Ev)], measure: bool) {
+        self.offer(script);
         self.source.apply();
         // A driver's reused buffer: the block starts dirty and the callback must overwrite all of it.
         let mut out = vec![0.0f32; self.callback * 2];
