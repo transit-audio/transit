@@ -341,7 +341,7 @@ fn ui_set_keeps_the_shortcuts_and_history_windows_open() {
     t.app.ui.show_shortcuts = true;
     t.app.ui.shortcuts_filter = "zoom".into();
     t.app.ui.show_history = true;
-    t.control("ui.set", json!({"count_in": true})).unwrap();
+    t.app.run("ui.set", json!({"count_in": true})).unwrap();
     assert!(t.app.ui.count_in, "the request was applied");
     assert!(t.app.ui.show_shortcuts, "ui.set does not close Help > Keyboard Shortcuts");
     assert_eq!(t.app.ui.shortcuts_filter, "zoom", "ui.set keeps the shortcuts filter");
