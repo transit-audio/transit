@@ -350,7 +350,7 @@ fn a_pass_closes_when_its_source_is_withdrawn_not_while_it_is_missing() {
         pass.run.audio.shared.follow_cycle.set_owned(owned);
         // The last Clock is in, so the follower publishes no more.
         pass.until(1_010);
-        pass.run.slot.clear();
+        pass.run.source.withdraw();
         pass.until(1_100);
         let ticket = pass.ticket;
         let records = pass.records(ticket);

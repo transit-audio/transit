@@ -3,6 +3,7 @@
 //! moved to another thread), [`Blocks`] the reader: [`Follow::step`] as `Audio::follow_boundary`
 //! calls it, with the presentation time the test names. For what the callback does with a snapshot;
 //! what is heard is `follow_tests`' harness.
+#![allow(clippy::expect_used)]
 
 use super::follow::{Follow, FollowSlot, Step};
 use crate::player::follow::received::TICKS_PER_SIXTEENTH;
@@ -32,7 +33,8 @@ impl Worker {
     /// the source generation, `provisional_ns` the saved tempo's period.
     pub(super) fn open(slot: &Arc<FollowSlot>, input: u64, generation: u64, provisional_ns: Option<u64>) -> Self {
         let config = FollowConfig { input, generation, provisional_ns_per_tick: provisional_ns };
-        let source = FollowSource::new(config, Arc::default()).with_slot(Some(Arc::clone(slot)));
+        let mut source = FollowSource::new(config, Arc::default());
+        source.lend(Some(FollowSlot::writer(slot).expect("the follower before it was let go")));
         Self { source, seq: 0, ordinal: 0 }
     }
 
@@ -86,7 +88,7 @@ impl Worker {
     }
 
     /// The worker lets this follower go (another source, or none).
-    pub(super) fn withdraw(&self) {
+    pub(super) fn withdraw(mut self) {
         self.source.withdraw();
     }
 }

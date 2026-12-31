@@ -1,6 +1,7 @@
 //! Native MIDI ingestion, independent of the UI pump. The worker owns only raw
 //! consumers and a bounded action producer, never devices, plug-ins or editors.
 //! Main retains the input handles; closing one invalidates its source first.
+use super::audio::follow::{FollowSlot, FollowWriter};
 use super::follow::PortFollow;
 use super::follow::publish::{FollowState, Readout};
 use super::midi_map::{self, MapEvent, Snapshot};
@@ -373,6 +374,10 @@ pub(super) enum Update {
     },
     /// The followed source for clock follow (slice 1), made on control; `None`: none is followed.
     Follow(Option<Box<FollowSource>>),
+    /// The writer of the callback slot the followers handed over after it publish to (`None`: they
+    /// feed the display only). The follower the worker has when it comes publishes to no callback
+    /// from then on.
+    FollowWriter(Option<FollowWriter>),
 }
 
 /// Control-side handle. Drop closes admission immediately and wakes the worker;
@@ -391,7 +396,10 @@ pub struct Worker {
     follow: Arc<Readout>,
     /// the callback slot of this worker's Player; every follower handed over publishes
     /// to it (none: followers feed the display only).
-    follow_slot: Option<Arc<crate::player::audio::follow::FollowSlot>>,
+    follow_slot: Option<Arc<FollowSlot>>,
+    /// The worker thread does not have the writer of `follow_slot` yet: it goes ahead of the next
+    /// follower ([`Self::set_follow`]).
+    follow_writer_due: bool,
 }
 impl Worker {
     pub fn start(lane: action_lane::Control<Packet, ActionResult>) -> std::io::Result<Self> {
@@ -431,6 +439,7 @@ impl Worker {
             map_out,
             resumed: 0,
             follow: None,
+            follow_writer: None,
             follow_readout: Arc::clone(&follow),
             #[cfg(test)]
             between_check_and_push: None,
@@ -474,30 +483,48 @@ impl Worker {
             maps: RefCell::new(map_receive),
             follow,
             follow_slot: None,
+            follow_writer_due: false,
         })
     }
 
     /// the callback slot the followers handed over from now on publish to (this
-    /// worker's Player's, never another's). A follower already handed over keeps its own.
-    pub(super) fn set_follow_slot(&mut self, slot: Option<Arc<crate::player::audio::follow::FollowSlot>>) {
+    /// worker's Player's, never another's). A follower already handed over keeps its own. The slot's
+    /// writer is not taken here but when a follower needs it, so a worker that is replaced before it
+    /// followed anything holds none.
+    pub(super) fn set_follow_slot(&mut self, slot: Option<Arc<FollowSlot>>) {
         self.follow_slot = slot;
+        self.follow_writer_due = true;
     }
 
     /// the callback slot followers publish to.
-    pub(super) fn follow_slot(&self) -> Option<&Arc<crate::player::audio::follow::FollowSlot>> {
+    pub(super) fn follow_slot(&self) -> Option<&Arc<FollowSlot>> {
         self.follow_slot.as_ref()
     }
 
     /// Hands the followed source to the worker (clock follow slice 1): a new follower of a newly
     /// opened source for `config`, or none. The follower is made here, so the worker allocates
-    /// nothing. `Err`: the worker's queue was full; control hands it over again.
-    pub(super) fn set_follow(&self, config: Option<FollowConfig>) -> Result<(), &'static str> {
-        let source = config.map(|config| {
-            let source = FollowSource::new(config, Arc::clone(&self.follow));
-            let source = source.with_slot(self.follow_slot.clone());
-            Box::new(source)
-        });
+    /// nothing. The writer of a callback slot set since the last one goes into the queue first.
+    /// `Err`: the worker's queue was full, or the slot's writer is still held; control hands it over
+    /// again.
+    pub(super) fn set_follow(&mut self, config: Option<FollowConfig>) -> Result<(), &'static str> {
+        self.hand_follow_writer()?;
+        let source = config.map(|config| Box::new(FollowSource::new(config, Arc::clone(&self.follow))));
         self.attach.try_send(Update::Follow(source)).map_err(|_| "clock follow queue unavailable")
+    }
+
+    /// Takes the writer of the callback slot and queues it for the worker, once per slot. A full
+    /// queue gives it back to the slot, and the next call takes it again.
+    fn hand_follow_writer(&mut self) -> Result<(), &'static str> {
+        if !self.follow_writer_due {
+            return Ok(());
+        }
+        let writer = match &self.follow_slot {
+            Some(slot) => Some(FollowSlot::writer(slot).ok_or("the clock follow slot still has its writer")?),
+            None => None,
+        };
+        self.attach.try_send(Update::FollowWriter(writer)).map_err(|_| "clock follow queue unavailable")?;
+        self.follow_writer_due = false;
+        Ok(())
     }
 
     /// The followed source's state as the worker last published it (none: no source followed, or
@@ -828,6 +855,8 @@ struct Pump {
     resumed: u64,
     /// The followed source (clock follow slice 1) and the readout it publishes to.
     follow: Option<Box<FollowSource>>,
+    /// The writer of the callback slot while no follower has it.
+    follow_writer: Option<FollowWriter>,
     follow_readout: Arc<Readout>,
     /// Tests: runs after the route check and before the echo push, where a preemption can land.
     #[cfg(test)]

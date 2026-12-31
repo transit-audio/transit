@@ -15,13 +15,14 @@
 //! (counted with the gaps).
 //!
 //! The same publication also goes to the audio
-//! callback's slot ([`FollowSlot`]) as a [`FollowSnapshot`]: one follower, one `Received`, read by
-//! both the display and playback.
+//! callback's slot (`FollowSlot`) as a [`FollowSnapshot`]: one follower, one `Received`, read by
+//! both the display and playback. The slot has one writer ([`FollowWriter`]); the worker owns it and
+//! lends it to the follower of the source followed now.
 //!
 //! Nothing here allocates, locks or waits: the list's storage is reserved when control makes the
 //! follower, and the unit does constant work per input.
 
-use crate::player::audio::follow::{FollowSlot, FollowSnapshot, Run};
+use crate::player::audio::follow::{FollowSnapshot, FollowWriter, Run};
 #[cfg(test)]
 use crate::player::follow::publish::MasterPosition;
 use crate::player::follow::publish::{FollowState, Readout};
@@ -87,8 +88,9 @@ pub(crate) struct FollowSource {
     /// The shown tempo's window (display only).
     shown: ShownTempo,
     readout: Arc<Readout>,
-    /// this Player's callback slot (none: the follower feeds the display only).
-    slot: Option<Arc<FollowSlot>>,
+    /// The writer of this Player's callback slot, while the worker lends it to this follower (none:
+    /// the follower feeds the display only).
+    writer: Option<FollowWriter>,
     /// Something was applied since the last publication.
     dirty: bool,
 }
@@ -109,24 +111,24 @@ impl FollowSource {
             state: FollowState::opened(config.generation, config.input),
             shown: ShownTempo::default(),
             readout,
-            slot: None,
+            writer: None,
             dirty: true,
         }
     }
 
-    /// Publishes to `slot` too: the callback slot of the Player whose worker runs this follower.
-    #[must_use]
-    pub(in crate::player) fn with_slot(mut self, slot: Option<Arc<FollowSlot>>) -> Self {
-        self.slot = slot;
-        self
+    /// From now on this follower publishes through `writer` too: to the callback slot of the Player
+    /// whose worker runs it.
+    pub(in crate::player) fn lend(&mut self, writer: Option<FollowWriter>) {
+        self.writer = writer;
     }
 
     /// This follower is replaced or withdrawn: the callback sees no source until the next one
-    /// publishes (the display's readout is cleared by the worker when none follows).
-    pub(in crate::player) fn withdraw(&self) {
-        if let Some(slot) = &self.slot {
-            slot.clear();
-        }
+    /// publishes (the display's readout is cleared by the worker when none follows). Gives the
+    /// writer back; without it this follower reaches no callback.
+    pub(in crate::player) fn withdraw(&mut self) -> Option<FollowWriter> {
+        let mut writer = self.writer.take()?;
+        writer.clear();
+        Some(writer)
     }
 
     /// Tempo steps the unit adopted (slice 5; tests).
@@ -183,8 +185,9 @@ impl FollowSource {
         if self.dirty {
             self.dirty = false;
             self.readout.publish(&self.state);
-            if let Some(slot) = &self.slot {
-                slot.publish(&FollowSnapshot::of(&self.state, self.received.phase(), self.run(), self.song_position));
+            let snapshot = FollowSnapshot::of(&self.state, self.received.phase(), self.run(), self.song_position);
+            if let Some(writer) = &mut self.writer {
+                writer.publish(&snapshot);
             }
         }
     }
@@ -344,7 +347,8 @@ mod tests {
         use crate::player::audio::follow::FollowSlot;
         let slot = Arc::new(FollowSlot::default());
         let config = FollowConfig { input: 3, generation: 9, provisional_ns_per_tick: None };
-        let mut f = FollowSource::new(config, Arc::new(Readout::default())).with_slot(Some(Arc::clone(&slot)));
+        let mut f = FollowSource::new(config, Arc::new(Readout::default()));
+        f.lend(FollowSlot::writer(&slot));
         let read = |slot: &FollowSlot| {
             let s = slot.read().unwrap().unwrap();
             (s.clock.ticks, s.clock.newest_ns, s.master.first_clock_ns)

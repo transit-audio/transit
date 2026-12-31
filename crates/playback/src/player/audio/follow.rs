@@ -16,7 +16,7 @@
 //! CLOCK (ticks since the origin, the newest pulse's host time, the period), the master's TRANSPORT,
 //! and the MASTER POSITION (the origin and the Start that set it). Transit's own arrangement position
 //! is the callback's ([`Arrangement`]) and is never in the snapshot. Whatever feeds the slot calls
-//! [`FollowSlot::publish`]: the ingress worker's follower (`ingress/follow_source.rs`), beside the
+//! [`FollowWriter::publish`]: the ingress worker's follower (`ingress/follow_source.rs`), beside the
 //! display's readout, from the same state ([`FollowSnapshot::of`]).
 
 use super::follow_played::{Played, Stretch};

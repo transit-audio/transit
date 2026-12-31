@@ -99,14 +99,24 @@ impl Pump {
                 }
                 Ok(Update::Maps(maps)) => self.maps = Some(maps),
                 Ok(Update::Lane(lane)) => self.lane = Some(*lane),
-                Ok(Update::Follow(source)) => {
-                    if let Some(old) = self.follow.take() {
-                        old.withdraw();
+                Ok(Update::Follow(mut source)) => {
+                    if let Some(writer) = self.follow.take().and_then(|mut old| old.withdraw()) {
+                        self.follow_writer = Some(writer);
                     }
-                    if source.is_none() {
-                        self.follow_readout.clear();
+                    match &mut source {
+                        Some(source) => source.lend(self.follow_writer.take()),
+                        None => self.follow_readout.clear(),
                     }
                     self.follow = source;
+                }
+                Ok(Update::FollowWriter(writer)) => {
+                    // Another callback slot. The follower here gives the old one's writer up (that
+                    // slot has no source now) and is not lent the new one: it feeds the display until
+                    // the follower behind this update replaces it.
+                    if let Some(old) = self.follow.as_deref_mut() {
+                        drop(old.withdraw());
+                    }
+                    self.follow_writer = writer;
                 }
                 Ok(Update::Resume { token, cutoffs }) => {
                     for input in &mut self.inputs {
@@ -522,6 +532,7 @@ impl Drop for Pump {
                 Ok(Update::Buttons(buttons)) => drop(buttons),
                 Ok(Update::Lane(lane)) => drop(lane),
                 Ok(Update::Follow(source)) => drop(source),
+                Ok(Update::FollowWriter(writer)) => drop(writer),
                 Ok(Update::Resume { .. }) => {}
                 Ok(Update::Routes { routes, .. }) => {
                     for (permit, _) in routes {

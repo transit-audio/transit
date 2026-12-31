@@ -56,7 +56,8 @@ impl Unit {
         let provisional = provisional_ms.map(|ms| (ms * 1e6).round() as u64);
         let (readout, slot) = (Arc::new(Readout::default()), Arc::new(FollowSlot::default()));
         let config = FollowConfig { input: 1, generation: 1, provisional_ns_per_tick: provisional };
-        let source = FollowSource::new(config, Arc::clone(&readout)).with_slot(Some(Arc::clone(&slot)));
+        let mut source = FollowSource::new(config, Arc::clone(&readout));
+        source.lend(FollowSlot::writer(&slot));
         Self {
             unit: Received::open(provisional),
             provisional: provisional.map(|p| p as f64),

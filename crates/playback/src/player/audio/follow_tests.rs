@@ -121,7 +121,8 @@ impl Run {
         audio.set_follow(Some(Arc::clone(&slot)));
         let readout = Arc::new(Readout::default());
         let config = FollowConfig { input: 1, generation: 1, provisional_ns_per_tick: None };
-        let source = FollowSource::new(config, Arc::clone(&readout)).with_slot(Some(Arc::clone(&slot)));
+        let mut source = FollowSource::new(config, Arc::clone(&readout));
+        source.lend(FollowSlot::writer(&slot));
         // The map: the frame-derived presentation line. The entry: no map, the callback's entry
         // host time on the same line (the device path's fallback when its clock never fits).
         external::FRAME_PRESENTATION.set((clock == Presentation::Map).then_some(BASE));
@@ -469,9 +470,10 @@ fn reconfigured(clock: Presentation, input: u64, while_playing: bool) {
     assert_eq!(run.audio.follow.starts, 1, "{label}: the first source's Start");
     assert_eq!(run.audio.transport.playing, while_playing, "{label}");
     // The reconfiguration, as the worker applies it: the old follower withdrawn, the new one installed.
-    run.source.withdraw();
+    let writer = run.source.withdraw();
     let config = FollowConfig { input, generation: 2, provisional_ns_per_tick: None };
-    run.source = FollowSource::new(config, Arc::clone(&run.readout)).with_slot(Some(Arc::clone(&run.slot)));
+    run.source = FollowSource::new(config, Arc::clone(&run.readout));
+    run.source.lend(writer);
     run.next = 0;
     let quiet = presented(run.next_frame()) + 200_000_000;
     while presented(run.next_frame()) < quiet {

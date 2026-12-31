@@ -2,7 +2,7 @@
 //! single lock-free slot that carries it from the ingress worker (see `follow.rs`).
 
 use super::*;
-use std::sync::atomic::{AtomicU64, fence};
+use std::sync::atomic::{AtomicBool, AtomicU64, fence};
 
 /// CLOCK: what the master's pulses say about time.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -209,18 +209,45 @@ fn decode(w: &[u64; WORDS]) -> Option<FollowSnapshot> {
     })
 }
 
-/// The single slot the callback reads the followed source from: one writer (the ingress worker),
-/// one reader (the callback). A sequence lock over atomic words: safe Rust, lock-free, no
-/// allocation; the reader tries a bounded number of times and otherwise keeps what it has. The
-/// callback writes back a few diagnostics for the rig's log ([`Rendered`]), relaxed stores only.
+/// The single slot the callback reads the followed source from: one writer ([`FollowWriter`], the
+/// ingress worker's), one reader (the callback). A sequence lock over atomic words: safe Rust,
+/// lock-free, no allocation; the reader tries a bounded number of times and otherwise keeps what it
+/// has. The callback writes back a few diagnostics for the rig's log ([`Rendered`]), relaxed stores
+/// only.
 #[derive(Default)]
 pub struct FollowSlot {
+    /// A [`FollowWriter`] exists.
+    claimed: AtomicBool,
     seq: AtomicU64,
     words: [AtomicU64; WORDS],
     rendered: [AtomicU64; RENDERED],
     /// Tests only: where a test makes a publication collide with a read (`follow_slot_gate`).
     #[cfg(all(test, debug_assertions))]
     pub(super) gate: std::sync::OnceLock<super::follow_slot_gate::Gate>,
+}
+
+/// The one writer of a [`FollowSlot`]. The ingress worker owns it and lends it to the follower of the
+/// source followed now. Dropping it gives the right back and leaves what was published last.
+pub struct FollowWriter {
+    slot: Arc<FollowSlot>,
+}
+
+impl FollowWriter {
+    /// Publishes `snapshot`. Wait-free, allocation-free.
+    pub fn publish(&mut self, snapshot: &FollowSnapshot) {
+        self.slot.write(encode(snapshot));
+    }
+
+    /// No source is followed.
+    pub fn clear(&mut self) {
+        self.slot.write([0; WORDS]);
+    }
+}
+
+impl Drop for FollowWriter {
+    fn drop(&mut self) {
+        self.slot.claimed.store(false, Ordering::Release);
+    }
 }
 
 const RENDERED: usize = 11;
@@ -333,14 +360,11 @@ impl FollowSlot {
         self.seq.store(seq.wrapping_add(2), Ordering::Release);
     }
 
-    /// Publishes `snapshot` (the feed's only call). Wait-free, allocation-free.
-    pub fn publish(&self, snapshot: &FollowSnapshot) {
-        self.write(encode(snapshot));
-    }
-
-    /// No source is followed.
-    pub fn clear(&self) {
-        self.write([0; WORDS]);
+    /// The right to write to this slot, which one holder has at a time: `None` while another one has
+    /// it. Taken on control, never on the audio thread.
+    pub fn writer(slot: &Arc<Self>) -> Option<FollowWriter> {
+        slot.claimed.compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed).ok()?;
+        Some(FollowWriter { slot: Arc::clone(slot) })
     }
 
     /// The callback's diagnostics (relaxed stores; the audio thread only).

@@ -11,8 +11,9 @@
 //! and the average of BATCHES. A high percentile of batch averages says nothing about the tail of one
 //! operation.
 
-use super::{ClockDomain, FollowSlot, FollowSnapshot, MasterPosition, MasterTransport, TRIES, WORDS, decode};
+use super::{ClockDomain, FollowSlot, FollowSnapshot, FollowWriter, MasterPosition, MasterTransport, TRIES, WORDS, decode};
 use std::hint::black_box;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering, fence};
 use std::time::Instant;
 
@@ -115,7 +116,7 @@ impl Samples {
 }
 
 /// Runs `measure` while another thread repeats `other` without a pause.
-fn against(other: impl Fn(u64) + Sync, measure: impl FnOnce()) {
+fn against(mut other: impl FnMut(u64) + Send, measure: impl FnOnce()) {
     let (running, done) = (AtomicBool::new(false), AtomicBool::new(false));
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -145,24 +146,29 @@ const CASES: [&str; 8] = [
     "read, nothing followed",
 ];
 
-fn case(i: usize, slot: &FollowSlot, out: &mut Samples) {
-    let publish = |n: u64| slot.publish(&black_box(snapshot(n)));
+fn case(i: usize, slot: &FollowSlot, writer: &mut FollowWriter, out: &mut Samples) {
+    if i == 7 {
+        writer.clear();
+        return out.measure(|| black_box(slot.read()).is_ok());
+    }
+    let mut publish = |n: u64| writer.publish(&black_box(snapshot(n)));
     // The decoded snapshot is wanted, not only whether there was one.
     let read = || black_box(slot.read()).is_ok();
-    let mut n = 0;
-    let mut publishing = || {
-        n += 1;
-        publish(n);
-        true
-    };
     publish(0);
+    let mut n = 0;
     match i {
         0 => out.measure(|| {
             black_box(Instant::now());
             true
         }),
-        1 => out.measure(publishing),
-        2 => against(|_| _ = black_box(slot.read()), || out.measure(&mut publishing)),
+        1 | 2 => {
+            let publishing = || {
+                n += 1;
+                publish(n);
+                true
+            };
+            if i == 1 { out.measure(publishing) } else { against(|_| _ = black_box(slot.read()), || out.measure(publishing)) }
+        }
         3 => out.measure(read),
         4 => {
             let seq = slot.seq.load(Ordering::Relaxed);
@@ -171,11 +177,7 @@ fn case(i: usize, slot: &FollowSlot, out: &mut Samples) {
             slot.seq.store(seq.wrapping_add(2), Ordering::Release);
         }
         5 => out.measure(|| black_box(read_changed(slot)).is_ok()),
-        6 => against(publish, || out.measure(read)),
-        _ => {
-            slot.clear();
-            out.measure(read);
-        }
+        _ => against(publish, || out.measure(read)),
     }
 }
 
@@ -189,13 +191,14 @@ fn the_slots_cost_is_printed_when_asked_for() {
         println!("this build is not optimized: nothing measured");
         return;
     }
-    let slot = FollowSlot::default();
+    let slot = Arc::new(FollowSlot::default());
+    let mut writer = FollowSlot::writer(&slot).expect("a new slot has no writer");
     let mut samples: [Samples; CASES.len()] = std::array::from_fn(|_| Samples::default());
     for round in 0..ROUNDS {
         // Interleaved, in the other direction every second round.
         for k in 0..CASES.len() {
             let i = if round % 2 == 0 { k } else { CASES.len() - 1 - k };
-            case(i, &slot, &mut samples[i]);
+            case(i, &slot, &mut writer, &mut samples[i]);
         }
     }
     println!(

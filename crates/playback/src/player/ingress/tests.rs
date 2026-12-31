@@ -334,6 +334,7 @@ pub(super) fn pump(lane: action_lane::Control<Packet, ActionResult>) -> (SyncSen
             map_out: rtrb::RingBuffer::new(MAP_CAPACITY).0,
             resumed: 0,
             follow: None,
+            follow_writer: None,
             follow_readout: Arc::default(),
             between_check_and_push: None,
             after_routes_applied: None,

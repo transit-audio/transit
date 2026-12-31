@@ -155,7 +155,10 @@ impl Native {
         carried.monitor = std::mem::replace(&mut fresh.monitor, monitor::Hub::new().0);
         carried.unbound = fresh.unbound.take().map(|bind| Bind { handover: Some(carried.handovers), ..bind });
         // Clock follow: the carried worker's followers publish to the replacement
-        // runtime's callback slot from now on, never to the replaced one's.
+        // runtime's callback slot from now on, never to the replaced one's. The slot has one writer,
+        // which a worker takes only when it is handed a followed source: the fresh one was handed
+        // none, and it ends below, before the carried one is handed its source again. Should the
+        // writer still be held then, or the queue be full, that hand-over is refused and tried again.
         carried.bind_follow_slot(fresh.worker.follow_slot().cloned());
         // The fresh worker and device thread hold nothing yet; they end here.
         drop(fresh);
