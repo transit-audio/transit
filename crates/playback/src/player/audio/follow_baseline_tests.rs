@@ -278,3 +278,40 @@ fn a_replaced_port_under_a_new_generation_already_running_when_first_seen_has_it
         assert_eq!((blocks.follow.starts, blocks.follow.stops), (1, u64::from(saw_the_gap)), "saw the gap: {saw_the_gap}");
     }
 }
+
+/// A port replaced after a Start had played, whose new master begins with a Continue. If the
+/// callback saw the gap, transit starts from the top: where it stopped is not kept when the source
+/// goes away. If it did not, it stops at its first look at the new source, and then resumes near where
+/// it stopped, on the master's beat, under a new generation; under the same one the new count has the
+/// old one's identity and is ignored.
+#[test]
+fn a_continue_from_a_replaced_port_resumes_in_place_only_under_a_new_generation_and_no_gap_seen() {
+    let cases = [(2, false, Step::Start(25_000)), (2, true, Step::Start(1_000)), (1, false, Step::Idle), (1, true, Step::Start(1_000))];
+    for (generation, saw_the_gap, step) in cases {
+        let what = format!("generation {generation}, saw the gap: {saw_the_gap}");
+        let (slot, mut old, mut blocks) = followed();
+        old.start().pass();
+        assert_eq!(blocks.block(ZERO), Step::Idle);
+        let (mut t, mut clocks) = (ZERO, 0);
+        while clocks < 30 {
+            if t >= ZERO + clocks * TICK {
+                old.clock(ZERO + clocks * TICK).pass();
+                clocks += 1;
+            }
+            blocks.block(t);
+            t += block_ns();
+        }
+        assert!(blocks.playing);
+        old.withdraw();
+        if saw_the_gap {
+            assert_eq!(blocks.block(t), Step::Stop, "{what}");
+        }
+        let mut new = Worker::open(&slot, 2, generation, None);
+        new.pass();
+        assert_eq!(blocks.block(t + block_ns()), if saw_the_gap { Step::Idle } else { Step::Stop }, "{what}");
+        let resumed = t + 2 * TICK;
+        new.resume().clock(resumed).clock(resumed + TICK).pass();
+        // One Clock after the place it resumed at: tick 24 of the arrangement, or the top.
+        assert_eq!(blocks.block(resumed + TICK), step, "{what}");
+    }
+}
