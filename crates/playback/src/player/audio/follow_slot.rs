@@ -141,6 +141,10 @@ impl FollowSnapshot {
     }
 }
 
+#[cfg(test)]
+#[path = "follow_slot_bench.rs"]
+mod bench;
+
 const WORDS: usize = 12;
 const TRIES: usize = 16;
 const PRESENT: u64 = 1 << 63;
