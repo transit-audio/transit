@@ -22,6 +22,7 @@
 
 pub(crate) mod card;
 mod fake_json;
+pub(crate) mod input_monitoring;
 pub(crate) mod jack_buffer;
 mod jack_calibration;
 pub(crate) mod jack_inputs;
@@ -105,6 +106,9 @@ pub struct AudioDevicesLayout {
     pub calibration_measure: CalibrationLayout,
     /// The Output latency line (ADR 0072 section 5.1), while an output is open.
     pub output_latency: Option<String>,
+    /// The status on the row under it: estimating, or delay compensation off; `None` leaves the
+    /// row empty.
+    pub output_latency_status: Option<String>,
     /// The drivers of the chosen system that failed to load, as said under the Output list
     /// (native ASIO's per-driver diagnostics).
     pub diagnostics: Vec<String>,
@@ -203,6 +207,10 @@ pub struct AudioDevicesState {
     calibration_result: String,
     #[cfg(test)]
     pub(crate) fake_probe: Option<crate::hardware_measure::FakeProbe>,
+    /// What the open input's System Audio capture is taken to be (tests, without a loopback):
+    /// [`StudioApp::system_audio_monitoring`] reads it first.
+    #[cfg(test)]
+    pub(crate) test_system_monitoring: Option<Option<transit_playback::system_audio::Monitoring>>,
     /// How long the window's measurement counts as having run (tests): the waits of
     /// `poll_measure` read this instead of the wall clock.
     #[cfg(test)]
@@ -221,6 +229,8 @@ pub struct AudioDevicesState {
     pub(crate) injected_backend: Option<(Option<transit_playback::telemetry::StreamStats>, Option<transit_playback::telemetry::StreamStats>)>,
     /// The wake counters sampled at the last panel refreshes (output, input), for the rates.
     wake_rates: (WakeRate, WakeRate),
+    /// Keeps the Output latency line's estimating status readable while timing flickers.
+    pub(crate) estimating: output_latency::EstimatingHold,
     /// A native ASIO driver's settings panel that is open; its result arrives when it closes.
     pub(crate) panel: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     /// The driver whose settings the window's "Driver settings" opened with fake devices (tests).

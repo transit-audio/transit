@@ -135,8 +135,7 @@ impl Rig {
         self.t.app.run("transport.record", json!({})).unwrap();
         self.run(TAKE, true);
         let t = &mut self.t;
-        transit_rt::testing::stall::until("the start is placed, or its pass ends", || {
-            t.frames(1);
+        super::wait_for_a_thread(t, "the start is placed, or its pass ends", |t| {
             t.app.take_plan.is_none() || t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
         });
         assert!(t.app.take_plan.is_some(), "the start was not placed: {}", t.app.status.last_text());
@@ -188,8 +187,7 @@ fn a_start_among_dropped_observations_is_refused_kept_and_the_next_one_is_placed
     rig.run(1, false);
     drop(held);
     let t = &mut rig.t;
-    transit_rt::testing::stall::until("the refusal is said, or the start is placed", || {
-        t.frames(1);
+    super::wait_for_a_thread(t, "the refusal is said, or the start is placed", |t| {
         t.app.status.last_text().contains(REASON) || t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
     });
 
@@ -200,10 +198,7 @@ fn a_start_among_dropped_observations_is_refused_kept_and_the_next_one_is_placed
     rig.run(AFTER_REFUSAL, true);
     let t = &mut rig.t;
     t.app.run("transport.stop", json!({})).unwrap();
-    transit_rt::testing::stall::until("Stop ends the pass", || {
-        t.frames(1);
-        t.app.take_plan.is_none()
-    });
+    super::wait_for_a_thread(t, "Stop ends the pass", |t| t.app.take_plan.is_none());
     let session = t.app.engine.session();
     let [UnplacedTake::File { path, reason, .. }] = session.unplaced_takes.as_slice() else {
         panic!("one take kept unplaced: {:?}", session.unplaced_takes)

@@ -63,6 +63,16 @@ pub struct RenderStops {
 pub struct RenderReport {
     pub stops: RenderStops,
     pub result: Option<Result<Rendered, RealtimeError>>,
+    /// With a finished render's result: the tracks a plug-in silenced inside the rendered range.
+    pub silenced: Vec<SilencedTrack>,
+}
+
+/// A track that is silent in a real-time render's files from some point on, because one of its
+/// plug-ins was taken out there: which plug-in, why, and where.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SilencedTrack {
+    pub track: transit_model::TrackId,
+    pub by: transit_mix::Contained,
 }
 
 /// Where a capture is.

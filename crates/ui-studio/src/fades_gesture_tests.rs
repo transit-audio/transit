@@ -7,7 +7,7 @@ fn hit_zone_table_of_a_40_point_and_a_200_point_clip() {
     use crate::arrange::{DragKind, zone};
     use DragKind::{FadeIn as FI, FadeOut as FO, Loop, Move, TrimEnd as TE, TrimStart as TS};
     use egui::pos2;
-    // The clip body starts under the 14 point header strip (y 64 for a clip at y 50), 46 points
+    // The clip body starts under the 18 point header strip (y 68 for a clip at y 50), 42 points
     // tall. Trim edges are 6 points (a quarter of a narrow clip at most); the fade corner is a
     // triangle as tall as the body and 36 points wide, or half the room between the edges.
     let wide = [100.0, 50.0, 300.0, 110.0];
@@ -18,10 +18,10 @@ fn hit_zone_table_of_a_40_point_and_a_200_point_clip() {
         ("wide: bottom left of the clip", wide, (100.0, 110.0), TS),
         ("wide: top right of the clip", wide, (300.0, 50.0), TE),
         ("wide: bottom right of the clip", wide, (300.0, 110.0), TE),
-        ("wide: top left of the body, inside the trim edge", wide, (107.0, 65.0), FI),
-        ("wide: top right of the body, inside the trim edge", wide, (293.0, 65.0), FO),
-        ("wide: the corner triangle's far end on the top edge", wide, (141.0, 65.0), FI),
-        ("wide: past the corner triangle on the top edge", wide, (143.0, 65.0), Move),
+        ("wide: top left of the body, inside the trim edge", wide, (107.0, 69.0), FI),
+        ("wide: top right of the body, inside the trim edge", wide, (293.0, 69.0), FO),
+        ("wide: the corner triangle's far end on the top edge", wide, (141.0, 69.0), FI),
+        ("wide: past the corner triangle on the top edge", wide, (143.0, 69.0), Move),
         ("wide: the corner triangle's low tip on the inner edge", wide, (107.0, 105.0), FI),
         ("wide: below the hypotenuse is the body", wide, (125.0, 100.0), Move),
         ("wide: bottom left of the body, outside the triangle", wide, (115.0, 108.0), Move),
@@ -29,15 +29,15 @@ fn hit_zone_table_of_a_40_point_and_a_200_point_clip() {
         ("wide: the header strip is not a fade", wide, (112.0, 57.0), Move),
         ("wide: the loop corner is in the header strip", wide, (290.0, 57.0), Loop),
         ("wide: trim wins over the corner", wide, (103.0, 70.0), TS),
-        ("wide: the right triangle mirrors the left", wide, (259.0, 65.0), FO),
-        ("wide: ... and past it", wide, (257.0, 65.0), Move),
+        ("wide: the right triangle mirrors the left", wide, (259.0, 69.0), FO),
+        ("wide: ... and past it", wide, (257.0, 69.0), Move),
         // Corner points of the 40 point clip: the triangles are 14 wide and meet at the top.
         ("narrow: top left of the clip", narrow, (100.0, 50.0), TS),
         ("narrow: bottom right of the clip", narrow, (140.0, 110.0), TE),
-        ("narrow: top left of the body", narrow, (107.0, 65.0), FI),
-        ("narrow: top right of the body", narrow, (133.0, 65.0), FO),
-        ("narrow: just left of the middle on the top edge", narrow, (119.0, 64.5), FI),
-        ("narrow: just right of the middle on the top edge", narrow, (121.0, 64.5), FO),
+        ("narrow: top left of the body", narrow, (107.0, 69.0), FI),
+        ("narrow: top right of the body", narrow, (133.0, 69.0), FO),
+        ("narrow: just left of the middle on the top edge", narrow, (119.0, 68.5), FI),
+        ("narrow: just right of the middle on the top edge", narrow, (121.0, 68.5), FO),
         ("narrow: the middle is a move zone below the triangles", narrow, (120.0, 90.0), Move),
         ("narrow: the loop corner survives", narrow, (130.0, 57.0), Loop),
         ("narrow: the header strip has no fade", narrow, (110.0, 57.0), Move),
@@ -46,7 +46,7 @@ fn hit_zone_table_of_a_40_point_and_a_200_point_clip() {
         assert_eq!(zone(*rect, pos2(at.0, at.1), true), *want, "{what} at {at:?}");
     }
     // Only audio clips fade.
-    assert_eq!(zone(wide, pos2(107.0, 65.0), false), Move, "a MIDI clip has no fade corner");
+    assert_eq!(zone(wide, pos2(107.0, 69.0), false), Move, "a MIDI clip has no fade corner");
     // A clip too narrow for a fade target (under twice the floor plus the edges) keeps trim and move.
     let tiny = [0.0, 0.0, 12.0, 60.0];
     assert_eq!(zone(tiny, pos2(6.0, 20.0), true), Move);
@@ -56,8 +56,8 @@ fn hit_zone_table_of_a_40_point_and_a_200_point_clip() {
     for w in [24.0_f32, 30.0, 40.0, 60.0] {
         let r = [0.0, 0.0, w, 60.0];
         let edge = 6.0_f32.min(w / 4.0);
-        assert_eq!(zone(r, pos2(edge + 1.0, 15.0), true), FI, "{w} wide keeps a left fade corner");
-        assert_eq!(zone(r, pos2(w - edge - 1.0, 15.0), true), FO, "{w} wide keeps a right fade corner");
+        assert_eq!(zone(r, pos2(edge + 1.0, 19.0), true), FI, "{w} wide keeps a left fade corner");
+        assert_eq!(zone(r, pos2(w - edge - 1.0, 19.0), true), FO, "{w} wide keeps a right fade corner");
     }
 }
 

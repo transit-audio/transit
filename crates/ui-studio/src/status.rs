@@ -74,8 +74,8 @@ impl StatusAge {
 
     /// The presented line changed: kept for the report when it is not empty.
     fn present(&mut self, line: &mut StatusLine, epoch: u64) {
-        if line.shown() != self.seen {
-            self.seen = line.shown().to_string();
+        if line.line() != self.seen {
+            self.seen = line.line().into_owned();
             if !self.seen.is_empty() {
                 line.presented(epoch, self.seen.clone());
             }

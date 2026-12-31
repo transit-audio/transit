@@ -45,6 +45,7 @@ fn pump_input(r: &mut Rig, n: usize) {
             .unwrap();
         });
         r.block += 1;
+        r.input_pumped(Clock::Degraded);
         r.t.frames(1);
     }
 }
@@ -147,6 +148,40 @@ fn a_failed_start_of_an_audio_take_goes_on_until_stop_whichever_is_heard_first()
         let whole = (0..=audio.len() - expected.len()).step_by(256).any(|at| audio[at..at + expected.len()] == expected[..]);
         assert!(whole, "{tag}: every frame from Record on, in order");
     }
+}
+
+/// #954: that the start failed stays on the status line while its recording goes on, before a later
+/// notice of the recording and before a command's own answer, in the bar too. After Stop it is gone
+/// and the report has the line.
+#[test]
+fn a_failed_start_stays_said_beside_a_notice_and_a_commands_answer_until_stop() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "failed-start-stays");
+    pump(&mut r, 10);
+    r.cmd("transport.record", json!({}));
+    fail_start(&r);
+    pump(&mut r, 4);
+    let why = crate::host::start_failure_text(transit_playback::StartFailure::Position);
+    let failed = crate::host::still_recording_note(&why, &["Take".into()], &[]);
+    // The line as the UI reports it, and whether the bar paints exactly that.
+    let read = |r: &mut Rig| {
+        let line = r.t.app.inspect(&r.t.ctx)["status"].as_str().unwrap().to_string();
+        let shapes = crate::tests::frame_shapes(&mut r.t.app, &r.t.ctx, &mut r.t.time);
+        assert!(!crate::tests::text_inks(&shapes, &line).is_empty(), "the bar paints the line: {line:?}");
+        line
+    };
+    assert_eq!(read(&mut r), failed, "said once");
+    let notice = r.t.app.shift_notice(&[r.take]);
+    assert_eq!(read(&mut r), format!("{failed} {notice}"), "the failed start stays beside a later notice");
+    let answer = r.t.app.apply_audio(r.t.app.ui.audio.clone()).unwrap_err();
+    assert_eq!(answer, REFUSED_RECORDING, "the command answers for itself alone");
+    assert_eq!(read(&mut r), format!("{failed} {answer}"), "the failed start stays beside a command's answer");
+    assert!(r.t.app.take_plan.is_some(), "the recording goes on until Stop");
+    r.cmd("transport.stop", json!({}));
+    ended(&mut r);
+    let (kept, _) = listed(&r);
+    let line = read(&mut r);
+    assert!(!line.contains(&failed), "gone after Stop: {line}");
+    assert!(line.contains("not placed") && line.contains(&kept.display().to_string()), "the report has the line: {line}");
 }
 
 /// The same with a MIDI track armed too: MIDI has nothing to record against without a start, and
@@ -380,6 +415,8 @@ fn a_kept_take_of_a_real_pass_has_every_fact_a_list_shows() {
 fn a_block_at_the_writers_join(r: &mut Rig) -> f32 {
     let (driver, block) = (r.driver.clone(), r.block);
     r.block += 1;
+    // Counted, not waited for: the block is pumped later, from the writer's join.
+    r.unstamped += 1;
     r.t.app.test_at_writer_join = Some(Box::new(move |_| {
         std::thread::spawn(move || {
             let data = [signal(block); 512];

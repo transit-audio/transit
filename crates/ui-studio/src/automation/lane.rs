@@ -106,9 +106,12 @@ impl Lane {
         self.param_ids(t).iter().filter_map(|p| AutoParam::parse(p)).collect()
     }
 
-    /// Whether the lane still has something to automate (a removed send or device has not).
+    /// Whether the lane still has something to automate (a removed send or device has not). The
+    /// Master has no mute (ADR 0058 decision 12): a Mute lane an earlier build stored on it stays
+    /// in the session, and is neither shown nor offered.
     pub fn valid(&self, t: &Track) -> bool {
         match self {
+            Lane::Mute => t.can_mute(),
             Lane::SendLevel(i) | Lane::SendPan(i) | Lane::SendMute(i) => t.mixer.sends.get(usize::from(*i)).is_some_and(Option::is_some),
             Lane::Plugin { slot: transit_model::MACRO_SLOT, .. } => self.rack_macro(t).is_some(),
             Lane::Plugin { slot, .. } if AutoParam::midi_effect_index(*slot).is_some() => self.midi_effect(t).is_some(),

@@ -185,6 +185,13 @@ struct Rig {
     out: [Vec<f32>; 2],
     /// A validated clock's stepped host time, installed for the clocks this thread starts.
     host: Option<(transit_playback::device_clock::stepped::HostClock, transit_playback::device_clock::stepped::Installed)>,
+    /// Input blocks pumped with an invalid stamp (every input block of a degraded clock) into the
+    /// input stream open now: what its clock's worker has counted once it took them all
+    /// ([`Rig::input_pumped`]).
+    unstamped: u64,
+    /// Input streams the driver had opened when the last such block was pumped: a reopened input
+    /// has a new clock, which counts from nothing.
+    input_opens: usize,
 }
 
 fn rig(reference: Reference, midi: bool, clock: Clock, tag: &str) -> Rig {
@@ -234,10 +241,33 @@ fn rig(reference: Reference, midi: bool, clock: Clock, tag: &str) -> Rig {
     // descriptor (ADR 0073 amendment 2026-12-13, part 2), so the file's bytes, which the snapshot
     // hashes whole, do not depend on a random mint.
     t.app.test_pass_ids.push_back(Ok(transit_model::PassId::from_bits(PASS_ID)));
-    Rig { t, driver, dir, clock, take, keys, block: 0, trace: Vec::new(), out: [Vec::new(), Vec::new()], host }
+    Rig { t, driver, dir, clock, take, keys, block: 0, trace: Vec::new(), out: [Vec::new(), Vec::new()], host, unstamped: 0, input_opens: 0 }
 }
 
 impl Rig {
+    /// Every pump of this rig calls it after an input block stamped as `clock` stamps: the rig
+    /// keeps up with the input clock's worker. The rig pumps blocks far faster than a device
+    /// delivers them, and a worker scheduled late would find its lane full: the observations of
+    /// the blocks pumped meanwhile are dropped, and a start latched among them is refused, its
+    /// take kept unplaced (`placement_rig`, #878). A degraded clock's blocks are counted and
+    /// waited for there, per input stream, while the host has an input clock to wait for (none
+    /// once it has given up a dead input, whose driver may go on calling back); a validated
+    /// clock's are waited for one by one ([`Self::wait_for_the_clocks`]).
+    #[track_caller]
+    fn input_pumped(&mut self, clock: Clock) {
+        if clock != Clock::Degraded {
+            return;
+        }
+        let opens = self.driver.opens().iter().filter(|(direction, _)| *direction == ab::Direction::Input).count();
+        if opens != self.input_opens {
+            (self.input_opens, self.unstamped) = (opens, 0);
+        }
+        self.unstamped += 1;
+        if self.t.app.recorder.as_mut().and_then(transit_playback::record::Recorder::clock_report).is_some() {
+            super::placement_rig::keep_up_with_the_input_clock(&mut self.t, self.unstamped);
+        }
+    }
+
     /// `n` duplex blocks, as a duplex ASIO driver calls back (capture, then render, then the
     /// frame), the output kept and the write-order trace read after each.
     fn run(&mut self, n: usize) {
@@ -270,6 +300,7 @@ impl Rig {
                 self.out[1].push(frame[1]);
             }
             self.block += 1;
+            self.input_pumped(clock);
             self.wait_for_the_clocks();
             self.t.frames(1);
             self.observe();
@@ -349,6 +380,7 @@ impl Rig {
                 message,
                 approximate: false,
                 lead: 0,
+                tempo_shift: 0,
                 unmapped: false,
                 press: false,
                 ticket: 0,
@@ -523,6 +555,7 @@ fn record(reference: Reference, pass: Pass, clock: Clock) -> String {
                     message,
                     approximate: false,
                     lead: 0,
+                    tempo_shift: 0,
                     unmapped: false,
                     press: false,
                     ticket: 0,
@@ -566,14 +599,10 @@ fn record(reference: Reference, pass: Pass, clock: Clock) -> String {
         // frames only (no more input) until it is, so what the host wrote from it (an External
         // Instrument return's shift) never depends on that thread's timing. A pass killed before
         // its latch has nothing to wait for.
-        let placed = |r: &Rig| r.t.app.recorder.as_ref().is_none_or(|rec| rec.applied_start().is_none() || rec.latch_round_trip().is_some());
-        transit_rt::testing::stall::until("the latch's input placement is made", || {
-            let done = placed(&r);
-            if !done {
-                r.t.frames(1);
-            }
-            done
-        });
+        let placed = |t: &T| t.app.recorder.as_ref().is_none_or(|rec| rec.applied_start().is_none() || rec.latch_round_trip().is_some());
+        if !placed(&r.t) {
+            super::placement_rig::wait_for_a_thread(&mut r.t, "the latch's input placement is made", |t| placed(t));
+        }
         if r.t.app.recorder.as_ref().is_some_and(|rec| rec.applied_start().is_some()) {
             // One more frame: the host writes what it read from the placement.
             r.t.frames(1);
@@ -682,3 +711,7 @@ mod press_midi_host_tests;
 /// N7's failure isolation and combined report through the host, on this rig.
 #[path = "press_isolation_host_tests.rs"]
 mod press_isolation_host_tests;
+
+/// Notes recorded while a MIDI clock is followed at another tempo than the session's, on this rig.
+#[path = "followed_midi_compensation_tests.rs"]
+mod followed_midi_compensation_tests;

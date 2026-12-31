@@ -14,6 +14,8 @@ use crate::{BandMeters, Category, PageInfo, PageSlot, ParamInfo, Plugin, PluginI
 use transit_multiband_dynamics as core;
 use transit_multiband_dynamics::{BAND_DEFAULTS, Control};
 
+/// The bands' magnitudes for the panel's frequency strip (ADR 0053 amendment 2026-12-10, D5).
+pub use transit_multiband_dynamics::band_response_db;
 /// The used crossover pair (ADR 0053 2.4: clamped when used), for the panel's band headers.
 pub use transit_multiband_dynamics::used_crossovers;
 

@@ -46,6 +46,22 @@ impl StudioApp {
         if matches!(id, "edit.undo" | "edit.redo") {
             self.midi_transport.record_pass_pushes = None;
         }
+        // Cycle is not switched on under a recording made while following an external clock (#946).
+        if let Some(reason) = self.follow_cycle_switch_refusal(id, &params) {
+            log::warn!("{id}: {reason}");
+            // A region given with the switch is set by itself, one undo step as ever; the reply
+            // shows the switch off and carries the reason.
+            if let Some(region) = crate::midi_sync::follow_cycle::region_alone(id, &params) {
+                let mut reply = self.run_follow_up(id, region)?;
+                self.status.set(reason);
+                if let Some(fields) = reply.as_object_mut() {
+                    fields.insert("notice".into(), reason.into());
+                }
+                return Ok(reply);
+            }
+            self.status.set(reason);
+            return Err(reason.into());
+        }
         // A real-time render (ADR 0027) owns the transport while it plays, and runs on the Player.
         if let Some(r) = self.realtime_intercept(id, &params) {
             return r;
@@ -258,6 +274,7 @@ impl StudioApp {
                         | "clip.split_to_mono"
                         | "mix.record_arm"
                         | "mix.input_monitor"
+                        | "mix.mute"
                 ) && let Some(notice) = v["notice"].as_str()
                 {
                     self.status.set(notice.to_string());
@@ -266,8 +283,9 @@ impl StudioApp {
                 if id == "options.click" {
                     self.say_dead_output();
                 }
-                // Edit-locked clips a command kept out of a selection, from any command (#819).
-                if v.get("kept_locked").is_some()
+                // Edit-locked clips a command kept out of a selection (#819) and stems silent under a muted
+                // group, VCA or aux (#942), from any command.
+                if (v.get("kept_locked").is_some() || v.get("silent_stems").is_some())
                     && let Some(notice) = v["notice"].as_str()
                 {
                     self.status.set(notice.to_string());
@@ -366,6 +384,13 @@ impl StudioApp {
             self.status.set(crate::low_latency::REFUSED_RECORDING);
             return Err(crate::low_latency::REFUSED_RECORDING.into());
         }
+        // Sync preferences change on this route only when the sync settings commands would change
+        // them, and with their sentence (#946): following never begins under a running recording.
+        if ns.midi_sync != self.ui.midi_sync
+            && let Some(reason) = self.sync_not_exclusive()
+        {
+            return Err(reason);
+        }
         if let Some(pace) = pace {
             self.imports.pace = pace;
         }
@@ -437,6 +462,10 @@ impl StudioApp {
         // The host's monotonic time for this frame (owed-Stop deadlines): an actual monotonic
         // clock, never the window's frame time (ADR 0062 section 4, Timing).
         self.host_now = self.mono_epoch.elapsed();
+        #[cfg(test)]
+        if let Some(now) = self.test_host_now {
+            self.host_now = now;
+        }
         if self.theme_applied != Some(self.ui.appearance) {
             theme::apply(ctx, self.ui.appearance);
             self.theme_applied = Some(self.ui.appearance);

@@ -55,7 +55,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Load Track Preset",
             [],
             None,
-            "{path, tracks?} — applies a saved track preset's mixer, inserts, sends and instrument (retired devices replaced or removed as a session load does); a Sampler's samples are found by file, missing ones load silent and are named in `notice`; a kit this version cannot load refuses the whole preset",
+            "{path, tracks?} — applies a saved track preset's mixer, inserts, sends and instrument (retired devices replaced or removed as a session load does); a Sampler's samples are found by file, missing ones load silent and are named in `notice`; a kit this version cannot load refuses the whole preset; the Master keeps the mute it stores, and `notice` says so when the preset mutes",
             has_selection,
             load_preset
         ),
@@ -255,6 +255,10 @@ fn save_preset(e: &mut Engine, p: &Value) -> Result<Value> {
     // (#458); refused, nothing written, for a sample with no file yet.
     let folder = std::path::absolute(&path).unwrap_or_else(|_| path.clone()).parent().map(std::path::Path::to_path_buf).unwrap_or_default();
     let tr = e.session().track(first).ok_or_else(|| bad(id, "no track"))?;
+    // The Master has no mute: a `mute` an earlier build stored on it is not written, so it never
+    // reaches a track, where it would be heard (#944).
+    let mut mixer = kit::mixer_value(&tr.mixer)?;
+    mixer["mute"] = json!(tr.muted());
     let preset = json!({
         "format": PRESET_FORMAT,
         "version": 1,
@@ -262,7 +266,7 @@ fn save_preset(e: &mut Engine, p: &Value) -> Result<Value> {
         "kind": tr.kind.id(),
         "width": tr.format.label(),
         "color": tr.color,
-        "mixer": kit::mixer_value(&tr.mixer)?,
+        "mixer": mixer,
         "instrument": kit::instrument_value(e, id, tr.instrument.as_ref(), &folder)?,
         "elastic": tr.elastic,
         "comments": tr.comments,
@@ -331,6 +335,8 @@ fn load_preset(e: &mut Engine, p: &Value) -> Result<Value> {
             return Err(bad(id, transit_model::takes_route_refusal(e.session(), tr)));
         }
     }
+    // A preset that mutes does not mute the Master, which has no mute; the reply says so (#944).
+    let no_mute = mixer.mute && tracks.iter().any(|t| e.session().track(*t).is_some_and(|tr| !tr.can_mute()));
     let mut notice = None;
     match kit_value.filter(|_| targets.iter().any(|t| t.kit)) {
         None => {
@@ -352,6 +358,9 @@ fn load_preset(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     for line in lines.into_iter().chain(notice.clone()) {
         e.message(line);
+    }
+    if no_mute {
+        notice = Some(notice.map_or_else(|| super::NO_MASTER_MUTE.to_string(), |n| format!("{n} {}", super::NO_MASTER_MUTE)));
     }
     Ok(kit::with_notice(json!({"tracks": tracks}), notice.as_deref()))
 }

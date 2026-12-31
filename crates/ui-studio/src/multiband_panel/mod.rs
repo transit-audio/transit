@@ -1,5 +1,5 @@
-//! Multiband Dynamics' editor in the design language (#448, ADR 0053 slice 3a: the panel's first
-//! installment), in the shared device window ([`crate::device_editor::window`], content-sized, no
+//! Multiband Dynamics' editor in the design language (#448, ADR 0053), in the
+//! shared device window ([`crate::device_editor::window`], content-sized, no
 //! resize handle). The specification is the README's Multiband Dynamics section and the
 //! `multibandDynamics` tokens.
 //!
@@ -8,31 +8,43 @@
 //! and, while the enabled device applies no dynamics, the neutral hint 12 after `BANDS`), the main
 //! column (Depth, Time, Downward, Upward), then in signal order In, the three band columns with the crossover gutters between them, and Out. Each band column has its header
 //! (name, the range between its used crossovers, solo and power), its meter group and its Gain;
-//! In and Out their meters and the Input and Output knobs. Then the Band detail section bar,
-//! collapsed with its summary ([`detail`]), and the footer with the load readout.
+//! In and Out their meters and the Input and Output knobs, Out the total gain change; the label row
+//! ends with the meters' `PEAK · AVG`. What the meters show and when is [`meters`]. Across the bands
+//! the frequency strip with the crossovers ([`strip`]), on each threshold meter the band's two
+//! thresholds ([`thresholds`]), both handles of one kind ([`handle`]). Under the hero a refused edit's
+//! note ([`note`]), then Band detail with the ratios and times ([`detail`]), and the footer with the
+//! load readout.
 //!
-//! What this installment draws and what waits (ADR 0053, Slices 3b to 5): the frequency strip's
-//! place is an empty plot well (its axis, the crossover handles and the band responses are
-//! installment 2); the threshold meters draw no handles (installment 3) and the ratio line's row is
-//! reserved, empty (installment 3); every meter is an empty well that reads nothing from the tap
-//! (the levels, holds, clip latches, PEAK · AVG and the total gain change are slice 4); Band detail
-//! does not open (slice 5). So every meter is empty whether or not the device is bypassed, and a
-//! bypassed device never shows a moving meter (ADR 0053 6.5).
-//!
-//! Every control writes through `StudioApp::set_builtin_param` (merged while the pointer is held,
+//! Every control writes through `StudioApp::set_builtin_param`, the crossovers through [`strip`]'s
+//! own write, which may set both (merged while the pointer is held,
 //! so a drag is one undo step), takes MIDI Learn and its help entry, and records a
 //! [`RowLayout`] in the window's [`EditorLayout`]. The panel's own record is [`MultibandLayout`].
 
-mod detail;
+pub(crate) mod detail;
+mod handle;
 mod hero;
+pub(crate) mod meters;
+pub(crate) mod note;
+mod strip;
+mod thresholds;
 pub mod window;
 
 #[cfg(test)]
 mod controls_tests;
 #[cfg(test)]
+mod detail_tests;
+#[cfg(test)]
 mod hero_tests;
 #[cfg(test)]
+mod meters_tests;
+#[cfg(test)]
+mod rendered_tests;
+#[cfg(test)]
+mod strip_tests;
+#[cfg(test)]
 mod test_rig;
+#[cfg(test)]
+mod thresholds_tests;
 #[cfg(test)]
 mod width_tests;
 
@@ -47,8 +59,11 @@ use crate::widgets::{self, knob, r4};
 use egui::{Align2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use transit_model::TrackId;
 
-pub use detail::DetailRecord;
+pub use detail::{CardRecord, DetailRecord};
 pub use hero::{BandRecord, IoRecord};
+pub use meters::{GainRecord, LevelRecord};
+pub use strip::{CrossoverRecord, StripRecord};
+pub use thresholds::{HandleRecord, ThresholdRecord};
 
 /// Multiband Dynamics' plug-in id.
 pub const MULTIBAND: &str = "multiband_dynamics";
@@ -59,8 +74,8 @@ pub const DESIGN_WIDTH: f32 = tokens::multiband::DESIGN_WIDTH;
 /// The narrowest the window's content lays out (`width_tests`, the 326-X method): the narrowest
 /// multiple of 8 at which, at 1 and 1.5 pixels per point and every knob at the widest value it
 /// prints, no label, readout, header text or button meets its neighbor or leaves its column.
-/// Measured: at 1,032 the meter groups (199) no longer fit the band columns at either scale.
-pub const MIN_WIDTH: f32 = 1040.0;
+/// Measured: at 1,104 Band detail's four knobs no longer fit their cards at either scale.
+pub const MIN_WIDTH: f32 = 1112.0;
 /// The footer under the content.
 pub const FOOTER_H: f32 = 32.0;
 
@@ -81,10 +96,17 @@ pub fn help(param: &str) -> Option<Id> {
         "upward" => Id::MultibandUpward,
         "input" => Id::MultibandInput,
         "output" => Id::MultibandOutput,
+        "xover_low" | "xover_high" => Id::MultibandCrossover,
         _ => match param.split_once('_')? {
             ("low" | "mid" | "high", "gain") => Id::MultibandBandGain,
             ("low" | "mid" | "high", "solo") => Id::MultibandBandSolo,
             ("low" | "mid" | "high", "on") => Id::MultibandBandOn,
+            ("low" | "mid" | "high", "thr_down") => Id::MultibandDownThreshold,
+            ("low" | "mid" | "high", "thr_up") => Id::MultibandUpThreshold,
+            ("low" | "mid" | "high", "ratio_down") => Id::MultibandDownRatio,
+            ("low" | "mid" | "high", "ratio_up") => Id::MultibandUpRatio,
+            ("low" | "mid" | "high", "attack") => Id::MultibandAttack,
+            ("low" | "mid" | "high", "release") => Id::MultibandRelease,
             _ => return None,
         },
     })
@@ -114,8 +136,8 @@ pub struct ButtonRecord {
     pub ink: egui::Color32,
 }
 
-/// An empty meter well as last drawn: its name (`low.gain_change`, `low.threshold`, `in.0`, ...),
-/// its rect and the fills drawn in it (none in this installment: the meters read nothing yet).
+/// A meter well as last drawn: its name (`low.gain_change`, `low.threshold`, `in.0`, ...), its rect
+/// and how many fills were drawn in it (none while its meter is at rest or the device bypassed).
 #[derive(Debug, Clone)]
 pub struct WellRecord {
     pub name: String,
@@ -130,25 +152,36 @@ pub struct MultibandLayout {
     pub title: TitleLayout,
     /// The hero panel.
     pub hero: [f32; 4],
-    /// The label row's labels (`MAIN`, `BANDS`) and where they sit.
+    /// The label row's labels (`MAIN`, `BANDS`, `Meters`) and where they sit.
     pub labels: Vec<(String, [f32; 4])>,
+    /// The ballistics choice at the label row's right end (`PEAK · AVG`).
+    pub choice: Option<widgets::segmented::SegmentedLayout>,
     /// The neutral hint in the label row, 12 after `BANDS`, while shown (#816).
     pub neutral_hint: Option<(String, [f32; 4])>,
     /// Every column: `main`, `in`, `low`, `gutter.0`, `mid`, `gutter.1`, `high`, `out`.
     pub columns: Vec<(String, [f32; 4])>,
-    /// The frequency strip's plot (an empty well in this installment) and its label row.
+    /// The body's opacity: `alpha.disabledSection` while the device is bypassed.
+    pub opacity: f32,
+    /// The frequency strip's plot and its label row, and what is drawn in them.
     pub strip: [f32; 4],
     pub strip_labels: [f32; 4],
+    pub crossovers: StripRecord,
+    /// The refused edit's note as shown and where it sits.
+    pub note: Option<(String, [f32; 4])>,
     pub bands: Vec<BandRecord>,
     pub io: Vec<IoRecord>,
+    /// The total gain change readout under Out as printed and where it sits, while shown.
+    pub total: Option<(String, [f32; 4])>,
     /// The gutters' dividers.
     pub dividers: Vec<[f32; 4]>,
     pub knobs: Vec<KnobRecord>,
     pub buttons: Vec<ButtonRecord>,
     pub wells: Vec<WellRecord>,
-    /// Whether the panel read the tap's band meters this frame (never in this installment).
+    /// Whether the panel read the tap's band meters this frame (never while bypassed).
     pub meters_read: bool,
-    /// The Band detail row (collapsed, paint only until slice 5).
+    /// The handle whose value field is open (it keeps Escape).
+    pub typing: Option<egui::Id>,
+    /// Band detail: its bar and, while open, its panel.
     pub detail: DetailRecord,
     pub summary: String,
     pub load: String,
@@ -236,10 +269,28 @@ pub(crate) fn knob_at(
     top: f32,
     lay: &mut EditorLayout,
     out: &mut MultibandLayout,
-) -> Rect {
-    let c = knob::cell(size);
+) {
+    knob_with(app, ui, dev, id, label, size, cx, top, None, lay, out);
+}
+
+/// [`knob_at`] with a sub-label's row between the label and the value (blank for an empty `sub`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn knob_with(
+    app: &mut StudioApp,
+    ui: &mut Ui,
+    dev: Dev,
+    id: &str,
+    label: &str,
+    size: knob::Size,
+    cx: f32,
+    top: f32,
+    sub: Option<&str>,
+    lay: &mut EditorLayout,
+    out: &mut MultibandLayout,
+) {
+    let c = knob::cell_with(size, sub.is_some());
     let cell = Rect::from_min_size(pos2(cx - c.x / 2.0, top), c);
-    let Some(p) = dev.param(id) else { return cell };
+    let Some(p) = dev.param(id) else { return };
     let v = dev.value(app, id);
     let text = value_text(app, p, v);
     let entry = crate::device_editor::entry_text(p, v, app.ui.middle_c);
@@ -255,7 +306,7 @@ pub(crate) fn knob_at(
         bipolar: bipolar(p) || p.id == "time",
         modulation: None,
         disabled: false,
-        sub: None,
+        sub,
         live: None,
     };
     let mut ch = child(ui, cell);
@@ -269,7 +320,12 @@ pub(crate) fn knob_at(
     }
     finish(app, &ch, dev, p.id, &shown.response, shown.response.rect, new, lay);
     out.knobs.push(KnobRecord { param: p.id.to_string(), label: label.to_string(), knob: shown.layout });
-    cell
+}
+
+/// The accessible name and state of a band's solo or power button: the parameter's (`Low Solo`).
+fn name_toggle(resp: &egui::Response, dev: Dev, param: &str, on: bool) {
+    let name = dev.param(param).map_or("", |p| p.name);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, name));
 }
 
 /// A band's power button (24 square, `surface.panel` with a 1 px `line`, the power glyph 12 in
@@ -278,6 +334,7 @@ pub(crate) fn power_button(app: &mut StudioApp, ui: &mut Ui, dev: Dev, param: &s
     let t = &TOKENS;
     let on = dev.on(app, param);
     let resp = ui.interact(rect, egui::Id::new(("multiband_power", dev.uid(), param)), Sense::click());
+    name_toggle(&resp, dev, param, on);
     let fill = if resp.hovered() { t.button_hover } else { t.surface_panel };
     ui.painter().rect(rect, radius::SEGMENT, fill, Stroke::new(1.0, t.line), StrokeKind::Inside);
     let ink = if on { t.signal } else { t.text_faint };
@@ -300,6 +357,7 @@ pub(crate) fn solo_button(app: &mut StudioApp, ui: &mut Ui, dev: Dev, param: &st
         true,
         Some(rect.width()),
     );
+    name_toggle(&tg.response, dev, param, on);
     finish(app, ui, dev, param, &tg.response, rect, tg.toggled.then_some(if on { 0.0 } else { 1.0 }), lay);
     let (_, ink, _) = widgets::toggle::colors(widgets::toggle::Role::Solo, on, true);
     out.buttons.push(ButtonRecord { param: param.to_string(), rect: r4(rect), on, ink });
@@ -320,14 +378,12 @@ pub(crate) fn section_label(ui: &Ui, at: egui::Pos2, align: Align2, text: &str) 
 
 /// The panel's content height at `width` (the window's inside), for the window's size (every
 /// frame). It does not depend on the width: the band columns shrink sideways only.
-pub fn content_height(app: &StudioApp, _ctx: &egui::Context, key: (TrackId, usize), _width: f32) -> f32 {
-    if app.builtin_at(key).is_none() {
-        return 0.0;
-    }
-    body_height()
+pub fn content_height(app: &StudioApp, ctx: &egui::Context, key: (TrackId, usize), _width: f32) -> f32 {
+    app.builtin_at(key).map_or(0.0, |ins| body_height() + note::height(app, &ins) + detail::height(app, ctx))
 }
 
-/// The body's height: the paddings, the hero, the gap and the Band detail bar (collapsed).
+/// The body's height without a note and with Band detail collapsed: the paddings, the hero, the gap
+/// and the section bar.
 pub fn body_height() -> f32 {
     2.0 * space::WINDOW_PADDING + hero::height() + space::PANEL_GAP + widgets::section_bar::HEIGHT
 }
@@ -337,13 +393,20 @@ pub(crate) fn body(app: &mut StudioApp, ui: &mut Ui, dev: Dev, lay: &mut EditorL
     // The window's inside: its width less the frame's edge (never under the minimum's).
     let width = ui.available_width().max(window::min_width(app) - crate::device_window::edge().x);
     let origin = ui.cursor().min;
+    // Bypassed, the panel dims and stays editable (README, States).
+    out.opacity = if meters::state(app, dev).bypassed { tokens::alpha::DISABLED_SECTION } else { 1.0 };
+    ui.multiply_opacity(out.opacity);
     let w = width - 2.0 * space::WINDOW_PADDING;
     let x = origin.x + space::WINDOW_PADDING;
     let mut y = origin.y + space::WINDOW_PADDING;
     hero::show(app, ui, dev, Rect::from_min_size(pos2(x, y), vec2(w, hero::height())), lay, out);
     y += hero::height() + space::PANEL_GAP;
-    detail::bar(app, ui, dev, Rect::from_min_size(pos2(x, y), vec2(w, widgets::section_bar::HEIGHT)), out);
-    y += widgets::section_bar::HEIGHT + space::WINDOW_PADDING;
+    if let Some(text) = note::text(app, dev.ins) {
+        out.note = Some(note::show(ui, Rect::from_min_size(pos2(x, y), vec2(w, tokens::multiband::NOTE_ROW)), &text));
+        y += tokens::multiband::NOTE_ROW + space::PANEL_GAP;
+    }
+    let bar = Rect::from_min_size(pos2(x, y), vec2(w, widgets::section_bar::HEIGHT));
+    y += widgets::section_bar::HEIGHT + detail::show(app, ui, dev, bar, lay, out) + space::WINDOW_PADDING;
     ui.allocate_rect(Rect::from_min_max(origin, pos2(origin.x + width, y)), Sense::hover());
 }
 

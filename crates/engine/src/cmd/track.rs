@@ -60,7 +60,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("track.rename", "Rename Track", [], None, "{track, name}", has_tracks, rename),
         cmd!("track.comments", "Track Comments", [], None, "{track, comments}", has_tracks, comments),
         cmd!("track.color", "Track Color", [], None, "{tracks?, color: [r,g,b] | palette index}", has_selection, color),
-        cmd!("track.view", "Track View", [], None, "{tracks?, view: waveform|blocks|notes|volume|pan|mute|<automation id>}", has_selection, view),
+        cmd!(
+            "track.view",
+            "Track View",
+            [],
+            None,
+            "{tracks?, view: waveform|blocks|notes|volume|pan|mute|<automation id>}; the Master has no Mute view: it is skipped and `notice` says so",
+            has_selection,
+            view
+        ),
         cmd!("track.hide", "Hide Track", [], None, "{tracks?, hidden?: bool}", has_selection, |e, p| flag(
             e,
             p,
@@ -710,13 +718,22 @@ fn view(e: &mut Engine, p: &Value) -> Result<Value> {
     if !ok {
         return Err(bad("track.view", format!("unknown view `{v}`")));
     }
+    // The Master has no Mute view: it keeps the view it has, and the reply says so (#944).
+    let given = tracks.len();
+    let tracks = match transit_model::AutoParam::parse(&v) {
+        Some(lane) => super::mix_mute::with_lane(e, &tracks, &lane),
+        None => tracks,
+    };
+    if tracks.is_empty() {
+        return Ok(super::mix_mute::noted(json!({}), true));
+    }
     let s = e.session_mut();
     for t in &tracks {
         if let Some(tr) = s.track_mut(*t) {
             tr.view = v.clone();
         }
     }
-    Ok(json!({"view": v}))
+    Ok(super::mix_mute::noted(json!({"view": v}), tracks.len() < given))
 }
 
 fn move_track(e: &mut Engine, p: &Value) -> Result<Value> {

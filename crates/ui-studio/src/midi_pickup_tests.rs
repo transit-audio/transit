@@ -35,6 +35,7 @@ pub(crate) fn on(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
         message: Message::NoteOn { key, velocity: 100, id: NoteId::NONE },
         approximate: false,
         lead: 0,
+        tempo_shift: 0,
         unmapped: false,
         press: false,
         ticket: 0,
@@ -71,6 +72,7 @@ fn plan(start: i64, pass: Option<i64>, count_in: i64) -> transit_engine::io::Rec
         midi_expected: false,
         midi_tracks: Vec::new(),
         unplaced: None,
+        followed: None,
     }
 }
 

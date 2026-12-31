@@ -29,6 +29,7 @@ fn blocks(r: &mut Rig, n: usize) {
             .unwrap();
         });
         r.block += 1;
+        r.input_pumped(Clock::Degraded);
     }
 }
 

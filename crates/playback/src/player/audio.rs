@@ -20,6 +20,18 @@ mod align;
 pub mod applied;
 mod external;
 mod heard;
+mod pass_boundary;
+mod pass_history;
+mod pass_publication;
+/// What the recorder and the Player use of a recording kept over its master's restarts (#940).
+pub(crate) mod restarts {
+    pub(crate) use super::pass_boundary::{Boundary, Captured, ClosedBy, PARTS, Spot, Staging, What, boundaries};
+    #[cfg(test)]
+    pub(crate) use super::pass_boundary::{EndedBy, RECORDS};
+    #[cfg(test)]
+    pub(crate) use super::pass_publication::Publisher;
+    pub(crate) use super::pass_publication::{Events, Reader};
+}
 /// A punch's press on the audio thread (ADR 0073 rule 3.13).
 mod press;
 #[cfg(test)]
@@ -29,6 +41,8 @@ pub(in crate::player) use external::FRAME_PRESENTATION;
 #[cfg(test)]
 pub(in crate::player) use external::MEASURE_NOTE_STAMPS;
 pub(in crate::player) mod follow;
+mod follow_played;
+mod follow_slot;
 mod midi;
 mod render;
 mod tempo;
@@ -158,11 +172,17 @@ struct Transport {
     /// published once a block keyed at or after that frame was rendered (ADR 0073 definition 1.3,
     /// [`Transport::publish_heard_delay`]).
     heard_latch: Option<(start::Ticket, u64)>,
+    /// The heard delay last published ([`Transport::publish_heard_delay`]), in session samples, with its
+    /// ticket's sequence.
+    heard_delay: Option<(u64, Samples)>,
     end: Option<Samples>,
     looped: Option<Range>,
     loop_engaged: bool,
     /// The revision of the loop held (ADR 0066 section 4, "Loop revisions"): 0 before the first.
     loop_revision: u64,
+    /// The real-time render's tap, when the device has one: a Play applied while it is armed is
+    /// the render's own start.
+    render_tap: Option<Arc<crate::realtime_render::RenderTap>>,
     /// The exact position minus the rounded `render_position` after a re-anchor (under half a
     /// sample), added at the next one (ADR 0066 rule 1.3); cleared by a Start, Locate, Wrap, Stop,
     /// End or count-in.
@@ -209,6 +229,9 @@ struct Transport {
     /// Applied transport evidence (ADR 0043 section 5), when Main installed a publisher; nothing in
     /// production installs one before the record's activation, and without one nothing is published.
     applied: Option<applied::Publisher>,
+    /// The boundaries of a pass over a followed clock (#940), when Main installed them; nothing in
+    /// production does, and without them nothing is kept or written.
+    boundaries: Option<Box<pass_boundary::PassBoundaries>>,
     /// The action whose application is under way (its evidence carries it); `None` otherwise.
     cause: Option<action_lane::Sequence>,
     /// The Record command that began the count-in under way, for its start's evidence.
@@ -336,6 +359,9 @@ pub(super) enum PressHookAt {
     AfterView,
     /// In an actions service, after its `follow_press` and before its lanes.
     BeforeLanes,
+    /// In an actions service's lanes, after the revocations and the entry's reads and just before
+    /// the action lane is drained: where the host can write and submit between the entry and a pop.
+    BeforeActions,
     /// In the action lane's loop, just after a command changed the pass, recording or count-in
     /// state (a latch publishes `Started` here) and before the look that follows it (T1'): review
     /// delta4 section 2's stall.
@@ -404,7 +430,7 @@ impl Audio {
         if let Some(midi) = &mut self.midi {
             midi.fault();
         }
-        self.shared.playing.store(false, Ordering::Relaxed);
+        self.shared.playing.store(false, Ordering::Release);
         self.publish_count_in();
     }
     /// Construct on main from the owner's exact endpoint bundle, before starting
@@ -486,10 +512,12 @@ impl Audio {
                     pass: None,
                     pass_press: None,
                     heard_latch: None,
+                    heard_delay: None,
                     end: None,
                     looped: None,
                     loop_engaged: false,
                     loop_revision: 0,
+                    render_tap: None,
                     remainder: 0.0,
                     map_fp,
                     discard_pending: false,
@@ -509,6 +537,7 @@ impl Audio {
                     realign: false,
                     aligned: true,
                     applied: None,
+                    boundaries: None,
                     cause: None,
                     count_in_cause: None,
                     heard,
@@ -605,6 +634,7 @@ impl Audio {
     }
 
     pub(super) fn set_render_tap(&mut self, tap: Arc<crate::realtime_render::RenderTap>) {
+        self.transport.render_tap = Some(Arc::clone(&tap));
         self.render_tap = Some(tap);
     }
 
@@ -652,7 +682,7 @@ impl Audio {
             self.plans.processing().set_transport_epoch(transit_mix::TransportEpoch(self.transport.epoch));
             self.plans.reset();
             self.shared.publish_position(end, self.transport.map_fp);
-            self.shared.playing.store(false, Ordering::Relaxed);
+            self.shared.playing.store(false, Ordering::Release);
         }
         Ok(())
     }
@@ -746,7 +776,7 @@ impl Audio {
             self.service_lanes(budget);
         }
         self.service_midi(budget);
-        self.shared.playing.store(self.transport.playing && !self.faulted, Ordering::Relaxed);
+        self.shared.playing.store(self.transport.playing && !self.faulted, Ordering::Release);
         self.publish_count_in();
     }
 
@@ -761,23 +791,38 @@ impl Audio {
             self.faulted = true;
             self.plans.fault();
         }
+        // The host's word on following, for what this service does before its commands (the
+        // latched position) and for the follow step when no command comes.
+        self.follow.release(self.shared.follow_cycle.released());
         self.follow_latch_position();
         let transport = &mut self.transport;
         let sources = &self.sources;
         let requested = &self.shared.speed;
         let (read, pending, sample_rate) = (self.read, self.pending, u64::from(self.sample_rate));
-        // Clock follow: while a source is followed its master owns the transport
-        // (Pattern mode), so a local Play or Locate does not move it; Stop still stops. Its cycle is
-        // the follow step's (read from the host's wanted cycle at every block, slice 3), so a
-        // SetLoop does not engage the timeline's own loop either.
-        let following = self.follow.active();
+        let follow = &mut self.follow;
         let follow_shared = &self.shared.follow_cycle;
-        // The master owns transport even while its source is missing (no follower runs).
-        let owned = following || follow_shared.owned();
         #[cfg(test)]
         let press_hook = &mut self.press_hook;
         let (press_midi, capture) = (&mut self.press_midi, &mut self.capture);
+        #[cfg(test)]
+        if let Some(hook) = press_hook.as_mut() {
+            hook(PressHookAt::BeforeActions);
+        }
         let report = self.actions.service(budget, &mut self.plans, &mut |event, live| {
+            // The host's word is read for each command, after it was popped: the host writes its
+            // word and then submits, so a command meets the word written before it even when both
+            // land while this service is under way. A command submitted after following ended is
+            // not held for, or swallowed on behalf of, a master the host no longer follows. Per
+            // command or note: two relaxed loads (this word, and the ownership below), one plain
+            // store, and three more plain stores while the host follows no clock.
+            follow.release(follow_shared.released());
+            // Clock follow: while a source is followed its master owns the transport (Pattern
+            // mode), so a local Play or Locate does not move it; Stop still stops. Its cycle is the
+            // follow step's (read from the host's wanted cycle at every block, slice 3), so a
+            // SetLoop does not engage the timeline's own loop either.
+            let following = follow.active();
+            // The master owns transport even while its source is missing (no follower runs).
+            let owned = following || follow_shared.owned();
             if following
                 && matches!(event, action_lane::Event::Action { payload: Command::Play { .. } | Command::Locate(_) | Command::SetLoop(..), .. })
             {
@@ -875,7 +920,7 @@ impl Audio {
     /// look) is handled whole at the next look, which always precedes the next MIDI service.
     fn follow_press(&mut self) -> (Option<u64>, Option<start::Ticket>) {
         look(
-            &self.transport,
+            &mut self.transport,
             &mut self.press_midi,
             &mut self.capture,
             #[cfg(test)]
@@ -892,7 +937,6 @@ impl Audio {
         let stamp = self.follow_stamp();
         let Some(midi) = &mut self.midi else { return };
         let sources = &self.sources;
-        let state = &self.transport;
         let inbox = &mut self.midi_inbox;
         let capture = &mut self.capture;
         let press_midi = &mut self.press_midi;
@@ -901,6 +945,10 @@ impl Audio {
         let follow = &self.follow;
         // Whether this service pushed an event for `owner` (K1 after the service, review 1A).
         let mut pushed = false;
+        // Out of the transport while the service runs; put back below.
+        let mut boundaries = self.transport.boundaries.take();
+        let clock_from = boundaries.as_ref().and_then(|_| self.follow.origin_ns());
+        let state = &self.transport;
         let report = midi.service(budget, &mut self.plans, &mut |event, live| {
             let action_lane::Event::Action { payload: packet, .. } = event else {
                 live.all_notes_off();
@@ -955,11 +1003,23 @@ impl Audio {
                 message: packet.message,
                 approximate: result == ActionResult::MidiBufferedApproximate,
                 lead: packet.lookahead,
+                tempo_shift: 0,
                 unmapped: mapped.is_none(),
                 press: pressed,
                 // The ticket whose pass captures it (T2 (c)); a replay names its own press's.
-                ticket: owner,
+                ticket: crate::midi_capture::ticket_of(owner),
             };
+            if let Some(boundaries) = &mut boundaries {
+                let arrived = pass_boundary::Arrived {
+                    event,
+                    host_ns: packet.raw.host_arrival_ns,
+                    owner,
+                    admitted,
+                    wrote: write.map(|w| w.order()),
+                    with_clock: clock_from.is_some_and(|from| packet.raw.host_arrival_ns >= from),
+                };
+                boundaries.arrived(arrived, &pass_boundary::placing(live.engine().session()));
+            }
             if admitted
                 && (state.count_in.is_some() || (state.recording && state.playing) || pressed)
                 && let Some(capture) = capture
@@ -972,8 +1032,8 @@ impl Audio {
                 let event = stamp
                     .and_then(|s| {
                         let session = live.engine().session();
-                        let frame = s.frame(output, event.press, follow, &session.tempo, session.sample_rate)?;
-                        Some(crate::midi_capture::CapturedEvent { frame, lead: s.lead(frame, event.lead, event.press), ..event })
+                        let at = s.place((output, event.lead, event.press), follow, &session.tempo, session.sample_rate)?;
+                        Some(crate::midi_capture::CapturedEvent { frame: at.frame, lead: at.lead, tempo_shift: at.tempo_shift, ..event })
                     })
                     .unwrap_or(event);
                 capture.push(event);
@@ -989,6 +1049,7 @@ impl Audio {
             }
             result
         });
+        self.transport.boundaries = boundaries;
         self.faulted |= report.faulted;
         // K1 and K2 (option B): was `owner`'s pass drained before this service's pushes landed (review
         // 1A), and did a later pass's capture begin while this service acted for `owner`?
@@ -1004,7 +1065,7 @@ impl Audio {
 /// recording pass's own), and the replay, the window, the capture start with its snapshot and the
 /// retirement of the press's overrides all follow from that one read.
 fn look(
-    transport: &Transport,
+    transport: &mut Transport,
     press_midi: &mut press::PressMidi,
     capture: &mut Option<crate::midi_capture::Sink>,
     #[cfg(test)] press_hook: &mut Option<Box<dyn FnMut(PressHookAt) + Send>>,
@@ -1030,6 +1091,11 @@ fn look(
     // The replay runs before the capture start, so a snapshot copied here holds each slot as it
     // stood at the press (G8 as amended 2026-12-16); the overrides are spent after it.
     let replayed = press_midi.replayed();
+    if let Some((ticket, press)) = view.filter(|(ticket, _)| replayed != Some(*ticket))
+        && let Some(boundaries) = &mut transport.boundaries
+    {
+        press_midi.kept_since(press, true, |arrival, event| boundaries.pressed(ticket.sequence(), arrival, event));
+    }
     let window = press_midi.begin(view, &transport.record_start, transport.recording, capture.as_mut());
     // This look replayed a new ticket's ring, or begins a capture (its snapshot) for its owner.
     let mut fresh = press_midi.replayed() != replayed;
@@ -1054,7 +1120,11 @@ pub(crate) fn next_loop_revision() -> u64 {
 #[cfg(test)]
 mod follow_audio_tests;
 #[cfg(test)]
+mod follow_compensation_tests;
+#[cfg(test)]
 mod follow_cycle_tests;
+#[cfg(test)]
+mod follow_end_tests;
 #[cfg(test)]
 mod follow_external_tests;
 #[cfg(test)]

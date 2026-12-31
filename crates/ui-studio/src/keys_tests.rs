@@ -2,10 +2,16 @@
 //! clicks, drags, wheel and keys through the control channel's input queue, one frame at a time.
 //! No player, no plug-ins, no scan.
 
+#[path = "keys/before_start_tests.rs"]
+mod before_start_tests;
+#[path = "keys/follow_rule_tests.rs"]
+mod follow_rule_tests;
 #[path = "keys/follow_tests.rs"]
 mod follow_tests;
 #[path = "keys/hidden_edge_tests.rs"]
 mod hidden_edge_tests;
+#[path = "keys/loop_frame_tests.rs"]
+mod loop_frame_tests;
 #[path = "keys/multi_tests.rs"]
 mod multi_tests;
 #[path = "keys/overlay_tests.rs"]

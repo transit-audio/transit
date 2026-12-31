@@ -229,6 +229,30 @@ fn consolidated_receiver_stems_equal_playback_and_survive_a_muted_source() {
     assert!(steady(&stem(&muted.files, "Drums Snare")[0], 2.0), "a receiver of a muted source keeps its stem");
 }
 
+/// A source's stem holds its main output alone, so the tracks that take its other outputs are no way to the
+/// main mix for it: its stem is silent when an aux it plays through is muted, and that is said (#942). The
+/// receivers' stems sound and are not named.
+#[test]
+fn a_source_behind_a_muted_aux_is_named_whatever_its_receivers_play() {
+    let _g = serial();
+    let (mut e, drums, _) = scene();
+    let b = e.session_mut().add_bus("Drum Bus", ChannelFormat::Stereo);
+    let aux = e.session_mut().add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Drum Bus"));
+    let m = &mut e.session_mut().track_mut(aux).unwrap().mixer;
+    (m.input, m.output, m.mute) = (Route::Bus(b), Route::Main, true);
+    e.session_mut().track_mut(drums).unwrap().mixer.output = Route::Bus(b);
+    let dir = transit_test_support::TestDir::created("multi-out-silent");
+    let args = serde_json::json!({"dir": dir.to_string_lossy(), "format": "wav", "bit_depth": "32f", "start": 0, "end": LEN});
+    let reply = e.execute("file.bounce_stems", &args).unwrap();
+    assert_eq!(reply["silent_stems"], serde_json::json!(["Drums: the aux \"Drum Bus\" is muted"]));
+    let stem = |name: &str| {
+        let f = reply["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).find(|f| f.contains(&format!(" - {name}."))).unwrap();
+        read(Path::new(f))
+    };
+    assert!(stem("Drums").iter().flatten().all(|v| *v == 0.0), "the source's stem is silent");
+    assert!(steady(&stem("Drums Snare")[0], 2.0), "a receiver's stem sounds");
+}
+
 /// The effective input on the stem paths (decision 1.7): an aux that read bus B and was made a
 /// receiver stores no bus; X, which plays a constant 0.5 into B (read by nothing now), neither
 /// contains R nor solos it in its stem on any of the three paths: X's stem is silent (R implied by X

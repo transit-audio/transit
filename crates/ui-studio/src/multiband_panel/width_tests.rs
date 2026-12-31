@@ -1,6 +1,6 @@
 //! Multiband Dynamics laid out at its design width and at its minimum, at 1 and 1.5 pixels per
 //! point (the 326-X method, the designed editors' width tests), in the shipped fonts: every knob at
-//! the widest value it prints and the crossovers where the band headers' ranges print widest
+//! the widest value it prints, Band detail open, and the crossovers where the band headers' ranges print widest
 //! (`999 Hz–15.9 kHz` in Mid). No knob label or readout meets its neighbor on its row or leaves its
 //! column, no band header's range is cut or meets the solo button, the solo and power buttons stay
 //! in their column, the scales stay in their meter group, and the title bar holds.
@@ -40,6 +40,7 @@ fn widest(t: &T, p: &egui::Painter, param: &transit_dsp::ParamInfo) -> f32 {
 /// go under [`super::MIN_WIDTH`]) with the widest values and the widest ranges.
 pub fn open_at(width: f32, ppp: f32, min: Option<f32>) -> (T, TrackId) {
     let (mut t, tr) = T::open();
+    super::detail::set_open(&mut t.app, true);
     t.ctx.set_pixels_per_point(ppp);
     t.app.builtin_editor.devices.min_override = min;
     t.screen = egui::vec2(width + 2.0 * crate::device_window::SCREEN_MARGIN, 1600.0);
@@ -250,7 +251,7 @@ fn a_drag_up_and_back_by_a_pixel_leaves_every_knobs_floor_readout() {
         value_at(param, dragged(param.to_normalized(up), 2.0 / 3.0, fine))
     };
     let knobs = t.panel(tr).knobs;
-    assert_eq!(knobs.len(), 9, "Depth, Time, Downward, Upward, Input, Output and three Gains");
+    assert_eq!(knobs.len(), 21, "the front's nine and Band detail's four per band");
     let text = |p: &transit_dsp::ParamInfo, v: f32| super::value_text(&t.app, p, v);
     let mut bad = Vec::new();
     for k in &knobs {

@@ -103,7 +103,7 @@ can link to unseen by CI) regenerates the three tables, commits them back when t
 ([`ci-path-filters.md`](ci-path-filters.md#the-gate-that-guards-the-filters)).
 
 `rt.yml` (the realtime-crate platform matrix) runs on pushes and pull requests that touch anything its
-jobs build or read (`transit-rt`, `transit-mix`, their path dependencies, `xtask` and the build
+jobs build or read (`transit-rt`, `transit-mix`, `transit-playback`, their path dependencies, `xtask` and the build
 settings; see [`ci-path-filters.md`](ci-path-filters.md)), and on tags. `release.yml` runs only on release tags and
 manual dispatch. The gate does not call `cargo xtask ci` as a whole: `rt-targets` is covered by
 `rt.yml`, and its device-free bench step (`audio-bench-fake`) runs in the `linux` job. In every workflow each Cargo call that resolves
@@ -143,7 +143,7 @@ position), not a separate probe, so they cannot disagree with the app.
 
 Set them when the cable sits elsewhere, for example `TRANSIT_LOOPBACK_MODEL12=3-4:2`. Each loopback
 test prints the measured round trip, the driver-reported output plus input latency and their
-difference; it passes when the measurement is at least the driver figure and at most that plus eight
+difference; it passes when the measurement is at least the driver figure minus one buffer and at most the driver figure plus eight
 buffers. The interface's output level must be up (monitor knob and the output's fader) for the click
 to return; a silent loop reads as "no click found", not as a failure of the device.
 

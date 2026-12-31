@@ -418,6 +418,7 @@ fn recorder(shared: &Arc<Shared>) -> Recorder {
         unplaced: None,
         apart: Vec::new(),
         files: Vec::new(),
+        restarts: pass_writer::Restarts::default(),
         silent: false,
         seen: (0, Instant::now()),
         delivered: None,

@@ -412,6 +412,36 @@ fn the_header_led_is_drawn_with_audio_and_a_click_opens_the_window() {
     assert!(app.ui.midi_monitor.open, "a click on the LED opens the MIDI Monitor");
 }
 
+/// While no MIDI arrives, the unlit LED waits for the app's idle MIDI poll before it looks again:
+/// an idle window with audio redraws about ten times a second, not 25 (#91's 40 ms poll, less
+/// egui's predicted frame time, set the idle redraw rate of the whole window).
+#[test]
+fn an_unlit_led_asks_for_no_redraw_sooner_than_the_idle_midi_poll() {
+    let mut app = StudioApp::new(transit_engine::Engine::default(), None, Services::default());
+    app.player = Some(transit_playback::Player::prepare_device_free(std::sync::Arc::new(app.engine.session().clone())).unwrap());
+    let ctx = egui::Context::default();
+    for i in 0..30 {
+        frame(&ctx, &mut app, 1.0 + f64::from(i) / 60.0);
+    }
+    let mut raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 800.0))),
+        time: Some(1.5),
+        ..Default::default()
+    };
+    app.raw_input_hook(&mut raw);
+    let out = ctx.run_ui(raw, |ui| {
+        app.logic(ui.ctx());
+        app.ui(ui);
+    });
+    let led = app.inspect(&ctx)["midi_monitor"]["led"].clone();
+    assert!(led[2].as_f64().unwrap() > led[0].as_f64().unwrap(), "the LED is drawn: {led}");
+    let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay).unwrap();
+    // egui takes its predicted frame time (1/60 s here) off every requested delay.
+    let poll = crate::midi_learn::IDLE_POLL.saturating_sub(std::time::Duration::from_secs_f32(1.0 / 60.0));
+    // timing: value the repaint delay the app requests (a computed interval), not a measured duration
+    assert!(delay + std::time::Duration::from_millis(1) >= poll, "idle and unlit: the next redraw in {delay:?}, not sooner than {poll:?}");
+}
+
 #[test]
 fn an_audio_reconnect_keeps_the_monitor_on_for_an_open_window() {
     let mut app = StudioApp::new(transit_engine::Engine::default(), None, Services::default());

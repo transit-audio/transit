@@ -13,7 +13,7 @@ use transit_midi::{CtrlEvent, CtrlKind};
 use transit_model::{ClipLoop, MidiOutChannel, MidiOutPort, MidiOutput};
 
 fn ev(track: TrackId, offset: Samples, msg: Msg) -> RecEvent {
-    RecEvent { track, channel: 0, offset, msg }
+    RecEvent { track, channel: 0, offset, tempo_shift: 0, msg }
 }
 fn on(track: TrackId, offset: Samples, pitch: u8) -> RecEvent {
     ev(track, offset, Msg::NoteOn { pitch, velocity: 90 })

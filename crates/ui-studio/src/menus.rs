@@ -579,7 +579,7 @@ pub fn status_bar(app: &mut StudioApp, ui: &mut egui::Ui) {
                 }
                 ui.scope(|ui| {
                     ui.set_max_width((ui.available_width() - beside).max(0.0));
-                    let line = egui::RichText::new(app.status.shown()).color(TOKENS.text_dim).size(11.5);
+                    let line = egui::RichText::new(app.status.line()).color(TOKENS.text_dim).size(11.5);
                     ui.add(egui::Label::new(line).truncate());
                 });
                 if let Some(n) = app.update.notice.clone() {

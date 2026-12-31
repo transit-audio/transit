@@ -20,6 +20,7 @@ fn event(frame: u64, track: TrackId, key: u8, on: bool, press: bool) -> transit_
         message,
         approximate: false,
         lead: 0,
+        tempo_shift: 0,
         unmapped: false,
         press,
         ticket: 0,

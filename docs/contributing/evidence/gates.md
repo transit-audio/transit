@@ -76,6 +76,9 @@ Cargo unifies a dependency's features over the packages it is asked for. When on
 - Each platform is resolved as on a machine of that platform, so one run covers all three.
 - The gate models what Cargo builds from `cargo tree`; the head of `xtask/src/feature_leaks.rs` lists what it cannot see (profiles, `RUSTFLAGS`, build scripts that run again, runs of several packages or with `--features`).
 - Bisecting: the 17 commits from 3128a444 to cff8bb4c changed manifests without `Cargo.lock`, and every `--locked` command fails on them. Leave `--locked` out there, or skip them (`git bisect skip 3128a444^..cff8bb4c`); the next commit, 57ff10d4, has the lock file right.
+- Bisecting: the 90 commits from 3be13185 to 49cc67a7 (#846) do not pass `cargo check --locked --workspace --all-targets`. 3be13185 moves the take writer's start gate to `crates/playback/src/record/writer_start.rs` without the two lines that declare and import the module, so `transit-playback` does not compile, library and tests, until 55d0bd38 adds them. 55d0bd38 and 49cc67a7 then fail on errors the first had hidden: two borrows of `self` in one statement in `transit-ui-studio`, and in 55d0bd38 a hand-built recorder in playback's tests without its three new fields. Skip them (`git bisect skip 3be13185^..49cc67a7`); the next commit, 2c06231d, builds.
+- Bisecting: the 3 commits from 983ac0e9 to ccf9a122 (#846) do not build either: one change of a type, committed in parts. 983ac0e9 makes `transit-playback` report a failing input as a value of its own instead of a text while `transit-ui-studio` still stores a text, and ccf9a122 changes what is stored while one line still prints it as text. Skip them (`git bisect skip 983ac0e9^..ccf9a122`); the next commit, 2fc0b630, builds.
+- Bisecting: the 2 commits 730e01ee and 4e440d63 (#846) do not compile the tests of `transit-ui-studio`: `audio_devices/unplaced_host_tests/dead_output_words.rs` compares a path with a text. Skip them (`git bisect skip 730e01ee^..4e440d63`); the next commit, 3726440c, builds. These three ranges are accepted exceptions for commits already on main; the rule that every commit builds by itself is unchanged.
 
 ## Scratch folders in tests
 
@@ -102,7 +105,7 @@ One exemption exists: a data table. A data table is a file that only holds a loo
 | A command that silences content as a side effect (a bounce or commit that mutes, deactivates or hides its source) | A test with unselected clips on the source track, and one with muted and unmuted clips mixed | The notice covers everything the action silences, not only what was selected (`../../escapes/issue-713.md`). |
 | Tier A core or its feature graph | Headless build and tests (#236): `headless-core`, default `hosting`/`devices` off and Tier B `std` on; exact commands below | Core and built-in slots work with no UI or host crates, including in the test dependency graph. Decided, not built (#236): there is nothing to run yet. |
 | Tier B DSP/instrument code or dependencies | Bare-metal compile: `dsp-bare-metal`, `cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p <crate>` for each enrolled crate, plus existing host tests under `std` | No target dependency on std; compile only, no hardware or firmware. New DSP crates enter immediately; existing candidates enter one per retrofit slice. |
-| Anything the audio callback runs (`crates/mix`, `crates/playback`) | `crates/mix/tests/audio_thread_budget/plan_alloc_probe.rs`, `alloc_probe.rs`, `event_alloc_probe.rs`; `measure` in `crates/rt/src/testing.rs` | Zero allocations per block, counted by a counting allocator. |
+| Anything the audio callback runs (`crates/mix`, `crates/playback`) | `crates/mix/tests/audio_thread_budget/plan_alloc_probe.rs`, `event_alloc_probe.rs`, `macro_osc_alloc_probe.rs`; `measure` in `crates/rt/src/testing.rs` | Zero allocations per block, counted by a counting allocator. |
 | Rendering, routing, PDC, sinks | `crates/mix/tests/render_equivalence/plan_parity.rs` against `crates/mix/tests/golden/plan_parity`; `path_pdc.rs`, `output_sinks.rs` | The plan renderer matches the goldens. Offline against realtime is checked only for one session in `output_sinks.rs` (`only_main_falls_back_and_a_path_table_without_routes_adds_nothing`, bit for bit) and one arrival in `path_pdc.rs`; a general parity test is planned. |
 | Sidechain keys | `crates/mix/tests/render_equivalence/sidechain.rs`, `sidechain_hosted.rs` | Key tap, alignment, hosted keyed plug-ins. |
 | Plug-in hosts | Fixture plug-ins behind the `test-hooks` cargo feature (`crates/clap-host`, `crates/vst3-host`); `crates/mix/tests/strip_panics*.rs` | Host behavior (threads, faults, teardown) without third-party plug-ins. |
@@ -233,7 +236,7 @@ A gate class for ported DSP ([ADR 0033](../../adr/0033-built-in-instruments-muta
 
 ## Ignored tests
 
-No workflow and no landing step passes `--ignored`, so a test marked `#[ignore]` runs only by hand, or as a child process of a test that is not ignored. As of 2026-12-25 a workspace run lists 104 on Windows and 78 on Linux. By reason:
+No workflow and no landing step passes `--ignored`, so a test marked `#[ignore]` runs only by hand, or as a child process of a test that is not ignored. As of 2026-12-29 a workspace run lists 110 on Windows and 84 on Linux. By reason:
 
 | Group | Windows / Linux | Where | Owner | When it runs |
 |---|---|---|---|---|
@@ -242,18 +245,18 @@ No workflow and no landing step passes `--ignored`, so a test marked `#[ignore]`
 | Exhaustive sweep | 3 / 3 | `dsp/src/loudness_parity_tests.rs` 2, `math/tests/near_tie.rs` 1 | Whoever changes the loudness meter, or the gain conversion in `transit-math` | On demand with that change; no run is scheduled |
 | Timing measurement, bench or printed report | 25 / 25 | `playback` 11, `dsp` 7, `ui-studio` 3, `engine`, `mix`, `model` and `vst3-host` 1 each | Whoever makes the performance claim or needs the report | On demand; it is not a gate |
 | Writes a fixture or prints a table | 6 / 6 | `engine` 4 (corpus and fixture writers), `dsp/tests/resonator_shaper_off_digests.rs`, `math/tests/fft_pinned.rs` | The release, for `write_corpus_files` ([releasing](../../releasing.md)); for the others, whoever changes that fixture or table | At each release; otherwise on demand |
-| Known defect or stated limit: the test fails today | 33 / 33 | Listed below | The owner of the issue or known issue, where the list names one | With the fix, which removes the `#[ignore]` |
+| Known defect or stated limit: the test fails today | 39 / 39 | Listed below | The owner of the issue or known issue, where the list names one | With the fix, which removes the `#[ignore]` |
 | Documentation example, not a program | 1 / 1 | `rt/src/testing.rs` | None needed | Never |
 
 Three more need the JACK feature and are in neither count: two in `audio-jack/src/server_tests.rs` that start their own server and one in `audio-jack/src/tests.rs`. Whoever changes the JACK backend runs them by hand on Linux.
 
-The thirty-three that fail today:
+The thirty-nine that fail today:
 
 - six reproductions of defects on [#808](https://github.com/transit-audio/transit/issues/808): `engine/tests/recorded_takes/audit_1212.rs`, `mix/src/audit_1212_tests.rs` (two), `playback/src/player/midi_out/sync/tests/audit_1212.rs`, `ui-studio/src/host/gates_audit_tests.rs` (two);
 - `ui-studio/src/automation/pass_gesture_tests.rs` and `pass_stop_tests.rs`, one test each: [#847](https://github.com/transit-audio/transit/issues/847) (a tempo drag splits an automation pass; Play while a stopped pass waits for its last reports drops the hold since the last report);
 - `playback/src/record/tests/start_fallback.rs`, one test: [#846](https://github.com/transit-audio/transit/issues/846);
 - `ui-studio/src/midi_sync/app_follow_session_tests.rs`, one test: [#932](https://github.com/transit-audio/transit/issues/932) (New or Open in the block of the master's Start leaves the old session playing);
-- `ui-studio/src/audio_devices/followed_take_tests.rs`, four tests: three on [#940](https://github.com/transit-audio/transit/issues/940) (a take over the followed master's Start, with a Stop before it or without, is misplaced from there and loses its notes; over a Stop and Continue within one frame it loses its notes) and one on [#941](https://github.com/transit-audio/transit/issues/941) (Record in the same frame as New or Open does nothing and says nothing);
+- `ui-studio/src/audio_devices/followed_take_tests.rs`, nine tests: eight on [#940](https://github.com/transit-audio/transit/issues/940) (they ask for what is played after the followed master starts again in the same recording: over a Start, with a Stop or a pause before it or without, over a Continue, over three restarts, with a note held over a Start, and after a note played in a pause; the recording ends at the first Stop or Start, and `followed_end_tests.rs` beside it tests what it keeps up to there) and one on [#941](https://github.com/transit-audio/transit/issues/941) (Record in the same frame as New or Open does nothing and says nothing);
 - `ui-studio/src/tempo_tests.rs`, one test: [#855](https://github.com/transit-audio/transit/issues/855);
 - `mix/src/chase_tests.rs`, one test: known issue [chase-latch-jump-whole-port](../../known-issues/entries/chase-latch-jump-whole-port.md);
 - `playback/src/player/audio/external_chase_tests.rs`, one test: known issue [chase-partial-bank-at-jump](../../known-issues/entries/chase-partial-bank-at-jump.md);
@@ -261,6 +264,7 @@ The thirty-three that fail today:
 - eight on [#931](https://github.com/transit-audio/transit/issues/931), a note or program on another patch: `playback/src/player/midi_out/refused_tests.rs` (five: a live bank select the output refused, forgotten at a jump and at a Stop; a live and a clip's program, forgotten at a Stop; a bank select refused by live input's own ring), `playback/src/player/audio/external_unmute_bank_tests.rs` (two: the ring full to its last slot; a program handed over before the bank select the ring refused) and `playback/src/player/midi_out/opening_tests.rs` (one: a locate's bank due after a neighbor's program);
 - `playback/src/player/audio/external_silent_release_tests.rs`, three tests of pedals on a silenced hardware track: two on [#818](https://github.com/transit-audio/transit/issues/818), and one on [#931](https://github.com/transit-audio/transit/issues/931) (a press that Stop or a locate discarded counts as sent);
 - `playback/src/player/audio/external_unmute_rule_tests.rs` and `playback/src/player/midi_out/chase_order_tests.rs`, one test each: [#888](https://github.com/transit-audio/transit/issues/888) (an unmute during a locate's reading sends an unchanged program again; the note-off of a withheld note ends a later note of its pitch early);
+- `ui-studio/src/audio_devices/followed_midi_compensation_tests.rs`, one test: a note played between the Record press and the latch of a punch, while a clock at another tempo than the session's is followed, a stated limit of [ADR 0073](../../adr/0073-takes-are-placed-by-a-per-take-placement-reference.md) Part 1.1;
 - `ui-studio/src/audio_devices/hardware_return_placement_tests.rs`, one test: known issue [master-hardware-insert-return-late](../../known-issues/entries/master-hardware-insert-return-late.md);
 - `ui-studio/src/placement_surface_tests.rs`, one test: in a track header the recording timing badge covers the right edge of S and a corner of the letter box of R.
 
@@ -337,7 +341,7 @@ The one rule on repeating a test in qualification. Every other page and record p
   deadline the test sets has no effect and no clock ends a block. A far deadline is still a clock:
   outside the armed gate, "far" only keeps a worker wake from being lost (E66). A hang is a
   guard's failure, never a counted outcome: the seam panics when a held strip is unclaimed for
-  `CLAIM_BOUND` (ten minutes); a test that can leave an unheld strip unresolved runs under a
+  `CLAIM_HANG` (ten minutes); a test that can leave an unheld strip unresolved runs under a
   no-progress guard (`HangGuard` in `crates/mix/tests/common/sched.rs`, `common::stall::HANG`)
   (E72).
 - A test that marks the ASIO host stuck (`Host::set_stuck`) holds the host thread in a request

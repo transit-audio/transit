@@ -1,10 +1,9 @@
 //! Multiband Dynamics (`multibandDynamics` in tokens.json, #448, ADR 0053): the window, its
 //! columns, the band header, the meter group, the gain change and threshold meters, the ratio
 //! line, the In and Out meters, the total gain change readout, Band detail and the Devices pane
-//! card. Named constants are the ones the panel draws today (installment 1: the window, the main
-//! column, the band columns with their headers, solo, power and Gain, the gutters, In and Out,
-//! the Band detail bar, every meter an empty well); the rest of the block is listed by path with
-//! its value, so the drift test holds the whole file to this mirror until a later installment
+//! card. Named constants are the ones the panel draws today (the window, the main column, the band
+//! columns with their headers, solo, power and Gain, the gutters, In and Out, the meters, the total
+//! gain change, the Band detail bar); the rest of the block is listed by path with its value, so the drift test holds the whole file to this mirror until a later installment
 //! names what it draws. Checked both ways by the drift test.
 
 /// The window's design width.
@@ -23,6 +22,8 @@ pub const MAIN_FIRST_ROW_TOP: f32 = 40.0;
 /// The hero's label row and the room under it.
 pub const LABEL_ROW: f32 = 24.0;
 pub const LABEL_ROW_GAP: f32 = 6.0;
+/// `Meters`' gap to the ballistics choice at the label row's right end.
+pub const METERS_LABEL_GAP: f32 = 8.0;
 /// A band's header row, the gap under it, and its solo and power buttons.
 pub const HEADER: f32 = 24.0;
 pub const HEADER_GAP: f32 = 8.0;
@@ -51,6 +52,12 @@ pub const GC_LABEL_COLUMN: f32 = 26.0;
 pub const GC_LABEL_GAP: f32 = 5.0;
 pub const GC_READOUT_COLUMN: f32 = 40.0;
 pub const GC_GAP_TO_THRESHOLD: f32 = 8.0;
+/// Its hold lines (alpha, height, time), the cap of a reading past the range, and its readouts' gap.
+pub const GC_HOLD_ALPHA: f32 = 0.7;
+pub const GC_HOLD_HEIGHT: f32 = 2.0;
+pub const GC_HOLD_MS: f32 = 1000.0;
+pub const GC_OVER_RANGE_HEIGHT: f32 = 2.0;
+pub const GC_READOUT_GAP: f32 = 4.0;
 /// The threshold meter: its value column and gap, the well, the scale column, range, grid and labels.
 pub const TM_VALUE_COLUMN: f32 = 40.0;
 pub const TM_VALUE_GAP: f32 = 4.0;
@@ -64,6 +71,37 @@ pub const TM_LABELS: [f32; 6] = [0.0, -12.0, -24.0, -36.0, -48.0, -60.0];
 pub const TM_RADIUS: f32 = 1.5;
 pub const TM_CLIP_CELL: f32 = 4.0;
 pub const TM_CLIP_GAP: f32 = 6.0;
+/// Its levels: the band's input area (alpha), the output bar's width, the output's hold line.
+pub const TM_INPUT_ALPHA: f32 = 0.35;
+pub const TM_OUTPUT_WIDTH: f32 = 10.0;
+pub const TM_HOLD_HEIGHT: f32 = 2.0;
+pub const TM_HOLD_MS: f32 = 1000.0;
+/// The threshold handles: the line's width at rest and under the pointer, its reach past the well,
+/// the tab with its radius, the mark in it, the hit area each side, the value's baseline under the
+/// line and the values' least distance.
+pub const HANDLE_WIDTH: f32 = 2.0;
+pub const HANDLE_HOVER_WIDTH: f32 = 3.0;
+pub const HANDLE_OVERHANG: f32 = 4.0;
+pub const HANDLE_TAB: [f32; 2] = [6.0, 10.0];
+pub const HANDLE_TAB_RADIUS: f32 = 1.0;
+pub const HANDLE_MARK: [f32; 2] = [4.0, 2.4];
+pub const HANDLE_MARK_STROKE: f32 = 1.5;
+pub const HANDLE_HIT: f32 = 8.0;
+pub const HANDLE_VALUE_BASELINE: f32 = 4.0;
+pub const HANDLE_VALUE_MIN_PITCH: f32 = 13.0;
+/// How far they move: dB per point, Shift's share of a drag, a drag's step, an arrow key's step and
+/// a wheel notch's, each with its fine one.
+pub const HANDLE_DB_PER_POINT: f32 = 0.375;
+pub const HANDLE_FINE: f32 = 0.1;
+pub const HANDLE_STEP_DB: f32 = 0.1;
+pub const HANDLE_KEY_DB: [f32; 2] = [1.0, 0.1];
+pub const HANDLE_WHEEL_DB: [f32; 2] = [0.6, 0.06];
+/// A zone's chevron: its size and stroke, its distance inside the zone from the handle, and the
+/// zone's height it needs.
+pub const ZONE_CHEVRON: [f32; 2] = [8.0, 4.8];
+pub const ZONE_CHEVRON_STROKE: f32 = 1.5;
+pub const ZONE_CHEVRON_INSET: f32 = 7.0;
+pub const ZONE_CHEVRON_MIN: f32 = 14.0;
 /// The ratio line's gap under the meter group and its height.
 pub const RATIO_GAP: f32 = 4.0;
 pub const RATIO_HEIGHT: f32 = 14.0;
@@ -73,10 +111,38 @@ pub const IO_WIDTH: f32 = 10.0;
 pub const IO_GAP: f32 = 3.0;
 pub const IO_LABEL_COLUMN: f32 = 24.0;
 pub const IO_TOP: f32 = 12.0;
+/// The total gain change readout under Out: its gap below the meter group, its height, its one-pole's
+/// time constant, and the In level under which it is blank.
+pub const TOTAL_GAP: f32 = 2.0;
+pub const TOTAL_HEIGHT: f32 = 14.0;
+pub const TOTAL_SMOOTHING_MS: f32 = 300.0;
+pub const TOTAL_HIDE_BELOW_DB: f32 = -60.0;
 /// The gutters' dividers end this far above the panel's inner bottom.
 pub const DIVIDER_BOTTOM_INSET: f32 = 4.0;
-/// The crossovers' defaults (the frequency strip's handles, installment 2).
+/// The band names in the frequency strip: Mono 500 10 in `text.muted`, their baseline over the
+/// plot's bottom, and the least distance of a name's center from the plot's left and right edges.
+pub const STRIP_NAME: super::TypeRole =
+    super::TypeRole { family: super::Family::Mono, weight: 500, size: 10.0, tracking: 0.0, uppercase: false, ink: Some(super::Ink::TextMuted) };
+pub const STRIP_NAME_BASELINE: f32 = 6.0;
+pub const STRIP_NAME_EDGES: [f32; 2] = [18.0, 20.0];
+/// A bypassed band's response: its dash.
+pub const STRIP_DASH: [f32; 2] = [3.0, 3.0];
+/// The words at the crossovers' spacing stop and the box knocked out behind them.
+pub const STOP_LABEL: &str = "1 oct min";
+pub const STOP_KNOCKOUT: [f32; 2] = [56.0, 12.0];
+/// The crossovers' defaults (the frequency strip's handles).
 pub const CROSSOVER_DEFAULTS: [f32; 2] = [90.0, 2500.0];
+/// Band detail's panel: its padding (top, sides, bottom), its distance under the bar, the legend's
+/// column under the main column, a knob's slot, and the cards with their radius, padding (top,
+/// bottom), the name's inset and the gap under it.
+pub const DETAIL_PADDING: [f32; 3] = [12.0, 16.0, 14.0];
+pub const DETAIL_GAP: f32 = 12.0;
+pub const DETAIL_LEGEND: f32 = 196.0;
+pub const DETAIL_SLOT: f32 = 56.0;
+pub const DETAIL_CARD_RADIUS: f32 = 6.0;
+pub const DETAIL_CARD_PADDING: [f32; 2] = [8.0, 4.0];
+pub const DETAIL_NAME_INSET: f32 = 10.0;
+pub const DETAIL_NAME_GAP: f32 = 4.0;
 /// The note row a refused edit opens under the hero.
 pub const NOTE_ROW: f32 = 24.0;
 
@@ -119,7 +185,7 @@ pub const METRICS: &[(&str, f32)] = &[
     ("mainFirstRowTop", MAIN_FIRST_ROW_TOP),
     ("labelRow/height", LABEL_ROW),
     ("labelRow/gap", LABEL_ROW_GAP),
-    ("labelRow/metersLabelGap", 8.0),
+    ("labelRow/metersLabelGap", METERS_LABEL_GAP),
     ("bandHeader/height", HEADER),
     ("bandHeader/gap", HEADER_GAP),
     ("bandHeader/solo", SOLO),
@@ -127,16 +193,16 @@ pub const METRICS: &[(&str, f32)] = &[
     ("bandHeader/powerGlyph", POWER_GLYPH),
     ("strip/gap", STRIP_GAP),
     ("strip/bandName/font/weight", 500.0),
-    ("strip/bandName/font/size", 10.0),
-    ("strip/bandName/baselineFromBottom", 6.0),
-    ("strip/bandName/edgeLeft", 18.0),
-    ("strip/bandName/edgeRight", 20.0),
-    ("strip/bypassedDash/0", 3.0),
-    ("strip/bypassedDash/1", 3.0),
+    ("strip/bandName/font/size", STRIP_NAME.size),
+    ("strip/bandName/baselineFromBottom", STRIP_NAME_BASELINE),
+    ("strip/bandName/edgeLeft", STRIP_NAME_EDGES[0]),
+    ("strip/bandName/edgeRight", STRIP_NAME_EDGES[1]),
+    ("strip/bypassedDash/0", STRIP_DASH[0]),
+    ("strip/bypassedDash/1", STRIP_DASH[1]),
     ("strip/defaults/0", CROSSOVER_DEFAULTS[0]),
     ("strip/defaults/1", CROSSOVER_DEFAULTS[1]),
-    ("strip/stopKnockout/0", 56.0),
-    ("strip/stopKnockout/1", 12.0),
+    ("strip/stopKnockout/0", STOP_KNOCKOUT[0]),
+    ("strip/stopKnockout/1", STOP_KNOCKOUT[1]),
     ("meterTop", METER_TOP),
     ("meterHeight", METER_HEIGHT),
     ("meterGroup/width", GROUP_W),
@@ -150,10 +216,10 @@ pub const METRICS: &[(&str, f32)] = &[
     ("gainChange/gridDb/1", GC_GRID_DB[1]),
     ("gainChange/center/width", GC_CENTER_WIDTH),
     ("gainChange/center/overhang", GC_CENTER_OVERHANG),
-    ("gainChange/hold/alpha", 0.7),
-    ("gainChange/hold/height", 2.0),
-    ("gainChange/hold/holdMs", 1000.0),
-    ("gainChange/overRange/height", 2.0),
+    ("gainChange/hold/alpha", GC_HOLD_ALPHA),
+    ("gainChange/hold/height", GC_HOLD_HEIGHT),
+    ("gainChange/hold/holdMs", GC_HOLD_MS),
+    ("gainChange/overRange/height", GC_OVER_RANGE_HEIGHT),
     ("gainChange/labels/0", GC_LABELS[0]),
     ("gainChange/labels/1", GC_LABELS[1]),
     ("gainChange/labels/2", GC_LABELS[2]),
@@ -162,7 +228,7 @@ pub const METRICS: &[(&str, f32)] = &[
     ("gainChange/labelColumn", GC_LABEL_COLUMN),
     ("gainChange/labelGap", GC_LABEL_GAP),
     ("gainChange/readoutColumn", GC_READOUT_COLUMN),
-    ("gainChange/readoutGap", 4.0),
+    ("gainChange/readoutGap", GC_READOUT_GAP),
     ("gainChange/gapToThreshold", GC_GAP_TO_THRESHOLD),
     ("thresholdMeter/valueColumn", TM_VALUE_COLUMN),
     ("thresholdMeter/valueGap", TM_VALUE_GAP),
@@ -183,36 +249,36 @@ pub const METRICS: &[(&str, f32)] = &[
     ("thresholdMeter/labels/4", TM_LABELS[4]),
     ("thresholdMeter/labels/5", TM_LABELS[5]),
     ("thresholdMeter/radius", TM_RADIUS),
-    ("thresholdMeter/input/alpha", 0.35),
-    ("thresholdMeter/output/width", 10.0),
-    ("thresholdMeter/hold/height", 2.0),
-    ("thresholdMeter/hold/holdMs", 1000.0),
+    ("thresholdMeter/input/alpha", TM_INPUT_ALPHA),
+    ("thresholdMeter/output/width", TM_OUTPUT_WIDTH),
+    ("thresholdMeter/hold/height", TM_HOLD_HEIGHT),
+    ("thresholdMeter/hold/holdMs", TM_HOLD_MS),
     ("thresholdMeter/clipCell", TM_CLIP_CELL),
     ("thresholdMeter/clipGap", TM_CLIP_GAP),
-    ("thresholdMeter/handle/width", 2.0),
-    ("thresholdMeter/handle/hoverWidth", 3.0),
-    ("thresholdMeter/handle/overhang", 4.0),
-    ("thresholdMeter/handle/tab/0", 6.0),
-    ("thresholdMeter/handle/tab/1", 10.0),
-    ("thresholdMeter/handle/tabRadius", 1.0),
-    ("thresholdMeter/handle/mark/size/0", 4.0),
-    ("thresholdMeter/handle/mark/size/1", 2.4),
-    ("thresholdMeter/handle/mark/stroke", 1.5),
-    ("thresholdMeter/handle/hit", 8.0),
-    ("thresholdMeter/handle/valueBaseline", 4.0),
-    ("thresholdMeter/handle/valueMinPitch", 13.0),
-    ("thresholdMeter/handle/dragDbPerPoint", 0.375),
-    ("thresholdMeter/handle/fine", 0.1),
-    ("thresholdMeter/handle/step", 0.1),
-    ("thresholdMeter/handle/keyStepDb", 1.0),
-    ("thresholdMeter/handle/keyStepFineDb", 0.1),
-    ("thresholdMeter/handle/wheelDb", 0.6),
-    ("thresholdMeter/handle/wheelFineDb", 0.06),
-    ("thresholdMeter/chevron/size/0", 8.0),
-    ("thresholdMeter/chevron/size/1", 4.8),
-    ("thresholdMeter/chevron/stroke", 1.5),
-    ("thresholdMeter/chevron/inset", 7.0),
-    ("thresholdMeter/chevron/minZone", 14.0),
+    ("thresholdMeter/handle/width", HANDLE_WIDTH),
+    ("thresholdMeter/handle/hoverWidth", HANDLE_HOVER_WIDTH),
+    ("thresholdMeter/handle/overhang", HANDLE_OVERHANG),
+    ("thresholdMeter/handle/tab/0", HANDLE_TAB[0]),
+    ("thresholdMeter/handle/tab/1", HANDLE_TAB[1]),
+    ("thresholdMeter/handle/tabRadius", HANDLE_TAB_RADIUS),
+    ("thresholdMeter/handle/mark/size/0", HANDLE_MARK[0]),
+    ("thresholdMeter/handle/mark/size/1", HANDLE_MARK[1]),
+    ("thresholdMeter/handle/mark/stroke", HANDLE_MARK_STROKE),
+    ("thresholdMeter/handle/hit", HANDLE_HIT),
+    ("thresholdMeter/handle/valueBaseline", HANDLE_VALUE_BASELINE),
+    ("thresholdMeter/handle/valueMinPitch", HANDLE_VALUE_MIN_PITCH),
+    ("thresholdMeter/handle/dragDbPerPoint", HANDLE_DB_PER_POINT),
+    ("thresholdMeter/handle/fine", HANDLE_FINE),
+    ("thresholdMeter/handle/step", HANDLE_STEP_DB),
+    ("thresholdMeter/handle/keyStepDb", HANDLE_KEY_DB[0]),
+    ("thresholdMeter/handle/keyStepFineDb", HANDLE_KEY_DB[1]),
+    ("thresholdMeter/handle/wheelDb", HANDLE_WHEEL_DB[0]),
+    ("thresholdMeter/handle/wheelFineDb", HANDLE_WHEEL_DB[1]),
+    ("thresholdMeter/chevron/size/0", ZONE_CHEVRON[0]),
+    ("thresholdMeter/chevron/size/1", ZONE_CHEVRON[1]),
+    ("thresholdMeter/chevron/stroke", ZONE_CHEVRON_STROKE),
+    ("thresholdMeter/chevron/inset", ZONE_CHEVRON_INSET),
+    ("thresholdMeter/chevron/minZone", ZONE_CHEVRON_MIN),
     ("ratioLine/gap", RATIO_GAP),
     ("ratioLine/height", RATIO_HEIGHT),
     ("ioMeter/channels", IO_CHANNELS),
@@ -220,27 +286,27 @@ pub const METRICS: &[(&str, f32)] = &[
     ("ioMeter/gap", IO_GAP),
     ("ioMeter/labelColumn", IO_LABEL_COLUMN),
     ("ioMeter/top", IO_TOP),
-    ("totalGain/gap", 2.0),
-    ("totalGain/height", 14.0),
-    ("totalGain/smoothingMs", 300.0),
-    ("totalGain/hideBelowDb", -60.0),
+    ("totalGain/gap", TOTAL_GAP),
+    ("totalGain/height", TOTAL_HEIGHT),
+    ("totalGain/smoothingMs", TOTAL_SMOOTHING_MS),
+    ("totalGain/hideBelowDb", TOTAL_HIDE_BELOW_DB),
     ("crossover/dividerBottomInset", DIVIDER_BOTTOM_INSET),
     ("crossover/defaults/0", CROSSOVER_DEFAULTS[0]),
     ("crossover/defaults/1", CROSSOVER_DEFAULTS[1]),
-    ("detail/knobSlot", 56.0),
-    ("detail/legendColumn", 196.0),
-    ("detail/gap", 12.0),
-    ("detail/padding/0", 12.0),
-    ("detail/padding/1", 16.0),
-    ("detail/padding/2", 14.0),
-    ("detail/padding/3", 16.0),
-    ("detail/card/radius", 6.0),
-    ("detail/card/padding/0", 8.0),
+    ("detail/knobSlot", DETAIL_SLOT),
+    ("detail/legendColumn", DETAIL_LEGEND),
+    ("detail/gap", DETAIL_GAP),
+    ("detail/padding/0", DETAIL_PADDING[0]),
+    ("detail/padding/1", DETAIL_PADDING[1]),
+    ("detail/padding/2", DETAIL_PADDING[2]),
+    ("detail/padding/3", DETAIL_PADDING[1]),
+    ("detail/card/radius", DETAIL_CARD_RADIUS),
+    ("detail/card/padding/0", DETAIL_CARD_PADDING[0]),
     ("detail/card/padding/1", 0.0),
-    ("detail/card/padding/2", 4.0),
+    ("detail/card/padding/2", DETAIL_CARD_PADDING[1]),
     ("detail/card/padding/3", 0.0),
-    ("detail/card/nameInset", 10.0),
-    ("detail/card/nameGap", 4.0),
+    ("detail/card/nameInset", DETAIL_NAME_INSET),
+    ("detail/card/nameGap", DETAIL_NAME_GAP),
     ("noteRow", NOTE_ROW),
     ("neutralHint/gap", NEUTRAL_HINT_GAP),
     ("card/width", 268.0),
@@ -272,7 +338,7 @@ pub const STRINGS: &[(&str, &str)] = &[
     ("strip/bandName/font/font", "mono"),
     ("strip/bandName/color", "text.muted"),
     ("strip/soloed", "text"),
-    ("strip/stopLabel", "1 oct min"),
+    ("strip/stopLabel", STOP_LABEL),
     ("gainChange/grid", GC_GRID),
     ("gainChange/well", GC_WELL),
     ("gainChange/wellLine", GC_WELL_LINE),

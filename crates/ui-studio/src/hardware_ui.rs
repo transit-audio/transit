@@ -98,6 +98,10 @@ pub fn card_text(state: &HardwareState, latency: Option<u32>, rate: u32, hint: O
     }
 }
 
+/// The card of an insert that would run but returns on an input that is not monitored, so it is
+/// silent; the reason is its hover ([`crate::audio_devices::input_monitoring::silent_return`]).
+pub const NOT_MONITORED: &str = "Not monitored";
+
 /// What a device card says in place of the editor button.
 pub fn state_text(state: &HardwareState, latency: Option<u32>, rate: u32) -> String {
     match state {
@@ -195,15 +199,16 @@ impl StudioApp {
             .and_then(|m| m.hint(timing.device_rate, transit_model::hint_alignment(timing.alignment, rate, timing.device_rate)))
     }
 
-    /// Why Measure is off right now.
+    /// Why Measure is off right now. An input that is not monitored brings nothing back to time.
     pub fn measure_blocker(&self) -> Option<String> {
         let live = self.player.as_ref().is_some_and(|p| !p.silent);
         let duplex = self.player.as_ref().is_some_and(|p| p.duplex());
         #[cfg(test)]
         if self.audio_devices.fake_probe.is_some() {
-            return measure_blocker(true, true, false).map(Into::into);
+            return measure_blocker(true, true, false).map(Into::into).or_else(|| self.unheard_return());
         }
-        self.dead_refusal().or_else(|| measure_blocker(live, duplex, self.exclusive_blocked_by_playback()).map(Into::into))
+        let blocker = || measure_blocker(live, duplex, self.exclusive_blocked_by_playback()).map(Into::into);
+        self.dead_refusal().or_else(blocker).or_else(|| self.unheard_return())
     }
 
     /// Put a hardware insert on `t`'s chain: after the last device, like any other.

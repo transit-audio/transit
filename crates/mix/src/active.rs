@@ -565,6 +565,7 @@ impl MixEngine {
         let live_in = LiveInput {
             input: &self.input,
             input_offset: offset,
+            withheld: &self.withheld,
             monitor_only: self.monitor_only,
             follow_span,
             recording: self.recording,
@@ -793,6 +794,7 @@ impl MixEngine {
             }
             st.meter.measure(main, frames, 0.0, host_frame);
             st.meter.plugin_failures = st.failures;
+            st.meter.contained = st.contained;
         }
         mark(Phase::Mixdown, None);
         let ticking = self.metronome && !self.monitor_only && s.edit.click && (!s.edit.flag("click.only_during_record") || self.recording);

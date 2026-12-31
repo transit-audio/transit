@@ -7,10 +7,13 @@
 //! non-terminal state, never retried. Main's cancel retries when it loses to an advance, at most
 //! three times, and stops on a terminal stage.
 use crate::timeline_map::Position;
+pub use ended::{EndCause, PassEnd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
 use transit_mix::EngineEpoch;
 
+pub(crate) mod edges;
+mod ended;
 pub(crate) mod mapping;
 pub(crate) mod observed;
 #[cfg(test)]
@@ -221,6 +224,8 @@ struct Shared {
     heard_bound: AtomicU64,
     /// Bit 0: approximate; bit 1: unknown.
     heard_flags: AtomicU64,
+    /// Where following an external clock ended the ticket's pass (#940).
+    end: ended::End,
 }
 
 /// The heard delay `D_L` in force at a pass's latch (ADR 0073 definition 1.3): the compensation
@@ -365,6 +370,7 @@ pub fn pair(engine: EngineEpoch) -> (Control, Publisher) {
         heard_latency: AtomicU64::new(0),
         heard_bound: AtomicU64::new(0),
         heard_flags: AtomicU64::new(0),
+        end: ended::End::default(),
     });
     (
         Control { shared: Arc::clone(&shared), next: 0 },
@@ -410,6 +416,7 @@ impl Control {
         self.shared.fallback_frame.store(NO_FRAME, Ordering::Relaxed);
         self.shared.origin_frame.store(NO_FRAME, Ordering::Relaxed);
         self.shared.approximate.store(false, Ordering::Relaxed);
+        self.shared.end.open(next);
         self.shared.state.store(next | PENDING, Ordering::Release);
         Some(Reader { shared: Arc::clone(&self.shared), ticket: Ticket { engine: self.shared.engine, sequence: next } })
     }

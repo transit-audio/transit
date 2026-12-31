@@ -1,7 +1,7 @@
 //! Native clock fitting independent of UI/editor/factory progress. Only Copy
 //! snapshots cross to audio; a stalled reader cannot stall fitting or its peer.
 use super::{ClockReader, ClockReport, Direction, HostOrigin};
-use crate::record::start::{self, mapping, observed};
+use crate::record::start::{self, edges, mapping, observed};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -113,6 +113,8 @@ struct Pump {
     state: Arc<State>,
     placements: rtrb::Consumer<mapping::Mapping>,
     placement: Option<mapping::Mapping>,
+    /// The boundaries of the recording whose placement came last, which outlive it.
+    edges: Option<edges::EdgeTimer>,
     /// The input generation's observation history for recording placement: made in `prepare` for
     /// an input lane (the control thread, before the device starts: its ring is the only
     /// allocation), fed every drained observation, a pending start pinned before each drain.
@@ -129,11 +131,16 @@ impl Pump {
         // Main can replace a cancelled take; this fixed queue bounds all work. Taken before the
         // drain so a start already Started is pinned before the first drain that serves it.
         for _ in 0..8 {
-            let Ok(placement) = self.placements.pop() else { break };
+            let Ok(mut placement) = self.placements.pop() else { break };
+            self.edges = placement.take_edges();
             self.placement = Some(placement);
         }
+        if let Some(edges) = &mut self.edges {
+            edges.take_asked(now);
+        }
         if let Some(history) = self.history.as_deref_mut() {
-            match self.placement.as_ref().and_then(mapping::Mapping::pin_floor) {
+            let start = self.placement.as_ref().and_then(mapping::Mapping::pin_floor);
+            match start.into_iter().chain(self.edges.as_ref().and_then(edges::EdgeTimer::pin_floor)).min() {
                 Some(floor) => history.pin(floor),
                 None => history.unpin(),
             }
@@ -150,6 +157,9 @@ impl Pump {
         self.settle.judge(&mut report, now);
         if self.placement.as_mut().is_some_and(|placement| placement.service(self.history.as_deref(), now)) {
             self.placement = None;
+        }
+        if self.edges.as_mut().is_some_and(|edges| edges.service(self.history.as_deref(), now)) {
+            self.edges = None;
         }
         self.ui.write(report);
         self.audio.write(report);
@@ -187,6 +197,7 @@ fn prepare(reader: ClockReader) -> (Pump, SnapshotReader, SnapshotReader, rtrb::
             state: Arc::clone(&state),
             placements: receive_placements,
             placement: None,
+            edges: None,
             history,
             settle: Settle::default(),
         },
@@ -251,10 +262,28 @@ impl ClockService {
     }
 
     pub(crate) fn prepare_recording(&mut self, start: start::Reader) -> Result<mapping::InputStart, &'static str> {
+        self.place(start, None)
+    }
+
+    /// [`Self::prepare_recording`] for one kept over its master's restarts: also who tells the input frames heard
+    /// at its boundaries, at most `edges` of them.
+    pub(crate) fn prepare_recording_with_edges(
+        &mut self,
+        start: start::Reader,
+        edges: usize,
+    ) -> Result<(mapping::InputStart, edges::EdgeAsker), &'static str> {
+        let (timer, asker) = edges::pair(self.key, edges, Arc::clone(&self.state.finished));
+        self.place(start, Some(timer)).map(|input_start| (input_start, asker))
+    }
+
+    fn place(&mut self, start: start::Reader, edges: Option<edges::EdgeTimer>) -> Result<mapping::InputStart, &'static str> {
         if self.is_finished() || self.key.direction != super::Direction::Input {
             return Err("recording input clock is unavailable");
         }
-        let (placement, reader) = mapping::pair(start, self.key);
+        let (mut placement, reader) = mapping::pair(start, self.key);
+        if let Some(edges) = edges {
+            placement = placement.with_edges(edges);
+        }
         self.placements.push(placement).map_err(|_| "input clock preparation queue is full")?;
         self.worker.thread().unpark();
         Ok(reader.with_lifetime(Arc::clone(&self.state.finished)))

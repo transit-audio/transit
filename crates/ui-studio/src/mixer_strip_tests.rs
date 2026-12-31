@@ -231,11 +231,8 @@ fn the_main_bus_is_160_wide_with_the_monitoring_toggles_and_wider_meters() {
     assert_eq!(s.rect[2] - s.rect[0], cs::WIDTH);
     assert_eq!(s.meter_layout.as_ref().unwrap().wells[0][2] - s.meter_layout.as_ref().unwrap().wells[0][0], crate::tokens::fader::METER_BAR);
     assert_eq!(s.toggles.len(), 4);
-    // The mute works on the main bus.
-    let master = app.engine.session().tracks.iter().find(|t| t.kind == transit_model::TrackKind::Master).unwrap().id;
-    click(&mut app, mid(m.mute));
-    frames(&mut app, &ctx, 4, &mut time);
-    assert!(app.engine.session().track(master).unwrap().mixer.mute);
+    // The main bus has no mute: its M is a ghost (#944, `master_mute_tests`).
+    assert!(!m.toggles[0].available && !m.toggles[0].on);
 }
 
 #[test]

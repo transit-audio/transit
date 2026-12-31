@@ -36,6 +36,10 @@ pub struct CapturedEvent {
     /// A1): `frame` is its delivery stamp, `frame - lead` its arrival stamp. Recorded only;
     /// delivery reads neither.
     pub lead: u32,
+    /// Session samples a track placed as heard takes off its arrival beyond its shift: while a clock
+    /// is followed at another tempo than the session's, the heard delay is a longer or shorter stretch
+    /// of the session than its length in samples. 0 in every other pass; read only with that shift.
+    pub tempo_shift: i32,
     /// The event's OWN arrival could not be mapped through the device clock (no map, or an
     /// expired one): its stamps are the approximate fallback. Independent of `approximate`,
     /// which also says when live source ordering postponed it behind an earlier unclocked event.
@@ -46,7 +50,14 @@ pub struct CapturedEvent {
     /// The sequence of the record-start ticket whose pass captured it (0: none, a pass without a
     /// ticket). T2 (c), the pass owns its press state: an event of an earlier pass is never taken
     /// into a later pass's capture.
-    pub ticket: u64,
+    pub ticket: u32,
+}
+
+/// A record-start ticket's sequence as an event carries it. Sequences count a runtime's Record presses
+/// in steps of eight, so 32 bits hold half a billion of them; one past that reads as the last, never as an
+/// earlier pass's.
+pub(crate) fn ticket_of(sequence: u64) -> u32 {
+    u32::try_from(sequence).unwrap_or(u32::MAX)
 }
 
 /// The event as it was before the lookahead and the mapping quality were recorded: the two fields
@@ -169,7 +180,8 @@ pub struct Capture {
     injected_held: Vec<SnapshotEntry>,
     held_lost_seen: u64,
     dropped_seen: u64,
-    /// Events the take list refused (it holds [`CAPACITY`]).
+    /// Events the take list refused: past the [`CAPACITY`] it holds, or past the last ticket an event can
+    /// name ([`ticket_of`]).
     overflow: u64,
     /// The last ticket issued before this pass's capture was begun ([`Capture::begin_pass_after`]):
     /// an event of a ticket at or below it belongs to an earlier pass and is never taken (T2 (c)).
@@ -301,6 +313,21 @@ impl Sink {
         self.capturing = owner;
     }
 
+    /// The controllers written after the table's write `order`, of the streams the last snapshot copied: what changed
+    /// while a followed master stood still. Bounded by the table, allocation free.
+    pub(crate) fn changed_after(&self, order: u64, mut out: impl FnMut(StreamEntry)) {
+        let mut wanted = [0u64; crate::live_controllers::STREAMS];
+        let n = self.counters.wanted_len.load(Ordering::Acquire).min(wanted.len());
+        for (w, slot) in wanted.iter_mut().zip(&self.counters.wanted).take(n) {
+            *w = slot.load(Ordering::Relaxed);
+        }
+        self.table.snapshot(&wanted[..n], |entry| {
+            if entry.order > order {
+                out(entry);
+            }
+        });
+    }
+
     /// The ticket whose capture the last look ran for (`None`: it did not run).
     pub(crate) fn capturing(&self) -> Option<u64> {
         self.capturing
@@ -332,7 +359,11 @@ impl Capture {
         while let Ok(event) = self.queue.pop() {
             // T2 (c), the pass owns its press state: an event an earlier pass's ticket captured (a
             // stale replay that reached the queue after this pass began) is never this pass's.
-            if event.ticket != 0 && event.ticket <= self.floor {
+            if event.ticket != 0 && u64::from(event.ticket) <= self.floor {
+                // Past the 32 bits no pass can be told from an earlier one: lost, so counted.
+                if event.ticket == u32::MAX {
+                    self.overflow += 1;
+                }
                 continue;
             }
             if self.events.len() < CAPACITY {
@@ -552,6 +583,7 @@ mod tests {
             message: Message::NoteOn { key: 60, velocity: 100, id: NoteId::NONE },
             approximate: false,
             lead: 0,
+            tempo_shift: 0,
             unmapped: false,
             press: false,
             ticket: 0,
@@ -571,6 +603,23 @@ mod tests {
         capture.poll();
         assert_eq!(capture.events().iter().map(|e| e.frame).collect::<Vec<_>>(), (0..10).map(|i| i * 100).collect::<Vec<_>>());
         assert_eq!(capture.dropped(), 0);
+    }
+
+    /// A ticket whose sequence does not fit the event's 32 bits reads as the last one, so an event past
+    /// them is never taken into another pass; it is counted as lost. An earlier pass's event left over
+    /// within them is not this pass's loss. Control: keeping the low 32 bits gives it an early pass's
+    /// ticket, uncounted.
+    #[test]
+    fn an_event_past_the_ticket_limit_is_dropped_and_counted_never_another_passs() {
+        let limit = u64::from(u32::MAX);
+        assert_eq!([0, 8, limit - 7, limit].map(ticket_of), [0, 8, u32::MAX - 7, u32::MAX]);
+        assert_eq!([limit + 1, limit + 9, u64::MAX].map(ticket_of), [u32::MAX; 3], "past it: the last, not a wrapped one");
+        let (mut capture, mut sink) = pair(64);
+        capture.begin_pass_after(&[], limit + 1);
+        assert!(sink.push(CapturedEvent { ticket: ticket_of(limit + 9), ..on(100) }));
+        assert!(sink.push(CapturedEvent { ticket: ticket_of(limit - 7), ..on(200) }));
+        capture.poll();
+        assert_eq!((capture.events().len(), capture.dropped()), (0, 1), "the event past the limit is lost; the earlier pass's is not");
     }
 
     #[test]

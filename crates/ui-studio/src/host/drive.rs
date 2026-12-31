@@ -437,6 +437,11 @@ impl StudioApp {
             report = self.lifecycle.evidence_lane_loss(&mut self.admission.evidence, runtime, publisher, dropped);
         }
         self.note_established(records.iter().filter(|r| Some(r.runtime) == publisher));
+        // A start or a locate the callback applied, from transit or from the followed clock.
+        use transit_playback::player::applied::AppliedKind;
+        if records.iter().any(|r| Some(r.runtime) == publisher && matches!(r.kind, AppliedKind::Start | AppliedKind::Locate)) {
+            self.resume_following();
+        }
         if !records.is_empty() {
             let drained: Vec<lc::Drained<Sequence>> = records
                 .iter()
@@ -619,9 +624,10 @@ impl StudioApp {
         for tagged in drained.into_iter().chain(stage) {
             let _ = self.lifecycle_deliver(tagged);
         }
-        if ended && !stop_owed {
+        if ended && !stop_owed && !self.recording_waits_for_its_master() {
             self.lifecycle_admit(Event::StoppedByItself, None);
         }
+        self.watch_followed_pass();
         self.follow_latch();
     }
 
@@ -660,6 +666,11 @@ impl StudioApp {
         let starts = matches!(self.lifecycle.phase, TransportPhase::Stopped | TransportPhase::StartPending | TransportPhase::Playing);
         if !starts || self.lifecycle.faulted || self.reopen_pending() {
             return (Event::Record(lc::RecordPrep::Cannot), None);
+        }
+        // Cycle recording while following an external clock is refused before anything is
+        // prepared: its laps would not be told apart (#946).
+        if let Some(text) = self.follow_cycle_record_refusal() {
+            return (Event::Record(lc::RecordPrep::Cannot), Some(text));
         }
         // Punch or stopped start from the playing this admission refreshed and published (section
         // 7, step 4; tables C, B9).

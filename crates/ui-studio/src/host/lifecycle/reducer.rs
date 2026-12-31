@@ -175,6 +175,8 @@ impl Run<'_> {
         match self.event {
             Event::StopFrontier => !f.playing,
             Event::StoppedByItself => !f.playing && f.tracked.stops == 0 && f.owed_stop_since.is_none(),
+            // The end stays told: with the pass's own start still to be answered, a later step admits it.
+            Event::PassEndedByCallback => f.tracked.starts == 0 && !f.tracked.record,
             Event::PlaybackObserved => f.tracked.none() && f.owed_stop_since.is_none() && !f.faulted,
             Event::RenderSettled => settled(&self.phase, f),
             Event::OwedStop { .. } => f.owed_stop_since.is_some(),

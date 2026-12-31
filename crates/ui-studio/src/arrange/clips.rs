@@ -234,8 +234,7 @@ pub(super) fn draw_clip(
     p.rect_filled(strip, crate::theme::top_corners(), strip_col.gamma_multiply(alpha));
     let name_x = rect.min.x.max(tl.min.x) + 4.0;
     let looped = c.looping.is_some_and(|l| l.is_valid());
-    let corner =
-        corner_alpha(looped && rect.height() >= 22.0, hot && rect.height() >= 22.0).and_then(|a| loop_corner_rect(rect, strip).map(|r| (r, a)));
+    let corner = corner_alpha(looped, hot).filter(|_| rect.height() >= CLIP_HEADER_MIN_H).and_then(|a| loop_corner_rect(rect, strip).map(|r| (r, a)));
     // The name stops short of the loop corner while it is drawn, so the two never overlap.
     let mut name_clip = strip.intersect(tl);
     if let Some((r, _)) = corner {
@@ -281,7 +280,7 @@ pub(super) fn draw_clip(
             }
         }
     }
-    if rect.height() >= 22.0 && body.height() > 4.0 {
+    if rect.height() >= CLIP_HEADER_MIN_H && body.height() > 4.0 {
         crate::fades::draw(&p, c, map, rect, body, ink, body_col.gamma_multiply(alpha), selected);
     }
     let stroke = if selected { Stroke::new(2.0, TOKENS.selection_outline) } else { Stroke::new(1.0, theme::darken(base, 0.45)) };
@@ -440,8 +439,8 @@ pub(crate) fn loop_note_spans(s: &Session, c: &Clip, l: ClipLoop, later: bool, a
 
 /// Smallest loop glyph (points) worth drawing; a clip too narrow for it shows no corner.
 const LOOP_GLYPH_MIN: f32 = 6.0;
-/// The loop corner glyph's full size (points).
-const LOOP_GLYPH: f32 = 10.0;
+/// The loop corner glyph's full size (points): the header strip less 2 points above and below.
+const LOOP_GLYPH: f32 = CLIP_NAME_H - 4.0;
 /// The loop cursor badge's size (points).
 const LOOP_BADGE: f32 = 11.0;
 /// How far right and below the pointer tip the badge is centered (points).
@@ -568,6 +567,7 @@ mod loop_corner_tests {
             let r = loop_corner_rect(rect, strip).expect("fits");
             assert!(rect.contains_rect(r) && strip.contains_rect(r));
             assert!(rect.max.x - r.max.x >= EDGE.min(w / 4.0), "clear of the trim edge");
+            assert!(w < 200.0 || r.size() == vec2(14.0, 14.0), "full size on a wide clip: {r:?}");
             assert_eq!(zone(r4(rect), r.center(), true), DragKind::Loop, "inside the hot zone");
         }
     }
@@ -666,7 +666,7 @@ mod loop_corner_tests {
                 Shape::Text(t) if t.galley.text() == "LoopName" => *name = Some(clip),
                 Shape::Path(path)
                     if path.points.len() == LOOP_ARC_POINTS
-                        && (path.stroke.width - 10.0 * 1.25 / 11.0).abs() < 0.01
+                        && (path.stroke.width - LOOP_GLYPH * 1.25 / 11.0).abs() < 0.01
                         && strip.contains_rect(Rect::from_points(&path.points)) =>
                 {
                     if let egui::epaint::ColorMode::Solid(c) = path.stroke.color {
@@ -710,6 +710,20 @@ mod loop_corner_tests {
         // Pointer elsewhere on the clip: back to dim.
         rig.frames(3, Some(pos2(rect.min.x + 40.0, rect.min.y + CLIP_NAME_H / 2.0)));
         assert_eq!(name_and_glyph(&rig).1, Some(idle));
+    }
+
+    /// A looped clip shows its corner on every row, the shortest (24 points) included.
+    #[test]
+    fn a_looped_clip_shows_its_loop_glyph_at_every_row_height() {
+        let mut rig = Rig::new();
+        let track = rig.app.arrange.layout.clips.last().expect("a clip is laid out").track;
+        // The clip is 2 points shorter than its row.
+        for row in [24.0, 27.0, 28.0, 46.0] {
+            rig.app.run("track.height", json!({"tracks": [track], "height": row})).unwrap();
+            rig.frames(3, None);
+            assert_eq!(rig.clip().height(), row - 2.0);
+            assert!(name_and_glyph(&rig).1.is_some(), "a {row} point row");
+        }
     }
 
     #[test]

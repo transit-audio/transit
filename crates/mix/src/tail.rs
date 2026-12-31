@@ -62,6 +62,7 @@ impl TailCtx<'_, '_> {
             }
             crate::input_meter::measure_strip(t, st, live_in, frames, host_frame);
             st.meter.plugin_failures = st.failures;
+            st.meter.contained = st.contained;
             let material = st.cont.material(pos);
             let need = route_into(
                 t,
@@ -123,6 +124,7 @@ impl TailCtx<'_, '_> {
             }
             crate::input_meter::measure_strip(t, st, live_in, frames, host_frame);
             st.meter.plugin_failures = st.failures;
+            st.meter.contained = st.contained;
             let material = st.cont.material(pos);
             let need = route_into(
                 t,

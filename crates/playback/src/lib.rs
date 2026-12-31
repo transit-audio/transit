@@ -25,6 +25,7 @@ pub mod devices;
 pub mod external_probe;
 pub mod hardware_probe;
 pub mod heard;
+pub mod input_source;
 pub mod live_controllers;
 pub mod loop_probe;
 pub mod midi_capture;
@@ -52,6 +53,8 @@ mod no_machine_scan_tests;
 pub(crate) use backend::cpal::OutputCallback;
 pub use devices::{AudioConfig, Backend, LoopbackCalibration};
 pub use player::ButtonEvent;
+#[cfg(any(test, feature = "test-hooks"))]
+pub use player::KeptForTest;
 pub use player::{
     ActionResult, CountIn, MapMsg, MidiInputs, MidiTake, PlayedMidi, PlayedNote, Player, PlayerCommand, PlayerError, PlayerNotice, SlotLoad,
     StartFailure,
@@ -59,6 +62,7 @@ pub use player::{
 #[cfg(any(test, feature = "test-hooks"))]
 pub use player::{Clock, Deferred, Factory, PluginTestHooks};
 pub use player::{EditorOpened, LoadedIn};
+pub use player::{KeptEvent, KeptNews, RecordingOver};
 pub use player::{MapHeard, MapSpec};
 /// What a reopen holds of the device's links between the old Player and its replacement
 /// ([`Player::snapshot_links`]).
@@ -162,6 +166,11 @@ struct FollowCycle {
     /// present or missing: a Record from stopped waits for the master's Start even while no
     /// follower runs. Written by control every frame.
     owned: AtomicBool,
+    /// The host follows no clock (Transport and Clock is not in force): whatever the ingress worker
+    /// still publishes about a followed source is of a source the host gave up, and the callback
+    /// adopts none of it. Written by control every frame and before it submits a transport
+    /// command, so a command never meets the follow state of the settings before it.
+    released: AtomicBool,
 }
 
 impl FollowCycle {
@@ -197,6 +206,16 @@ impl FollowCycle {
     /// The callback: [`FollowCycle::set_owned`]'s latest value.
     fn owned(&self) -> bool {
         self.owned.load(Ordering::Relaxed)
+    }
+
+    /// Control: whether the host follows no clock.
+    fn set_released(&self, released: bool) {
+        self.released.store(released, Ordering::Relaxed);
+    }
+
+    /// The callback: [`FollowCycle::set_released`]'s latest value.
+    fn released(&self) -> bool {
+        self.released.load(Ordering::Relaxed)
     }
 
     /// Control: another session begins, at `at`.

@@ -84,7 +84,7 @@ impl MidiTake {
 
 /// Session samples from the latch at device frame `latch` to device frame `frame` (negative
 /// before the latch), rounded to the nearest sample.
-fn latch_offset(frame: u64, latch: u64, device_rate: u32, session_rate: u32) -> Option<i64> {
+pub(in crate::player) fn latch_offset(frame: u64, latch: u64, device_rate: u32, session_rate: u32) -> Option<i64> {
     let rate = i128::from(device_rate.max(1));
     let frames = i128::from(frame) - i128::from(latch);
     i64::try_from((frames * i128::from(session_rate) + rate / 2).div_euclid(rate)).ok()
@@ -116,6 +116,8 @@ pub struct Player {
     /// are taken for a replacement ([`Self::take_midi_inputs`]): the table travels with them.
     carried_table: RefCell<Option<CarriedTable>>,
     midi_pass: RefCell<Option<MidiPass>>,
+    /// What keeps a recording over its master's restarts; none yet in what a musician runs.
+    restarts: RefCell<Option<restarts_api::Restarts>>,
     /// The last record-start ticket issued when the next MIDI pass's capture was begun
     /// ([`Self::begin_midi_capture`]), until the pass is prepared on it.
     midi_capture_begun: Cell<Option<u64>>,
@@ -145,6 +147,12 @@ pub struct Player {
     pub paired_input: Option<String>,
     /// The audio system (cpal host) of the open device: "ASIO", "WASAPI", ...; empty for the silent clock.
     pub device_system: String,
+    /// The render endpoint the output stream opened, as the open resolved it (the default output
+    /// of that moment when none was chosen), by the audio system's own identifier; `None` for the
+    /// silent clock and for an output opened through the cpal backend, which does not report
+    /// that identifier. What System Audio's captured endpoint is compared with
+    /// ([`crate::system_audio::monitoring`]).
+    pub output_endpoint: Option<crate::system_audio::RenderEndpoint>,
     /// The open device is served by a native backend (WASAPI or ASIO, ADR 0016 and its draft ASIO
     /// amendment), not cpal; `device_system` says which.
     pub native_backend: bool,
@@ -244,6 +252,7 @@ impl Player {
         self.test_refusal(drain::TestRefusal::UpdateSession)?;
         #[cfg(feature = "test-hooks")]
         self.run_before_replacement();
+        self.end_input_choice();
         self.owner()?.replace_session(session)
     }
     /// Whether the session last requested holds the same tempo events as `tempo` (ADR 0066 section
@@ -286,6 +295,9 @@ impl Player {
     }
     pub fn set_input(&self, input: Arc<record::InputRing>) -> Result<SessionRequestId, PlayerError> {
         let system = input.system_channel().and_then(|c| u16::try_from(c).ok());
+        // Before the plan can read the ring: what of it is heard beside this output (its System
+        // Audio pair, and an input that may carry playback, are not until this says so).
+        self.judge_input(&input);
         let id = self.owner()?.set_input(Some(Arc::clone(&input)))?;
         self.plan_input.set(true);
         if let Ok(mut ring) = self.plan_ring.try_borrow_mut() {
@@ -454,6 +466,14 @@ impl Player {
     pub fn set_master_owns_transport(&self, owned: bool) {
         self.shared.follow_cycle.set_owned(owned);
     }
+    /// Clock follow: whether the host follows a clock (Transport and Clock in force). While it
+    /// does not, the callback follows nothing, whatever the ingress worker still publishes about
+    /// the source followed before: the worker takes the end of following on its own schedule, and
+    /// a transport command submitted meanwhile must be transit's own. Called every frame and
+    /// before a transport command is submitted. One atomic store.
+    pub fn set_follows_clock(&self, follows: bool) {
+        self.shared.follow_cycle.set_released(!follows);
+    }
     /// Clock follow (#928): the host is about to replace its session, and the new one begins at `at`.
     /// Called before the Stop that ends the old one: when that Stop is applied the callback knows
     /// that the place following stopped at is not the new session's; and again before each retry of a
@@ -546,8 +566,10 @@ impl Player {
     pub fn preview(&self) -> Option<&crate::preview::Preview> {
         self.preview.as_ref()
     }
+    /// Playback runs, as of the callback's last word. Seen stopped, so is everything the callback said
+    /// before it, where a followed clock ended the recording among it.
     pub fn is_playing(&self) -> bool {
-        self.shared.playing.load(Ordering::Relaxed)
+        self.shared.playing.load(Ordering::Acquire)
     }
     pub fn copy_meters(&self, out: &mut MeterSnapshot) -> Result<(), PlayerError> {
         self.owner()?.copy_meters(out);
@@ -721,7 +743,7 @@ fn render_held(
         fault.failed.store(true, Ordering::Release);
     }
     if fault.failed.load(Ordering::Acquire) || fault.gone.load(Ordering::Acquire) {
-        shared.playing.store(false, Ordering::Relaxed);
+        shared.playing.store(false, Ordering::Release);
         fault.telemetry.fault_silence_frames.fetch_add((out.len() / channels.max(1)) as u64, Ordering::Relaxed);
     }
     true
@@ -911,6 +933,7 @@ mod low_latency;
 mod midi_api;
 mod midi_handoff_api;
 pub use midi_handoff_api::MidiInputs;
+mod input_source;
 mod midi_map_api;
 #[cfg(test)]
 mod midi_map_tests;
@@ -919,6 +942,11 @@ mod plugin_api;
 mod plugin_state_api;
 mod realtime_render;
 mod recording_api;
+mod restarts_api;
+#[cfg(any(test, feature = "test-hooks"))]
+pub use restarts_api::KeptForTest;
+pub use restarts_api::{KeptEvent, KeptNews, RecordingOver};
+mod system_audio;
 mod telemetry_api;
 mod transport_api;
 
@@ -941,9 +969,13 @@ mod external_measure_tests;
 #[cfg(test)]
 mod external_tests;
 #[cfg(test)]
+mod input_source_tests;
+#[cfg(test)]
 mod monitor_armed_tests;
 #[cfg(test)]
 mod realtime_render_tests;
+#[cfg(test)]
+mod system_audio_tests;
 #[cfg(test)]
 mod tests;
 

@@ -483,7 +483,7 @@ fn popup(app: &mut StudioApp, ctx: &egui::Context, field: Rect) {
                         ui,
                         egui::TextEdit::singleline(&mut m.text).id(id).font(crate::theme::mono(ui.ctx(), 13.0)).desired_width(56.0),
                     );
-                    if resp.has_focus() {
+                    if crate::widgets::value_typing::holds_keyboard(&resp) {
                         m.fresh = false;
                     }
                     rects.push(("meter_text".into(), resp.rect));

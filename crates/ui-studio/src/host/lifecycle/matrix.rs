@@ -111,6 +111,7 @@ pub enum Row {
     O5,
     O6,
     O7,
+    O8,
     E1,
     E2,
     E3a,
@@ -132,10 +133,10 @@ pub enum Row {
 impl Row {
     /// Every row, in tables.md order.
     #[rustfmt::skip]
-    pub const ALL: [Row; 49] = [
+    pub const ALL: [Row; 50] = [
         Row::C1, Row::C2, Row::C3, Row::C4, Row::C5, Row::C6, Row::C7, Row::C8, Row::C9, Row::C10, Row::C11, Row::C12, Row::C13,
         Row::R1, Row::R2, Row::R3, Row::R4, Row::R5, Row::R6, Row::R7, Row::R8, Row::R9, Row::R10, Row::R11, Row::R12, Row::R13,
-        Row::O1, Row::O2, Row::O3, Row::O4, Row::O5, Row::O6, Row::O7,
+        Row::O1, Row::O2, Row::O3, Row::O4, Row::O5, Row::O6, Row::O7, Row::O8,
         Row::E1, Row::E2, Row::E3a, Row::E3, Row::E5, Row::W1,
         Row::V1, Row::V2, Row::V3, Row::V4a, Row::V4b, Row::V5, Row::V6,
         Row::L1, Row::T1, Row::H2,
@@ -405,6 +406,8 @@ pub fn row(row: Row) -> [&'static [Op]; 12] {
         // Stopped; the endpoint is still retained, and nothing is finalized again.
         Row::O6  => [&[RetainObserved],             &[RetainObserved] /* the group decides */, &[RetainObserved, ToStopped, Normal], &[RetainObserved, Finish, ByFour, ReleaseDeferred], D, &[RetainObserved, Finish, ByFour, ReleaseDeferred], &[RetainObserved, Finish, ToStopped], D, D,                  D,                     D, &[RetainObserved, Finish, ToStopped, ReleaseDeferred]],
         Row::O7  => [&[Adopt],                      D,                     D,                      D,                    D,                    D,                    D,                    D,                          D,                         D,                     D, D],
+        // O8: the pass is over, whether playback runs on or not.
+        Row::O8  => [D,                             D,                     D,                      D,                    D,                    D,                    &[Finish, Placed],    D,                          D,                         D,                     D, &[Finish, Placed, ReleaseDeferred]],
         // Render, device, loop, timers, owed Stops, Resume
         Row::E1  => [&[RenderStart],                TX,                    TX,                     TX,                   TX,                   TX,                   TX,                   TX,                         TX,                        TX,                    &[Refuse(Refusal::RenderRunning)], TX],
         Row::E2  => [D,                             D,                     D,                      D,                    D,                    D,                    D,                    D,                          D,                         D,                     &[CancelRender], D],

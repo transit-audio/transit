@@ -128,6 +128,10 @@ impl StudioApp {
             Some(ended) => (format!("{ended} {line}"), Some(before.map_or(ended, |before| before.recording))),
             None => (line, recording.then_some(what)),
         };
+        if recording.is_some() {
+            // The device is what ended this recording, or what the musician has to see to now.
+            self.forget_followed_end();
+        }
         self.status.set(line.as_str());
         self.player_requests.ended = recording.map(|recording| super::Ended { line, recording });
     }
@@ -260,7 +264,7 @@ impl StudioApp {
         };
         let audio = named(&mut self.take_plan.iter().flat_map(|plan| &plan.takes).map(|take| take.track));
         let midi = named(&mut self.take_plan.iter().filter(|_| failed).flat_map(|plan| &plan.midi_tracks).copied());
-        self.status.set(super::recording::still_recording_note(why, &audio, &midi));
+        self.status.say_for_the_recording(super::recording::still_recording_note(why, &audio, &midi));
     }
 
     /// Reopen audio with editors closed before teardown. Never interrupt a recording.

@@ -530,8 +530,7 @@ fn refusal_pass_on(tag: &str, manual_ms: Option<f32>, resume: bool, ret: &str, t
             // The first pass latched before the resume (its placement is made by the device clock's
             // service thread, which an observed start may let wait for the input's timing): waited
             // for, so the resumed pass's own "may be shifted" is seen apart from the first's.
-            transit_rt::testing::stall::until("the first pass's latch placement is made", || {
-                t.frames(1);
+            super::placement_rig::wait_for_a_thread(&mut t, "the first pass's latch placement is made", |t| {
                 t.app.take_plan.is_none() || t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
             });
             super::placement_rig::assert_starts_placed(&t, tag);
@@ -560,8 +559,7 @@ fn refusal_pass_on(tag: &str, manual_ms: Option<f32>, resume: bool, ret: &str, t
     // thread: host frames only until it is, then the seam's last answer, so the outcome never
     // depends on that thread's timing.
     if manual_ms.is_some() {
-        transit_rt::testing::stall::until("the latch's input placement is made", || {
-            t.frames(1);
+        super::placement_rig::wait_for_a_thread(&mut t, "the latch's input placement is made", |t| {
             t.app.take_plan.is_none() || t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
         });
         super::placement_rig::assert_starts_placed(&t, tag);

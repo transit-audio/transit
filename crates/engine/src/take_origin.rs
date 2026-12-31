@@ -275,7 +275,7 @@ pub(crate) struct Unplaced {
     pub track: TrackId,
     pub path: PathBuf,
     pub member: usize,
-    pub why: &'static str,
+    pub why: std::borrow::Cow<'static, str>,
 }
 
 /// `plan` and its takes `audio` (each a file at `path_of`) reconciled, each file's origin read: the
@@ -333,11 +333,40 @@ pub(crate) fn reconciled<T>(
             Outcome::Unplaced(why) => {
                 log::warn!("recording: {}: not placed: {why}", path.display());
                 said.push(Said::new(track, Reason::Unplaced(path.clone())).of_file(&path));
-                unplaced.push(Unplaced { track, path, member, why });
+                unplaced.push(Unplaced { track, path, member, why: why.into() });
             }
         }
     }
     (adjusted, kept, unplaced, said)
+}
+
+/// Every take of `audio` kept unplaced: where in the files the recording began is not known, `unread` why when
+/// the file that says it could not be read. Returns those the plan does not name, which cannot be listed for the
+/// pass.
+pub(crate) fn keep_apart(
+    plan: &Recording,
+    audio: Vec<(TrackId, PathBuf)>,
+    unread: Option<&str>,
+    unplaced: &mut Vec<Unplaced>,
+    said: &mut Vec<Said>,
+) -> Vec<(TrackId, PathBuf)> {
+    let mut left = Vec::new();
+    for (track, path) in audio {
+        let Some(member) = plan.takes.iter().position(|t| t.track == track && t.path == path) else {
+            left.push((track, path));
+            continue;
+        };
+        let reason = unread.map_or_else(|| Reason::Unplaced(path.clone()), |why| Reason::PartUnplaced(unread_text(&path, why)));
+        said.push(Said::new(track, reason).of_file(&path));
+        let why = unread.map_or("where in its file the recording began is not known".into(), |why| why.to_string().into());
+        unplaced.push(Unplaced { track, path, member, why });
+    }
+    left
+}
+
+/// A take kept unplaced since `why`, that the file with the places of its parts could not be read.
+fn unread_text(path: &Path, why: &str) -> String {
+    format!("Recording kept but not placed: {why}. The audio is in {}.", path.display())
 }
 
 /// Lists the takes reconciliation kept unplaced in `e`'s document, tagged with the pass `pass`

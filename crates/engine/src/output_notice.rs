@@ -46,25 +46,10 @@ pub fn is_output(e: &Event) -> bool {
     e.class.id == WITHHELD.id
 }
 
-/// The status line's words for `events`: one sentence per distinct reason (a port), in the order
-/// first said, each with the tracks it happened on ("... took longer than 6 ms. Tracks: Bass,
-/// Lead."), past three tracks two named and the rest counted. Every event is accounted for.
+/// The status line's words for the MIDI output outcomes among `events`: one sentence per distinct
+/// reason (a port), each with the tracks it happened on ([`crate::notice::track_sentences`]).
 pub fn sentences<'a>(events: impl IntoIterator<Item = &'a Event>) -> Vec<String> {
-    let mut by_reason: Vec<(&str, Vec<&Event>)> = Vec::new();
-    for e in events.into_iter().filter(|e| is_output(e)) {
-        match by_reason.iter_mut().find(|(r, _)| *r == e.reason) {
-            Some((_, list)) => list.push(e),
-            None => by_reason.push((&e.reason, vec![e])),
-        }
-    }
-    by_reason
-        .into_iter()
-        .map(|(reason, list)| {
-            let group = crate::notice::Group { class: WITHHELD, events: list };
-            let label = if group.subjects().len() > 1 { "Tracks" } else { "Track" };
-            format!("{reason}. {label}: {}.", crate::notice::subjects_text(&group))
-        })
-        .collect()
+    crate::notice::track_sentences(events.into_iter().filter(|e| is_output(e)))
 }
 
 impl Engine {

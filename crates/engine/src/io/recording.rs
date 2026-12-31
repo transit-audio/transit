@@ -5,6 +5,9 @@ use super::*;
 #[path = "recording_take_files.rs"]
 mod take_files;
 use take_files::*;
+#[path = "recording_plan.rs"]
+mod plan;
+pub use plan::{Recording, Take};
 
 /// The record-enabled audio tracks, each with the input channels it records (those its input
 /// route resolves to on this machine, [`transit_model::resolve_input`]; `usize::MAX`, a channel no
@@ -94,121 +97,6 @@ pub fn frozen_refusal(e: &Engine) -> Option<String> {
     (!why.is_empty()).then(|| why.join("; "))
 }
 
-/// A recording's plan, made when it starts: each record-enabled track's take file, where the
-/// takes start on the timeline, the loop length they split into when loop recording, and the
-/// punch range they're trimmed to.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Recording {
-    pub start: Samples,
-    pub pass: Option<Samples>,
-    pub punch: Option<Range>,
-    /// The input's sample rate, which the take files are written at.
-    pub rate: u32,
-    pub takes: Vec<Take>,
-    /// The MIDI take journal of the pass, if MIDI is being recorded (crash recovery rebuilds the
-    /// clip from it).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub midi_journal: Option<PathBuf>,
-    /// The pass's MIDI clips are already in the session this plan was saved with, so recovery
-    /// discards the journal instead of rebuilding them (set once Stop has placed the clips).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub midi_placed: bool,
-    /// The loop the transport cycled over while the takes recorded (the host's `take_cycle`),
-    /// `None` when it played straight through. Without `pass`, a take that ran past its end is
-    /// cut at each wrap, a take per lap (#567); recovery cuts the same way.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cycle: Option<Range>,
-    /// Where the pass ended, in samples since the latch (set at Stop, so never in a plan crash
-    /// recovery reads). Every track of the pass is cut into laps through it, so audio and MIDI
-    /// decide from the same end whether the transport wrapped (#567); without it, the end is
-    /// worked out from the plan's take files and journal ([`pass_end`]).
-    ///
-    /// Its coordinates (ADR 0073 rules 3.3 and 3.5), the same from Stop and from recovery: samples
-    /// since the latch with every MIDI term AS CAPTURED, unshifted (an event's `offset + 1`, the
-    /// clock of `RecEvent::offset` and of Stop), so whether an event belongs to the pass is a
-    /// capture fact decided on its unshifted offset (`midi_take::build_takes`, #808), and a MIDI
-    /// track's laps run through its placed end `end - s` as its held notes end at `stop - s`. Stop's
-    /// audio term counts from the take's origin (`max(0, takes_end - audio_lead)`, rule 3.3), never
-    /// more than the take's capture extent; recovery's counts the file as captured, from the latch
-    /// (round 3's L2: its shift not removed); the audio is cut at `end + audio_lead`. The shift is
-    /// applied in one place, the MIDI builder; at shift 0 every term is as before.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end: Option<Samples>,
-    /// The count-in the pass played before its latch, in session samples: `Some(0)` for a pass
-    /// without one, `None` for a plan written before this field existed (ADR 0052 decision 8).
-    /// A note-on in `[-n, 0)` since the latch is a pickup, and the take's clip then covers the
-    /// whole count-in.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub count_in: Option<Samples>,
-    /// The identity of the pass (ADR 0039 amendment 2026-12-08, O.4.1): minted by the host when the
-    /// pass begins, before capture, and carried by every plan of it (the one autosaved while it
-    /// records and the one Stop falls back to). Its initial refusal tags what it lists with it.
-    /// `None` in a plan an older build wrote; `pass` stays the loop length.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pass_id: Option<transit_model::PassId>,
-    /// The pass punched in while playing, at its latch (ADR 0069 section 4.3, S2): its first piece
-    /// starts at a punch edge and gets the player's controller state there. `false` in a plan an
-    /// older build wrote.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub punch_in: bool,
-    /// A punch's press lead on the MIDI side (ADR 0073 rule 3.13): its pieces, and the lead's length
-    /// they were made for. `None` without a press.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub press: Option<crate::take_placement::PassPress>,
-    /// The pass records its punch takes with a take-origin chunk (ADR 0073 amendment 2026-12-13,
-    /// 4.3): a take file of this pass without one was stripped, never a legacy recording.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub press_format: bool,
-    /// The latch the pass's press pieces were made against (4.2): a take file's origin from
-    /// another transport run or latch does not match them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub latch_id: Option<crate::take_placement::LatchId>,
-    /// The pass records MIDI (ADR 0073 amendment 2026-12-13, part 7.8): set at preparation, apart
-    /// from `midi_journal`, which names the journal only once its header is written. A plan of a
-    /// pass expecting MIDI that names no journal is never read as a pass without MIDI: recovery
-    /// looks for the journal that names the pass. `false` in a plan an older build wrote.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub midi_expected: bool,
-    /// The MIDI tracks armed for the pass, set at preparation with `midi_expected` (the journal's
-    /// header names them too, but only once it is written whole): recovery names them when the
-    /// pass's journal cannot say (the coordinator's R1, 2026-12-16). Empty without MIDI, and in a
-    /// plan an older build wrote.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub midi_tracks: Vec<TrackId>,
-    /// Why the pass cannot be placed whatever the session holds (#846): the recorder could not
-    /// place its start on the audio its take files hold. Set at Stop; every placement of the pass,
-    /// recovery included, keeps it not placed with this reason. `None` for a placeable pass and in
-    /// a plan an older build wrote.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unplaced: Option<String>,
-}
-
-impl Recording {
-    /// A plan for takes latched at `start`, recorded straight through.
-    pub fn new(start: Samples) -> Recording {
-        Recording {
-            start,
-            pass: None,
-            punch: None,
-            rate: 0,
-            takes: Vec::new(),
-            midi_journal: None,
-            midi_placed: false,
-            cycle: None,
-            end: None,
-            count_in: None,
-            pass_id: None,
-            punch_in: false,
-            press: None,
-            press_format: false,
-            midi_expected: false,
-            midi_tracks: Vec::new(),
-            latch_id: None,
-            unplaced: None,
-        }
-    }
-}
-
 /// Where the pass of `plan` ended, in samples since the latch: its `end` when Stop set it, else
 /// the furthest of its take files (at the session rate) and its MIDI journal's last event, as
 /// crash recovery finds them (its audio and MIDI paths read the same files, so they agree): the
@@ -273,71 +161,9 @@ pub fn takes_end<'a>(e: &Engine, paths: impl Iterator<Item = &'a Path>) -> Optio
         .max()
 }
 
-/// One track's take file.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Take {
-    pub track: TrackId,
-    pub path: PathBuf,
-    pub channels: usize,
-    /// The placement latched for this take (ADR 0073 rule 3.12): `None` in a plan written before
-    /// it existed, which places as today; until activation every take carries a shift of 0.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub placement: Option<crate::take_placement::ResolvedPlacement>,
-    /// The punch's press lead in the file before the latch (rule 3.13): empty until S5 keeps it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub press_lead: Vec<crate::take_placement::LeadPiece>,
-    /// The punch's press lead was dropped (ADR 0073 rule 3.13): the file starts at the latch and
-    /// the take is approximate, said when it is recovered.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub press_dropped: bool,
-    /// The press lead's length in file frames, `L` (ADR 0073 amendment 2026-12-13, 2.4): the
-    /// pieces cover `Q(L)` session samples, and a take file's origin of another length does not
-    /// match them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub press_frames: Option<u64>,
-    /// How many file frames after its press the take begins, when its lead was shortened (#846): what
-    /// is missing, apart from how it is placed. None: nothing, or not known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub press_missing: Option<u64>,
-    /// The source of the figure the take's shift was placed by, when that figure leaves its timing
-    /// estimated (ADR 0073 amendment 2026-12-16, sections 3 and 7): what follows "placed by" in
-    /// the pass's sentence, such as "Synth's latency set by hand". Written with the latched shift,
-    /// so recovery says what the live pass said.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub estimated: Option<String>,
-}
-
-impl Take {
-    /// A take with no placement recorded: placed as a plan written before ADR 0073 is.
-    pub fn new(track: TrackId, path: PathBuf, channels: usize) -> Take {
-        Take {
-            track,
-            path,
-            channels,
-            placement: None,
-            press_lead: Vec::new(),
-            press_dropped: false,
-            press_frames: None,
-            press_missing: None,
-            estimated: None,
-        }
-    }
-
-    /// The shift this take is placed with ([`crate::take_placement::shift_of`]).
-    pub fn shift(&self) -> crate::take_placement::Shift {
-        crate::take_placement::shift_of(self.placement.as_ref())
-    }
-
-    /// Its origin after its first sample, `audio_lead` (rule 3.3): the press lead and the shift;
-    /// ADR 0052's count-in audio is not recorded yet (its slice 10), so `L_s` is 0.
-    pub fn audio_lead(&self) -> Samples {
-        crate::take_placement::audio_lead(0, crate::take_placement::press_lead(&self.press_lead), self.shift().samples)
-    }
-}
-
 /// Place recorded take files as `plan` says, as one undo step ("Record").
 pub fn place_recording(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, PathBuf)>) -> Vec<transit_model::ClipId> {
-    place(e, plan, takes, Placement::Merged, None, None, false).audio
+    place(e, plan, takes, Placement::Merged, None, None, Basis::default()).audio
 }
 
 /// `place_recording` with source-backed changes grouped into one undo step labeled "Record":
@@ -346,7 +172,7 @@ pub fn place_recording(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, Pa
 /// trim is folded in too. A loop recording over clips duplicates too, as MIDI does: the old
 /// clips stay as take 1 (#25).
 pub fn place_recording_take(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, PathBuf)>, new_take: bool) -> Vec<transit_model::ClipId> {
-    place(e, plan, takes, Placement::Folded { new_take }, None, None, false).audio
+    place(e, plan, takes, Placement::Folded { new_take }, None, None, Basis::default()).audio
 }
 
 /// Turn recorded take files into clips at `start`, as one undo step ("Record"); each file is the
@@ -363,7 +189,7 @@ pub fn add_recording(e: &mut Engine, start: Samples, takes: Vec<(TrackId, PathBu
 /// the same end ([`pass_end`]), and every track of it is numbered as one pass
 /// ([`crate::takes::pass`]).
 pub fn add_recording_take(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, PathBuf)>, new_take: bool) -> Vec<transit_model::ClipId> {
-    place(e, plan, takes, Placement::Untrimmed { new_take }, None, None, false).audio
+    place(e, plan, takes, Placement::Untrimmed { new_take }, None, None, Basis::default()).audio
 }
 
 /// The MIDI side of a pass for [`place_pass`]: the plan it was cut with (crash recovery's comes
@@ -403,6 +229,8 @@ pub struct PassPlaced {
     pub midi: MidiOutcome,
     /// The MIDI takes placed: distinct lap indices of the new (not merged) MIDI clips.
     pub midi_takes: usize,
+    /// The notes the MIDI side recorded: a take over an older one of the same pass moves some out of its clip.
+    pub midi_notes: usize,
     /// Why the pass was kept but not placed, when it was refused.
     pub refused: Option<String>,
     /// The members a refusal tagged with the pass identity its caller named ([`place_pass_as`]).
@@ -454,14 +282,38 @@ pub fn place_pass_as(
     pass: Option<transit_model::PassId>,
 ) -> PassPlaced {
     let how = if new_take { Placement::Folded { new_take } } else { Placement::Merged };
-    place(e, plan, audio, how, midi, pass, false)
+    place(e, plan, audio, how, midi, pass, Basis::default())
 }
 
 /// [`place_pass`] for crash recovery's interrupted pass (as Stop places it, `new_take`): a take file
 /// holding only its verified press lead, or the beginning of it, says part 5's recovery message in
 /// place of rule 3.3's lead-only notice (ADR 0073 amendment 2026-12-13, part 5).
 pub(crate) fn place_recovered_pass(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, PathBuf)>, midi: Option<MidiPass<'_>>) -> PassPlaced {
-    place(e, plan, audio, Placement::Folded { new_take: true }, midi, plan.pass_id, true)
+    place(e, plan, audio, Placement::Folded { new_take: true }, midi, plan.pass_id, Basis { recovered: true, parts: None })
+}
+
+/// [`place_pass`] (as Stop places it) for a pass recorded over a followed clock, whose takes lie where
+/// its `parts` say ([`crate::take_parts`]): `midi`'s own events, stop and loop are not read. A pass
+/// whose first part has no known place in the take files keeps those listed, not placed, and its MIDI
+/// is placed all the same. `recovered`: crash recovery's.
+pub fn place_parts(
+    e: &mut Engine,
+    plan: &Recording,
+    audio: Vec<(TrackId, PathBuf)>,
+    midi: Option<MidiPass<'_>>,
+    parts: &crate::take_parts::PassParts,
+    recovered: bool,
+) -> PassPlaced {
+    place(e, plan, audio, Placement::Folded { new_take: true }, midi, plan.pass_id, Basis { recovered, parts: Some(parts) })
+}
+
+/// Where a pass that is placed comes from.
+#[derive(Clone, Copy, Default)]
+struct Basis<'a> {
+    /// Crash recovery, not Stop.
+    recovered: bool,
+    /// A clock was followed: where its takes lie.
+    parts: Option<&'a crate::take_parts::PassParts>,
 }
 
 /// What a pass whose listing is not consistent shows (O.4.3).
@@ -474,7 +326,7 @@ pub(crate) fn unreadable_kept(e: &mut Engine, why: &str, midi: MidiOutcome) -> P
     log::warn!("recording: the kept recording's listing is not consistent: {why}");
     e.warn(UNREADABLE_KEPT.to_string());
     let refused = Some(UNREADABLE_KEPT.trim_end_matches('.').to_string());
-    PassPlaced { audio: Vec::new(), audio_takes: 0, midi, midi_takes: 0, refused, kept: None, notices: Vec::new() }
+    PassPlaced { audio: Vec::new(), audio_takes: 0, midi, midi_takes: 0, midi_notes: 0, refused, kept: None, notices: Vec::new() }
 }
 
 /// Why the entries the document `s` lists for the pass `pass` are not consistent with its `plan`
@@ -566,7 +418,7 @@ fn place(
     how: Placement,
     midi: Option<MidiPass<'_>>,
     pass: Option<transit_model::PassId>,
-    recovered: bool,
+    from: Basis<'_>,
 ) -> PassPlaced {
     if let Some(why) = pass.and_then(|p| inconsistent_listing(e.session(), plan, p)) {
         // Nothing is read and nothing placed; the entries stay listed as they are (O.4.3).
@@ -587,11 +439,16 @@ fn place(
     }
     // Each take file's origin reconciled with the plan before anything is cut (ADR 0073 amendment
     // 2026-12-13, 4.1).
-    let (reconciled, audio, unplaced, said) = crate::take_origin::reconciled(e.session().sample_rate.hz(), plan, audio, |p| p.as_path());
+    let (reconciled, audio, mut unplaced, mut said) = crate::take_origin::reconciled(e.session().sample_rate.hz(), plan, audio, |p| p.as_path());
     let plan = &reconciled;
+    let audio = if let Some(parts) = from.parts.filter(|parts| parts.no_audio()) {
+        crate::take_origin::keep_apart(plan, audio, parts.unread.as_deref(), &mut unplaced, &mut said)
+    } else {
+        audio
+    };
     let members = members_of(plan, &audio);
     let audio = audio.into_iter().zip(members).map(|((t, path), m)| (t, TakeInput::File(path, m))).collect();
-    let mut placed = match place_core(e, plan, audio, how, midi, Some(pass), recovered) {
+    let mut placed = match place_core(e, plan, audio, how, midi, Some(pass), from) {
         Ok(placed) => placed,
         Err(failed) => {
             let Failed { staged, start, why, midi, journal, notices } = *failed;
@@ -627,6 +484,7 @@ pub(crate) fn place_kept_core(
     plan: &Recording,
     audio: Vec<(TrackId, KeptSource)>,
     midi: Option<MidiPass<'_>>,
+    parts: Option<&crate::take_parts::PassParts>,
 ) -> std::result::Result<PassPlaced, String> {
     let (reconciled, audio, unplaced, said) = crate::take_origin::reconciled(e.session().sample_rate.hz(), plan, audio, |k| k.path.as_path());
     let plan = &reconciled;
@@ -640,7 +498,8 @@ pub(crate) fn place_kept_core(
             (t, TakeInput::Kept(k))
         })
         .collect();
-    let mut placed = place_core(e, plan, audio, Placement::Folded { new_take: true }, midi, None, false).map_err(|f| f.why)?;
+    let mut placed =
+        place_core(e, plan, audio, Placement::Folded { new_take: true }, midi, None, Basis { recovered: false, parts }).map_err(|f| f.why)?;
     crate::take_origin::list_unplaced(e, unplaced, plan.pass_id);
     say_outcomes(e, plan.pass_id, &mut placed, said);
     Ok(placed)
@@ -659,7 +518,7 @@ fn place_core(
     how: Placement,
     midi: Option<MidiPass<'_>>,
     unlist: Option<Option<transit_model::PassId>>,
-    recovered: bool,
+    from: Basis<'_>,
 ) -> std::result::Result<PassPlaced, Box<Failed>> {
     let new_take = match how {
         Placement::Untrimmed { new_take } | Placement::Folded { new_take } => new_take,
@@ -667,8 +526,11 @@ fn place_core(
     };
     // The command journal as it is before the pass: a refusal leaves nothing of it there (#25).
     let journal_len = e.journal.len();
-    let prepared = prepare_audio(e, plan, audio, new_take, unlist.flatten(), recovered);
-    let midi = midi.map(|m| crate::midi_take::prepare(e, m.plan, m.events, m.held, m.stop, m.wrap, m.shifts));
+    let prepared = prepare_audio(e, plan, audio, new_take, unlist.flatten(), from);
+    let midi = midi.map(|m| match from.parts {
+        Some(parts) => crate::midi_take::prepare_parts(e, m.plan, m.held, m.shifts, parts),
+        None => crate::midi_take::prepare(e, m.plan, m.events, m.held, m.stop, m.wrap, m.shifts),
+    });
     // A MIDI side that built no clip places nothing, but what its press lost is still said, of the
     // tracks it armed, once the pass is placed (review finding 1: never discarded with it).
     let empty_notices = midi.as_ref().filter(|m| m.is_empty()).map(|m| m.notices().to_vec()).unwrap_or_default();
@@ -707,9 +569,11 @@ fn place_core(
             return Err(Box::new(Failed { staged, start, why, midi: midi.is_some(), journal, notices: midi_notices }));
         }
     };
-    if let Placement::Folded { .. } = how {
+    // A pass with parts is cut to its punch already, each part in its own time.
+    if let (Placement::Folded { .. }, None) = (how, from.parts) {
         fold_punch(e, plan, &ids);
     }
+    let midi_notes = midi.as_ref().map_or(0, crate::midi_take::PreparedMidi::notes);
     let (midi, midi_takes) = match midi.map(|m| crate::midi_take::commit(e, m, &numbers)) {
         None => (MidiOutcome::Empty, 0),
         Some(Ok((placed, new))) => {
@@ -759,7 +623,8 @@ fn place_core(
     // Refused files have no source to undo; their references survive every history step (#192).
     let unreadable: Vec<transit_model::UnplacedTake> = staged.unplaced.into_iter().map(|u| u.entry).collect();
     e.remember_unplaced_takes(&unreadable);
-    Ok(PassPlaced { audio: ids, audio_takes: crate::takes::pass::takes_placed(laps), midi, midi_takes, refused: None, kept: None, notices })
+    let audio_takes = crate::takes::pass::takes_placed(laps);
+    Ok(PassPlaced { audio: ids, audio_takes, midi, midi_takes, midi_notes, refused: None, kept: None, notices })
 }
 
 /// Why a pass is kept but not placed when an audio track it recorded on is gone.
@@ -777,7 +642,7 @@ pub(crate) fn keep_pass(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, P
     }
     let members = members_of(plan, &audio);
     let audio = audio.into_iter().zip(members).map(|((t, path), m)| (t, TakeInput::File(path, m))).collect();
-    let prepared = prepare_audio(e, plan, audio, false, pass, false);
+    let prepared = prepare_audio(e, plan, audio, false, pass, Basis::default());
     let start = e.checkpoint();
     let staged = stage_audio(e, prepared);
     refuse(e, staged, Refusal { midi: true, journal, start, why, pass })
@@ -838,7 +703,7 @@ fn refuse(e: &mut Engine, staged: StagedAudio, r: Refusal<'_>) -> PassPlaced {
         unresolved: unreadable.iter().map(unplaced_path).collect(),
         journal: listed.map(Path::to_path_buf),
     });
-    PassPlaced { audio: Vec::new(), audio_takes: 0, midi, midi_takes: 0, refused: Some(why), kept, notices: Vec::new() }
+    PassPlaced { audio: Vec::new(), audio_takes: 0, midi, midi_takes: 0, midi_notes: 0, refused: Some(why), kept, notices: Vec::new() }
 }
 
 /// The path an entry lists.
@@ -905,6 +770,10 @@ struct Cut {
     coverage: Vec<Range>,
     /// The file holds no more than its lead: placed whole before the latch, and said (N7).
     lead_only: LeadOnly,
+    /// What of a pass with parts stays in the file.
+    losses: Vec<crate::take_parts::Loss>,
+    /// Its pieces are parts, each lying anywhere ([`crate::take_parts`]).
+    parts: bool,
 }
 
 /// What a take holding no more than its lead says (rule 3.3; ADR 0073 amendment 2026-12-13, part 5).
@@ -1040,10 +909,11 @@ fn prepare_audio(
     takes: Vec<(TrackId, TakeInput)>,
     new_take: bool,
     identity: Option<transit_model::PassId>,
-    recovered: bool,
+    from: Basis<'_>,
 ) -> PreparedAudio {
     let (start, pass, punch, cycle) = (plan.start, plan.pass, plan.punch, plan.cycle);
-    let end = pass_end(e, plan);
+    // A pass with parts ends where its last one does.
+    let end = if from.parts.is_some() { None } else { pass_end(e, plan) };
     let mut destinations: Vec<TrackId> = plan.takes.iter().map(|t| t.track).collect();
     for (track, _) in &takes {
         if !destinations.contains(track) {
@@ -1101,29 +971,44 @@ fn prepare_audio(
         // the take was collected (ADR 0069 section 1.5). What lies past the end stays in the file,
         // hidden past the clip's edge. A pass ended by Stop has an end at or past its files. The end
         // counts from the take's origin (ADR 0073 rule 3.3), so the file is cut at `end + lead`.
-        let frames = end.map_or(frames, |end| frames.min(end.saturating_add(lead).max(1)));
+        let frames = end.map_or(frames, |end| frames.min(end.saturating_add(lead)));
+        if frames <= 0 {
+            // The pass ended before this take's first sample: what its file holds came after.
+            e.message(format!("The take {} ended before any audio was recorded.", path.display()));
+            continue;
+        }
         // The line follows the piece placed: decided on the frames the pass keeps (review N-B2).
         let shift = member.and_then(|m| plan.takes.get(m)).or_else(|| plan.takes.iter().find(|t| t.track == tid)).map_or(0, |t| t.shift().samples);
-        let lead_only = match file_frames.filter(|_| recovered).and_then(|f| crate::take_origin::verified_lead_end(&path, f, shift, rate)) {
+        let lead_only = match file_frames.filter(|_| from.recovered).and_then(|f| crate::take_origin::verified_lead_end(&path, f, shift, rate)) {
             Some(at) => LeadOnly::Recovered { at },
-            None if frames <= lead => LeadOnly::Notice,
+            None if frames <= lead && from.parts.is_none() => LeadOnly::Notice,
             None => LeadOnly::No,
         };
-        let (pieces, merged, short) =
-            take_pieces(start, pass, cycle, frames, end.unwrap_or_else(|| crate::take_placement::take_end(frames, lead)), lead);
+        let ((pieces, merged, short), losses) = match from.parts {
+            Some(parts) => {
+                let (pieces, mut losses) = crate::take_parts::pieces(parts, lead, frames, punch);
+                if !from.recovered {
+                    losses = losses.into_iter().map(crate::take_parts::Loss::at_stop).collect();
+                }
+                ((pieces.into_iter().map(Piece::of).collect(), 0, 0), losses)
+            }
+            None => {
+                let end = end.unwrap_or_else(|| crate::take_placement::take_end(frames, lead));
+                (take_pieces(start, pass, cycle, frames, end, lead), Vec::new())
+            }
+        };
         // A punch's press lead is visible, a piece of it apart from the take a take of its own
         // (ADR 0073 rule 3.13).
         let take = member.and_then(|m| plan.takes.get(m)).or_else(|| plan.takes.iter().find(|t| t.track == tid));
+        // With parts it belongs to the first of them.
+        let take = take.filter(|_| from.parts.is_none() || pieces.first().is_some_and(|p| p.lap == 0));
         let pieces = press_visible(pieces, take, plan.press.as_ref().map_or(&[][..], |p| p.pieces()), frames);
         // A loop's laps all lie over the loop.
         let span = pieces.iter().map(|p| Range::new(p.at, p.at + p.len)).reduce(|a, b| Range::new(a.start.min(b.start), a.end.max(b.end)));
         let span = span.unwrap_or(Range::point(start));
-        let from = punch.map_or(span.start, |p| p.start.max(span.start));
+        let low = punch.map_or(span.start, |p| p.start.max(span.start));
         let to = punch.map_or(span.end, |p| p.end.min(span.end));
-        let covers =
-            not_placed.is_none() && to > from && e.session().track(tid).is_some_and(|t| t.clips().iter().any(|c| c.start < to && c.end() > from));
-        let over = new_take && covers;
-        let coverage = pieces
+        let coverage: Vec<Range> = pieces
             .iter()
             .map(|p| {
                 let r = Range::new(p.at, p.at + p.len);
@@ -1133,7 +1018,14 @@ fn prepare_audio(
                 }
             })
             .collect();
-        let cut = Cut { not_placed, pieces, merged, short, covers, over, coverage, lead_only };
+        // Parts need not follow one another: only what lies under one of them is covered.
+        let under = |c: &Clip| match from.parts {
+            Some(_) => coverage.iter().any(|r| r.overlaps(&c.range())),
+            None => to > low && c.start < to && c.end() > low,
+        };
+        let covers = not_placed.is_none() && e.session().track(tid).is_some_and(|t| t.clips().iter().any(under));
+        let over = new_take && covers;
+        let cut = Cut { not_placed, pieces, merged, short, covers, over, coverage, lead_only, losses, parts: from.parts.is_some() };
         out.takes.push(AudioTake { track: tid, member, path, name, got, resampled, cut });
     }
     out
@@ -1206,7 +1098,7 @@ fn place_audio(
     let mut said = Vec::new();
     for StagedTake { track: tid, path, name, src, cut, .. } in &staged.takes {
         let (tid, src) = (*tid, *src);
-        let Cut { pieces, merged, short, over, coverage, lead_only, .. } = cut.clone();
+        let Cut { pieces, merged, short, over, coverage, lead_only, losses, parts, .. } = cut.clone();
         let track_name = e.session().track(tid).map(|t| t.name.clone()).ok_or_else(|| AUDIO_TRACK_GONE.to_string())?;
         // The stacks' derived numbers, written before anything is duplicated or moved (B.3).
         crate::takes::materialize_over(e.session_mut(), tid, &coverage);
@@ -1217,6 +1109,7 @@ fn place_audio(
             crate::takes::number_covered(e.session_mut(), tid, &coverage, previous, numbers.baseline(tid));
         }
         let base = e.session().track(tid).map_or(0, |t| t.active_playlist);
+        let playlists = e.session().track(tid).map_or(0, |t| t.playlists.len());
         let first = out.len();
         let s = e.session_mut();
         unlist_source(s, src);
@@ -1243,6 +1136,16 @@ fn place_audio(
         let new: Vec<(transit_model::ClipId, Option<u32>)> =
             out[first..].iter().zip(&laps[first..]).map(|(id, lap)| (*id, numbers.take(*lap))).collect();
         crate::takes::settle_new_takes(s, tid, base, &new).map_err(|_| format!("{track_name} has a locked clip where this pass recorded"))?;
+        if parts {
+            crate::takes::drop_new_empties(s, tid, playlists);
+        }
+        let rate = s.sample_rate.hz();
+        if !losses.is_empty() {
+            // One outcome of the take: a second one of the same class would replace the first.
+            let texts: Vec<_> = losses.iter().map(|loss| loss.text(&track_name, path, rate)).collect();
+            let reason = crate::recording_notice::Reason::PartUnplaced(texts.join(" "));
+            said.push(Said::Outcome(crate::recording_notice::Said::new(tid, reason).of_file(path)));
+        }
         if merged > 0 {
             said.push(Said::Warn(crate::take_laps::over_limit_note(merged)));
         }
@@ -1322,10 +1225,7 @@ fn add_take_source(s: &mut transit_model::Session, path: &Path, got: Got, resamp
 fn press_visible(pieces: Vec<Piece>, take: Option<&Take>, common: &[crate::take_placement::LeadPiece], frames: Samples) -> Vec<Piece> {
     let Some(take) = take.filter(|t| !t.press_lead.is_empty()) else { return pieces };
     let pieces = pieces.into_iter().map(|p| crate::press_lead::Piece { offset: p.offset, at: p.at, len: p.len, lap: p.lap }).collect();
-    crate::press_lead::visible_common(pieces, &take.press_lead, common, take.shift().samples, frames)
-        .into_iter()
-        .map(|p| Piece { offset: p.offset, at: p.at, len: p.len, lap: p.lap })
-        .collect()
+    crate::press_lead::visible_common(pieces, &take.press_lead, common, take.shift().samples, frames).into_iter().map(Piece::of).collect()
 }
 
 /// One clip of a take: from `offset` in its file, `len` frames at `at` on the timeline.
@@ -1336,6 +1236,12 @@ struct Piece {
     len: Samples,
     /// The lap it was cut from ([`crate::take_laps::Lap::index`]; 0 when not cut into laps).
     lap: i64,
+}
+
+impl Piece {
+    fn of(p: crate::press_lead::Piece) -> Piece {
+        Piece { offset: p.offset, at: p.at, len: p.len, lap: p.lap }
+    }
 }
 
 /// The clips a take of `frames` frames latched at `start` becomes: one per lap when it loop

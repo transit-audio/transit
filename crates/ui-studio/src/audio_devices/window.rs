@@ -142,6 +142,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     }
     if !app.audio_devices.open {
         app.cancel_measure("");
+        app.audio_devices.estimating = Default::default();
         // A refused sync row's error line goes when the window closes.
         app.midi_sync.error = None;
         return;
@@ -227,6 +228,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     let running_output = app.player.as_ref().filter(|p| !p.silent).map(|p| p.device_name.clone());
     let ports_blocker = app.use_ports_blocker();
     let mut virtual_toggled = None;
+    let mut input_monitored = None;
     let system_view = app.system_audio_view();
     let mut system_meter = app.audio_devices.system_meter;
     let mut open = true;
@@ -483,6 +485,9 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                                                         virtual_toggled = Some(on);
                                                     }
                                                 }
+                                                if let Some(now) = app.shown_input_monitoring(&draft) {
+                                                    input_monitored = super::input_monitoring::rows(ui, now, &mut controls);
+                                                }
                                                 if asio {
                                                     ui.label("");
                                                     ui.label(
@@ -586,11 +591,17 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                                                     label(ui, "Output latency");
                                                     ui.vertical(|ui| {
                                                         ui.set_max_width(ui.available_width());
-                                                        let text = egui::RichText::new(&line).color(TOKENS.text_dim).size(11.5);
-                                                        let shown = ui.add(egui::Label::new(text).wrap());
-                                                        controls.push((line.clone(), "output_latency", shown.rect));
+                                                        let shown = super::output_latency::show(ui, &line);
+                                                        controls.push((line.sentence.clone(), "output_latency", shown.sentence));
+                                                        if let (Some(status), Some(rect)) = (line.status, shown.status) {
+                                                            controls.push((status.into(), "output_latency_status", rect));
+                                                        }
                                                     });
-                                                    lay.output_latency = Some(line);
+                                                    if app.audio_devices.estimating.wants_frame() {
+                                                        ui.ctx().request_repaint();
+                                                    }
+                                                    lay.output_latency = Some(line.sentence);
+                                                    lay.output_latency_status = line.status.map(str::to_owned);
                                                     ui.end_row();
                                                 }
 
@@ -745,6 +756,10 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
         if let Some(base) = app.audio_devices.base.as_mut() {
             base.jack_show_virtual = on;
         }
+    }
+    // Monitor this input acts on the open input at once and is kept nowhere.
+    if let Some((connection, on)) = input_monitored {
+        app.monitor_open_input(connection, on);
     }
     app.audio_devices.draft = draft.clone();
     app.audio_devices.layout = lay;

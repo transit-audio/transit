@@ -107,6 +107,6 @@ fn captured(e: &crate::midi_capture::CapturedEvent) -> String {
         e.unmapped,
         e.lead,
         e.press,
-        opt((e.ticket != 0).then_some(e.ticket))
+        opt((e.ticket != 0).then_some(u64::from(e.ticket)))
     )
 }

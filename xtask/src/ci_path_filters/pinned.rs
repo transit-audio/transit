@@ -47,7 +47,11 @@ const INDEXES_RUNS_ON: &[&str] = &[
 /// What `rt.yml` runs on: the crates its jobs build and the settings they read.
 const REALTIME_RUNS_ON: &[&str] = &[
     "crates/au-host/**",
+    "crates/audio-asio/**",
+    "crates/audio-backend/**",
     "crates/audio-io/**",
+    "crates/audio-jack/**",
+    "crates/audio-wasapi/**",
     "crates/clap-host/**",
     "crates/dsp/**",
     "crates/granular/**",
@@ -55,6 +59,7 @@ const REALTIME_RUNS_ON: &[&str] = &[
     "crates/instrument-core/**",
     "crates/macro-osc/**",
     "crates/math/**",
+    "crates/midi-io/**",
     "crates/midi/**",
     "crates/mix/**",
     "crates/modal-voice/**",
@@ -63,6 +68,8 @@ const REALTIME_RUNS_ON: &[&str] = &[
     "crates/multiband-dynamics/**",
     "crates/opus/**",
     "crates/parametric-eq/**",
+    "crates/playback/**",
+    "crates/plugin-host/**",
     "crates/random-sequencer/**",
     "crates/resample/**",
     "crates/resonator/**",

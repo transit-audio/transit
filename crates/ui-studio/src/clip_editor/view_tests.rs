@@ -28,13 +28,13 @@ fn following_pages_only_inside_the_clip() {
     let v = View { spp: 100.0, scroll: 0.0 };
     let span = (200_000.0, 400_000.0);
     // Elsewhere in the song: the view stays, on or off screen.
-    assert_eq!(v.followed(1000.0, 150_000.0, span), v);
-    assert_eq!(v.followed(1000.0, 400_000.0, span), v, "the clip's end is outside it");
+    assert_eq!(v.followed(1000.0, 150_000.0, span, None), v);
+    assert_eq!(v.followed(1000.0, 400_000.0, span, None), v, "the clip's end is outside it");
     // Inside the clip and off screen: paged to the playhead, 5 percent in.
-    let f = v.followed(1000.0, 250_000.0, span);
+    let f = v.followed(1000.0, 250_000.0, span, None);
     assert_eq!(f.scroll, 250_000.0 - 5_000.0);
     // Inside and on screen: no page.
-    assert_eq!(f.followed(1000.0, 260_000.0, span), f);
+    assert_eq!(f.followed(1000.0, 260_000.0, span, None), f);
 }
 
 #[test]

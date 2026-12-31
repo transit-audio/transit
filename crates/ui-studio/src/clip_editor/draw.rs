@@ -167,16 +167,24 @@ fn stack_view(app: &mut StudioApp, ui: &mut Ui, s: &Session, area: Rect, o: &Ope
     let frames = o.source.as_ref().map_or(0, |x| x.frames);
     let disk = o.audio.as_ref().is_some_and(|a| a.is_disk());
     let source_span = (axis.pos_of(frames as f64) - axis.pos_of(0.0)).abs();
-    let limits = view::limits(ppp, width, source_span, c.length, disk, c.rate());
+    // Wide enough for the fitted span: a cycle can be longer than what a trim left of its clip.
+    let (lo, hi) = editable(c);
+    let limits = view::limits(ppp, width, source_span, c.length.max(hi.saturating_sub(lo)), disk, c.rate());
     {
         let e = &mut app.clip_editor;
         if std::mem::take(&mut e.fit) {
-            e.view = View::fit(c.start, c.length, width);
+            e.view = fitted(c, width);
             e.reveal = false;
+            e.hand.resume();
         }
         if std::mem::take(&mut e.reveal) {
-            // Back to the clip at its start with the opening margin, the zoom kept.
-            e.view.scroll = c.start as f64 - c.length as f64 * view::MARGIN;
+            e.hand.resume();
+            // Back to the start of the clip's editable span with the opening margin, the zoom kept.
+            // The margin is at most a tenth of the view, or a long clip seen close would come back
+            // to a view that ends before it (#966).
+            let (lo, hi) = editable(c);
+            let margin = hi.saturating_sub(lo) as f64 * view::MARGIN;
+            e.view.scroll = c.start.saturating_add(lo) as f64 - margin.min(e.view.span(width) * view::MARGIN);
         }
         e.view.spp = e.view.spp.clamp(limits.0, limits.1);
     }
@@ -319,21 +327,32 @@ fn stack_view(app: &mut StudioApp, ui: &mut Ui, s: &Session, area: Rect, o: &Ope
     // Playhead: moving while the transport plays the clip on an active track, unmuted; else the
     // edit cursor, standing.
     let moving = app.is_playing() && !c.muted && !o.inactive;
-    // Moving, at the heard position (ADR 0072 section 3).
+    // Moving, at the heard position (ADR 0072 section 3). In a loop repeat it shows where it is in
+    // the cycle being edited, and dimmed in the repeat itself when that is on screen (#966).
     let at = if moving { app.heard_position() } else { app.cursor() };
-    let px = v.x(x0, at as f64);
-    if px >= stack_rect.min.x && px <= stack_rect.max.x {
-        p.line_segment([pos2(px, ruler.min.y), pos2(px, source_ruler.max.y)], Stroke::new(1.0, t.cursor));
-        l.playhead = Some(px);
-    }
+    let shown = if moving { c.start.saturating_add(folded(c, at.saturating_sub(c.start))) } else { at };
+    let line = |pos: Samples, ink: Color32| {
+        let x = v.x(x0, pos as f64);
+        (x >= stack_rect.min.x && x <= stack_rect.max.x).then(|| {
+            p.line_segment([pos2(x, ruler.min.y), pos2(x, source_ruler.max.y)], Stroke::new(1.0, ink));
+            x
+        })
+    };
+    l.playhead_repeat = (shown != at).then(|| line(at, t.cursor.gamma_multiply(alpha::DISABLED_SECTION))).flatten();
+    l.playhead = line(shown, t.cursor);
     l.playhead_moving = moving;
 
     input(app, ui, s, ruler, source_ruler, stack_rect, x0, l);
     // Following (decision 9): only while the playhead is inside the open clip, never while a
-    // gesture is held, never for a muted clip, an inactive track or a stopped transport.
-    if moving && app.clip_editor.gesture.is_none() {
-        let v = app.clip_editor.view;
-        app.clip_editor.view = v.followed(width, at as f64, (c.start as f64, c.end() as f64));
+    // gesture is held, never for a muted clip, an inactive track or a stopped transport. In a
+    // looped clip it stays on the cycle being edited (#966).
+    // A move of the view by hand stops it, judged at the heard position whether or not the clip sounds.
+    let v = app.clip_editor.view;
+    let heard = app.heard_position();
+    let left = crate::follow::leaves(v.scroll, v.span(width), heard as f64, follow_cycle(c, heard));
+    let follows = app.clip_editor.hand.follows(app.is_playing(), left);
+    if follows && moving && app.clip_editor.gesture.is_none() {
+        app.clip_editor.view = v.followed(width, at as f64, (c.start as f64, c.end() as f64), follow_cycle(c, at));
     }
     if app.is_playing() {
         ui.ctx().request_repaint();
@@ -388,6 +407,44 @@ fn segment_of(c: &Clip, rel: Samples) -> (i64, Samples, Samples, Samples) {
         Some(lp) => segment_at(c, lp, rel),
         None => (0, 0, c.length, 0),
     }
+}
+
+/// Clip time `rel` folded into the editable cycle through the segment that draws it: in a repeat,
+/// the clip time whose content it plays; in the first pass and outside the clip `rel` itself.
+pub(super) fn folded(c: &Clip, rel: Samples) -> Samples {
+    if rel < 0 || rel >= c.length {
+        return rel;
+    }
+    let (_, a, _, phase) = segment_of(c, rel);
+    phase.saturating_add(rel - a)
+}
+
+/// The part of the clip that is edited, in clip time (#966): everything that plays outside the
+/// repeats, and all of the cycle they play. In a clip with repeats that is the first pass, from the
+/// clip's start to the loop's end, and the cycle's own start when a split or a start trim left it
+/// before the clip's; any other clip, whole. Opening, Zoom to Clip, coming back to the clip and
+/// following all keep to this span.
+pub(super) fn editable(c: &Clip) -> (Samples, Samples) {
+    repeating(c).map_or((0, c.length), |lp| (lp.start.min(0), lp.end))
+}
+
+/// The loop of a clip that has repeats: one whose first pass ends before the clip does.
+fn repeating(c: &Clip) -> Option<ClipLoop> {
+    c.looping.filter(|lp| lp.is_valid() && lp.end < c.length)
+}
+
+/// The editor's view fitted to the editable span.
+pub(super) fn fitted(c: &Clip, width: f32) -> View {
+    let (lo, hi) = editable(c);
+    View::fit(c.start.saturating_add(lo), hi.saturating_sub(lo), width)
+}
+
+/// What following keeps to while session position `at` is inside a clip with repeats (#966).
+fn follow_cycle(c: &Clip, at: Samples) -> Option<crate::follow::Cycle> {
+    repeating(c)?;
+    let (lo, end) = editable(c);
+    let pos = |rel: Samples| c.start.saturating_add(rel) as f64;
+    (at >= c.start && at < c.end()).then(|| crate::follow::Cycle { at: pos(folded(c, at - c.start)), lo: pos(lo), end: pos(end) })
 }
 
 /// The axis a cycle segment plays through: the segment as a clip of its own that reads the file
@@ -750,17 +807,21 @@ fn input(app: &mut StudioApp, ui: &mut Ui, s: &Session, ruler: Rect, source_rule
             if resp.drag_started()
                 && let Some(press) = ui.input(|i| i.pointer.press_origin())
             {
-                app.clip_editor.gesture = Some(Gesture::RulerZoom { spp: v.spp, anchor: v.pos(x0, press.x), press_y: press.y });
+                app.clip_editor.gesture = Some(Gesture::RulerZoom { spp: v.spp, anchor: v.pos(x0, press.x), press, done: Default::default() });
             }
             if resp.dragged()
-                && let Some(Gesture::RulerZoom { spp, anchor, press_y }) = app.clip_editor.gesture
+                && let Some(Gesture::RulerZoom { spp, anchor, press, done }) = &mut app.clip_editor.gesture
                 && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
             {
                 // Down zooms in, up zooms out (the piano roll's ruler).
-                let z = (spp * (-(pos.y - press_y) * 0.01).exp() as f64).clamp(limits.0, limits.1);
-                app.clip_editor.view = View { spp: z, scroll: anchor - f64::from(pos.x - x0) * z };
+                let z = (*spp * (-(pos.y - press.y) * 0.01).exp() as f64).clamp(limits.0, limits.1);
+                app.clip_editor.view = View { spp: z, scroll: *anchor - f64::from(pos.x - x0) * z };
+                app.clip_editor.hand.dragged(done, pos.x - press.x, v.time(), app.clip_editor.view.time());
             }
             if resp.drag_stopped() {
+                if let Some(Gesture::RulerZoom { done, .. }) = app.clip_editor.gesture {
+                    app.clip_editor.hand.released(done);
+                }
                 app.clip_editor.gesture = None;
             }
         }
@@ -773,11 +834,15 @@ fn input(app: &mut StudioApp, ui: &mut Ui, s: &Session, ruler: Rect, source_rule
     let (delta, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
     if (zoom - 1.0).abs() > 1e-4 {
         app.clip_editor.view = v.zoomed(1.0 / f64::from(zoom), v.pos(x0, pos.x), pos.x - x0, limits);
+        if crate::follow::changed(v.time(), app.clip_editor.view.time()) {
+            app.clip_editor.hand.zoomed();
+        }
         return;
     }
     let d = if delta.x.abs() > delta.y.abs() { delta.x } else { delta.y };
     if d.abs() > 0.1 {
         let by = crate::arrange::wheel_pan(ui, d) * v.span(width);
         app.clip_editor.view.scroll -= by;
+        app.clip_editor.hand.scrolled();
     }
 }
