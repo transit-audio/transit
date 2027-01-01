@@ -9,7 +9,7 @@
 use super::*;
 use crate::backend::native::NativeKind;
 use ab::fake::{FakeBackend, SliceSink, SliceSource};
-use transit_model::{ChannelFormat, Clip, Insert, SourceAudio, SourceId, TrackKind};
+use transit_model::{ChannelFormat, Clip, Insert, Route, SourceAudio, SourceId, TrackKind};
 
 const BLOCK: usize = 128;
 /// Blocks after which a new plan is in use and the input's converter has settled.
@@ -42,9 +42,13 @@ struct Rig {
 impl Rig {
     /// `paired`: the input opens with the output; otherwise it opens on its own.
     fn new(paired: bool) -> Self {
+        Self::playing(session(), paired)
+    }
+
+    fn playing(session: Arc<Session>, paired: bool) -> Self {
         let device = FakeBackend::new(ab::Format::new(48_000, 4, ab::SampleFormat::F32)).named("WASAPI", "Interface").with_capture(2, paired);
         let cfg = AudioConfig::default();
-        let player = Player::open_native_kind(session(), &cfg, &device, &fake_factory(false), NativeKind::Wasapi).unwrap();
+        let player = Player::open_native_kind(session, &cfg, &device, &fake_factory(false), NativeKind::Wasapi).unwrap();
         player.set_io(transit_model::IoMap::for_device("WASAPI", "Interface", 2, 4)).unwrap();
         Self { device, player, cfg }
     }
@@ -272,6 +276,34 @@ fn closing_an_input_with_system_audio_clears_where_it_was() {
     assert_eq!(rig.player.io_map().system_audio, Some(0));
     rig.close(&mut Some(recorder));
     assert_eq!(rig.player.io_map().system_audio, None);
+    // A table the app hands over afterwards does not get the closed input's channel back.
+    rig.player.set_io(transit_model::IoMap::for_device("WASAPI", "Interface", 2, 4)).unwrap();
+    assert_eq!(rig.player.io_map().system_audio, None, "a table set after the close");
     rig.play();
     rig.assert_plays(DRY, "closed");
+}
+
+/// The plan's own table forgets the pair too: an input without one that opens next is not read as
+/// System Audio by a track that monitors it.
+#[test]
+fn an_input_without_system_audio_is_not_read_as_the_closed_one_was() {
+    let monitoring = |input: &str| {
+        let mut s = Session::default();
+        s.edit.click = false;
+        let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Monitor"));
+        let mixer = &mut s.track_mut(t).unwrap().mixer;
+        mixer.pan = vec![-1.0, 1.0];
+        mixer.input = Route::Hardware(input.into());
+        mixer.input_monitor = true;
+        Arc::new(s)
+    };
+    let rig = Rig::playing(monitoring("System Audio"), false);
+    let recorder = rig.player.open_input(&rig.cfg).unwrap();
+    recorder.monitor.set_system_channel(0);
+    rig.player.set_input(Arc::clone(&recorder.monitor)).unwrap();
+    rig.close(&mut Some(recorder));
+    let _recorder = rig.open();
+    rig.assert_plays(0.0, "this input has no System Audio");
+    rig.player.update_session(monitoring("In 1-2")).unwrap();
+    rig.assert_plays(RETURN, "the same input by its own name");
 }
