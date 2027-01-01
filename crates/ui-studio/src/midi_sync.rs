@@ -579,6 +579,8 @@ mod app_follow_admission_tests;
 #[cfg(test)]
 mod app_follow_cycle_tests;
 #[cfg(test)]
+mod app_follow_disk_away_tests;
+#[cfg(test)]
 mod app_follow_ingress_tests;
 #[cfg(test)]
 mod app_follow_port_away_tests;

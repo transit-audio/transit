@@ -65,6 +65,10 @@ pub(crate) struct Tracker {
     /// Clock follow (slice 3): the last places and tempo the streamed clips were
     /// primed for while following and stopped (Start target, retained position, BPM x 10).
     pub(crate) primed: Option<(i64, i64, i64)>,
+    /// Clock follow: the tempo the followed source was last tracked at, with its port, kept for
+    /// priming streamed clips while the source has no tracked tempo (`super::clock_tempo`'s
+    /// `priming_tempo`, the one place that reads or writes it). No surface shows it.
+    pub(crate) priming_tempo: Option<(SyncPort, f64)>,
     /// Clock follow (slice 4): a local Play pending while the master owns transport
     /// (a join, or Waiting for external start; `super::follow_wait`).
     pub(crate) wait: Option<super::follow_wait::Wait>,

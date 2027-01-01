@@ -140,11 +140,11 @@ impl StudioApp {
     /// Clock follow (slice 3; owed from slice 2): while following and stopped, long
     /// takes streamed from disk are primed where the master's next Start (the cycle start, else
     /// bar 1) or Continue (the retained position, which the playhead shows while stopped) would
-    /// enter them at the tracked tempo, less [`PRIME_MARGIN_S`], so a Start or Continue landing
-    /// inside one is not late. Primed again only when one of the two places or the tempo (to a
-    /// tenth of a BPM) changes.
+    /// enter them at the source's tempo ([`Self::priming_tempo`]), less [`PRIME_MARGIN_S`], so a
+    /// Start or Continue landing inside one is not late. Primed again only when one of the two
+    /// places or the tempo (to a tenth of a BPM) changes.
     fn prime_followed_disk(&mut self) {
-        let Some(bpm) = self.midi_sync.follow.clock.and_then(|s| s.tracked_bpm()).filter(|_| self.following_clock() && !self.is_playing()) else {
+        let Some(bpm) = self.priming_tempo().filter(|_| !self.is_playing()) else {
             self.midi_sync.follow.primed = None;
             return;
         };
@@ -161,6 +161,31 @@ impl StudioApp {
         if late > 0 {
             log::info!("{late} disk-backed clips were not ready for the followed master's Start or Continue");
         }
+    }
+
+    /// The tempo streamed clips are primed for while transit follows a clock: the followed
+    /// source's tracked tempo, and while it has none, the last one it was tracked at. It has none
+    /// while its port is away and, once the port is back, until the new opening's Clocks are
+    /// measured; a master that returns as it left then finds its Start place ready. Forgotten
+    /// when no clock is followed and when another port becomes the source. For priming only: no
+    /// surface shows it (they show no tempo of a source that is away), and playback never reads
+    /// it.
+    fn priming_tempo(&mut self) -> Option<f64> {
+        let follow = &mut self.midi_sync.follow;
+        let Some(port) = self.ui.midi_sync.effective_source().filter(|i| i.mode == SyncMode::TransportAndClock).map(|i| &i.port) else {
+            follow.priming_tempo = None;
+            return None;
+        };
+        if follow.priming_tempo.as_ref().is_some_and(|(of, _)| !of.same_port(port)) {
+            follow.priming_tempo = None;
+        }
+        if let Some(tracked) = follow.clock.and_then(|s| s.tracked_bpm()) {
+            match &mut follow.priming_tempo {
+                Some((_, bpm)) => *bpm = tracked,
+                None => follow.priming_tempo = Some((port.clone(), tracked)),
+            }
+        }
+        follow.priming_tempo.as_ref().map(|(_, bpm)| *bpm)
     }
 
     /// The `midi.sync` reply's `clock` object (only where Transport and Clock is available).
