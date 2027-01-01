@@ -317,6 +317,7 @@ fn layers() -> Result<(), String> {
     file_size::run(&root())?;
     temp_dirs::run(&root())?;
     release_features::run(cargo_command)?;
+    release_features::publication(cargo_command())?;
     println!("layers: ok");
     Ok(())
 }
