@@ -110,9 +110,10 @@ pub fn publication(mut cargo: Command) -> Result<(), String> {
     }
     let stopped = |row: &str| row.rsplit_once('|').is_none_or(|(_, features)| features.split(',').any(|f| f.trim() == TEST_STOPS));
     match rows.iter().find(|(_, row)| stopped(row)) {
-        Some((program, row)) => Err(format!(
-            "release-features: {program} would be built with the test stops of its publication library (remove what turns `{TEST_STOPS}` on: a \
-             dependency's entry or a feature of a package it ships with): {row}"
+        // No program is named: they are resolved together, so the row is the same below each, whichever turned it on.
+        Some((_, row)) => Err(format!(
+            "release-features: the shipped programs would be built with the test stops of their publication library (remove the dependency entry or \
+             the forwarded feature, in any manifest of theirs, that turns `{TEST_STOPS}` on): {row}"
         )),
         None => Ok(()),
     }
