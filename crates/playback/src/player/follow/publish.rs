@@ -342,14 +342,6 @@ mod tests {
         (answer, attempts, pauses)
     }
 
-    /// A read that only ever meets a publication says so. It does not say that nothing is
-    /// followed. Under way: a pause after every attempt. Overtaken: no pause at all.
-    #[test]
-    fn a_read_that_meets_only_publications_is_not_readable_and_is_not_nothing_followed() {
-        assert_eq!(read_of(&[Observation::Busy]), (FollowRead::NotReadableNow, TRIES, TRIES));
-        assert_eq!(read_of(&[Observation::Changed]), (FollowRead::NotReadableNow, TRIES, 0));
-    }
-
     /// The first whole answer ends the read, after attempts that met a publication: a state, or
     /// that nothing is followed. Neither becomes the other, and neither is "not readable".
     #[test]
@@ -366,7 +358,8 @@ mod tests {
 
     /// A read makes four attempts and no more: the fourth still answers, with a state or with
     /// nothing followed, and a read whose first four attempts met publications is given up
-    /// whatever a fifth would have found.
+    /// whatever a fifth would have found. Given up, it says that it could not read, not that
+    /// nothing is followed. Under way: a pause after every attempt. Overtaken: no pause at all.
     #[test]
     fn a_read_answers_at_its_fourth_attempt_and_makes_no_fifth() {
         use Observation::{Busy, Changed};
