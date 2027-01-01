@@ -109,8 +109,12 @@ impl FollowState {
 }
 
 const WORDS: usize = 14;
-/// The single attempts a control thread's read makes before it gives up for this frame.
-const TRIES: usize = 16;
+/// The single attempts one read makes before it gives up for this frame. The reader is control,
+/// once a frame, and a read given up costs only a frame with the last state still shown, so the
+/// budget is small: one attempt for a publication under way to end, and the rest for the few
+/// publications one worker pass can make (the readout emptied for a withdrawn follower, then a
+/// follower's state). A writer stopped in the middle of a publication outlasts any budget.
+const TRIES: usize = 4;
 
 fn observed_bits(o: Observed) -> u64 {
     match o {
@@ -356,6 +360,20 @@ mod tests {
         assert_eq!(read_of(&[Observation::Busy, empty]), (FollowRead::NothingFollowed, 2, 1));
         assert_eq!(read_of(&[Observation::Changed, value]), (FollowRead::State(state), 2, 0), "overtaken: no pause");
         assert_eq!(read_of(&[Observation::Changed, Observation::Busy, empty]), (FollowRead::NothingFollowed, 3, 1));
+    }
+
+    /// A read makes four attempts and no more: the fourth still answers, with a state or with
+    /// nothing followed, and a read whose first four attempts met publications is given up
+    /// whatever a fifth would have found.
+    #[test]
+    fn a_read_answers_at_its_fourth_attempt_and_makes_no_fifth() {
+        use Observation::{Busy, Changed};
+        let state = FollowState::opened(7, 3);
+        let (value, empty) = (Observation::Value(encode(&state), 2), Observation::Empty(2));
+        assert_eq!(read_of(&[Changed, Changed, Changed, value]), (FollowRead::State(state), 4, 0));
+        assert_eq!(read_of(&[Busy, Busy, Busy, empty]), (FollowRead::NothingFollowed, 4, 3));
+        assert_eq!(read_of(&[Changed, Changed, Changed, Changed, value]), (FollowRead::NotReadableNow, 4, 0));
+        assert_eq!(read_of(&[Busy, Busy, Busy, Busy, empty]), (FollowRead::NotReadableNow, 4, 4));
     }
 
     /// One holder has the right to publish at a time, and gives it back when it is dropped. What
