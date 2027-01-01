@@ -169,3 +169,62 @@ fn a_start_into_a_cycle_set_while_the_port_was_away_finds_the_take_ready() {
     let (underruns, silent) = start_into_the_cycle(&mut r, &disk, &back, 180.0);
     assert_eq!((underruns, silent), (0, 0), "(disk underruns, silent frames) at the master's Start");
 }
+
+/// What the take was last primed for: the Start place and the tempo in tenths of a BPM.
+fn primed(r: &Rig) -> Option<(i64, i64)> {
+    r.app.midi_sync.follow.primed.map(|(start, _, tempo)| (start, tempo))
+}
+
+/// The port the kept tempo belongs to, and the tempo in tenths of a BPM.
+fn kept_tempo(r: &Rig) -> Option<(String, i64)> {
+    r.app.midi_sync.follow.priming_tempo.as_ref().map(|(port, bpm)| (port.name.clone(), (bpm * 10.0).round() as i64))
+}
+
+/// Following is turned off while the port is away. Until then the take is primed at the tempo
+/// the source was last tracked at (180), for each new Start place. From then on nothing is
+/// primed and no tempo is kept, and turning following on again, the port still away, brings
+/// neither back: the tempo of a source that is no longer followed primes nothing.
+#[test]
+fn following_turned_off_while_the_port_is_away_forgets_the_tempo_priming_went_by() {
+    let (mut r, drum, _other, disk) = rig("follow-disk-away-off");
+    played_stopped_and_unplugged(&mut r, &disk, &drum);
+    assert_eq!((primed(&r), kept_tempo(&r)), (Some((0, 1800)), Some(("Drum".into(), 1800))), "the port away");
+    set_the_cycle(&mut r, &disk);
+    assert_eq!(primed(&r), Some((CYCLE.0, 1800)), "primed for the new Start place at the last tracked tempo");
+
+    r.run("midi.sync_follow", json!({"value": false})).unwrap();
+    for _ in 0..8 {
+        step(&mut r, &disk);
+        assert_eq!((primed(&r), kept_tempo(&r)), (None, None), "following is off");
+    }
+    r.run("midi.sync_follow", json!({"value": true})).unwrap();
+    for _ in 0..8 {
+        step(&mut r, &disk);
+        assert!(r.app.following_clock(), "following is on again, its port still away");
+        assert_eq!((primed(&r), kept_tempo(&r)), (None, None), "on again: nothing is known of this source's tempo");
+    }
+}
+
+/// Another port becomes the source while the first one's is away. The first source's tempo (180)
+/// primes nothing for the new one: nothing is primed and no tempo is kept until the new source's
+/// own Clocks are measured (90), and then the take is primed at that tempo.
+#[test]
+fn another_port_chosen_while_the_port_is_away_is_not_primed_at_the_old_ports_tempo() {
+    let (mut r, drum, other, disk) = rig("follow-disk-away-other");
+    played_stopped_and_unplugged(&mut r, &disk, &drum);
+    set_the_cycle(&mut r, &disk);
+    assert_eq!((primed(&r), kept_tempo(&r)), (Some((CYCLE.0, 1800)), Some(("Drum".into(), 1800))), "the port away");
+
+    r.run("midi.sync_input", json!({"port": port_json_of(&drum), "mode": "off"})).unwrap();
+    r.run("midi.sync_input", json!({"port": port_json_of(&other), "mode": "transport_and_clock"})).unwrap();
+    r.until("the other port is followed", |r| r.app.follow_view(&r.app.sync_world()).state == "following");
+    r.until("the other port is open", |r| r.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|g| g.source_opening.is_some()));
+    for _ in 0..8 {
+        step(&mut r, &disk);
+        assert!(r.app.following_clock());
+        assert_eq!((primed(&r), kept_tempo(&r)), (None, None), "the other port, before any of its Clocks");
+    }
+    clocks(&mut r, &disk, &other, 90.0, 96, &mut |_, _| Vec::new());
+    assert!(!r.app.is_playing(), "Clocks without a Start play nothing");
+    assert_eq!((primed(&r), kept_tempo(&r)), (Some((CYCLE.0, 900)), Some(("Other".into(), 900))), "the other port's own tempo");
+}
