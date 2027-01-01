@@ -2,7 +2,8 @@
 //! `follow/publish.rs`): a `Copy` snapshot of what the ingress worker's [`Received`] keeps for the
 //! followed source, and a single-slot readout to control in the readout's form (the ingress worker
 //! is the only writer and never waits; a reader retries a bounded number of times and otherwise
-//! reports nothing for that frame). Every word is an atomic: safe Rust, lock-free, no allocation.
+//! says that it could not read this frame, which is not the same as nothing being followed).
+//! Every word is an atomic: safe Rust, lock-free, no allocation.
 //!
 //! The snapshot keeps the maintainer's three authority domains apart (2026-12-16): [`Clock`] (the
 //! tempo and the phase: ticks since the origin and the newest pulse's time), the master's
@@ -191,6 +192,31 @@ fn decode(w: [u64; WORDS]) -> Option<FollowState> {
     })
 }
 
+/// What one read of the followed source's published state gave. "Nothing is followed" and "not
+/// readable just now" are different answers and stay apart up to the surfaces: the first empties
+/// what they show, the second leaves it as it was until a later read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FollowRead {
+    /// The state the worker published last.
+    State(FollowState),
+    /// No source is followed.
+    NothingFollowed,
+    /// Nothing could be read this time: every attempt met a publication, or the side that holds
+    /// the readout was busy. It says nothing about what is followed.
+    NotReadableNow,
+}
+
+impl FollowRead {
+    /// Tests: the state, when one was read.
+    #[cfg(test)]
+    pub(crate) fn state(self) -> Option<FollowState> {
+        match self {
+            Self::State(state) => Some(state),
+            Self::NothingFollowed | Self::NotReadableNow => None,
+        }
+    }
+}
+
 /// The single-slot readout of the followed source's state.
 #[derive(Default)]
 pub struct Readout {
@@ -220,10 +246,10 @@ impl Readout {
         self.write([0; WORDS]);
     }
 
-    /// The latest state, or `None` when nothing is followed or a publication kept overlapping the
-    /// read (then the next frame reads it).
+    /// The latest state, that nothing is followed, or that neither could be read because a
+    /// publication kept overlapping the read (then the next frame reads it).
     #[must_use]
-    pub fn read(&self) -> Option<FollowState> {
+    pub fn read(&self) -> FollowRead {
         for _ in 0..TRIES {
             let before = self.seq.load(Ordering::Acquire);
             if before % 2 == 1 {
@@ -233,10 +259,10 @@ impl Readout {
             let words: [u64; WORDS] = std::array::from_fn(|i| self.words.get(i).map_or(0, |w| w.load(Ordering::Relaxed)));
             fence(Ordering::Acquire);
             if self.seq.load(Ordering::Relaxed) == before {
-                return decode(words);
+                return decode(words).map_or(FollowRead::NothingFollowed, FollowRead::State);
             }
         }
-        None
+        FollowRead::NotReadableNow
     }
 }
 
@@ -250,7 +276,7 @@ mod tests {
     #[test]
     fn a_state_reads_back_as_published_and_a_cleared_readout_reads_nothing() {
         let readout = Readout::default();
-        assert_eq!(readout.read(), None, "nothing before the first publication");
+        assert_eq!(readout.read(), FollowRead::NothingFollowed, "nothing before the first publication");
         let mut state = FollowState::opened(7, 3);
         state.transport = Observed::Running;
         state.clock = Clock {
@@ -270,9 +296,27 @@ mod tests {
             anchor: Some(2),
         };
         readout.publish(&state);
-        assert_eq!(readout.read(), Some(state));
+        assert_eq!(readout.read(), FollowRead::State(state));
         assert_eq!(state.master_position.newest_tick(&state.clock), Some(100), "origin 96 plus the fifth Clock");
         readout.clear();
-        assert_eq!(readout.read(), None);
+        assert_eq!(readout.read(), FollowRead::NothingFollowed);
+    }
+
+    /// A read that only ever meets a publication under way says so. It does not say that nothing is
+    /// followed, whatever the readout held before: a state or no source.
+    #[test]
+    fn a_read_that_meets_only_a_publication_under_way_is_not_readable_and_is_not_nothing_followed() {
+        for followed in [false, true] {
+            let readout = Readout::default();
+            if followed {
+                readout.publish(&FollowState::opened(7, 3));
+            }
+            let settled = readout.seq.load(Ordering::Relaxed);
+            readout.seq.store(settled + 1, Ordering::Relaxed);
+            assert_eq!(readout.read(), FollowRead::NotReadableNow, "followed before: {followed}");
+            readout.seq.store(settled + 2, Ordering::Relaxed);
+            let after = if followed { FollowRead::State(FollowState::opened(7, 3)) } else { FollowRead::NothingFollowed };
+            assert_eq!(readout.read(), after, "followed before: {followed}");
+        }
     }
 }

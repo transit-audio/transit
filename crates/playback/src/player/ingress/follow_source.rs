@@ -307,7 +307,7 @@ mod tests {
         f.clock(clock(6, 2, 40_000_000));
         f.transport(&byte(4, 0xfa));
         f.apply();
-        let s = readout.read().unwrap();
+        let s = readout.read().state().unwrap();
         assert_eq!((s.generation, s.input), (9, 3));
         assert_eq!(s.transport, Observed::Running, "the Start (seq 4) first, then its first Clock (seq 5): {s:?}");
         assert_eq!((s.master_position.start_seq, s.clock.received), (Some(4), 1), "the Clock at seq 6 waits for the horizon: {s:?}");
@@ -315,7 +315,7 @@ mod tests {
         assert_eq!(s.master_position.newest_tick(&s.clock), Some(0), "the first Clock after the Start is offset zero");
         f.begin(7);
         f.apply();
-        let s = readout.read().unwrap();
+        let s = readout.read().state().unwrap();
         assert_eq!((s.clock.received, s.clock.ticks), (2, Some(2)));
         assert_eq!(s.tracked_bpm().map(f64::round), Some(125.0), "two distinct stamps 20 ms apart: 125 BPM tracked: {s:?}");
     }
@@ -330,11 +330,11 @@ mod tests {
         f.clock(clock(1, 1, 1_000_000));
         f.clock(clock(3, 3, 41_000_000));
         f.apply();
-        let s = readout.read().unwrap();
+        let s = readout.read().state().unwrap();
         assert_eq!((s.clock.gaps, s.clock.received, s.transport), (1, 2, Observed::Running), "{s:?}");
         f.transport(&byte(4, 0xfc));
         f.apply();
-        let s = readout.read().unwrap();
+        let s = readout.read().state().unwrap();
         assert_eq!((s.transport, s.master_position, s.clock.ticks), (Observed::Stopped, MasterPosition::default(), None), "{s:?}");
         assert!(s.clock.tracked_ns.is_some(), "the clock domain keeps its tempo through the master's Stop: {s:?}");
     }

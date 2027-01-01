@@ -11,7 +11,7 @@
 //! value.
 
 use super::*;
-use transit_playback::player::FollowState;
+use transit_playback::player::{FollowRead, FollowState};
 
 /// The tempo field's hover while it is read-only (ADR 0043 item 4.1's text).
 pub(crate) const TEMPO_FOLLOWS: &str = "Tempo follows the external clock. Switch off EXT to change tempo.";
@@ -35,6 +35,18 @@ impl FollowedTempo {
     /// The text of the read-only tempo field and of EXT's Tempo row: the tempo field's usual form.
     pub(crate) fn text(&self) -> String {
         format!("{:.2} BPM", self.shown.unwrap_or(self.saved))
+    }
+}
+
+/// The followed state the surfaces show after this frame's `read`, for the source generation
+/// `generation`, given the state `kept` from the frame before. A state of this generation is
+/// shown. When nothing is followed, nothing is shown. When the read could not be made, or gave
+/// another generation's state, what was shown for this generation stays.
+pub(crate) fn shown_after(read: FollowRead, kept: Option<FollowState>, generation: u64) -> Option<FollowState> {
+    match read {
+        FollowRead::State(state) if state.generation == generation => Some(state),
+        FollowRead::State(_) | FollowRead::NotReadableNow => kept.filter(|s| s.generation == generation),
+        FollowRead::NothingFollowed => None,
     }
 }
 
@@ -89,13 +101,14 @@ impl StudioApp {
         // The master owns transport whenever a local Play would wait for it (follow_wait), its
         // source present or missing: a Record from stopped then waits for the master's Start too.
         let owned = self.master_owns_transport(self.followed_source().is_some());
-        let read: Option<FollowState> = self.player.as_ref().and_then(|player| {
+        // Without a Player, or while no clock is to be followed, nothing is followed.
+        let read = self.player.as_ref().map_or(FollowRead::NothingFollowed, |player| {
             player.set_follow_cycle(cycle);
             player.set_followed_session_position(resume);
             player.set_master_owns_transport(owned);
             player.set_follows_clock(wanted.is_some());
             player.configure_clock_follow(wanted);
-            wanted.and_then(|_| player.followed_clock()).filter(|s| s.generation == generation)
+            if wanted.is_some() { player.followed_clock() } else { FollowRead::NothingFollowed }
         });
         // Clock Lost (slice 6): the callback stopped followed playback of this generation for lack
         // of clock; said once on the status line as it happens (the EXT pane keeps saying it).
@@ -106,10 +119,10 @@ impl StudioApp {
             }
             self.midi_sync.follow.lost = lost;
         }
-        // A read that overlapped a publication returns nothing: the last state of this generation
-        // stays shown. The tracked tempo is in clock follow's log line (playback).
-        let kept = self.midi_sync.follow.clock.filter(|s| wanted.is_some() && s.generation == generation);
-        self.midi_sync.follow.clock = read.or(kept);
+        // A read that could not be made leaves the last state of this generation shown; a worker
+        // that follows nothing empties it. The tracked tempo is in clock follow's log line
+        // (playback).
+        self.midi_sync.follow.clock = shown_after(read, self.midi_sync.follow.clock, generation);
         self.prime_followed_disk();
         self.follow_wait_frame();
     }

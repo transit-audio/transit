@@ -66,7 +66,7 @@ impl Reopen {
 
     /// Waits until the worker runs the follower of `generation`: what the port sends now is its.
     fn followed(&self, generation: u64) {
-        until(|| self.worker.followed().is_some_and(|s| s.generation == generation));
+        until(|| self.worker.followed().state().is_some_and(|s| s.generation == generation));
     }
 
     fn newest(&self) -> u64 {
@@ -128,7 +128,7 @@ fn the_old_follower_cannot_reach_the_replacements_slot() {
     until(|| it.replaced.read() == Ok(None));
     assert_eq!(it.old.block(it.newest() + block_ns()), Step::Stop, "the replaced callback sees its source go");
     it.clock();
-    until(|| it.worker.followed().is_some_and(|s| s.clock.ticks == Some(4)));
+    until(|| it.worker.followed().state().is_some_and(|s| s.clock.ticks == Some(4)));
     assert_eq!((it.replacement.read(), it.new.block(it.newest())), (Ok(None), Step::Off), "the old follower reached the new slot");
     assert_eq!((it.replaced.read(), it.old.block(it.newest())), (Ok(None), Step::Off));
     until(|| it.follow(2).is_ok());

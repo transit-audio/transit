@@ -152,6 +152,62 @@ fn the_followed_tempo_is_shown_steady_through_jitter_follows_a_step_and_holds_th
     assert_eq!(reply["clock"]["transport"], json!("Stopped"), "{reply}");
 }
 
+/// A read that could not be made leaves what was shown; a worker that follows nothing empties it.
+/// The two never give the same answer while something is shown.
+#[test]
+fn a_read_that_could_not_be_made_keeps_what_was_shown_and_nothing_followed_empties_it() {
+    use super::clock_tempo::shown_after;
+    use transit_playback::player::FollowRead;
+    let mut shown = FollowState::opened(4, 1);
+    shown.clock.received = 48;
+    let mut newer = shown;
+    newer.clock.received = 49;
+    assert_eq!(shown_after(FollowRead::State(newer), Some(shown), 4), Some(newer), "a state read is shown");
+    assert_eq!(shown_after(FollowRead::NotReadableNow, Some(shown), 4), Some(shown), "not read: the last state stays");
+    assert_eq!(shown_after(FollowRead::NothingFollowed, Some(shown), 4), None, "nothing followed: nothing shown");
+    assert_eq!(shown_after(FollowRead::NotReadableNow, None, 4), None, "not read, and nothing was shown");
+    assert_eq!(shown_after(FollowRead::NothingFollowed, None, 4), None);
+}
+
+/// Only the current source generation's state is shown or kept: another generation's state is not
+/// shown and does not empty what this generation shows, and a state kept from an earlier
+/// generation does not outlive it.
+#[test]
+fn only_the_current_generation_is_shown_or_kept() {
+    use super::clock_tempo::shown_after;
+    use transit_playback::player::FollowRead;
+    let (earlier, current) = (FollowState::opened(3, 1), FollowState::opened(4, 2));
+    assert_eq!(shown_after(FollowRead::State(earlier), Some(current), 4), Some(current), "the earlier follower's last state");
+    assert_eq!(shown_after(FollowRead::State(earlier), None, 4), None);
+    assert_eq!(shown_after(FollowRead::NotReadableNow, Some(earlier), 4), None, "a new generation keeps nothing of the old");
+    assert_eq!(shown_after(FollowRead::State(earlier), Some(earlier), 4), None);
+}
+
+/// Through the real worker: the followed port goes away, so the worker follows nothing and the
+/// surfaces empty (the field is back at the saved tempo and `midi.sync` names no clock state),
+/// while transit still follows the missing source.
+#[test]
+fn the_followed_state_empties_when_the_followed_port_goes_away() {
+    let (mut r, drum) = following_clock("clock-tempo-port-gone");
+    let mut script = Script { at: T0 as f64, seed: 0x9e37_79b9_7f4a_7c15 };
+    for clocks in 1..=48 {
+        let stamp = script.next(120.0, 0.0);
+        deliver(&mut r, &drum, stamp, &[CLOCK], clocks);
+    }
+    let shown = state(&r).unwrap().shown_bpm().expect("a tempo after two beats of Clocks");
+    assert_eq!(r.app.followed_tempo().unwrap().text(), format!("{shown:.2} BPM"));
+    r.fake.remove_input(&drum);
+    r.until("the source is missing", |r| r.app.follow_view(&r.app.sync_world()).state == "missing");
+    r.until("the worker follows nothing", |r| state(r).is_none());
+    assert!(r.app.following_clock(), "the missing source is still the one transit follows");
+    assert_eq!(r.app.followed_tempo().unwrap().text(), "100.00 BPM", "the saved tempo, as before any Clock");
+    let reply = r.run("midi.sync", json!({})).unwrap();
+    assert_eq!(reply["clock"]["following"], json!(true), "{reply}");
+    assert_eq!((&reply["clock"]["bpm"], &reply["clock"]["transport"]), (&json!(null), &json!(null)), "{reply}");
+    r.steps(32);
+    assert_eq!(state(&r), None, "nothing brings the old state back");
+}
+
 /// The followed Start's origin is taken at its first Clock (offset zero), and the published state
 /// names that Start's `seq`.
 #[test]

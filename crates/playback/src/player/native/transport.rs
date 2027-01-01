@@ -396,8 +396,9 @@ impl Native {
         }
     }
 
-    /// The followed source's state as the ingress worker last published it.
-    pub(crate) fn followed_clock(&self) -> Option<crate::player::follow::publish::FollowState> {
+    /// The followed source's state as the ingress worker last published it, that it follows none,
+    /// or that neither could be read this time.
+    pub(crate) fn followed_clock(&self) -> crate::player::follow::publish::FollowRead {
         self.worker.followed()
     }
 

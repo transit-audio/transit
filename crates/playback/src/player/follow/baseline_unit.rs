@@ -111,7 +111,7 @@ impl Unit {
     /// The display's readout and the callback's slot carry the unit's facts.
     fn published(&self, input: In) {
         let (view, unit) = (self.unit.view(), &self.unit);
-        let state = self.readout.read().unwrap();
+        let state = self.readout.read().state().unwrap();
         let snapshot = self.slot.read().unwrap().unwrap();
         let transport = match view.observed {
             Observed::Running => MasterTransport::Running,

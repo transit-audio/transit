@@ -3,7 +3,7 @@
 //! Main retains the input handles; closing one invalidates its source first.
 use super::audio::follow::{FollowSlot, FollowWriter};
 use super::follow::PortFollow;
-use super::follow::publish::{FollowState, Readout};
+use super::follow::publish::{FollowRead, Readout};
 use super::midi_map::{self, MapEvent, Snapshot};
 use super::monitor::{self, Dir, MonitorEvent, Tap};
 use super::{ActionResult, PlayedMidi, PlayedNote, RuntimeControl, midi_out, sources};
@@ -534,9 +534,9 @@ impl Worker {
         Ok(())
     }
 
-    /// The followed source's state as the worker last published it (none: no source followed, or
-    /// a publication kept overlapping the read).
-    pub(super) fn followed(&self) -> Option<FollowState> {
+    /// The followed source's state as the worker last published it, that no source is followed,
+    /// or that a publication kept overlapping the read.
+    pub(super) fn followed(&self) -> FollowRead {
         self.follow.read()
     }
 
