@@ -1,0 +1,127 @@
+transit.exe:	file format coff-x86-64
+Disassembly of section .text:
+0000000140001000 <.text>:
+1415be7c0:     	pushq	%r15
+1415be7c2:     	pushq	%r14
+1415be7c4:     	pushq	%r13
+1415be7c6:     	pushq	%r12
+1415be7c8:     	pushq	%rsi
+1415be7c9:     	pushq	%rdi
+1415be7ca:     	pushq	%rbp
+1415be7cb:     	pushq	%rbx
+1415be7cc:     	subq	$0x10, %rsp
+1415be7d0:     	movq	%rcx, (%rsp)
+1415be7d4:     	movl	$0x10, %ebp
+1415be7d9:     	jmp	0x1415be7e5 <.text+0x15bd7e5>
+1415be7db:     	nopl	(%rax,%rax)
+1415be7e0:     	decq	%rbp
+1415be7e3:     	je	0x1415be859 <.text+0x15bd859>
+1415be7e5:     	movq	(%rdx), %rax
+1415be7e8:     	movq	0x78(%rax), %rcx
+1415be7ec:     	testb	$0x1, %cl
+1415be7ef:     	jne	0x1415be850 <.text+0x15bd850>
+1415be7f1:     	movq	0x80(%rax), %r8
+1415be7f8:     	testq	%r8, %r8
+1415be7fb:     	je	0x1415be840 <.text+0x15bd840>
+1415be7fd:     	movq	0x10(%rax), %r8
+1415be801:     	movq	0x18(%rax), %r9
+1415be805:     	movq	%r9, 0x8(%rsp)
+1415be80a:     	movq	0x20(%rax), %r13
+1415be80e:     	movq	0x28(%rax), %r12
+1415be812:     	movq	0x30(%rax), %r15
+1415be816:     	movq	0x38(%rax), %r14
+1415be81a:     	movq	0x40(%rax), %rbx
+1415be81e:     	movq	0x48(%rax), %rsi
+1415be822:     	movq	0x50(%rax), %rdi
+1415be826:     	movq	0x58(%rax), %r10
+1415be82a:     	movq	0x60(%rax), %r11
+1415be82e:     	movq	0x68(%rax), %r9
+1415be832:     	movq	0x78(%rax), %rax
+1415be836:     	cmpq	%rcx, %rax
+1415be839:     	movq	%rax, %rcx
+1415be83c:     	jne	0x1415be850 <.text+0x15bd850>
+1415be83e:     	jmp	0x1415be869 <.text+0x15bd869>
+1415be840:     	movq	0x78(%rax), %rax
+1415be844:     	cmpq	%rcx, %rax
+1415be847:     	movq	%rax, %rcx
+1415be84a:     	je	0x1415be941 <.text+0x15bd941>
+1415be850:     	testb	$0x1, %cl
+1415be853:     	je	0x1415be7e0 <.text+0x15bd7e0>
+1415be855:     	pause
+1415be857:     	jmp	0x1415be7e0 <.text+0x15bd7e0>
+1415be859:     	movq	(%rsp), %rax
+1415be85d:     	movq	$-0x1, (%rax)
+1415be864:     	jmp	0x1415be94c <.text+0x15bd94c>
+1415be869:     	movl	%r8d, %eax
+1415be86c:     	andl	$0x3, %eax
+1415be86f:     	cmpq	$0x2, %rax
+1415be873:     	sete	%cl
+1415be876:     	addb	%cl, %cl
+1415be878:     	cmpq	$0x1, %rax
+1415be87c:     	movzbl	%cl, %eax
+1415be87f:     	movl	$0x1, %edx
+1415be884:     	cmovnel	%eax, %edx
+1415be887:     	movl	%r8d, %ebp
+1415be88a:     	andl	$0x4, %ebp
+1415be88d:     	shrl	$0x2, %ebp
+1415be890:     	movq	(%rsp), %rax
+1415be894:     	movq	%rbp, (%rax)
+1415be897:     	movq	%r13, 0x8(%rax)
+1415be89b:     	movl	%r8d, %ecx
+1415be89e:     	andl	$0x8, %ecx
+1415be8a1:     	shrl	$0x3, %ecx
+1415be8a4:     	movq	%rcx, 0x10(%rax)
+1415be8a8:     	movq	%r12, 0x18(%rax)
+1415be8ac:     	movl	%r8d, %ecx
+1415be8af:     	andl	$0x10, %ecx
+1415be8b2:     	shrl	$0x4, %ecx
+1415be8b5:     	movq	%rcx, 0x20(%rax)
+1415be8b9:     	movq	%r15, 0x28(%rax)
+1415be8bd:     	movl	%r8d, %ecx
+1415be8c0:     	andl	$0x20, %ecx
+1415be8c3:     	shrl	$0x5, %ecx
+1415be8c6:     	movq	%rcx, 0x30(%rax)
+1415be8ca:     	movq	%r14, 0x38(%rax)
+1415be8ce:     	movl	%r8d, %ecx
+1415be8d1:     	andl	$0x40, %ecx
+1415be8d4:     	shrl	$0x6, %ecx
+1415be8d7:     	movq	%rcx, 0x40(%rax)
+1415be8db:     	movq	%rbx, 0x48(%rax)
+1415be8df:     	movl	%r8d, %ecx
+1415be8e2:     	shrl	$0x8, %ecx
+1415be8e5:     	andl	$0x1, %ecx
+1415be8e8:     	movq	%rcx, 0x50(%rax)
+1415be8ec:     	movq	%rdi, 0x58(%rax)
+1415be8f0:     	movzbl	%r8b, %ecx
+1415be8f4:     	shrl	$0x7, %ecx
+1415be8f7:     	movq	%rcx, 0x60(%rax)
+1415be8fb:     	movq	%rsi, 0x68(%rax)
+1415be8ff:     	movl	%r8d, %ecx
+1415be902:     	shrl	$0x9, %ecx
+1415be905:     	andl	$0x1, %ecx
+1415be908:     	movq	%rcx, 0x70(%rax)
+1415be90c:     	movq	%r10, 0x78(%rax)
+1415be910:     	movq	%r11, 0x80(%rax)
+1415be917:     	shrl	$0xa, %r8d
+1415be91b:     	andl	$0x1, %r8d
+1415be91f:     	movq	%r8, 0x88(%rax)
+1415be926:     	movq	%r9, 0x90(%rax)
+1415be92d:     	movq	0x8(%rsp), %rcx
+1415be932:     	movq	%rcx, 0x98(%rax)
+1415be939:     	movb	%dl, 0xa0(%rax)
+1415be93f:     	jmp	0x1415be94c <.text+0x15bd94c>
+1415be941:     	movq	(%rsp), %rax
+1415be945:     	movq	$0x2, (%rax)
+1415be94c:     	addq	$0x10, %rsp
+1415be950:     	popq	%rbx
+1415be951:     	popq	%rbp
+1415be952:     	popq	%rdi
+1415be953:     	popq	%rsi
+1415be954:     	popq	%r12
+1415be956:     	popq	%r13
+1415be958:     	popq	%r14
+1415be95a:     	popq	%r15
+1415be95c:     	retq
+1415be95d:     	int3
+1415be95e:     	int3
+1415be95f:     	int3

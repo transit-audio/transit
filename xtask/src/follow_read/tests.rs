@@ -1,0 +1,272 @@
+//! The rules of `cargo xtask follow-read` on listings kept as files, and each rule broken in one of them.
+//!
+//! `windows-x86_64.txt` is the read in a linked release program, as the gate printed it. The `probe-*` files are the
+//! same loop over the library's single attempt compiled by itself for the other targets and disassembled from the
+//! object file: they show how the disassembler prints each target, not what those programs hold.
+
+use super::listing::{Arch, Instruction, arch_of, instructions};
+use super::rules::{Shape, judge, leaving};
+use super::{CALLBACK, Options, READ, Symbols, callback_calls, options};
+
+const WINDOWS: &str = include_str!("../../tests/fixtures/follow_read/windows-x86_64.txt");
+const LINUX_X86_64: &str = include_str!("../../tests/fixtures/follow_read/probe-x86_64-unknown-linux-gnu.txt");
+const MACOS_X86_64: &str = include_str!("../../tests/fixtures/follow_read/probe-x86_64-apple-darwin.txt");
+const LINUX_ARM64: &str = include_str!("../../tests/fixtures/follow_read/probe-aarch64-unknown-linux-gnu.txt");
+const MACOS_ARM64: &str = include_str!("../../tests/fixtures/follow_read/probe-aarch64-apple-darwin.txt");
+
+/// What the symbols of these tests call the addresses outside the listings.
+fn name_of(address: u64) -> Option<String> {
+    match address {
+        0x1000 => Some("__chkstk".into()),
+        0x2000 => Some("__aarch64_ldadd8_acq_rel".into()),
+        0x3000 => Some("_RNvNtCs1_3std6thread9yield_now".into()),
+        _ => None,
+    }
+}
+
+fn judged(listing: &str) -> Result<Shape, Vec<String>> {
+    let arch = arch_of(listing).unwrap();
+    judge(arch, &instructions(arch, listing).unwrap(), &name_of)
+}
+
+/// `listing` with the one instruction `from` written as `to`. The address stays.
+fn with(listing: &str, from: &str, to: &str) -> String {
+    assert_eq!(listing.matches(from).count(), 1, "{from:?} is in the listing once");
+    listing.replacen(from, to, 1)
+}
+
+#[test]
+fn the_read_of_every_target_passes() {
+    for (name, listing, arch, step) in [
+        ("windows", WINDOWS, Arch::X86_64, "1415be7e0: decq %rbp"),
+        ("linux x86-64", LINUX_X86_64, Arch::X86_64, "20: decl %edx"),
+        ("macos x86-64", MACOS_X86_64, Arch::X86_64, "20: decl %edx"),
+        ("linux arm64", LINUX_ARM64, Arch::Arm64, "c: subs w10, w10, #0x1"),
+        ("macos arm64", MACOS_ARM64, Arch::Arm64, "c: subs w10, w10, #0x1"),
+    ] {
+        assert_eq!(arch_of(listing), Ok(arch), "{name}");
+        let shape = judged(listing).unwrap_or_else(|problems| panic!("{name}: {problems:#?}"));
+        assert_eq!((shape.step.as_str(), shape.pauses), (step, 1), "{name}");
+        assert!(shape.in_loop > 10 && shape.in_loop < shape.reached, "{name}: {shape:?}");
+    }
+}
+
+/// Each line: the instruction to change, what it becomes and the problem that names it.
+const X86_64_BROKEN: &[(&str, &str, &str)] = &[
+    ("movq\t0x80(%rax), %r8", "callq\t0x3000 <.text+0x2000>", "a call, to _RNvNtCs1_3std6thread9yield_now"),
+    ("movq\t0x80(%rax), %r8", "callq\t0x1000 <.text>", "a call, to __chkstk (a stack probe)"),
+    ("movq\t0x80(%rax), %r8", "callq\t*%r8", "a call, to an address held in a register or memory"),
+    ("movq\t0x80(%rax), %r8", "callq\t*0x1234(%rip)", "a call, to an address held in a register or memory"),
+    // As the disassembler prints it: the prefix on a line of its own.
+    ("movq\t0x80(%rax), %r8", "lock\n1415be7f2:     \tincq\t0x80(%rax)", "1415be7f1: lock incq 0x80(%rax): a locked instruction"),
+    ("movq\t0x80(%rax), %r8", "lock\n1415be7f2:     \tcmpxchgq\t%r8, 0x80(%rax)", "a locked instruction"),
+    ("movq\t0x80(%rax), %r8", "lock\t\tincq\t0x80(%rax)", "1415be7f1: lock incq 0x80(%rax): a locked instruction"),
+    ("movq\t0x80(%rax), %r8", "cmpxchgq\t%r8, 0x80(%rax)", "a compare and exchange"),
+    ("movq\t0x80(%rax), %r8", "xchgq\t%r8, 0x80(%rax)", "an exchange with memory"),
+    ("movq\t0x80(%rax), %r8", "xaddq\t%r8, 0x80(%rax)", "an exchange and add"),
+    ("movq\t0x80(%rax), %r8", "syscall", "a system call"),
+    ("jmp\t0x1415be869 <.text+0x15bd869>", "jmp\t0x3000 <.text+0x2000>", "a jump out of the function, to _RNvNtCs1_3std6thread9yield_now"),
+    ("je\t0x1415be941 <.text+0x15bd941>", "je\t0x1415be942 <.text+0x15bd942>", "a branch out of the function, to 1415be942"),
+    ("jmp\t0x1415be869 <.text+0x15bd869>", "jmpq\t*%rax", "a jump through a register or memory"),
+    ("movl\t$0x10, %ebp", "movl\t$0x11, %ebp", "the count does not start at 16 before the loop (starts found: [17])"),
+    ("movl\t$0x10, %ebp", "xorl\t%ebp, %ebp", "the count does not start at 16 before the loop (starts found: [])"),
+    ("pause", "nop", "no pause hint in the loop"),
+    ("decq\t%rbp", "addq\t$0x1, %rbp", "a loop that no count ends"),
+    ("je\t0x1415be859 <.text+0x15bd859>", "jb\t0x1415be859 <.text+0x15bd859>", "the count is not tested for zero right after its step"),
+    ("movq\t0x20(%rax), %r13", "movq\t0x20(%rax), %rbp", "movq 0x20(%rax), %rbp: names the register of the count inside the loop"),
+    ("movq\t0x20(%rax), %r13", "movl\t$0x10, %ebp", "movl $0x10, %ebp: names the register of the count inside the loop"),
+];
+
+const ARM64_BROKEN: &[(&str, &str, &str)] = &[
+    ("add\tx12, x9, #0x80", "bl\t0x2000 <__aarch64_ldadd8_acq_rel>", "a call, to __aarch64_ldadd8_acq_rel (an outlined atomic helper)"),
+    ("add\tx12, x9, #0x80", "bl\t0x1000 <__chkstk>", "a call, to __chkstk (a stack probe)"),
+    ("add\tx12, x9, #0x80", "blr\tx16", "a call, to an address held in a register or memory"),
+    ("add\tx12, x9, #0x80", "ldxr\tx12, [x9]", "an exclusive or atomic read-modify-write instruction"),
+    ("add\tx12, x9, #0x80", "ldaxr\tx12, [x9]", "an exclusive or atomic read-modify-write instruction"),
+    ("add\tx12, x9, #0x80", "stxr\tw13, x12, [x9]", "an exclusive or atomic read-modify-write instruction"),
+    ("add\tx12, x9, #0x80", "stlxr\tw13, x12, [x9]", "an exclusive or atomic read-modify-write instruction"),
+    ("add\tx12, x9, #0x80", "casal\tx12, x13, [x9]", "an exclusive or atomic read-modify-write instruction"),
+    ("add\tx12, x9, #0x80", "swpal\tx12, x13, [x9]", "an exclusive or atomic read-modify-write instruction"),
+    ("add\tx12, x9, #0x80", "ldaddal\tx12, x13, [x9]", "an exclusive or atomic read-modify-write instruction"),
+    ("add\tx12, x9, #0x80", "ldsetal\tx12, x13, [x9]", "an exclusive or atomic read-modify-write instruction"),
+    ("add\tx12, x9, #0x80", "svc\t#0", "a system call"),
+    ("b\t0xd0 <", "b\t0x2000 <", "a jump out of the function, to __aarch64_ldadd8_acq_rel (an outlined atomic helper)"),
+    ("b\t0xd0 <", "br\tx16 <", "a jump through a register or memory"),
+    ("mov\tw10, #0x10", "mov\tw10, #0x11", "the count does not start at 16 before the loop (starts found: [17])"),
+    ("isb", "nop", "no pause hint in the loop"),
+    ("subs\tw10, w10, #0x1", "adds\tw10, w10, #0x1", "a loop that no count ends"),
+    ("b.eq\t0xc4 <", "b.lo\t0xc4 <", "the count is not tested for zero right after its step"),
+    ("subs\tw10, w10, #0x1", "sub\tw10, w10, #0x1", "the count is not tested for zero right after its step"),
+    ("add\tx12, x9, #0x80", "add\tx10, x9, #0x80", "add x10, x9, #0x80: names the register of the count inside the loop"),
+];
+
+fn breaks(listing: &str, broken: &[(&str, &str, &str)]) {
+    for (from, to, problem) in broken {
+        let problems = judged(&with(listing, from, to)).expect_err(&format!("{to} passed"));
+        assert!(problems.iter().any(|p| p.contains(problem)), "{to}: {problems:#?}");
+    }
+}
+
+#[test]
+fn each_rule_broken_fails_on_x86_64() {
+    breaks(WINDOWS, X86_64_BROKEN);
+}
+
+#[test]
+fn each_rule_broken_fails_on_arm64() {
+    breaks(LINUX_ARM64, ARM64_BROKEN);
+}
+
+/// A second loop beside the counted one: the way back after the pause no longer passes the step of the count.
+#[test]
+fn an_inner_loop_fails_on_both_processors() {
+    let x86 = with(WINDOWS, "jmp\t0x1415be7e0 <.text+0x15bd7e0>", "jmp\t0x1415be850 <.text+0x15bd850>");
+    let arm = with(LINUX_ARM64, "b\t0xc <", "b\t0xb8 <");
+    for listing in [x86, arm] {
+        let problems = judged(&listing).unwrap_err();
+        assert!(problems.iter().any(|p| p.contains("a loop that no count ends")), "{problems:#?}");
+    }
+}
+
+#[test]
+fn a_read_with_no_loop_fails() {
+    let once = with(WINDOWS, "je\t0x1415be7e0 <.text+0x15bd7e0>", "je\t0x1415be859 <.text+0x15bd859>");
+    let problems = judged(&with(&once, "jmp\t0x1415be7e0 <.text+0x15bd7e0>", "jmp\t0x1415be859 <.text+0x15bd859>")).unwrap_err();
+    assert!(problems.iter().any(|p| p.contains("no loop")), "{problems:#?}");
+}
+
+/// The ordered loads of ARM64 are plain loads; only their exclusive and read-modify-write relatives are refused.
+#[test]
+fn the_ordered_loads_of_arm64_are_allowed() {
+    assert!(judged(&with(LINUX_ARM64, "ldar\tx11, [x11]", "ldapr\tx11, [x11]")).is_ok());
+}
+
+/// What follows the function in the listing is not the function: the entry does not reach it.
+#[test]
+fn only_what_the_entry_reaches_is_judged() {
+    let neighbor = format!(
+        "{WINDOWS}\n1415be960:\tcallq\t0x3000 <.text+0x2000>\n1415be965:\tlock\n1415be966:\tincq\t(%rax)\n1415be969:\tjmp\t0x1415be960 <.text+0x15bd960>\n"
+    );
+    assert!(judged(&neighbor).is_ok());
+    // The same instruction where the entry reaches it.
+    assert!(judged(&with(WINDOWS, "movq\t0x80(%rax), %r8", "lock\n1415be7f2:     \tincq\t(%rax)")).is_err());
+}
+
+#[test]
+fn a_listing_that_ends_before_the_function_fails() {
+    let cut = WINDOWS.split("1415be941:").next().unwrap();
+    let problems = judged(cut).unwrap_err();
+    assert!(problems.iter().any(|p| p.contains("out of the function")), "{problems:#?}");
+    let cut = WINDOWS.split("1415be95c:").next().unwrap();
+    let problems = judged(cut).unwrap_err();
+    assert!(problems.iter().any(|p| p.contains("the listing ends here, before the function does")), "{problems:#?}");
+}
+
+#[test]
+fn a_listing_is_read_line_by_line() {
+    // The second and third lines are a locked add as the disassembler printed it from a linked program: the prefix
+    // has a line and an address of its own.
+    let text = "C:/a/transit.exe:\tfile format coff-x86-64\n\nDisassembly of section .text:\n\n0000000140001000 <.text>:\n\
+                14152f430:     \tmovq\t%rcx, (%rsp)\n14152f434:     \tlock\n14152f435:     \tincq\t0x2005404(%rip)         # 0x143534840\n\
+                14152f43c:     \tlock\t\tcmpxchgq\t%rcx, (%rdx)\n";
+    let code = instructions(Arch::X86_64, text).unwrap();
+    let shown: Vec<String> = code.iter().map(Instruction::text).collect();
+    assert_eq!(shown, ["14152f430: movq %rcx, (%rsp)", "14152f434: lock incq 0x2005404(%rip)", "14152f43c: lock cmpxchgq %rcx, (%rdx)"]);
+    assert_eq!((code[1].prefixes.as_slice(), code[1].mnemonic.as_str()), (["lock".to_string()].as_slice(), "incq"));
+    assert!(instructions(Arch::X86_64, "14152f434:     \tlock\n").unwrap_err().contains("lock with no instruction after it"));
+
+    let arm = "       4:      \tmov\tw10, #0x10              // =16\n       8:      \tmov\tw10, #0x10              ; =16\n";
+    let shown: Vec<String> = instructions(Arch::Arm64, arm).unwrap().iter().map(Instruction::text).collect();
+    assert_eq!(shown, ["4: mov w10, #0x10", "8: mov w10, #0x10"]);
+
+    for (format, arch) in [
+        ("coff-x86-64", Some(Arch::X86_64)),
+        ("elf64-x86-64", Some(Arch::X86_64)),
+        ("mach-o 64-bit x86-64", Some(Arch::X86_64)),
+        ("elf64-littleaarch64", Some(Arch::Arm64)),
+        ("mach-o arm64", Some(Arch::Arm64)),
+        ("coff-arm64", Some(Arch::Arm64)),
+        ("elf32-littlearm", None),
+    ] {
+        assert_eq!(arch_of(&format!("a:\tfile format {format}\n")).ok(), arch, "{format}");
+    }
+    assert!(arch_of("no such line").is_err());
+}
+
+/// The read by its symbol, in both manglings, on every system; and what is not the read.
+#[test]
+fn the_read_is_found_by_its_symbol() {
+    let v0 = "_RNvMs2_NtNtNtCshOnipcXAQi1_16transit_playback6player5audio11follow_slotNtB5_10FollowSlot4read";
+    let legacy = "_ZN16transit_playback6player5audio11follow_slot10FollowSlot4read17h0123456789abcdefE";
+    for symbol in [v0.to_string(), format!("_{v0}"), format!("{v0}.llvm.10078235722989276482"), legacy.to_string(), format!("_{legacy}")] {
+        assert!(READ.is(&symbol), "{symbol}");
+    }
+    for symbol in [
+        "_RNvMs2_NtNtNtCshOnipcXAQi1_16transit_playback6player5audio11follow_slotNtB5_10FollowSlot8rendered",
+        "_RNvMs2_NtNtNtCshOnipcXAQi1_16transit_playback6player5audio11follow_slotNtB5_10FollowSlot9read_over",
+        // A closure in it.
+        "_RNCNvMs2_NtNtNtCshOnipcXAQi1_16transit_playback6player5audio11follow_slotNtB7_10FollowSlot4read0Bb_",
+        "_ZN16transit_playback6player5audio11follow_slot10FollowSlot4read28_$u7b$$u7b$closure$u7d$$u7d$17h0123456789abcdefE",
+        "_RNvMs0_NtNtNtCshOnipcXAQi1_16transit_playback6player5audio11follow_slotNtB5_12FollowWriter7publish",
+        // Another module's.
+        "_RNvMs2_NtNtNtCshOnipcXAQi1_16transit_playback6player6follow11follow_slotNtB5_10FollowSlot4read",
+    ] {
+        assert!(!READ.is(symbol), "{symbol}");
+    }
+    // The callback's side: an instance of the generic `step`, and `adopt` should it have a function of its own.
+    let step = "_RINvMs1_NtNtNtCshOnipcXAQi1_16transit_playback6player5audio6followNtB6_6Follow4stepNCNvMs3_B6_NtB8_5Audio15follow_boundarys0_0EBc_";
+    let adopt = "_RNvMs1_NtNtNtCshOnipcXAQi1_16transit_playback6player5audio6followNtB5_6Follow5adopt";
+    let rate = "_RNvMs1_NtNtNtCshOnipcXAQi1_16transit_playback6player5audio6followNtB5_6Follow4rate";
+    assert!(CALLBACK.within(step) && CALLBACK.within(adopt) && !CALLBACK.within(rate) && !CALLBACK.within(v0));
+}
+
+#[test]
+fn symbols_are_read_from_a_symbol_listing_and_from_a_linker_map() {
+    let nm = "0000000000401000 T main\n0000000000401040 t _RNvCs1_1a4read\n                 U malloc\n0000000000404000 D DATA\n\
+              0000000000401040 t $x.1\n0000000000401100 W weak\n";
+    let symbols = Symbols::from_nm(nm);
+    assert_eq!(symbols.0, [(0x40_1000, "main".to_string()), (0x40_1040, "_RNvCs1_1a4read".to_string()), (0x40_1100, "weak".to_string())]);
+    assert_eq!((symbols.end(0x40_1040, 0x1000), symbols.end(0x40_1040, 0x80), symbols.end(0x40_1100, 0x1000)), (0x40_1100, 0x40_10c0, 0x40_2100));
+    assert_eq!((symbols.name_at(0x40_1000).as_deref(), symbols.name_at(0x40_1001)), (Some("main"), None));
+
+    let map = " transit\n\n Timestamp is 6b3753b3 (Fri Jan  1 02:20:19 2027)\n\n Preferred load address is 0000000140000000\n\n \
+               Start         Length     Name                   Class\n 0001:00000000 027be890H .text                   CODE\n\n  \
+               Address         Publics by Value              Rva+Base               Lib:Object\n\n \
+               0000:00000000       __guard_flags              0000000000010500     <absolute>\n \
+               0001:015bd7c0       read_symbol 00000001415be7c0 f   a.o\n 0001:015bd960       rendered 00000001415be960 f   a.o\n\n \
+               entry point at        0001:02812460\n\n Static symbols\n\n 0001:015bd900       local 00000001415be900 f   a.o\n";
+    let symbols = Symbols::from_map(map);
+    let expected = [(0x1_415b_e7c0, "read_symbol".to_string()), (0x1_415b_e900, "local".to_string()), (0x1_415b_e960, "rendered".to_string())];
+    assert_eq!(symbols.0, expected);
+    assert_eq!(symbols.end(0x1_415b_e7c0, 0x1000), 0x1_415b_e900);
+}
+
+#[test]
+fn the_callbacks_side_must_call_the_read_and_hold_no_copy() {
+    let read = [0x1_415b_e7c0];
+    assert_eq!(callback_calls(&read, &[("step", vec![0x10, 0x1_415b_e7c0], false)]), Ok(()));
+    assert_eq!(callback_calls(&read, &[("adopt", vec![0x1_415b_e7c0], false), ("step", vec![0x10], false)]), Ok(()));
+    let no_call = callback_calls(&read, &[("step", vec![0x10], false)]).unwrap_err();
+    assert!(no_call.starts_with("no call of the read in step"), "{no_call}");
+    let copy = callback_calls(&read, &[("step", vec![0x1_415b_e7c0], true)]).unwrap_err();
+    assert!(copy.starts_with("step holds a pause hint of its own"), "{copy}");
+    let none = callback_calls(&read, &[]).unwrap_err();
+    assert!(none.starts_with("no symbol of Follow::adopt or Follow::step"), "{none}");
+
+    // What a function's listing gives for that: the read of these files leaves for nowhere and pauses.
+    let code = instructions(Arch::X86_64, WINDOWS).unwrap();
+    assert_eq!(leaving(Arch::X86_64, &code), (vec![], true));
+    let calling = with(WINDOWS, "pause", "callq\t0x1415b39c0 <.text+0x15b29c0>");
+    assert_eq!(leaving(Arch::X86_64, &instructions(Arch::X86_64, &calling).unwrap()), (vec![0x1_415b_39c0], false));
+}
+
+#[test]
+fn the_options_are_read() {
+    let of = |args: &[&str]| options(&args.iter().map(ToString::to_string).collect::<Vec<_>>());
+    assert_eq!(of(&[]), Ok(Options::default()));
+    assert_eq!(of(&["--features", "transit/native-jack"]), Ok(Options { features: Some("transit/native-jack".into()), ..Options::default() }));
+    assert_eq!(of(&["--binary", "a", "--map", "b"]), Ok(Options { binary: Some("a".into()), map: Some("b".into()), features: None }));
+    for refused in [&["--map", "b"][..], &["--binary"], &["--binary", "a", "--features", "f"], &["--other", "x"], &["a"]] {
+        assert!(of(refused).is_err(), "{refused:?}");
+    }
+}

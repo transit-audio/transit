@@ -1,4 +1,4 @@
-//! `cargo xtask <ci|layers|file-size|temp-dirs|assets|timing|rt-targets|audio-bench|ico|help|indexes|feature-leaks|ci-filters>` — repository gates.
+//! `cargo xtask <ci|layers|file-size|temp-dirs|assets|timing|rt-targets|audio-bench|ico|help|indexes|feature-leaks|ci-filters|follow-read>` — repository gates.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -6,6 +6,7 @@ mod ci_path_filters;
 mod doc_links;
 mod feature_leaks;
 mod file_size;
+mod follow_read;
 mod help;
 mod ico;
 mod indexes;
@@ -453,6 +454,7 @@ fn main() -> ExitCode {
             "indexes",
             "feature-leaks",
             "ci-filters",
+            "follow-read",
         ]
         .contains(g)
     }) {
@@ -467,13 +469,14 @@ fn main() -> ExitCode {
         Some("help") => help::run(&root(), args.get(1..).unwrap_or(&[])),
         Some("indexes") => indexes::run(&root(), args.get(1..).unwrap_or(&[])),
         Some("ci-filters") => ci_path_filters::run(&root()),
+        Some("follow-read") => follow_read::run(args.get(1..).unwrap_or(&[]), &cargo_command),
         Some("assets") => assets(),
         Some("timing") => timing::run(&root()),
         Some("rt-targets") => rt_targets(),
         Some("audio-bench") => audio_bench(args.get(1..).unwrap_or(&[])),
         Some("feature-leaks") => feature_leaks(),
         Some("ico") => ico::run(args.get(1..).unwrap_or(&[])),
-        _ => Err("usage: cargo xtask <ci|layers|file-size|temp-dirs|assets|timing|rt-targets|audio-bench|ico|help|indexes|feature-leaks|ci-filters>"
+        _ => Err("usage: cargo xtask <ci|layers|file-size|temp-dirs|assets|timing|rt-targets|audio-bench|ico|help|indexes|feature-leaks|ci-filters|follow-read>"
             .into()),
     };
     match r {

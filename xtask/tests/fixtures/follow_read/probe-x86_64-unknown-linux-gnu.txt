@@ -1,0 +1,77 @@
+probe.o:	file format elf64-x86-64
+Disassembly of section .text._RNvCsjG8RT04T8ad_5probe15probe_slot_read:
+0000000000000000 <_RNvCsjG8RT04T8ad_5probe15probe_slot_read>:
+       0:      	pushq	%rbp
+       1:      	pushq	%r15
+       3:      	pushq	%r14
+       5:      	pushq	%r13
+       7:      	pushq	%r12
+       9:      	pushq	%rbx
+       a:      	movq	%rdi, -0x10(%rsp)
+       f:      	movq	(%rsi), %rcx
+      12:      	movl	$0x10, %edx
+      17:      	jmp	0x24 <_RNvCsjG8RT04T8ad_5probe15probe_slot_read+0x24>
+      19:      	nopl	(%rax)
+      20:      	decl	%edx
+      22:      	je	0x9a <_RNvCsjG8RT04T8ad_5probe15probe_slot_read+0x9a>
+      24:      	movq	0x78(%rcx), %rsi
+      28:      	testb	$0x1, %sil
+      2c:      	jne	0x90 <_RNvCsjG8RT04T8ad_5probe15probe_slot_read+0x90>
+      2e:      	movq	0x80(%rcx), %rax
+      35:      	testq	%rax, %rax
+      38:      	je	0x7d <_RNvCsjG8RT04T8ad_5probe15probe_slot_read+0x7d>
+      3a:      	movq	0x10(%rcx), %rdi
+      3e:      	movq	0x18(%rcx), %r8
+      42:      	movq	0x20(%rcx), %r9
+      46:      	movq	0x28(%rcx), %r10
+      4a:      	movq	0x30(%rcx), %r11
+      4e:      	movq	0x38(%rcx), %rbx
+      52:      	movq	0x40(%rcx), %r14
+      56:      	movq	0x48(%rcx), %r15
+      5a:      	movq	0x50(%rcx), %r12
+      5e:      	movq	0x58(%rcx), %r13
+      62:      	movq	0x60(%rcx), %rbp
+      66:      	movq	0x68(%rcx), %rax
+      6a:      	movq	%rax, -0x8(%rsp)
+      6f:      	movq	0x78(%rcx), %rax
+      73:      	cmpq	%rsi, %rax
+      76:      	movq	%rax, %rsi
+      79:      	jne	0x90 <_RNvCsjG8RT04T8ad_5probe15probe_slot_read+0x90>
+      7b:      	jmp	0xa8 <_RNvCsjG8RT04T8ad_5probe15probe_slot_read+0xa8>
+      7d:      	movq	0x78(%rcx), %rax
+      81:      	cmpq	%rsi, %rax
+      84:      	movq	%rax, %rsi
+      87:      	je	0xeb <_RNvCsjG8RT04T8ad_5probe15probe_slot_read+0xeb>
+      89:      	nopl	(%rax)
+      90:      	testb	$0x1, %sil
+      94:      	je	0x20 <_RNvCsjG8RT04T8ad_5probe15probe_slot_read+0x20>
+      96:      	pause
+      98:      	jmp	0x20 <_RNvCsjG8RT04T8ad_5probe15probe_slot_read+0x20>
+      9a:      	movq	-0x10(%rsp), %rax
+      9f:      	movq	$0x2, (%rax)
+      a6:      	jmp	0xf7 <_RNvCsjG8RT04T8ad_5probe15probe_slot_read+0xf7>
+      a8:      	movq	-0x10(%rsp), %rax
+      ad:      	movq	$0x1, (%rax)
+      b4:      	movq	%rdi, 0x8(%rax)
+      b8:      	movq	%r8, 0x10(%rax)
+      bc:      	movq	%r9, 0x18(%rax)
+      c0:      	movq	%r10, 0x20(%rax)
+      c4:      	movq	%r11, 0x28(%rax)
+      c8:      	movq	%rbx, 0x30(%rax)
+      cc:      	movq	%r14, 0x38(%rax)
+      d0:      	movq	%r15, 0x40(%rax)
+      d4:      	movq	%r12, 0x48(%rax)
+      d8:      	movq	%r13, 0x50(%rax)
+      dc:      	movq	%rbp, 0x58(%rax)
+      e0:      	movq	-0x8(%rsp), %rcx
+      e5:      	movq	%rcx, 0x60(%rax)
+      e9:      	jmp	0xf7 <_RNvCsjG8RT04T8ad_5probe15probe_slot_read+0xf7>
+      eb:      	movq	-0x10(%rsp), %rax
+      f0:      	movq	$0x0, (%rax)
+      f7:      	popq	%rbx
+      f8:      	popq	%r12
+      fa:      	popq	%r13
+      fc:      	popq	%r14
+      fe:      	popq	%r15
+     100:      	popq	%rbp
+     101:      	retq
