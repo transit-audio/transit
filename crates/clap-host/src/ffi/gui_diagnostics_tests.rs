@@ -60,24 +60,43 @@ fn request_show(link: &GuiLink) {
 /// Set in the run of a window test on its private `Xvfb`.
 #[cfg(target_os = "linux")]
 const ON_PRIVATE_XVFB: &str = "TRANSIT_CLAP_EDITOR_ON_PRIVATE_XVFB";
-/// Runs `test`, which maps a top-level window, again on a private `Xvfb` as the XEmbed test does
-/// (E74); false where the caller runs it itself: in that run, without `Xvfb`, or not on Linux.
-fn rerun_on_private_xvfb(test: &str) -> bool {
-    #[cfg(target_os = "linux")]
-    if std::env::var_os(ON_PRIVATE_XVFB).is_none()
-        && let Some(xvfb) = transit_test_support::xvfb::PrivateXvfb::start()
-    {
-        let module = module_path!().split_once("::").map_or(module_path!(), |(_, path)| path);
-        let args = [format!("{module}::{test}"), "--exact".into(), "--nocapture".into(), "--test-threads=1".into()];
-        let status = xvfb.rerun_current_exe(&args, ON_PRIVATE_XVFB);
-        assert!(status.success(), "{test} failed on its private Xvfb; its output is in the test log above");
-        return true;
-    }
-    let _ = test;
-    false
+/// Whether the calling test of this module, named `test`, goes on to open its editor window in
+/// this run ([`on_its_own_display`]).
+fn opens_a_window(test: &str) -> bool {
+    let module = module_path!().split_once("::").map_or(module_path!(), |(_, path)| path);
+    on_its_own_display(&format!("{module}::{test}"))
 }
-fn window_available() -> bool {
-    cfg!(windows) || std::env::var_os("DISPLAY").is_some()
+/// Whether the calling test, `name` to the test harness, goes on to open its editor window in this
+/// run. The host window of an embedded editor is a real one, and on Linux a test has it on a
+/// server of its own: the test binary runs again with only this test on a private `Xvfb`, with no
+/// window manager and no other client (#697, E74), and the run that started it has nothing left to
+/// do. The display the tests were started on is never used: it is the machine's, and whether it
+/// answers is not the test's to decide. True in the run on the private server and on Windows;
+/// false with a message where there is no `Xvfb`.
+fn on_its_own_display(name: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os(ON_PRIVATE_XVFB).is_some() {
+            return true;
+        }
+        // A name that is not the test's would run nothing on the private server and pass.
+        let thread = std::thread::current();
+        assert!(thread.name().is_none_or(|thread| thread == "main" || thread == name), "{name} is not the running test");
+        let Some(xvfb) = transit_test_support::xvfb::PrivateXvfb::start() else {
+            eprintln!("{name}: skipped: no Xvfb (install xvfb)");
+            return false;
+        };
+        let args = [name.to_owned(), "--exact".into(), "--nocapture".into(), "--test-threads=1".into()];
+        let status = xvfb.rerun_current_exe(&args, ON_PRIVATE_XVFB);
+        drop(xvfb);
+        assert!(status.success(), "{name} failed on its private Xvfb ({args:?}); its output is in the test log above");
+        false
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = name;
+        cfg!(windows)
+    }
 }
 #[test]
 fn no_gui_warns_once() {
@@ -95,7 +114,7 @@ fn create_false_warns_once() {
 }
 #[test]
 fn set_parent_false_warns_once() {
-    if window_available() {
+    if opens_a_window("set_parent_false_warns_once") {
         failure("set_parent_false", "set_parent failed");
     }
 }
@@ -103,7 +122,7 @@ fn set_parent_false_warns_once() {
 /// owns the window the GUI is parented in, so the open keeps both and warns once.
 #[test]
 fn show_false_keeps_an_embedded_editor_and_warns_once() {
-    if !window_available() {
+    if !opens_a_window("show_false_keeps_an_embedded_editor_and_warns_once") {
         return;
     }
     let inst = gain("show_false");
@@ -122,7 +141,7 @@ fn show_false_keeps_an_embedded_editor_and_warns_once() {
 /// opened the floating editor instead.
 #[test]
 fn show_false_embedded_does_not_fall_back_to_floating() {
-    if !window_available() {
+    if !opens_a_window("show_false_embedded_does_not_fall_back_to_floating") {
         return;
     }
     let inst = gain("show_false_embedded");
@@ -138,7 +157,7 @@ fn show_false_embedded_does_not_fall_back_to_floating() {
 /// returns false.
 #[test]
 fn show_false_on_a_second_open_raises_the_embedded_editor() {
-    if rerun_on_private_xvfb("show_false_on_a_second_open_raises_the_embedded_editor") || !window_available() {
+    if !opens_a_window("show_false_on_a_second_open_raises_the_embedded_editor") {
         return;
     }
     let inst = gain("gui-embedded");
@@ -158,7 +177,7 @@ fn show_false_on_a_second_open_raises_the_embedded_editor() {
 /// one the plug-in had hidden is visible again, whatever `show` returns.
 #[test]
 fn show_false_at_idle_keeps_an_embedded_editor_visible() {
-    if rerun_on_private_xvfb("show_false_at_idle_keeps_an_embedded_editor_visible") || !window_available() {
+    if !opens_a_window("show_false_at_idle_keeps_an_embedded_editor_visible") {
         return;
     }
     let inst = gain("gui-embedded");
@@ -198,7 +217,7 @@ fn show_false_fails_a_floating_editor_everywhere() {
 /// an embedded open fails and leaves nothing behind.
 #[test]
 fn a_missing_show_fails_an_embedded_editor() {
-    if !window_available() {
+    if !opens_a_window("a_missing_show_fails_an_embedded_editor") {
         return;
     }
     let inst = gain("gui-embedded");
@@ -219,7 +238,7 @@ fn a_missing_show_fails_an_embedded_editor() {
 }
 #[test]
 fn zero_size_warns_once() {
-    if window_available() {
+    if opens_a_window("zero_size_warns_once") {
         failure("zero_size", "zero size");
     }
 }
@@ -246,7 +265,7 @@ fn floating_only_opens_with_one_probe_and_no_warning() {
 #[cfg(target_os = "linux")]
 #[test]
 fn timer_required_paints_only_after_the_host_delivers_its_registered_timer() {
-    if !window_available() {
+    if !opens_a_window("timer_required_paints_only_after_the_host_delivers_its_registered_timer") {
         return;
     }
     let inst = gain("timer_required");
@@ -302,10 +321,6 @@ fn host_passes_until(q: &transit_rt::gui_thread::MessageQueue, inst: &Instance, 
     false
 }
 
-/// Set in the run of the XEmbed test on its private `Xvfb`.
-#[cfg(target_os = "linux")]
-const XEMBED_ON_PRIVATE_XVFB: &str = "TRANSIT_CLAP_XEMBED_ON_PRIVATE_XVFB";
-
 /// Maps a top-level window, so it runs in a process of its own on a
 /// private `Xvfb` (#697): this test binary runs again with only this test, on a display with no
 /// window manager and no other client. On a shared display a window manager configures the
@@ -314,26 +329,13 @@ const XEMBED_ON_PRIVATE_XVFB: &str = "TRANSIT_CLAP_XEMBED_ON_PRIVATE_XVFB";
 /// id: WSLg's Weston reparented it (E74, #346) or configured it with a closed editor frame's late
 /// requests (E74 recurrence, #697). Neither can happen on the private server, so every configure
 /// the fixture sees is the host's or the test's own, and the intruder step fails without the
-/// host's restore. Without `Xvfb` the test runs on `DISPLAY` (CI runs the tests under
-/// `xvfb-run -a`, also without a window manager).
+/// host's restore. Without `Xvfb` the test does not run.
 #[cfg(target_os = "linux")]
 #[test]
 fn xembed_plug_is_mapped_notified_resized_and_unmapped_by_the_host() {
-    if std::env::var_os(XEMBED_ON_PRIVATE_XVFB).is_none()
-        && let Some(xvfb) = transit_test_support::xvfb::PrivateXvfb::start()
-    {
-        let module = module_path!().split_once("::").map_or(module_path!(), |(_, path)| path);
-        let name = format!("{module}::xembed_plug_is_mapped_notified_resized_and_unmapped_by_the_host");
-        let args = [name, "--exact".into(), "--nocapture".into(), "--test-threads=1".into()];
-        let status = xvfb.rerun_current_exe(&args, XEMBED_ON_PRIVATE_XVFB);
-        drop(xvfb);
-        assert!(status.success(), "the XEmbed test failed on its private Xvfb ({args:?}); its output is in the test log above");
-        return;
+    if opens_a_window("xembed_plug_is_mapped_notified_resized_and_unmapped_by_the_host") {
+        xembed_embed_on_this_display();
     }
-    if !window_available() {
-        return;
-    }
-    xembed_embed_on_this_display();
 }
 
 /// The XEmbed test's body, on the display it was given (see the test). The host owns a plug it
@@ -351,8 +353,8 @@ fn xembed_embed_on_this_display() {
         inst.load_state(b"CMD:xembed-report");
         format!("{what}; the fixture printed the plug's state; {ids}")
     };
-    // Mapped, not VIEWABLE: on a display with a window manager (the fallback without `Xvfb`) it
-    // maps the top-level on its own schedule (WSLg's XWM after an idle wake, #289).
+    // Mapped, not VIEWABLE: a window manager maps the top-level on its own schedule (WSLg's XWM
+    // after an idle wake, #289).
     if !host_passes_until(&q, &inst, b"CMD:xembed-embedded") {
         let report = explain("the embed did not complete");
         assert!(inst.load_state(b"CMD:xembed-hosted"), "the plug left the content window (another client, E74); {report}");
