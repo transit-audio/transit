@@ -8,7 +8,7 @@
 //!   are calls, and are named as such;
 //! - no jump through a register or memory, which these rules cannot follow;
 //! - no locked instruction, exchange with memory, compare and exchange, exclusive load or store, or atomic
-//!   read-modify-write, and no system call;
+//!   read-modify-write, no system call, and no instruction that waits for an interrupt or an event;
 //! - no repeated string instruction, which is a loop no count of these rules ends;
 //! - one loop, whose every round passes one step that takes one from a count; the count starts at sixteen, is
 //!   tested for zero right after the step, with one way of that test leaving the loop, and is named by nothing else

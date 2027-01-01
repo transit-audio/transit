@@ -63,6 +63,11 @@ const X86_64_BROKEN: &[(&str, &str, &str)] = &[
     ("movq\t0x80(%rax), %r8", "lock\t\tincq\t0x80(%rax)", "1415be7f1: lock incq 0x80(%rax): a locked instruction"),
     ("movq\t0x80(%rax), %r8", "cmpxchgq\t%r8, 0x80(%rax)", "a compare and exchange"),
     ("movq\t0x80(%rax), %r8", "xchgq\t%r8, 0x80(%rax)", "an exchange with memory"),
+    ("movq\t0x80(%rax), %r8", "xchgq\t0x80(%rax,%rcx,8), %r8", "an exchange with memory"),
+    ("movq\t0x80(%rax), %r8", "xchgq\t%r8, 0x1234", "1415be7f1: xchgq %r8, 0x1234: an exchange with memory"),
+    ("movq\t0x80(%rax), %r8", "xchgq\t%r8, %fs:0x10", "an exchange with memory"),
+    ("movq\t0x80(%rax), %r8", "hlt", "1415be7f1: hlt: a wait for something outside the read"),
+    ("movq\t0x80(%rax), %r8", "mwait", "a wait for something outside the read"),
     ("movq\t0x80(%rax), %r8", "xaddq\t%r8, 0x80(%rax)", "an exchange and add"),
     ("movq\t0x80(%rax), %r8", "syscall", "a system call"),
     ("movq\t0x80(%rax), %r8", "rep\t\tmovsq\t(%rsi), %es:(%rdi)", "1415be7f1: rep movsq (%rsi), %es:(%rdi): a repeated string instruction"),
@@ -94,6 +99,8 @@ const ARM64_BROKEN: &[(&str, &str, &str)] = &[
     ("add\tx12, x9, #0x80", "ldaddal\tx12, x13, [x9]", "an exclusive or atomic read-modify-write instruction"),
     ("add\tx12, x9, #0x80", "ldsetal\tx12, x13, [x9]", "an exclusive or atomic read-modify-write instruction"),
     ("add\tx12, x9, #0x80", "svc\t#0", "a system call"),
+    ("add\tx12, x9, #0x80", "wfe", "20: wfe: a wait for something outside the read"),
+    ("add\tx12, x9, #0x80", "wfi", "a wait for something outside the read"),
     ("b\t0xd0 <", "b\t0x2000 <", "a jump out of the function, to __aarch64_ldadd8_acq_rel (an outlined atomic helper)"),
     ("b\t0xd0 <", "br\tx16 <", "a jump through a register or memory"),
     ("mov\tw10, #0x10", "mov\tw10, #0x11", "the count does not start at 16 before the loop (starts found: [17])"),
@@ -130,6 +137,12 @@ fn an_inner_loop_fails_on_both_processors() {
         let problems = judged(&listing).unwrap_err();
         assert!(problems.iter().any(|p| p.contains("a loop that no count ends")), "{problems:#?}");
     }
+}
+
+/// An exchange of two registers touches no memory and no other thread.
+#[test]
+fn an_exchange_of_two_registers_is_allowed() {
+    assert!(judged(&with(WINDOWS, "movq\t0x80(%rax), %r8", "xchgq\t%r8, %r9")).is_ok());
 }
 
 /// A count whose test stays in the loop both ways ends nothing, however it is stepped.

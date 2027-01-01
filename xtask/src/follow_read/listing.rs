@@ -180,10 +180,13 @@ pub fn forbidden(arch: Arch, i: &Instruction) -> Option<&'static str> {
                 Some("a compare and exchange")
             } else if m.starts_with("xadd") {
                 Some("an exchange and add")
-            } else if m.starts_with("xchg") && i.operands.contains('(') {
+            } else if m.starts_with("xchg") && operands(i).iter().any(|o| register(arch, o).is_none()) {
+                // Memory is whatever is not a register, an absolute address included.
                 Some("an exchange with memory")
             } else if ["syscall", "sysenter", "int"].contains(&m) {
                 Some("a system call")
+            } else if ["hlt", "mwait", "mwaitx", "umwait", "tpause"].contains(&m) {
+                Some("a wait for something outside the read")
             } else {
                 None
             }
@@ -193,6 +196,8 @@ pub fn forbidden(arch: Arch, i: &Instruction) -> Option<&'static str> {
                 Some("an exclusive or atomic read-modify-write instruction")
             } else if ["svc", "hvc", "smc"].contains(&m) {
                 Some("a system call")
+            } else if ["wfe", "wfi", "wfet", "wfit"].contains(&m) {
+                Some("a wait for something outside the read")
             } else {
                 None
             }
