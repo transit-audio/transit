@@ -148,7 +148,10 @@ fn event_of(e: &Emit) -> Event {
     } else if e.ty == T::kPolyPressureEvent as u16 {
         ev.__field0.polyPressure = PolyPressureEvent { channel: ch, pitch, pressure: e.d as f32, noteId: e.c };
     } else if e.ty == T::kLegacyMIDICCOutEvent as u16 {
-        ev.__field0.midiCCOut = LegacyMIDICCOutEvent { controlNumber: e.a as u8, channel: e.b as i8, value: e.c as i8, value2: e.d as i8 };
+        // The binding spells `int8` as the C `char` of the target, signed on some and unsigned on others.
+        let int8 = |v: i8| std::ffi::c_char::from_ne_bytes(v.to_ne_bytes());
+        ev.__field0.midiCCOut =
+            LegacyMIDICCOutEvent { controlNumber: e.a as u8, channel: int8(e.b as i8), value: int8(e.c as i8), value2: int8(e.d as i8) };
     } else if e.ty == T::kNoteExpressionValueEvent as u16 {
         ev.__field0.noteExpressionValue = NoteExpressionValueEvent { typeId: 0, noteId: e.c, value: e.d };
     } else if e.ty == T::kNoteExpressionIntValueEvent as u16 {

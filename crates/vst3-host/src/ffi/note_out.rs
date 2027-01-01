@@ -15,6 +15,12 @@ const LEGACY_POLY_PRESSURE: u8 = 131;
 /// The bus the stage reads: event output bus 0 (every VST3 event bus carries the same types).
 const READ_BUS: i32 = 0;
 
+/// A VST3 `int8` as the signed number the interface means. The binding spells `int8` as the C `char` of the target,
+/// which is signed on some targets and unsigned on others (Linux on ARM64): the byte is read as signed on all.
+fn int8(c: c_char) -> i8 {
+    i8::from_ne_bytes(c.to_ne_bytes())
+}
+
 /// One output event as the plug-in wrote it: its offset in the call (as written) and the event,
 /// its kind by the record's table (ADR 0064, decision 3). Pointer fields (data, text) are never
 /// read.
@@ -51,9 +57,9 @@ pub(crate) fn decode(e: &sv::Event) -> (i64, HostedOut) {
     } else if ty == T::kLegacyMIDICCOutEvent as u16 {
         // SAFETY: as above; tagged a legacy controller output event.
         let c = unsafe { e.__field0.midiCCOut };
-        out.channel = i16::from(c.channel);
+        out.channel = i16::from(int8(c.channel));
         // `value` only: no public document states what `value2` holds (decision 3).
-        out.values = OutValues::Controller { number: c.controlNumber, value: c.value };
+        out.values = OutValues::Controller { number: c.controlNumber, value: int8(c.value) };
         out.kind = match c.controlNumber {
             0..=127 => OutKind::Controller,
             AFTER_TOUCH => OutKind::ChannelPressure,
@@ -173,5 +179,18 @@ mod tests {
         assert_eq!((local, out.kind, out.channel, out.values), (3, OutKind::Controller, 2, OutValues::Controller { number: 7, value: 17 }));
         e.busIndex = 1;
         assert_eq!(decode(&e).1.kind, OutKind::Dropped(OutDrop::OtherOutput));
+    }
+
+    /// The bytes of a legacy controller are signed whatever the C `char` of the target is.
+    #[test]
+    fn a_legacy_controller_reads_its_bytes_as_signed() {
+        let byte = |b: u8| c_char::from_ne_bytes([b]);
+        let mut e = event(sv::Event_::EventTypes_::kLegacyMIDICCOutEvent as u16, 0, 0);
+        e.__field0.midiCCOut = sv::LegacyMIDICCOutEvent { controlNumber: 7, channel: byte(0xFF), value: byte(0x80), value2: 0 };
+        let out = decode(&e).1;
+        assert_eq!((out.channel, out.values), (-1, OutValues::Controller { number: 7, value: -128 }));
+        e.__field0.midiCCOut = sv::LegacyMIDICCOutEvent { controlNumber: 7, channel: byte(0x0F), value: byte(0x7F), value2: 0 };
+        let out = decode(&e).1;
+        assert_eq!((out.channel, out.values), (15, OutValues::Controller { number: 7, value: 127 }));
     }
 }

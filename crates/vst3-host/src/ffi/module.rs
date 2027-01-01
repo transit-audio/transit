@@ -659,7 +659,7 @@ impl Bundle {
     }
 }
 
-/// A `TUID` (`[i8; 16]`) as raw bytes.
+/// A `TUID` (sixteen C `char`, signed or unsigned by the target) as raw bytes.
 pub(super) fn tuid_bytes(t: &sb::TUID) -> [u8; 16] {
     let mut out = [0u8; 16];
     for (o, b) in out.iter_mut().zip(t.iter()) {
