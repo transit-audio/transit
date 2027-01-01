@@ -190,13 +190,16 @@ pub fn judge(arch: Arch, code: &[Instruction], name_of: &dyn Fn(u64) -> Option<S
             None => problems.push("a loop that no count ends: some way round passes no step that takes one from a register".into()),
             Some((n, counter)) => {
                 step_text = code[n].text();
-                if !code.get(n + 1).is_some_and(|after| tests_for_zero(arch, &code[n], after, &counter)) {
+                let tested = code.get(n + 1).is_some_and(|after| tests_for_zero(arch, &code[n], after, &counter));
+                if !tested {
                     problems.push(format!("{step_text}: the count is not tested for zero right after its step"));
                 } else if successors[n + 1].iter().all(|&to| in_loop[to]) {
                     // A test whose two ways both stay in the loop ends nothing: the count would be decoration.
                     problems.push(format!("{}: a loop the count does not end: both ways from its test stay in the loop", code[n + 1].text()));
                 }
-                for other in (0..code.len()).filter(|&m| in_loop[m] && m != n && registers(arch, &code[m]).contains(&counter)) {
+                // The test itself may name the register: on ARM64 a step that sets no flags is tested that way.
+                let test = if tested { Some(n + 1) } else { None };
+                for other in (0..code.len()).filter(|&m| in_loop[m] && m != n && Some(m) != test && registers(arch, &code[m]).contains(&counter)) {
                     problems.push(format!("{}: names the register of the count inside the loop", code[other].text()));
                 }
                 let starts: Vec<i64> = (0..code.len())

@@ -107,6 +107,7 @@ const ARM64_BROKEN: &[(&str, &str, &str)] = &[
     ("isb", "nop", "no pause hint in the loop"),
     ("subs\tw10, w10, #0x1", "adds\tw10, w10, #0x1", "a loop that no count ends"),
     ("b.eq\t0xc4 <", "b.lo\t0xc4 <", "the count is not tested for zero right after its step"),
+    // A step that sets no flags, and a test that reads them.
     ("subs\tw10, w10, #0x1", "sub\tw10, w10, #0x1", "the count is not tested for zero right after its step"),
     ("add\tx12, x9, #0x80", "add\tx10, x9, #0x80", "add x10, x9, #0x80: names the register of the count inside the loop"),
 ];
@@ -137,6 +138,26 @@ fn an_inner_loop_fails_on_both_processors() {
         let problems = judged(&listing).unwrap_err();
         assert!(problems.iter().any(|p| p.contains("a loop that no count ends")), "{problems:#?}");
     }
+}
+
+/// ARM64 may step the count without setting flags and test its register: that test may name the count. A test of
+/// another register, and a count that goes up, are not accepted.
+#[test]
+fn a_count_tested_by_its_register_passes_on_arm64() {
+    let sub = with(LINUX_ARM64, "subs\tw10, w10, #0x1", "sub\tw10, w10, #0x1");
+    let leaves_at_zero = with(&sub, "b.eq\t0xc4 <", "cbz\tw10, 0xc4 <");
+    let shape = judged(&leaves_at_zero).unwrap_or_else(|problems| panic!("{problems:#?}"));
+    assert_eq!((shape.step.as_str(), shape.pauses), ("c: sub w10, w10, #0x1", 1));
+
+    let stays_while_not = "a:\tfile format elf64-littleaarch64\n   0:\tmov\tw10, #0x10 // =16\n   4:\tldr\tx11, [x0]\n   8:\ttbz\tw11, #0x0, 0x1c <f+0x1c>\n   \
+                           c:\tisb\n  10:\tsub\tw10, w10, #0x1\n  14:\tcbnz\tw10, 0x4 <f+0x4>\n  18:\tret\n  1c:\tret\n";
+    assert!(judged(stays_while_not).is_ok());
+
+    let other_register = judged(&with(&sub, "b.eq\t0xc4 <", "cbz\tw11, 0xc4 <")).unwrap_err();
+    assert!(other_register.iter().any(|p| p.contains("the count is not tested for zero right after its step")), "{other_register:#?}");
+    let upward = "a:\tfile format elf64-littleaarch64\n   0:\tmov\tw10, wzr\n   4:\tldr\tx11, [x0]\n   8:\ttbz\tw11, #0x0, 0x20 <f+0x20>\n   c:\tisb\n  \
+                  10:\tadd\tw10, w10, #0x1\n  14:\tcmp\tw10, #0x10\n  18:\tb.ne\t0x4 <f+0x4>\n  1c:\tret\n  20:\tret\n";
+    assert!(judged(upward).unwrap_err().iter().any(|p| p.contains("a loop that no count ends")));
 }
 
 /// The count is loaded with sixteen, and then overwritten before the loop has it.
