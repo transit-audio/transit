@@ -139,6 +139,22 @@ fn an_inner_loop_fails_on_both_processors() {
     }
 }
 
+/// The count is loaded with sixteen, and then overwritten before the loop has it.
+#[test]
+fn a_count_overwritten_before_the_loop_fails() {
+    let x86 = with(WINDOWS, "jmp\t0x1415be7e5 <.text+0x15bd7e5>", "movq\t(%rdx), %rbp");
+    let arm = with(LINUX_ARM64, "b\t0x14 <", "ldr\tx10, [x9] // <");
+    // One way into the loop loads the count and the other does not.
+    let one_way = "a:\tfile format elf64-littleaarch64\n   0:\tcbz\tx1, 0x8 <f+0x8>\n   4:\tmov\tw10, #0x10 // =16\n   8:\tldr\tx11, [x0]\n   \
+                   c:\ttbz\tw11, #0x0, 0x20 <f+0x20>\n  10:\tisb\n  14:\tsubs\tw10, w10, #0x1\n  18:\tb.ne\t0x8 <f+0x8>\n  1c:\tret\n  20:\tret\n";
+    for listing in [x86.as_str(), arm.as_str(), one_way] {
+        let problems = judged(listing).unwrap_err();
+        assert!(problems.iter().any(|p| p.contains("enters the loop with a count that is not the 16 loaded before it")), "{problems:#?}");
+    }
+    // The same small loop with the load on the only way in.
+    assert!(judged(&one_way.replace("cbz\tx1, 0x8 <f+0x8>", "nop")).is_ok());
+}
+
 /// An exchange of two registers touches no memory and no other thread.
 #[test]
 fn an_exchange_of_two_registers_is_allowed() {

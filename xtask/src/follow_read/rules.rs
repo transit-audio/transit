@@ -10,9 +10,9 @@
 //! - no locked instruction, exchange with memory, compare and exchange, exclusive load or store, or atomic
 //!   read-modify-write, no system call, and no instruction that waits for an interrupt or an event;
 //! - no repeated string instruction, which is a loop no count of these rules ends;
-//! - one loop, whose every round passes one step that takes one from a count; the count starts at sixteen, is
-//!   tested for zero right after the step, with one way of that test leaving the loop, and is named by nothing else
-//!   in the loop;
+//! - one loop, whose every round passes one step that takes one from a count; the count is loaded with sixteen on
+//!   every way into the loop and named by nothing between that load and the loop, is tested for zero right after the
+//!   step, with one way of that test leaving the loop, and is named by nothing else in the loop;
 //! - a pause hint in that loop.
 //!
 //! Only what the entry reaches is judged, so padding and a neighbor that has no symbol of its own do not count.
@@ -138,6 +138,30 @@ fn repeating(successors: &[Vec<usize>], kept: &[bool]) -> Vec<bool> {
     }
 }
 
+/// For every instruction before the loop: whether `counter` holds the count as loaded once the instruction is done,
+/// on every way from the entry. A load of the count makes it so; any other instruction that names the register
+/// undoes it. Starts from the best case and takes away until nothing changes.
+fn loaded(arch: Arch, code: &[Instruction], successors: &[Vec<usize>], reached: &[bool], in_loop: &[bool], counter: &str) -> Vec<bool> {
+    let before = |n: usize| reached[n] && !in_loop[n];
+    let mut after = vec![true; code.len()];
+    let mut arriving = vec![true; code.len()];
+    arriving[0] = false;
+    loop {
+        let mut changed = false;
+        for n in (0..code.len()).filter(|&n| before(n)) {
+            let loads = loads_constant(arch, &code[n]).is_some_and(|(r, value)| r == counter && value == ATTEMPTS);
+            let now = loads || arriving[n] && !registers(arch, &code[n]).iter().any(|r| r == counter);
+            changed |= std::mem::replace(&mut after[n], now) != now;
+            for &to in successors[n].iter().filter(|&&to| before(to) && !now) {
+                changed |= std::mem::replace(&mut arriving[to], false);
+            }
+        }
+        if !changed {
+            return after;
+        }
+    }
+}
+
 /// Judges the function that starts at the first instruction of `code`. `name_of` names the function at an address
 /// outside it, where the program's symbols know one.
 pub fn judge(arch: Arch, code: &[Instruction], name_of: &dyn Fn(u64) -> Option<String>) -> Result<Shape, Vec<String>> {
@@ -181,6 +205,12 @@ pub fn judge(arch: Arch, code: &[Instruction], name_of: &dyn Fn(u64) -> Option<S
                     .collect();
                 if !starts.contains(&ATTEMPTS) {
                     problems.push(format!("{step_text}: the count does not start at {ATTEMPTS} before the loop (starts found: {starts:?})"));
+                } else {
+                    // The load has to be what the loop gets: nothing names the register between the two.
+                    let fresh = loaded(arch, code, &successors, &reached, &in_loop, &counter);
+                    for from in (0..code.len()).filter(|&m| reached[m] && !in_loop[m] && !fresh[m] && successors[m].iter().any(|&to| in_loop[to])) {
+                        problems.push(format!("{}: enters the loop with a count that is not the {ATTEMPTS} loaded before it", code[from].text()));
+                    }
                 }
             }
         }
