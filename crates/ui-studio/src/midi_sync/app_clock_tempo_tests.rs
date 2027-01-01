@@ -226,6 +226,52 @@ fn the_followed_state_empties_when_the_followed_port_goes_away() {
     assert_eq!(state(&r), None, "nothing brings the old state back");
 }
 
+/// The tempo field through a followed port's going away and coming back: the master's tempo while
+/// its Clocks arrive (120), the saved tempo (100) at every step while the port is away, and the
+/// master's new tempo (90) once it is back. Following only shows a tempo: the saved tempo map is
+/// the same value before the first Clock, at each of those places and at the end.
+#[test]
+fn the_field_shows_the_saved_tempo_while_the_port_is_away_and_following_never_writes_it() {
+    use transit_playback::player::FollowRead;
+    let (mut r, drum) = following_clock("clock-tempo-port-away-saved");
+    let saved = r.app.engine.session().tempo.clone();
+    assert_eq!(saved.tempo_at_tick(0), SAVED);
+    let field = |r: &Rig| r.app.followed_tempo().expect("following Transport and Clock").text();
+    let shown = |r: &Rig| state(r).and_then(|s| s.shown_bpm()).expect("a tempo after two beats of Clocks");
+    let mut script = Script { at: T0 as f64, seed: 0x9e37_79b9_7f4a_7c15 };
+    for clocks in 1..=48 {
+        let stamp = script.next(120.0, JITTER_NS);
+        deliver(&mut r, &drum, stamp, &[CLOCK], clocks);
+    }
+    assert!((shown(&r) - 120.0).abs() <= tolerance(120.0), "the master's 120: {}", shown(&r));
+    assert_eq!(field(&r), format!("{:.2} BPM", shown(&r)));
+    assert_eq!(r.app.engine.session().tempo, saved, "following wrote the saved tempo map while the Clocks arrived");
+
+    r.fake.remove_input(&drum);
+    r.until("the source is missing", |r| r.app.follow_view(&r.app.sync_world()).state == "missing");
+    r.until("the worker follows nothing", |r| r.app.player.as_ref().unwrap().followed_clock() == FollowRead::NothingFollowed);
+    for step in 0..64 {
+        r.step();
+        assert!(r.app.following_clock(), "the missing source is still the one transit follows");
+        assert_eq!(field(&r), "100.00 BPM", "the saved tempo while the port is away (step {step})");
+        assert_eq!(r.app.engine.session().tempo, saved, "the saved tempo map changed while the port was away (step {step})");
+    }
+
+    let back = r.fake.add_input_with_id(&drum.name, &drum.id);
+    r.until("the device is back and followed", |r| r.app.follow_view(&r.app.sync_world()).state == "following");
+    r.until("the worker follows the source again", |r| state(r).is_some());
+    assert_eq!(field(&r), "100.00 BPM", "back, before any Clock of the new opening: still the saved tempo");
+    script.at += 2e9;
+    for clocks in 1..=48 {
+        let stamp = script.next(90.0, JITTER_NS);
+        deliver(&mut r, &back, stamp, &[CLOCK], clocks);
+    }
+    assert!((shown(&r) - 90.0).abs() <= tolerance(90.0), "the master's 90: {}", shown(&r));
+    assert_eq!(field(&r), format!("{:.2} BPM", shown(&r)));
+    assert_eq!(r.app.engine.session().tempo, saved, "following wrote the saved tempo map");
+    assert_eq!(r.app.engine.session().tempo.tempo_at_tick(0), SAVED);
+}
+
 /// The followed Start's origin is taken at its first Clock (offset zero), and the published state
 /// names that Start's `seq`.
 #[test]
