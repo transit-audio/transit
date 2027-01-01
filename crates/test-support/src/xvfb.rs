@@ -15,7 +15,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 
 /// Where the X servers of a machine keep their socket files, `X<display number>` each.
 const SOCKET_DIR: &str = "/tmp/.X11-unix";
@@ -89,14 +89,20 @@ impl PrivateXvfb {
     /// the run knows it is the one on the private server, and without `WAYLAND_DISPLAY`. Its output
     /// goes straight to this process's stdout and stderr.
     pub fn rerun_current_exe(&self, args: &[String], marker: &str) -> ExitStatus {
+        self.current_exe_again(args, marker).status().unwrap_or_else(|e| panic!("the test executable did not start again: {e}"))
+    }
+
+    /// [`PrivateXvfb::rerun_current_exe`] that hands the run's output back, for a caller that reads
+    /// what the run did (how many tests it ran) and prints it where its own test's output goes.
+    pub fn rerun_current_exe_for_output(&self, args: &[String], marker: &str) -> Output {
+        self.current_exe_again(args, marker).output().unwrap_or_else(|e| panic!("the test executable did not start again: {e}"))
+    }
+
+    fn current_exe_again(&self, args: &[String], marker: &str) -> Command {
         let exe = std::env::current_exe().unwrap_or_else(|e| panic!("the current test executable: {e}"));
-        Command::new(exe)
-            .args(args)
-            .env("DISPLAY", &self.display)
-            .env(marker, "1")
-            .env_remove("WAYLAND_DISPLAY")
-            .status()
-            .unwrap_or_else(|e| panic!("the test executable did not start again: {e}"))
+        let mut again = Command::new(exe);
+        again.args(args).env("DISPLAY", &self.display).env(marker, "1").env_remove("WAYLAND_DISPLAY");
+        again
     }
 }
 

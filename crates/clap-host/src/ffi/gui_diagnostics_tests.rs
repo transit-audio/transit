@@ -87,9 +87,13 @@ pub(super) fn on_its_own_display(name: &str) -> bool {
             return false;
         };
         let args = [name.to_owned(), "--exact".into(), "--nocapture".into(), "--test-threads=1".into()];
-        let status = xvfb.rerun_current_exe(&args, ON_PRIVATE_XVFB);
+        let run = xvfb.rerun_current_exe_for_output(&args, ON_PRIVATE_XVFB);
         drop(xvfb);
-        assert!(status.success(), "{name} failed on its private Xvfb ({args:?}); its output is in the test log above");
+        let (out, err) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        print!("{out}");
+        eprint!("{err}");
+        assert!(run.status.success(), "{name} failed on its private Xvfb ({args:?}); its output is above");
+        assert!(ran_one_test(&out), "the run on the private Xvfb ran no test named {name} ({args:?}); its output is above");
         false
     }
     #[cfg(not(target_os = "linux"))]
@@ -97,6 +101,19 @@ pub(super) fn on_its_own_display(name: &str) -> bool {
         let _ = name;
         cfg!(windows)
     }
+}
+/// Whether a run of the test harness for one test by its exact name ran that test and it passed,
+/// from the run's output. A name that matches no test runs nothing and still ends well.
+fn ran_one_test(harness_output: &str) -> bool {
+    harness_output.lines().any(|line| line.starts_with("test result: ok. 1 passed; 0 failed;"))
+}
+#[test]
+fn a_run_that_matched_no_test_did_not_run_the_test() {
+    assert!(ran_one_test(
+        "\nrunning 1 test\ntest a::b ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 54 filtered out; finished in 0.09s\n"
+    ));
+    assert!(!ran_one_test("\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 55 filtered out; finished in 0.00s\n"));
+    assert!(!ran_one_test(""));
 }
 #[test]
 fn no_gui_warns_once() {
