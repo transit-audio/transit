@@ -3,8 +3,9 @@
 //! stopped inside them, so its real sequence is what the reader meets.
 //!
 //! The library offers the places to stop only under its `test-hooks` feature, and with that feature its
-//! `publish` is not quite the shipped one. So these tests have a feature of their own, off by default,
-//! and run by themselves; every other test run has the shipped library:
+//! `publish` and `observe` are not quite the shipped ones: `observe` looks for an optional test function
+//! at two points, after its first look and before its second. So these tests have a feature of their own,
+//! off by default, and run by themselves; every other test run has the shipped library:
 //! `cargo test -p transit-playback --lib --features publish-test-hooks follow_slot_stop_tests`.
 //!
 //! The writer is a second thread and both sides meet at barriers: nothing depends on scheduling, a
