@@ -11,7 +11,7 @@
 //! and the average of BATCHES. A high percentile of batch averages says nothing about the tail of one
 //! operation.
 
-use super::{ClockDomain, FollowSlot, FollowSnapshot, FollowWriter, MasterPosition, MasterTransport, TRIES, WORDS, decode, encode};
+use super::{ClockDomain, FollowSlot, FollowSnapshot, FollowWriter, MasterPosition, MasterTransport, Observation, WORDS, encode};
 use std::hint::black_box;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
@@ -39,10 +39,10 @@ fn snapshot(n: u64) -> FollowSnapshot {
     }
 }
 
-/// The words of the library's snapshot and the loop of [`FollowSlot::read`] over a copy of the library's
-/// attempt, for the two ways an attempt is rejected. The library offers no place to stop a publication
-/// or an attempt, so it cannot be held in either state to be timed. "read, the copy of the reader" sets
-/// the copy beside the library's own.
+/// The words of the library's snapshot and a copy of its attempt under the loop of [`FollowSlot::read`],
+/// for the two ways an attempt is rejected. The library as it ships offers no place to stop a
+/// publication or an attempt, so it cannot be held in either state to be timed. "read, the copy of the
+/// reader" sets the copy beside the library's own.
 #[derive(Default)]
 struct Copied {
     sequence: AtomicU64,
@@ -63,23 +63,31 @@ impl Copied {
     /// store is part of what is timed. It is a plain release store and not the library's: the store
     /// of a real publication is made, and paid for, on the writer's thread.
     fn read<const OVERTAKEN: bool>(&self) -> Result<Option<FollowSnapshot>, ()> {
-        for _ in 0..TRIES {
-            let first = self.sequence.load(SeqCst);
-            if first & 1 == 0 {
-                let value = (self.present.load(SeqCst) != 0).then(|| std::array::from_fn(|i| self.words.get(i).map_or(0, |w| w.load(SeqCst))));
-                if OVERTAKEN {
-                    self.sequence.store(first.wrapping_add(2), Ordering::Release);
-                }
-                if self.sequence.load(SeqCst) == first {
-                    return Ok(value.as_ref().map(decode));
-                }
-                if OVERTAKEN {
-                    black_box(&value);
-                }
-            }
-            std::hint::spin_loop();
+        FollowSlot::read_over(|| self.attempt::<OVERTAKEN>(), std::hint::spin_loop)
+    }
+
+    #[inline]
+    fn attempt<const OVERTAKEN: bool>(&self) -> Observation<WORDS> {
+        let first = self.sequence.load(SeqCst);
+        if first & 1 != 0 {
+            return Observation::Busy;
         }
-        Err(())
+        let value = if self.present.load(SeqCst) == 0 {
+            Observation::Empty(first)
+        } else {
+            Observation::Value(std::array::from_fn(|i| self.words.get(i).map_or(0, |w| w.load(SeqCst))), first)
+        };
+        if OVERTAKEN {
+            self.sequence.store(first.wrapping_add(2), Ordering::Release);
+        }
+        let last = self.sequence.load(SeqCst);
+        if last == first {
+            return value;
+        }
+        if OVERTAKEN {
+            black_box(&value);
+        }
+        if last & 1 == 0 { Observation::Changed } else { Observation::Busy }
     }
 }
 

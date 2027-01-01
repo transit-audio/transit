@@ -3,7 +3,7 @@
 
 use super::*;
 use std::sync::atomic::AtomicU64;
-use transit_realtime_publish::{Read, Snapshot, Writer};
+use transit_realtime_publish::{Observation, Snapshot, Writer};
 
 /// CLOCK: what the master's pulses say about time.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -432,28 +432,34 @@ impl FollowSlot {
     /// The newest snapshot: `Ok(None)` when no source is followed, `Err(())` when a publication
     /// kept overlapping the read (the caller keeps what it had). Single attempts, not the library's
     /// own repeated read: that one does not pause between them, so its budget is over sooner. It
-    /// pauses after every overlap; the library does not say whether it met a publication under way
-    /// or one that was completed meanwhile. The pause after the last attempt gains nothing and costs
-    /// one pause in a read that is given up.
+    /// pauses after an attempt that met a publication under way, and tries again at once after one
+    /// overtaken by a whole publication: there is nothing to wait for then. The pause after the last
+    /// attempt gains nothing and costs one pause in a read that is given up.
     pub fn read(&self) -> Result<Option<FollowSnapshot>, ()> {
+        Self::read_over(|| self.attempt(), || self.pause())
+    }
+
+    /// The bounded loop of [`Self::read`], over any single attempt and pause.
+    #[inline]
+    fn read_over(mut attempt: impl FnMut() -> Observation<WORDS>, mut pause: impl FnMut()) -> Result<Option<FollowSnapshot>, ()> {
         for _ in 0..TRIES {
-            match self.attempt() {
-                Read::Value(words, _) => return Ok(Some(decode(&words))),
-                Read::Empty(_) => return Ok(None),
-                Read::Contended => self.pause(),
+            match attempt() {
+                Observation::Value(words, _) => return Ok(Some(decode(&words))),
+                Observation::Empty(_) => return Ok(None),
+                Observation::Busy => pause(),
+                Observation::Changed => {}
             }
         }
         Err(())
     }
 
-    fn attempt(&self) -> Read<WORDS> {
-        // One attempt is a budget the library accepts, so there is no error to tell apart.
-        let read = || self.published.read(1).unwrap_or(Read::Contended);
+    fn attempt(&self) -> Observation<WORDS> {
+        let observe = || self.published.observe();
         #[cfg(all(test, debug_assertions))]
         if let Some(gate) = self.gate.get() {
-            return gate.attempt(read);
+            return gate.attempt(observe);
         }
-        read()
+        observe()
     }
 
     fn pause(&self) {

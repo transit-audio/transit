@@ -26,7 +26,7 @@ use super::follow_slot::FollowSlot;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use transit_realtime_publish::Read;
+use transit_realtime_publish::Observation;
 
 /// The attempts a read made, and the attempt (from 1) at which a held writer is let go.
 pub(super) struct Gate {
@@ -69,13 +69,13 @@ impl Gate {
     }
 
     /// One attempt of the reader; `read` is the library's.
-    pub(super) fn attempt<const N: usize>(&self, read: impl Fn() -> Read<N>) -> Read<N> {
+    pub(super) fn attempt<const N: usize>(&self, read: impl Fn() -> Observation<N>) -> Observation<N> {
         let attempt = self.attempts.fetch_add(1, Ordering::AcqRel) + 1;
         if attempt == self.let_go_at.load(Ordering::Acquire) {
             self.let_go();
         }
         if !self.let_go.load(Ordering::Acquire) {
-            return Read::Contended;
+            return Observation::Busy;
         }
         let looked = read();
         let left = self.overtakes.load(Ordering::Acquire);
@@ -85,11 +85,12 @@ impl Gate {
         self.overtakes.store(left - 1, Ordering::Release);
         self.resume.wait();
         self.finished.wait();
-        let sequence = |read: &Read<N>| match read {
-            Read::Value(_, sequence) | Read::Empty(sequence) => Some(*sequence),
-            Read::Contended => None,
+        let sequence = |read: &Observation<N>| match read {
+            Observation::Value(_, sequence) | Observation::Empty(sequence) => Some(*sequence),
+            Observation::Busy | Observation::Changed => None,
         };
-        if sequence(&looked) == sequence(&read()) { looked } else { Read::Contended }
+        // The writer has finished: the second look finds another even sequence, never an odd one.
+        if sequence(&looked) == sequence(&read()) { looked } else { Observation::Changed }
     }
 
     /// The reader pauses.

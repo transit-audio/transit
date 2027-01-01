@@ -104,10 +104,10 @@ fn a_failed_write_ends_the_collision_and_is_reported() {
     }
 }
 
-/// The reader pauses once after every attempt that met an overlap, a publication under way or one
-/// completed meanwhile (the library reports both alike), and never otherwise.
+/// The reader pauses once after each attempt that met a publication under way, and never otherwise: not
+/// after one overtaken by a whole publication, which it repeats at once.
 #[test]
-fn a_read_pauses_after_each_overlapped_attempt_and_only_then() {
+fn a_read_pauses_after_each_attempt_that_met_a_publication_under_way_and_only_then() {
     for (at, pauses) in [(Some(1), 0), (Some(2), 1), (Some(BUDGET), BUDGET - 1), (None, BUDGET)] {
         let (slot, mut writer) = slot();
         _ = hold(&slot, at, || writer.publish(&snapshot(1)), || slot.read());
@@ -116,7 +116,7 @@ fn a_read_pauses_after_each_overlapped_attempt_and_only_then() {
     for times in [1, BUDGET] {
         let (slot, mut writer) = slot();
         _ = overtake(&slot, times, || writer.publish(&snapshot(1)), || slot.read());
-        assert_eq!(slot.gate.get().unwrap().pauses(), times, "overtaken {times} times");
+        assert_eq!(slot.gate.get().unwrap().pauses(), 0, "overtaken {times} times");
     }
 }
 
