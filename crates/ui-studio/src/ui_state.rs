@@ -11,6 +11,10 @@ pub struct UiState {
     /// Audio > Monitor Armed Tracks: a record-armed audio track is heard (on by default). Per
     /// machine, never in the session or its undo history.
     pub monitor_armed: bool,
+    /// Audio > Input Levels in the Input Menu (off by default): a track's open input menu shows
+    /// each input's level and opens the input for as long as it is open (`mixer::input_levels`).
+    /// Per machine, never in the session.
+    pub input_levels: bool,
     #[serde(deserialize_with = "low_latency::deserialize_limit")]
     pub low_latency_limit_ms: f64,
     /// The audio device choice, kept with the preferences: per machine.
@@ -199,6 +203,7 @@ impl Default for UiState {
         UiState {
             low_latency: false,
             monitor_armed: true,
+            input_levels: false,
             low_latency_limit_ms: 0.0,
             audio: transit_playback::AudioConfig::default(),
             monitor: main_monitor::MonitorPrefs::default(),

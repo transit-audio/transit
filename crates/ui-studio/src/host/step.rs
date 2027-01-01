@@ -62,6 +62,11 @@ impl StudioApp {
         self.show_render_message();
     }
 
+    /// Whether the session needs the input open: a track is armed or monitored, or a return is live.
+    pub(crate) fn input_wanted(&self) -> bool {
+        self.engine.session().needs_live_input()
+    }
+
     /// After the transport: the automation write pass (`held`: a pointer button is down; `now`:
     /// the frame time), the I/O and session sync once no play, locate or record admission is
     /// outstanding, autosave, and the live input a session needs.
@@ -79,7 +84,8 @@ impl StudioApp {
         self.autosave_changes();
         self.state_guard.pointer_down = held;
         self.autosave();
-        if self.recorder.is_none() && self.input_failure.is_none() && self.engine.session().needs_live_input() {
+        self.release_metered_input();
+        if self.recorder.is_none() && self.input_failure.is_none() && self.input_wanted() {
             self.ensure_input();
         }
     }

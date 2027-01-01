@@ -207,6 +207,8 @@ fn strips(app: &mut StudioApp, ui: &mut Ui) {
             app.mixer.hscroll = (app.mixer.hscroll - d).clamp(0.0, (content_w - lane.width()).max(0.0));
         }
     }
+    let drawn = std::mem::take(&mut app.mixer.input_levels.drawn);
+    (layout.input_meters, layout.input_device) = (drawn.meters, drawn.heading);
     app.mixer.layout = layout;
 }
 

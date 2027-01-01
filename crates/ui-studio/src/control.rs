@@ -115,6 +115,7 @@ fn handle(app: &mut SoundApp, ctx: &egui::Context, req: &ControlRequest) -> Opti
         }
         "options.low_latency"
         | "options.monitor_armed"
+        | "options.input_levels"
         | "options.middle_c"
         | "query.path_latency"
         | "midi.sync"

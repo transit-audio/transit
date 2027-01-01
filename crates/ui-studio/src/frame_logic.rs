@@ -112,6 +112,9 @@ impl StudioApp {
         if id == "options.monitor_armed" {
             return self.set_monitor_armed(&params);
         }
+        if id == "options.input_levels" {
+            return self.set_input_levels(&params);
+        }
         if crate::midi_sync::commands::IDS.contains(&id) {
             return self.midi_sync_command(id, &params);
         }

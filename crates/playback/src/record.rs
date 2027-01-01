@@ -1462,5 +1462,7 @@ pub use unplaced::{Apart, Part, RecordedFile, Unplaced};
 mod writer_start;
 use writer_start::WriterStart;
 
+mod input_levels;
+pub use input_levels::InputLevels;
 mod monitor;
 pub use monitor::{ALIGNED_BACKLOG_BLOCKS_PAIRED, ALIGNED_BACKLOG_BLOCKS_UNPAIRED, Coordinates, InputRing, MonitorTelemetry};

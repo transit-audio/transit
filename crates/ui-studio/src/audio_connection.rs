@@ -146,6 +146,8 @@ pub(crate) struct FakeConnection {
     pub editors: RefCell<Vec<(TrackId, usize)>>,
     /// Scripted editor replies for tests of the real UI retry path.
     pub editor_error: Option<String>,
+    /// Why the input does not open, for tests of a failed one.
+    pub input_error: Option<String>,
     pub editor_pending: bool,
     /// The fake host thread's editor windows (issue #173).
     pub windows: RefCell<FakeWindows>,
@@ -164,6 +166,7 @@ impl FakeConnection {
             failed: false,
             editors: RefCell::default(),
             editor_error: None,
+            input_error: None,
             editor_pending: false,
             windows: RefCell::default(),
             links: None,
@@ -276,6 +279,9 @@ impl Connection for FakeConnection {
     }
     fn open_input(&self, _cfg: &AudioConfig) -> Result<FakeInput, String> {
         self.trace.borrow_mut().push("open input");
+        if let Some(error) = &self.input_error {
+            return Err(error.clone());
+        }
         Ok(FakeInput(Rc::clone(&self.trace)))
     }
     fn snapshot_links(&self) -> Option<LinkSnapshot> {
