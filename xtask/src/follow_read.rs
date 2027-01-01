@@ -7,9 +7,10 @@
 //!
 //! What it does:
 //!
-//! 1. builds `transit` in the release profile for the host (or takes `--binary`; with `--features` as the release
-//!    of that platform has them). Where the linker leaves no symbols in the program (MSVC), the build asks it for a
-//!    map file beside the program, which changes no code; `--map` names one for a program given by `--binary`;
+//! 1. builds `transit` in the release profile for the host, by the command of the release workflow and with
+//!    `--features` as the release of that platform has them (or takes `--binary`). Where the linker leaves no symbols
+//!    in the program (MSVC), the build is of `transit` alone and asks the linker for a map file beside the program,
+//!    which changes no code; `--map` names one for a program given by `--binary`;
 //! 2. finds the read by its symbol, in the program's symbol table or the map;
 //! 3. disassembles it with the toolchain's own `llvm-objdump` (`rustup component add llvm-tools`) and applies
 //!    [`rules`];
@@ -202,7 +203,16 @@ fn build(cargo: &dyn Fn() -> Command, host: &str, features: Option<&str>) -> Res
     let mut command = cargo();
     // The host's program: a target set for other commands would put another one somewhere else.
     command.env_remove("CARGO_BUILD_TARGET");
-    command.args([if map.is_some() { "rustc" } else { "build" }, "--locked", "--release", "-p", "transit", "--bin", "transit"]);
+    if map.is_some() {
+        // An argument for the linker needs `cargo rustc`, which builds one program. Cargo then resolves the
+        // dependencies for `transit` alone; on Windows that is today the resolution of the release build.
+        command.args(["rustc", "--locked", "--release", "-p", "transit", "--bin", "transit"]);
+    } else {
+        // As release.yml builds: the shipped programs in one call, so that Cargo gives their shared dependencies
+        // the features the release has.
+        command.args(["build", "--locked", "--release"]);
+        command.args(crate::release_features::SHIPPED.iter().flat_map(|package| ["-p", package]));
+    }
     if let Some(features) = features {
         command.args(["--features", features]);
     }

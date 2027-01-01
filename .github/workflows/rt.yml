@@ -227,8 +227,8 @@ jobs:
       matrix:
         include:
           - { name: windows, os: windows-latest }
-          - { name: linux, os: ubuntu-22.04, features: "--features transit/native-jack" }
-          - { name: linux-aarch64, os: ubuntu-24.04-arm, features: "--features transit/native-jack" }
+          - { name: linux, os: ubuntu-22.04, features: "--features transit/native-jack,audio-bench/native-jack" }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm, features: "--features transit/native-jack,audio-bench/native-jack" }
           - { name: macos-aarch64, os: macos-15 }
           - { name: macos-x86_64, os: macos-15-intel }
     steps:
