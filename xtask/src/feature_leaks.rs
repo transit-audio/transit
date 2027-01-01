@@ -375,7 +375,8 @@ pub fn check(workspaces: &BTreeMap<&str, Graph>, selections: &[(&str, String, Gr
     } else {
         Err(format!(
             "feature-leaks: a test build of part of the workspace builds these again, with other features than a workspace test build \
-             (name the features in a dev-dependency, or for the xtask program in a dependency; see xtask/src/feature_leaks.rs):\n{}",
+             (name the features in a dev-dependency, or for the xtask program in a dependency; but no dependency may turn on `test-hooks` of \
+             transit-realtime-publish: remove the one that does; see xtask/src/feature_leaks.rs):\n{}",
             problems.join("\n")
         ))
     }
