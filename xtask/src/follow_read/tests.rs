@@ -128,6 +128,22 @@ fn an_inner_loop_fails_on_both_processors() {
     }
 }
 
+/// A count whose test stays in the loop both ways ends nothing, however it is stepped.
+#[test]
+fn a_count_whose_test_never_leaves_the_loop_fails() {
+    let x86 = with(WINDOWS, "je\t0x1415be859 <.text+0x15bd859>", "je\t0x1415be7e5 <.text+0x15bd7e5>");
+    let arm = with(LINUX_ARM64, "b.eq\t0xc4 <", "b.eq\t0x14 <");
+    // The test goes back when the count is not zero, and the next instruction goes back when it is.
+    let both_back = "a:\tfile format elf64-littleaarch64\n   0:\tmov\tw10, #0x10 // =16\n   4:\tldr\tx11, [x0]\n   8:\ttbz\tw11, #0x0, 0x20 <f+0x20>\n   \
+                     c:\tisb\n  10:\tsubs\tw10, w10, #0x1\n  14:\tb.ne\t0x4 <f+0x4>\n  18:\tb\t0x4 <f+0x4>\n  1c:\tret\n  20:\tret\n";
+    for listing in [x86.as_str(), arm.as_str(), both_back] {
+        let problems = judged(listing).unwrap_err();
+        assert!(problems.iter().any(|p| p.contains("a loop the count does not end: both ways from its test stay in the loop")), "{problems:#?}");
+    }
+    // The same small loop with the way out in place.
+    assert!(judged(&both_back.replace("  18:\tb\t0x4 <f+0x4>\n", "  18:\tret\n")).is_ok());
+}
+
 #[test]
 fn a_read_with_no_loop_fails() {
     let once = with(WINDOWS, "je\t0x1415be7e0 <.text+0x15bd7e0>", "je\t0x1415be859 <.text+0x15bd859>");

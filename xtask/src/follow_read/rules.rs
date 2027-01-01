@@ -10,7 +10,8 @@
 //! - no locked instruction, exchange with memory, compare and exchange, exclusive load or store, or atomic
 //!   read-modify-write, and no system call;
 //! - one loop, whose every round passes one step that takes one from a count; the count starts at sixteen, is
-//!   tested for zero right after the step and is named by nothing else in the loop;
+//!   tested for zero right after the step, with one way of that test leaving the loop, and is named by nothing else
+//!   in the loop;
 //! - a pause hint in that loop.
 //!
 //! Only what the entry reaches is judged, so padding and a neighbor that has no symbol of its own do not count.
@@ -166,6 +167,9 @@ pub fn judge(arch: Arch, code: &[Instruction], name_of: &dyn Fn(u64) -> Option<S
                 step_text = code[n].text();
                 if !code.get(n + 1).is_some_and(|after| tests_for_zero(arch, &code[n], after, &counter)) {
                     problems.push(format!("{step_text}: the count is not tested for zero right after its step"));
+                } else if successors[n + 1].iter().all(|&to| in_loop[to]) {
+                    // A test whose two ways both stay in the loop ends nothing: the count would be decoration.
+                    problems.push(format!("{}: a loop the count does not end: both ways from its test stay in the loop", code[n + 1].text()));
                 }
                 for other in (0..code.len()).filter(|&m| in_loop[m] && m != n && registers(arch, &code[m]).contains(&counter)) {
                     problems.push(format!("{}: names the register of the count inside the loop", code[other].text()));
