@@ -437,7 +437,7 @@ impl Player {
 
     /// Open `cfg` through the native backend of its effective backend; off Windows through cpal when
     /// no native backend serves it. On Windows nothing else opens (ADR 0046): no native backend for
-    /// the system (the ASIO system of a 32-bit build) is an error.
+    /// the system is an error.
     fn open(session: Arc<Session>, cfg: &AudioConfig, monitor: &MonitorSettings) -> Result<Self, String> {
         let cfg = crate::backend::native::open_config(cfg);
         if let Some((native, kind)) = crate::backend::native::factory_for(&cfg) {

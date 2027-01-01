@@ -15,8 +15,8 @@
 //! An overtaken attempt is a real one: the library reads before and after the publication, and the
 //! attempt is rejected when its two sequences differ, which is the library's own rule. What these
 //! collisions show is what transit does with the answers, attempt by attempt. That the library gives
-//! them, and never a mix of two publications, its own tests show at every interleaving;
-//! `follow_slot_tests` also runs the two sides freely.
+//! them, and never a mix of two publications, its own tests show, at every interleaving of a short
+//! script with two words. For the slot's twelve words `follow_slot_tests` runs the two sides freely.
 //!
 //! The slot calls the gate in test builds only, and nothing happens on a slot no test has put a gate
 //! on (one atomic load, no allocation). An optimized test build has no gate, and none of the tests

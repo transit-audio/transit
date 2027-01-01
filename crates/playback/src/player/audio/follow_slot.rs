@@ -433,7 +433,8 @@ impl FollowSlot {
     /// kept overlapping the read (the caller keeps what it had). Single attempts, not the library's
     /// own repeated read: that one does not pause between them, so its budget is over sooner. It
     /// pauses after every overlap; the library does not say whether it met a publication under way
-    /// or one that was completed meanwhile.
+    /// or one that was completed meanwhile. The pause after the last attempt gains nothing and costs
+    /// one pause in a read that is given up.
     pub fn read(&self) -> Result<Option<FollowSnapshot>, ()> {
         for _ in 0..TRIES {
             match self.attempt() {
