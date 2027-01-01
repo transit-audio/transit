@@ -15,6 +15,7 @@ use std::sync::Arc;
 use transit_midi_io::PortKey;
 use transit_midi_io::fake::Fake;
 use transit_model::disk::{DiskFile, DiskSource, Opener};
+use transit_model::midi_sync::SyncPort;
 
 /// Forty seconds of a take at 48 kHz.
 const TAKE: u64 = 1_920_000;
@@ -215,8 +216,11 @@ fn another_port_chosen_while_the_port_is_away_is_not_primed_at_the_old_ports_tem
     set_the_cycle(&mut r, &disk);
     assert_eq!((primed(&r), kept_tempo(&r)), (Some((CYCLE.0, 1800)), Some(("Drum".into(), 1800))), "the port away");
 
-    r.run("midi.sync_input", json!({"port": port_json_of(&drum), "mode": "off"})).unwrap();
-    r.run("midi.sync_input", json!({"port": port_json_of(&other), "mode": "transport_and_clock"})).unwrap();
+    // The stored source becomes the other port in one change, as when stored sync settings are
+    // replaced whole: no frame between sees transit follow no clock (which forgets the tempo too).
+    let stored = r.app.ui.midi_sync.inputs.iter_mut().find(|i| i.port.name == "Drum").expect("the stored source");
+    stored.port = SyncPort { backend: other.backend.as_str().into(), name: other.name.clone(), ordinal: other.ordinal, id: other.id.clone() };
+    assert!(r.app.following_clock(), "still following a clock, now the other port's");
     r.until("the other port is followed", |r| r.app.follow_view(&r.app.sync_world()).state == "following");
     r.until("the other port is open", |r| r.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|g| g.source_opening.is_some()));
     for _ in 0..8 {
