@@ -162,8 +162,8 @@ fn handing_the_input_over_again_turns_it_off() {
     off_again(&recorder, &device, &device, &player, earlier, "handed over again");
 }
 
-/// Closing the input: the plan still holds its ring, and not one sample still queued in it is
-/// played on the choice that ended.
+/// Closing the input: the plan in use still holds its ring until the next one is adopted, and not
+/// one sample still queued in it is played on the choice that ended.
 #[test]
 fn closing_the_input_turns_it_off_and_the_next_open_asks_again() {
     let device = alsa("pipewire");

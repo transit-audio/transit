@@ -207,7 +207,8 @@ pub struct Player {
     /// The calibration the open streams use: the one saved for the key at the open, or one handed
     /// to them since ([`Self::apply_calibration`]).
     pub calibration: Option<ab::Calibration>,
-    /// A live input ring feeds the plan (`set_input`): the probe has something to read.
+    /// A live input ring feeds the plan (from `set_input` until that input closes): the probe has
+    /// something to read.
     plan_input: Cell<bool>,
     /// That ring, for how its reads are aligned (#709, [`Self::input_alignment`]).
     plan_ring: RefCell<Option<Arc<record::InputRing>>>,

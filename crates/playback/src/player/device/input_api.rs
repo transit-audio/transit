@@ -64,7 +64,10 @@ impl Player {
             HeldInput::Failed(error) => Err(error.clone()),
         }
     }
-    /// On refusal the caller retains its recorder, including the device handle.
+    /// Done with `recorder`. An input the player opened with the output goes back to the player and
+    /// stays open, and the plan keeps reading it. Any other input closes here and leaves the plan,
+    /// so a hardware insert plays dry again, as before an input was opened (#1007). On refusal the
+    /// caller retains its recorder, including the device handle.
     pub fn close_input(&self, recorder: &mut Option<record::Recorder>) -> Result<(), PlayerError> {
         let mut input = self.input.try_borrow_mut().map_err(|_| PlayerError::Busy)?;
         if matches!(*input, HeldInput::Held(Some(_))) && recorder.is_some() {
@@ -73,11 +76,42 @@ impl Player {
         if recorder.as_ref().is_some_and(record::Recorder::has_pending_take) {
             return Err(PlayerError::RecordingActive);
         }
+        if !matches!(*input, HeldInput::Held(_))
+            && let Some(closing) = recorder.as_ref()
+        {
+            self.detach_input(&closing.monitor)?;
+        }
         let Some(recorder) = recorder.take() else { return Ok(()) };
         // The input closes for the app here, whether or not the device stays open below.
         self.judge_input(&recorder.monitor);
         if let HeldInput::Held(slot @ None) = &mut *input {
             *slot = Some(Box::new(recorder));
+        }
+        Ok(())
+    }
+
+    /// Takes `closing` out of the plan, with where its System Audio pair was, when it is the ring
+    /// the plan reads. A faulted runtime renders nothing more, so it does not hold up the close.
+    fn detach_input(&self, closing: &Arc<record::InputRing>) -> Result<(), PlayerError> {
+        if !self.plan_ring.try_borrow().is_ok_and(|ring| ring.as_ref().is_some_and(|ring| Arc::ptr_eq(ring, closing))) {
+            return Ok(());
+        }
+        let io = self.system_audio.get().map(|_| Arc::new(IoMap { system_audio: None, ..(*self.io_map()).clone() }));
+        match self.owner() {
+            Ok(mut owner) => {
+                if let Some(io) = &io {
+                    owner.use_io(Arc::clone(io));
+                }
+                owner.clear_input();
+            }
+            Err(PlayerError::Faulted) => {}
+            Err(error) => return Err(error),
+        }
+        self.plan_input.set(false);
+        self.plan_ring.replace(None);
+        self.system_audio.set(None);
+        if let Some(io) = io {
+            self.io.replace(io);
         }
         Ok(())
     }
