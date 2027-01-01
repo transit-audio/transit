@@ -14,6 +14,8 @@
 use super::follow::Step;
 use super::follow_blocks::{Blocks, block_ns};
 use super::follow_slot::{ClockDomain, FollowSlot, FollowSnapshot, FollowWriter, MasterPosition, MasterTransport};
+#[cfg(debug_assertions)]
+use super::follow_slot_gate::Gate;
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Barrier};
@@ -270,6 +272,29 @@ fn sixteen_busy_attempts_give_the_read_up() {
                 writer.finish();
             });
             assert_eq!(slot.read(), Ok(next), "{stop:?}: the next read");
+        }
+    }
+}
+
+/// The shipped read, its own attempt included, over the library's own busy answer: the gate here answers
+/// nothing, it only counts. Sixteen pauses, then none for the read that finds the publication complete.
+///
+/// A publication completed during the shipped attempt has no such test. That attempt is one library call
+/// (`observe`) without a stop: a publication made before or after it is not during it, and one on a free
+/// thread would be there by chance.
+#[cfg(debug_assertions)]
+#[test]
+fn the_shipped_read_pauses_after_each_busy_answer_of_the_library() {
+    for (first, next) in directions() {
+        for stop in WRITER_STOPS {
+            let (slot, mut writer) = slot(first);
+            let gate = slot.gate.get_or_init(Gate::new);
+            beside(&mut writer, stop, &[next], |writer| {
+                writer.stop();
+                assert_eq!((slot.read(), gate.pauses()), (Err(()), BUDGET), "{stop:?}");
+                writer.finish();
+            });
+            assert_eq!((slot.read(), gate.pauses()), (Ok(next), BUDGET), "{stop:?}: the next read");
         }
     }
 }

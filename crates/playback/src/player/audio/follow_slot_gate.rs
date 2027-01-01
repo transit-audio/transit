@@ -47,7 +47,8 @@ pub(super) struct Gate {
 }
 
 impl Gate {
-    fn new() -> Self {
+    /// A gate that lets everything through and counts: each attempt is the library's own answer.
+    pub(super) fn new() -> Self {
         Self {
             armed: AtomicBool::new(false),
             let_go_at: AtomicUsize::new(0),
