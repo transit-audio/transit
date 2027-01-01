@@ -213,6 +213,18 @@ pub fn menu_bar(app: &mut StudioApp, ui: &mut egui::Ui) {
                         ui.close();
                         app.open_bounce_in_place();
                     }
+                    let n = app.project_view.rearm.len();
+                    let which = if n == 1 { "the track that was".to_string() } else { format!("the {n} tracks that were") };
+                    let b = ui
+                        .add_enabled(n > 0, crate::chrome::MenuRow::new("Re-arm Tracks"))
+                        .on_hover_text(format!("Record-arm {which} armed when this session was last open"))
+                        .on_disabled_hover_text("No tracks were armed when this session was last open");
+                    crate::help::hover(ui, &b, crate::help::Id::TrackMenuRearm);
+                    app.arrange.bar_menu.push(crate::mixer::MenuItem::at(ui, "Re-arm Tracks".into(), "mix.rearm".into(), b.rect));
+                    if b.clicked() {
+                        ui.close();
+                        let _ = app.run("mix.rearm", json!({}));
+                    }
                     ui.separator();
                     let activity = activity_item(app, ui, None);
                     app.arrange.bar_menu.push(activity);
@@ -345,6 +357,20 @@ pub fn menu_bar(app: &mut StudioApp, ui: &mut egui::Ui) {
                             ui.close();
                         }
                     }
+                    ui.separator();
+                    let b = ui.add(crate::chrome::MenuRow::new("Reopen Last Session on Launch").checked(app.ui.reopen_last));
+                    crate::help::hover(ui, &b, crate::help::Id::OptionsReopenLast);
+                    app.arrange.bar_menu.push(crate::mixer::MenuItem::at(
+                        ui,
+                        "Reopen Last Session on Launch".into(),
+                        "options.reopen_last".into(),
+                        b.rect,
+                    ));
+                    if b.clicked() {
+                        let _ = app.run("options.reopen_last", json!({}));
+                        ui.close();
+                    }
+                    crate::chrome::menu_note(ui, egui::RichText::new(crate::recent::REOPEN_NOTE).color(TOKENS.text_faint));
                 });
                 app.arrange.bar_menu.push(crate::mixer::MenuItem::at(ui, "Options".into(), String::new(), options.response.rect));
                 let mut window_items = Vec::new();

@@ -93,7 +93,8 @@ libc = "=0.2.190"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSGeometry", "NSString"] }
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSView", "NSWindow", "NSGraphics"] }
+# NSEvent: whether Shift is held at launch (`shift_held`, the app skips reopening its last session).
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder", "NSView", "NSWindow", "NSGraphics"] }
 # Only for `test-bindings` (features that other bindings' own features do not reach); already in the tree.
 block2 = { version = "0.6", optional = true }
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFBase", "CFString", "CFUserNotification"], optional = true }

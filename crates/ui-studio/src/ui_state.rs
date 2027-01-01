@@ -30,6 +30,18 @@ pub struct UiState {
     /// File > Open Recent: sessions last opened or saved here, most recent first (at most 10).
     /// A per-machine preference; never part of the document or its undo history.
     pub recent_files: Vec<recent::RecentFile>,
+    /// Each session's view as it was last open here, by file (`project_view`): the focused and
+    /// selected tracks, zoom, scroll, collapsed groups and the tracks that were armed. Per
+    /// machine, never in the document; the most recent [`project_view::MAX_VIEWS`].
+    pub project_views: Vec<project_view::ProjectView>,
+    /// Options > Reopen Last Session on Launch (off by default): a launch that names no file opens
+    /// the first Open Recent entry (`recent::launch_open`). Per machine.
+    pub reopen_last: bool,
+    /// The session a launch began reopening, written to disk before the open starts and cleared
+    /// once it has been open a few seconds or transit quit with it open. A launch that finds it
+    /// still set for the last session does not reopen it: the previous launch died opening it (a
+    /// hosted plug-in that crashes while loading takes the process down).
+    pub reopening: Option<std::path::PathBuf>,
     /// The folder a session was last saved to or opened from here (#385): where Save As, Open and
     /// Bounce start for a session that has no file yet. Per machine; `null` until the first save
     /// or open, and older files without it load as `None`. Written even when `None`: the app's
@@ -206,6 +218,9 @@ impl Default for UiState {
             io_maps: Vec::new(),
             input_maps: Vec::new(),
             recent_files: Vec::new(),
+            reopen_last: false,
+            reopening: None,
+            project_views: Vec::new(),
             last_session_dir: None,
             plugin_dirs: plugin_scan::PluginDirs::default(),
             editors_follow: true,
@@ -387,6 +402,16 @@ mod round_trip_tests {
         ui.recent_files.push(super::recent::RecentFile { path: "C:/a/b.transit".into(), opened_at: 7 });
         ui.last_session_dir = Some("C:/a".into());
         ui.window_position = Some([10.0, 20.0]);
+        ui.reopening = Some("C:/a/b.transit".into());
+        ui.project_views.push(crate::project_view::ProjectView {
+            path: "C:/a/b.transit".into(),
+            file_modified: 7,
+            focus_track: Some(transit_model::TrackId(2)),
+            selected_tracks: vec![transit_model::TrackId(2)],
+            collapsed: vec![transit_model::TrackId(3)],
+            armed: vec![transit_model::TrackId(2)],
+            ..Default::default()
+        });
         let mut v = save(&ui);
         v["plugin_windows"] = json!([[3, 1]]);
         v["editor_follow"] = json!([[4, 2]]);

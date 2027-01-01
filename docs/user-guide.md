@@ -31,6 +31,30 @@ quits, so a crash keeps it too. The first launch opens maximized. On macOS the w
 it was only on a screen that is still there: when its monitor is gone it opens centered on the
 main screen, no larger than that screen. On Windows and Linux the window manager places it.
 
+**Options > Reopen Last Session on Launch** (off by default) opens the session you worked on
+last, the first entry of **File > Open Recent**, when transit starts without a file named on the
+command line. A named file opens instead. When the last session's file is gone the status line
+says so and transit starts with an empty session; when an earlier run left unsaved work, the
+offer to recover it comes first and nothing else opens. On macOS, hold **Shift** while transit
+starts to skip the reopen once. When the previous launch quit while it was opening that session
+(a plug-in in it that crashes while loading takes transit down with it), transit does not reopen
+it again: it starts empty, the status line says why, and **File > Open Recent** still lists the
+session. A session that is open in another transit window is not opened a second time: the new
+window starts empty and says so. A reopened session is opened as you would open it by hand, so one
+with an External Instrument on an audio return opens that input at launch. A session counts as opened once it has stayed open ten seconds, or when you quit.
+
+A session opens with the view you left it with on this machine, saved or not: the focused and
+selected tracks, the zoom, where the arrangement was scrolled to (across and down) and the groups
+you collapsed. That view is kept per machine, not in the session file, for the twenty sessions
+you opened last. A file that was changed elsewhere since (another computer, another program)
+opens with the view it was saved with.
+
+Record arm is never restored by opening a session: an armed track opens a live input, and a
+session that armed itself could feed back through the speakers with nobody at the desk. Instead,
+when tracks were armed the last time the session was open, the status line says how many and
+**Track > Re-arm Tracks** arms them again in one step. The offer stays until you arm or disarm a
+track.
+
 ## Typing a value
 
 Every value you can type (a knob's value, the Sampler's Start note, a mixer readout, the tempo)

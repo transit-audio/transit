@@ -643,6 +643,8 @@ impl StudioApp {
         self.admission.position_established = false;
         // What was published as heard is of the session before.
         self.publish_heard();
+        // The new session's view as it was last open here (`project_view`).
+        self.project_view_reset();
         let _ = self.sync_player_session();
     }
 
@@ -683,6 +685,7 @@ impl StudioApp {
                 crate::automation::discard(self);
                 self.auto.selection.clear();
                 self.engine.transport.position = self.cursor();
+                self.project_view_reset();
                 let _ = self.sync_player_session();
             }
             TransportRequest::Play => {

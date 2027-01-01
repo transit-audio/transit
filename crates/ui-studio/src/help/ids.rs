@@ -29,12 +29,14 @@ ids! {
     OptionsLowLatency => "options.low_latency",
     OptionsMonitorArmed => "options.monitor_armed",
     OptionsMiddleC => "options.middle_c",
+    OptionsReopenLast => "options.reopen_last",
     AudioDevicesLowLatencyLimit => "audio_devices.low_latency_limit",
     DeviceLowLatencyBypass => "device.low_latency_bypass",
     DiagnosticsPathLatency => "diagnostics.path_latency",
     // help\track-menu.toml
     TrackMenuMakeActive => "track_menu.make_active",
     TrackMenuMakeInactive => "track_menu.make_inactive",
+    TrackMenuRearm => "track_menu.rearm",
     TrackPlacement => "track.placement",
     // help\bounce.toml
     BounceFormat => "bounce.format",
