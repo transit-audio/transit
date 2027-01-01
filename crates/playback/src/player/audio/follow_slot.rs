@@ -465,18 +465,16 @@ impl FollowSlot {
         Self::read_over(|| self.attempt(), || self.pause())
     }
 
-    /// The bounded loop of [`Self::read`], over any single attempt and pause.
+    /// [`Self::read`] over any single attempt and pause: the crate's one bounded read, with this
+    /// slot's budget and answers.
     #[inline]
-    fn read_over(mut attempt: impl FnMut() -> Observation<WORDS>, mut pause: impl FnMut()) -> Result<Option<FollowSnapshot>, ()> {
-        for _ in 0..TRIES {
-            match attempt() {
-                Observation::Value(words, _) => return Ok(Some(decode(&words))),
-                Observation::Empty(_) => return Ok(None),
-                Observation::Busy => pause(),
-                Observation::Changed => {}
-            }
-        }
-        Err(())
+    fn read_over(attempt: impl FnMut() -> Observation<WORDS>, pause: impl FnMut()) -> Result<Option<FollowSnapshot>, ()> {
+        use crate::player::follow::bounded::{self, Outcome};
+        bounded::read(TRIES, attempt, pause, |outcome| match outcome {
+            Outcome::Value(words) => Ok(Some(decode(words))),
+            Outcome::Empty => Ok(None),
+            Outcome::GivenUp => Err(()),
+        })
     }
 
     /// Tests only: [`Self::read`] with the attempt the test makes of the library's, where it can stop

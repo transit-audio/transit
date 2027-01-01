@@ -6,6 +6,7 @@
 //!   re-anchor after a source Stop as API for installment 3b.
 //! - `port`: one attached port's follower on the ingress worker (items 1.2 and 1.3).
 //! - `readout`: the per-port single-slot readout to control (item 1.5).
+//! - `bounded`: the one bounded read of a published snapshot, for the callback slot and the display.
 //! - `received`: received-pulse following (the maintainer's decision of 2026-12-15), a pure unit
 //!   beside the 3a estimator, which it does not read.
 //! - `publish`: the received unit's state for readers (slice 1), and the display rule.
@@ -13,6 +14,7 @@
 //!
 //! Nothing here changes what transit plays: transport and playback follow from installment 3b.
 
+pub(in crate::player) mod bounded;
 mod display;
 mod estimator;
 mod fit;

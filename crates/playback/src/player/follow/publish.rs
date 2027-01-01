@@ -273,18 +273,16 @@ impl Readout {
         Self::read_over(|| self.published.observe(), std::hint::spin_loop)
     }
 
-    /// The bounded loop of [`Self::read`], over any single attempt and pause.
+    /// [`Self::read`] over any single attempt and pause: the crate's one bounded read, with the
+    /// display's budget and answers.
     #[inline]
-    fn read_over(mut attempt: impl FnMut() -> Observation<WORDS>, mut pause: impl FnMut()) -> FollowRead {
-        for _ in 0..TRIES {
-            match attempt() {
-                Observation::Value(words, _) => return FollowRead::State(decode(&words)),
-                Observation::Empty(_) => return FollowRead::NothingFollowed,
-                Observation::Busy => pause(),
-                Observation::Changed => {}
-            }
-        }
-        FollowRead::NotReadableNow
+    fn read_over(attempt: impl FnMut() -> Observation<WORDS>, pause: impl FnMut()) -> FollowRead {
+        use super::bounded::{self, Outcome};
+        bounded::read(TRIES, attempt, pause, |outcome| match outcome {
+            Outcome::Value(words) => FollowRead::State(decode(words)),
+            Outcome::Empty => FollowRead::NothingFollowed,
+            Outcome::GivenUp => FollowRead::NotReadableNow,
+        })
     }
 }
 
