@@ -159,6 +159,9 @@ pub struct UiState {
     /// Help > Check for New Versions on Launch: at most once a day, one anonymous request to
     /// GitHub's public API (see [`update`]). A preference.
     pub check_for_updates: bool,
+    /// Help > Keep Crash Records (off by default): the app keeps a record of each crash in its log
+    /// folder, from the next start on. Per machine, never in the session.
+    pub crash_records: bool,
     /// When the last update check started (seconds since the Unix epoch; 0: never).
     pub last_update_check: u64,
     /// Tracks whose take lanes are shown (slice 6). View state of the open session, never in the
@@ -246,6 +249,7 @@ impl Default for UiState {
             metronome_db: 0.0,
             thin_after_write: true,
             check_for_updates: true,
+            crash_records: false,
             last_update_check: 0,
             takes_open: Vec::new(),
             midi_fx_sections: Vec::new(),

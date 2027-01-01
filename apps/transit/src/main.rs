@@ -25,6 +25,7 @@
 mod cli;
 mod config;
 mod control_server;
+mod crash_log;
 mod drop_cursor;
 mod fonts;
 #[cfg(any(target_os = "windows", test))]
@@ -91,11 +92,12 @@ struct App(
     Option<transit_ui_studio::host::ShutDown>,
     isize,
     Option<transit_engine::emergency::Watchdog>,
+    CrumbClock,
 );
 
 impl App {
     fn new(studio: StudioApp, logger: Option<&'static logging::AppLogger>, device_watch: Arc<shutdown::DeviceWatch>) -> App {
-        App(studio, logger, PrefsCheckpoint::default(), device_watch, None, 0, None)
+        App(studio, logger, PrefsCheckpoint::default(), device_watch, None, 0, None, CrumbClock::default())
     }
 
     /// The staged quit (#789) runs in the studio's frames while the window paints; this arms the
@@ -156,6 +158,8 @@ impl App {
     fn device_lost(&mut self, reason: &str) -> ! {
         log::error!("emergency shutdown: {reason}");
         let result = self.shut_down();
+        // Closed in good order: no crash record for it at the next start.
+        crash_log::finish(crash_log::Ending::GraphicsLost);
         shutdown::tell_user(reason, result);
         transit_engine::emergency::end_process(result.clean)
     }
@@ -195,6 +199,10 @@ impl eframe::App for App {
             logger.report_audio_thread();
         }
         self.0.guarded(|app| app.logic(ctx));
+        // What the run is doing, for the crash records (`crash_log`).
+        if self.0.ui.crash_records && self.7.due(self.0.engine.revision, ctx.input(|i| i.time)) {
+            self.0.guarded(|app| crash_log::observe(breadcrumb(app)));
+        }
         // The shared UI installs its own fonts on its first frame; ours go in right after, once.
         let id = egui::Id::new("transit_fonts");
         if ctx.data(|d| d.get_temp::<bool>(id)).is_none() {
@@ -245,10 +253,65 @@ impl eframe::App for App {
         // and its result is recorded; otherwise it runs here, blocking. If that was not clean, a
         // normal exit would run the unload code of plug-in binaries that never had their module
         // exit (issue #104).
-        if !self.shut_down().clean {
+        let clean = self.shut_down().clean;
+        // The run ended through the quit order: no crash record for it at the next start.
+        crash_log::finish(crash_log::Ending::Quit);
+        if !clean {
             transit_engine::emergency::end_process(false);
         }
     }
+}
+
+/// When the frame refreshes the crash records' breadcrumb: the document changed, or half a second
+/// passed (an editor opened, a command ran).
+#[derive(Default)]
+struct CrumbClock {
+    revision: Option<u64>,
+    at: f64,
+}
+
+impl CrumbClock {
+    fn due(&mut self, revision: u64, now: f64) -> bool {
+        if self.revision == Some(revision) && now - self.at < 0.5 {
+            return false;
+        }
+        self.revision = Some(revision);
+        self.at = now;
+        true
+    }
+}
+
+/// The breadcrumb of the crash records: the session file, its hosted plug-ins, their open editors
+/// and the last command.
+fn breadcrumb(app: &mut StudioApp) -> crash_log::Breadcrumb {
+    let format = |id: &str| match id.split_once(':').map(|(p, _)| p) {
+        Some("clap") => Some("CLAP"),
+        Some("vst3") => Some("VST3"),
+        Some("au") => Some("AU"),
+        _ => None,
+    };
+    let mut slots: Vec<(transit_engine::model::TrackId, usize, String)> = Vec::new();
+    for t in &app.engine.session().tracks {
+        let inserts = t.mixer.inserts.iter().enumerate().filter_map(|(i, s)| s.as_ref().map(|s| (i, s)));
+        for (slot, insert) in t.instrument.iter().map(|s| (usize::MAX, s)).chain(inserts) {
+            if insert.hardware.is_none() && format(&insert.plugin).is_some() {
+                slots.push((t.id, slot, insert.plugin.clone()));
+            }
+        }
+    }
+    let mut plugins = Vec::new();
+    let mut editors = Vec::new();
+    for (track, slot, id) in slots {
+        let name = app.plugin_name(&id, slot == usize::MAX);
+        let entry = format!("{name} ({})", format(&id).unwrap_or("?"));
+        if !plugins.contains(&entry) {
+            plugins.push(entry);
+        }
+        if app.player.as_ref().is_some_and(|p| p.editor_open(track, slot)) && !editors.contains(&name) {
+            editors.push(name);
+        }
+    }
+    crash_log::Breadcrumb { session: app.engine.path.clone(), plugins, editors, last: app.engine.journal.last().map(|(id, _)| id.clone()) }
 }
 
 /// How the window starts, set in `main` (maximized on the first launch, else as it was left) and
@@ -279,6 +342,12 @@ fn load_prefs() -> Option<UiState> {
             None
         }
     }
+}
+
+/// Whether this run keeps crash records: Help > Keep Crash Records was on when it started. Off for a
+/// first launch, for preferences from before the option and for runs without preferences.
+fn keeps_crash_records(prefs: Option<&UiState>) -> bool {
+    prefs.is_some_and(|ui| ui.crash_records)
 }
 
 fn save_prefs(ui: &UiState) -> bool {
@@ -585,6 +654,24 @@ fn main() -> eframe::Result {
         }
     }
 
+    let loaded = load_prefs();
+    // Crash records (`crash_log`), when Help > Keep Crash Records is on: the panic hook before the
+    // engine's, which chains it; a dead run's marker becomes an `unclean-exit` record now.
+    if keeps_crash_records(loaded.as_ref())
+        && let Some(dir) = config::config_dir()
+    {
+        crash_log::install_panic_hook();
+        let info = crash_log::RunInfo {
+            version: env!("CARGO_PKG_VERSION").into(),
+            build: env!("TRANSIT_BUILD").into(),
+            pid: std::process::id(),
+            started: std::time::SystemTime::now(),
+            log: logger.and_then(|l| l.file()),
+        };
+        for record in crash_log::start(&dir.join(logging::LOG_DIR), info) {
+            log::warn!("the previous run did not exit cleanly (a crash, a forced quit or a power loss): {}", record.display());
+        }
+    }
     if let (Some(logger), Some(resolved)) = (logger, &resolved) {
         log::info!(
             "logging: filter \"{}\" from {}, debug for transit targets {}, copy to standard error {}",
@@ -598,7 +685,6 @@ fn main() -> eframe::Result {
     // main thread; other threads' plug-in jobs wait for its frames. Nothing elsewhere.
     transit_playback::adopt_plugin_main_thread();
     let engine = if demo { transit_engine::demo::demo_engine() } else { Engine::default() };
-    let loaded = load_prefs();
     // First launch (no preferences yet) opens maximized; later ones as the window was left, on a
     // screen that is there (`window_place`).
     let mut prefs = loaded.unwrap_or_else(|| UiState { window_maximized: true, ..UiState::default() });
@@ -632,7 +718,7 @@ fn main() -> eframe::Result {
         eframe::NativeOptions { viewport, ..Default::default() }
     };
     // Keep the owner alive until the app and its autosave workers have shut down.
-    let temporary_autosave =
+    let mut temporary_autosave =
         if prefs_enabled() { None } else { Some(config::TemporaryAutosave::new().map_err(|error| eframe::Error::AppCreation(error.into()))?) };
     let autosave_dir = if let Some(temporary) = &temporary_autosave {
         Some(temporary.path().join("Autosave"))
@@ -644,9 +730,7 @@ fn main() -> eframe::Result {
     let startup = std::rc::Rc::new(std::cell::RefCell::new(Some(Startup { engine, prefs, files, autosave_dir })));
     let plan = graphics_fallback::Plan::new(eframe::wgpu::Backends::from_env());
     let log_path = logger.and_then(|l| l.file());
-    // A panic on the UI thread unwinds out of the event loop; it ends here, through the bounded
-    // shutdown, not in the C runtime's exit with plug-in binaries still loaded (issue #104).
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let run = || {
         graphics_fallback::run(&plan, log_path.as_deref(), |backends, fallback| {
             let mut options = base_options();
             // Before eframe creates the wgpu instance: Windows defaults to DirectX 12 with FXC (see
@@ -719,19 +803,15 @@ fn main() -> eframe::Result {
                 Err(error) => Err(graphics_fallback::Failure::Other(error)),
             }
         })
-    }));
-    match result {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(stop)) => {
+    };
+    match shutdown::run_to_the_end(run, || drop(temporary_autosave.take())) {
+        Ok(()) => Ok(()),
+        Err(stop) => {
             if let Some(message) = &stop.message {
                 graphics_fallback::show_failure(message, graphics_fallback::Channel::for_launch(control_port));
             }
             drop(temporary_autosave);
             Err(stop.error)
-        }
-        Err(payload) => {
-            drop(temporary_autosave);
-            shutdown::after_panic(payload.as_ref())
         }
     }
 }
@@ -746,7 +826,15 @@ struct Startup {
 
 #[cfg(test)]
 mod tests {
-    use super::{APP_USER_MODEL_ID, NULL_AUDIO_FLAG, app_icon, inside_app_bundle, launch_audio, png_icon, report_refusal};
+    use super::{APP_USER_MODEL_ID, NULL_AUDIO_FLAG, app_icon, inside_app_bundle, keeps_crash_records, launch_audio, png_icon, report_refusal};
+
+    #[test]
+    fn crash_records_are_kept_only_once_they_are_turned_on() {
+        assert!(!keeps_crash_records(None), "a first launch");
+        let read = |text: &str| serde_json::from_str::<transit_ui_studio::UiState>(text).unwrap();
+        assert!(!keeps_crash_records(Some(&read(r#"{"check_for_updates":true}"#))), "preferences from before the option");
+        assert!(keeps_crash_records(Some(&read(r#"{"crash_records":true}"#))));
+    }
 
     /// `--report` lists the machine's audio devices, so it refuses `--null-audio`; nothing else.
     #[test]

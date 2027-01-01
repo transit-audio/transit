@@ -91,6 +91,10 @@ impl StudioApp {
     }
 }
 
+/// Said over Help > Keep Crash Records.
+const CRASH_RECORDS_TIP: &str =
+    "From the next start, keep a file about each crash in the log folder: what was open and the end of the log. Nothing is sent.";
+
 pub fn menu_bar(app: &mut StudioApp, ui: &mut egui::Ui) {
     app.arrange.bar_menu.clear();
     app.recent_menu.clear();
@@ -508,6 +512,13 @@ pub fn menu_bar(app: &mut StudioApp, ui: &mut egui::Ui) {
                     app.arrange.bar_menu.push(crate::mixer::MenuItem::at(ui, "Debug Logging".into(), String::new(), b.rect));
                     if b.clicked() {
                         let _ = app.run("help.debug_logging", json!({"on": !on}));
+                        ui.close();
+                    }
+                    let on = app.ui.crash_records;
+                    let b = ui.add(crate::chrome::MenuRow::new("Keep Crash Records").checked(on)).on_hover_text(CRASH_RECORDS_TIP);
+                    app.arrange.bar_menu.push(crate::mixer::MenuItem::at(ui, "Keep Crash Records".into(), String::new(), b.rect));
+                    if b.clicked() {
+                        app.ui.crash_records = !on;
                         ui.close();
                     }
                     ui.separator();
