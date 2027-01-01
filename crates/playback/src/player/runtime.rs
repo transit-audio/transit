@@ -169,7 +169,7 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
         Ok(request)
     }
 
-    /// The path table for the first plan, before anything is requested again.
+    /// The path table for the next plan requested: the first one, or the one without a closed input.
     pub(super) fn use_io(&mut self, io: Arc<transit_model::IoMap>) {
         self.control.sessions.set_io(io);
     }
@@ -215,6 +215,23 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
         self.attempted_latency = 0;
         self.confirmed = None;
         Ok(request)
+    }
+
+    /// The live input closed: no plan compiled from now on reads it. The input is already gone, so
+    /// this cannot be refused, and nobody asked for another document, so a request still waiting to
+    /// be compiled stays (a Play may wait for it) and only loses the input. With none waiting the
+    /// same document is requested again; without a request credit the next [`Self::service`] asks.
+    pub fn clear_input(&mut self) {
+        self.input = None;
+        if self.faulted() {
+            return;
+        }
+        if self.control.sessions.clear_waiting_input() {
+            self.attempted_latency = 0;
+            self.confirmed = None;
+        } else if self.set_input(None).is_err() {
+            self.handles.keep_republish();
+        }
     }
 
     /// G7 lifecycle callbacks and all factories/reclamation run on the creating

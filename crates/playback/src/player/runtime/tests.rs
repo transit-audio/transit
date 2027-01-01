@@ -244,6 +244,20 @@ fn input_coalescing_and_reopen_refusal_keep_final_owners_on_control() {
     assert_eq!(runtime.retire(ports).notices.len(), 3);
 }
 
+/// A closed input leaves a request that still waits to be compiled, and the request stays: what
+/// waits for its plan is not superseded.
+#[test]
+fn a_closed_input_leaves_the_waiting_request_without_superseding_it() {
+    let (mut runtime, ports) = RuntimeControl::<u8, u8>::new(Arc::new(Session::default()), None, target(), PlanLimits::default()).unwrap();
+    let input = InputRing::new(2, 48_000);
+    let weak = Arc::downgrade(&input);
+    let request = runtime.set_input(Some(input)).unwrap();
+    runtime.clear_input();
+    assert!(weak.upgrade().is_none(), "released at once on control");
+    assert_eq!(runtime.requested_state(), (request, RequestState::Preparing));
+    assert_eq!(runtime.retire(ports).notices.len(), 2, "the first request and this one");
+}
+
 #[test]
 fn source_revocation_and_shutdown_return_with_the_same_runtime_owner() {
     let (mut runtime, mut ports) = RuntimeControl::<u8, u8>::new(Arc::new(Session::default()), None, target(), PlanLimits::default()).unwrap();

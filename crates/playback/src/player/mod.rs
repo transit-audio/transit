@@ -282,6 +282,13 @@ impl SessionControl {
         }
         Ok(id)
     }
+    /// Takes the live input out of the latest request while it is not compiled yet: the request
+    /// stays the same one, so a Play that waits for it is not superseded. False with none waiting.
+    pub(super) fn clear_waiting_input(&mut self) -> bool {
+        let Some(latest) = &mut self.latest else { return false };
+        latest.input = None;
+        true
+    }
     /// A new path table for the open device. The caller then requests the session again.
     pub fn set_io(&mut self, io: Arc<transit_model::IoMap>) {
         self.bridge.set_io(io);
