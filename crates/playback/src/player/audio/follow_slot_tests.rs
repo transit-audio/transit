@@ -6,6 +6,7 @@
 use super::follow_slot::{ClockDomain, FollowSlot, FollowSnapshot, FollowWriter, MasterPosition, MasterTransport};
 use super::follow_slot_gate::{hold, overtake};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The attempts one read makes.
 const BUDGET: usize = 16;
@@ -144,15 +145,25 @@ fn a_slot_has_one_writer_at_a_time() {
 
 /// Both sides run freely, with no gate on the slot: every read is a whole publication no older than
 /// the one before it, or an overlap. The slot is never empty once something was published.
+///
+/// The two sides must have met: a read given up is sixteen overlapped attempts in a row, and at least
+/// one is wanted. The writer goes on until the reader has seen one, so their number does not depend on
+/// how soon the threads run side by side. On one processor the writer, which does little else than
+/// publish, is soon interrupted inside a publication, and the read made then is given up.
 #[test]
 fn reads_beside_a_free_writer_are_whole_and_never_go_back_or_find_the_slot_empty() {
-    const LAST: u64 = 20_000;
+    /// The publications the reader follows at least.
+    const ENOUGH: u64 = 20_000;
+    /// The writer's last one, whatever the reader saw: a slot that never reports an overlap ends the
+    /// test as a failure.
+    const LAST: u64 = 20_000_000;
     let (slot, mut writer) = slot();
     writer.publish(&snapshot(1));
+    let seen = AtomicBool::new(false);
+    let (mut newest, mut given_up) = (1, 0_u64);
     std::thread::scope(|scope| {
-        scope.spawn(|| (2..=LAST).for_each(|n| writer.publish(&snapshot(n))));
-        let mut newest = 1;
-        while newest < LAST {
+        scope.spawn(|| (2..=LAST).take_while(|_| !seen.load(Ordering::Relaxed)).for_each(|n| writer.publish(&snapshot(n))));
+        while newest < LAST && (newest < ENOUGH || given_up == 0) {
             match slot.read() {
                 Ok(Some(read)) => {
                     assert_eq!(read, snapshot(read.generation), "a mix of two publications");
@@ -160,8 +171,13 @@ fn reads_beside_a_free_writer_are_whole_and_never_go_back_or_find_the_slot_empty
                     newest = read.generation;
                 }
                 Ok(None) => panic!("empty after {newest}"),
-                Err(()) => std::thread::yield_now(),
+                Err(()) => {
+                    given_up += 1;
+                    std::thread::yield_now();
+                }
             }
         }
+        seen.store(true, Ordering::Relaxed);
     });
+    assert!(given_up > 0, "no read met a publication in {newest} of them");
 }
