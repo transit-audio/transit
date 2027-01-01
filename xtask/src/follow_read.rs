@@ -321,7 +321,9 @@ fn used(calls: usize, callers: &[(&str, bool)]) -> Result<(), String> {
         return Err("no instruction of the program calls the read directly: it is not in use, or is reached in a way this gate cannot follow".into());
     }
     match callers.iter().find(|(_, pauses)| *pauses) {
-        Some((name, _)) => Err(format!("{name} calls the read and holds a pause hint of its own: a second spinning loop, which this gate does not judge")),
+        Some((name, _)) => {
+            Err(format!("{name} calls the read and holds a pause hint of its own: a second spinning loop, which this gate does not judge"))
+        }
         None => Ok(()),
     }
 }
