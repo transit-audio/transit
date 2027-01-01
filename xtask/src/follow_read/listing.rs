@@ -160,10 +160,11 @@ pub fn flow(arch: Arch, i: &Instruction) -> Result<Flow, String> {
 }
 
 /// ARM64 mnemonics that start an exclusive load or store, or an atomic read-modify-write of memory. The plain and
-/// the ordered loads (`ldr`, `ldar`, `ldapr`) start none of them.
+/// the ordered loads (`ldr`, `ldar`, `ldapr`) start none of them. The `st` names are what the disassembler prints for
+/// a read-modify-write whose result is discarded (`stadd` for `ldadd` and so on).
 const ARM64_ATOMIC: &[&str] = &[
     "ldxr", "ldxp", "ldaxr", "ldaxp", "stxr", "stxp", "stlxr", "stlxp", "cas", "swp", "ldadd", "ldclr", "ldeor", "ldset", "ldsmax", "ldsmin",
-    "ldumax", "ldumin",
+    "ldumax", "ldumin", "stadd", "stclr", "steor", "stset", "stsmax", "stsmin", "stumax", "stumin",
 ];
 
 /// What an instruction is, when the read may not hold it. Calls and jumps are judged where they go.

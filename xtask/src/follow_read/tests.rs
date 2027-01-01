@@ -151,6 +151,20 @@ fn a_read_with_no_loop_fails() {
     assert!(problems.iter().any(|p| p.contains("no loop")), "{problems:#?}");
 }
 
+/// A read-modify-write whose result is discarded, under the store name the disassembler gives it.
+#[test]
+fn the_atomic_store_aliases_of_arm64_fail() {
+    for alias in ["stadd", "stclr", "steor", "stset", "stsmax", "stsmin", "stumax", "stumin"] {
+        for suffix in ["", "l", "b", "lb", "h", "lh"] {
+            let listing = with(LINUX_ARM64, "add\tx12, x9, #0x80", &format!("{alias}{suffix}\tw12, [x9]"));
+            let problems = judged(&listing).expect_err(&format!("{alias}{suffix} passed"));
+            assert!(problems.iter().any(|p| p.contains("an exclusive or atomic read-modify-write instruction")), "{alias}{suffix}: {problems:#?}");
+        }
+    }
+    // The ordered plain store is none of them.
+    assert!(judged(&with(LINUX_ARM64, "add\tx12, x9, #0x80", "stlr\tx12, [x9]")).is_ok());
+}
+
 /// The ordered loads of ARM64 are plain loads; only their exclusive and read-modify-write relatives are refused.
 #[test]
 fn the_ordered_loads_of_arm64_are_allowed() {
