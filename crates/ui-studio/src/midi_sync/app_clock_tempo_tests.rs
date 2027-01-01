@@ -207,34 +207,11 @@ fn only_the_current_generation_is_shown_or_kept() {
     assert_eq!(shown_after(FollowRead::State(earlier), Some(earlier), 4), None);
 }
 
-/// Through the real worker: the followed port goes away, so the worker follows nothing and the
-/// surfaces empty (the field is back at the saved tempo and `midi.sync` names no clock state),
-/// while transit still follows the missing source.
-#[test]
-fn the_followed_state_empties_when_the_followed_port_goes_away() {
-    let (mut r, drum) = following_clock("clock-tempo-port-gone");
-    let mut script = Script { at: T0 as f64, seed: 0x9e37_79b9_7f4a_7c15 };
-    for clocks in 1..=48 {
-        let stamp = script.next(120.0, 0.0);
-        deliver(&mut r, &drum, stamp, &[CLOCK], clocks);
-    }
-    let shown = state(&r).unwrap().shown_bpm().expect("a tempo after two beats of Clocks");
-    assert_eq!(r.app.followed_tempo().unwrap().text(), format!("{shown:.2} BPM"));
-    r.fake.remove_input(&drum);
-    r.until("the source is missing", |r| r.app.follow_view(&r.app.sync_world()).state == "missing");
-    r.until("the worker follows nothing", |r| state(r).is_none());
-    assert!(r.app.following_clock(), "the missing source is still the one transit follows");
-    assert_eq!(r.app.followed_tempo().unwrap().text(), "100.00 BPM", "the saved tempo, as before any Clock");
-    let reply = r.run("midi.sync", json!({})).unwrap();
-    assert_eq!(reply["clock"]["following"], json!(true), "{reply}");
-    assert_eq!((&reply["clock"]["bpm"], &reply["clock"]["transport"]), (&json!(null), &json!(null)), "{reply}");
-    r.steps(32);
-    assert_eq!(state(&r), None, "nothing brings the old state back");
-}
-
-/// The tempo field through a followed port's going away and coming back: the master's tempo while
-/// its Clocks arrive (120), the saved tempo (100) at every step while the port is away, and the
-/// master's new tempo (90) once it is back. Following only shows a tempo: the saved tempo map is
+/// The tempo field through a followed port's going away and coming back, through the real worker:
+/// the master's tempo while its Clocks arrive (120), the saved tempo (100) at every step while the
+/// port is away, and the master's new tempo (90) once it is back. While the port is away the worker
+/// follows nothing, so the host shows no followed state and `midi.sync` names no clock state, while
+/// transit still follows the missing source. Following only shows a tempo: the saved tempo map is
 /// the same value before the first Clock, at each of those places and at the end.
 #[test]
 fn the_field_shows_the_saved_tempo_while_the_port_is_away_and_following_never_writes_it() {
@@ -260,8 +237,12 @@ fn the_field_shows_the_saved_tempo_while_the_port_is_away_and_following_never_wr
         r.step();
         assert!(r.app.following_clock(), "the missing source is still the one transit follows");
         assert_eq!(field(&r), "100.00 BPM", "the saved tempo while the port is away (step {step})");
+        assert_eq!(state(&r), None, "the host shows a followed state while the port is away (step {step})");
         assert_eq!(r.app.engine.session().tempo, saved, "the saved tempo map changed while the port was away (step {step})");
     }
+    let reply = r.run("midi.sync", json!({})).unwrap();
+    assert_eq!(reply["clock"]["following"], json!(true), "{reply}");
+    assert_eq!((&reply["clock"]["bpm"], &reply["clock"]["transport"]), (&json!(null), &json!(null)), "{reply}");
 
     let back = r.fake.add_input_with_id(&drum.name, &drum.id);
     r.until("the device is back and followed", |r| r.app.follow_view(&r.app.sync_world()).state == "following");
