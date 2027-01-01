@@ -207,6 +207,7 @@ pub fn menu_bar(app: &mut StudioApp, ui: &mut egui::Ui) {
                         ui.close();
                         app.rename_selected();
                     }
+                    crate::track_copy::menu_items(app, ui, None);
                     let b = ui.add(crate::chrome::MenuRow::new("Bounce in Place").shortcut(label(A::BounceInPlace)));
                     app.arrange.bar_menu.push(crate::mixer::MenuItem::at(ui, "Bounce in Place".into(), String::new(), b.rect));
                     if b.clicked() {
@@ -631,6 +632,10 @@ pub fn shortcuts(app: &mut StudioApp, ctx: &egui::Context) {
     if pressed(ctx, A::BounceInPlace) {
         app.open_bounce_in_place();
         return;
+    }
+    if pressed(ctx, A::DuplicateTrack) {
+        let tracks = app.tracks_to_copy(None);
+        let _ = app.duplicate_tracks(&tracks);
     }
     // Alt+C before C: clear every clip latch (`track.clear_clip_indicators`).
     if pressed(ctx, A::ClearClipIndicators) {

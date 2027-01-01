@@ -443,6 +443,20 @@ fn owned_values(s: &Session, k: &OwnedKeys) -> Vec<(String, f64)> {
 /// Give the copy `to` of clip `from` the settings `from` owns outside the clip ([`owned_keys`]), so
 /// a copied clip plays, conforms and restores its performance as the original does.
 pub fn copy_owned(s: &mut Session, from: ClipId, to: ClipId) {
+    let copy = owned_copy(s, from, to);
+    give_owned(s, to, copy);
+}
+
+/// [`copy_owned`] for a copy in `s` of a clip of another document `doc`, or of `s` as it was.
+pub(crate) fn copy_owned_from(s: &mut Session, doc: &Session, from: ClipId, to: ClipId) {
+    give_owned(s, to, owned_copy(doc, from, to));
+}
+
+/// The settings `from` owns outside the clip in `s`: the values under the keys of `to`, the bypass
+/// and the stored performance.
+type OwnedCopy = (Vec<(String, f64)>, bool, Option<transit_midi::Sequence>);
+
+fn owned_copy(s: &Session, from: ClipId, to: ClipId) -> OwnedCopy {
     let (old, new) = (owned_keys(from), owned_keys(to));
     let renamed: Vec<(String, f64)> = owned_values(s, &old)
         .into_iter()
@@ -452,11 +466,15 @@ pub fn copy_owned(s: &mut Session, from: ClipId, to: ClipId) {
             pre.or(key).map(|k| (k, v))
         })
         .collect();
-    s.edit.values.extend(renamed);
-    if s.edit.flag(&old.bypass) {
-        s.edit.set_flag(&new.bypass, true);
+    (renamed, s.edit.flag(&old.bypass), s.midi_originals.get(&from.0).cloned())
+}
+
+fn give_owned(s: &mut Session, to: ClipId, (values, bypass, performance): OwnedCopy) {
+    s.edit.values.extend(values);
+    if bypass {
+        s.edit.set_flag(&owned_keys(to).bypass, true);
     }
-    if let Some(p) = s.midi_originals.get(&from.0).cloned() {
+    if let Some(p) = performance {
         s.midi_originals.insert(to.0, p);
     }
 }

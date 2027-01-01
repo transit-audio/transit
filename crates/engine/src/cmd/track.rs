@@ -20,13 +20,31 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("track.ungroup", "Delete Group", [], None, "{group: id|name}", always, delete_group),
         cmd!("track.group_toggle", "Toggle Group Active", [], None, "{group: id|name}", always, toggle_group),
         cmd!(
+            noundo "track.copy",
+            "Copy Track",
+            [],
+            None,
+            "{tracks?} — whole tracks as they are now, for track.paste; replaces copied clips",
+            has_selection,
+            super::track_paste::copy
+        ),
+        cmd!(
+            "track.paste",
+            "Paste Track",
+            [],
+            None,
+            "{below?: track (default: the last selected track, else the end)} — the tracks of track.copy, with everything on them",
+            super::track_paste::has_copied_track,
+            super::track_paste::paste
+        ),
+        cmd!(
             "track.duplicate",
             "Duplicate...",
             ["Track"],
             Some("Alt+Shift+D"),
-            "{tracks?, playlists?: true, automation?: true, inserts?: true, sends?: true}",
+            "{tracks?, playlists?: true, automation?: true, inserts?: true, sends?: true} — each copy goes below its original with everything on it; a group brings its members; the Master is left out",
             has_selection,
-            duplicate
+            super::track_copy::duplicate
         ),
         cmd!("track.split_into_mono", "Split into Mono", ["Track"], None, "{tracks?}", has_selection, split_mono),
         cmd!("track.make_inactive", "Make Inactive", ["Track"], None, "{tracks?, inactive?: bool}", has_selection, |e, p| flag(
@@ -344,53 +362,6 @@ fn toggle_group(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"active": active}))
 }
 
-fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
-    let tracks = tracks_required(e, "track.duplicate", p)?;
-    let (pl, auto, ins, snd) =
-        (bool_or(p, "playlists", true), bool_or(p, "automation", true), bool_or(p, "inserts", true), bool_or(p, "sends", true));
-    let s = e.session_mut();
-    let mut out = Vec::new();
-    let mut copies = Vec::new();
-    for t in tracks {
-        let Some(idx) = s.track_index(t) else { continue };
-        let Some(mut nt) = s.tracks.get(idx).cloned() else { continue };
-        nt.id = transit_model::TrackId(s.alloc());
-        nt.name = s.unique_track_name(&format!("{}.dup", nt.name), nt.kind);
-        if !pl {
-            for p in &mut nt.playlists {
-                p.clips.clear();
-            }
-        } else {
-            for p in &mut nt.playlists {
-                for c in &mut p.clips {
-                    c.id = s.new_clip_id();
-                }
-            }
-        }
-        if !auto {
-            nt.automation.clear();
-        }
-        if !ins {
-            nt.mixer.inserts.iter_mut().for_each(|i| *i = None);
-        }
-        if !snd {
-            nt.mixer.sends.iter_mut().for_each(|i| *i = None);
-        }
-        // A copy would send on the original's path: keep its hardware inserts, switched off.
-        let why = format!("send path in use by {}", s.tracks.get(idx).map_or("the original", |o| o.name.as_str()));
-        for h in nt.mixer.inserts.iter_mut().flatten().filter_map(|i| i.hardware.as_mut()) {
-            h.disabled = Some(why.clone());
-        }
-        out.push(nt.id);
-        copies.push((t, nt.id));
-        s.tracks.insert((idx + 1).min(s.tracks.len()), nt);
-    }
-    // ADR 0068 decision 3a: a copied receiving track follows its copied source, else it is parked.
-    transit_model::audio_from::follow_copies(s, &copies);
-    s.edit.selected_tracks = out.clone();
-    Ok(json!({"tracks": out}))
-}
-
 fn split_mono(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "track.split_into_mono", p)?;
     let s = e.session_mut();
@@ -440,7 +411,7 @@ fn flag(e: &mut Engine, p: &Value, cmd: &str, set: fn(&mut transit_model::Track,
 }
 
 /// A routing folder owns its summing bus; never reuse a user bus with the same name.
-fn unique_folder_bus_name(s: &Session, base: &str, own: Option<transit_model::BusId>) -> String {
+pub(super) fn unique_folder_bus_name(s: &Session, base: &str, own: Option<transit_model::BusId>) -> String {
     for suffix in 1..=s.busses.len().saturating_add(2) {
         let candidate = if suffix == 1 { base.to_string() } else { format!("{base} {suffix}") };
         if !s.busses.iter().any(|bus| bus.name == candidate && Some(bus.id) != own) {
@@ -484,7 +455,7 @@ pub(super) fn move_to_folder(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 /// Whether `track` sits inside `folder`, directly or through nested folders.
-fn in_folder(s: &Session, track: TrackId, folder: TrackId) -> bool {
+pub(super) fn in_folder(s: &Session, track: TrackId, folder: TrackId) -> bool {
     let mut current = s.track(track).and_then(|track| track.folder);
     // The depth cap guards against a cyclic folder chain in a hostile session file.
     for _ in 0..64 {
@@ -519,7 +490,7 @@ fn place_under(s: &mut Session, folder: TrackId, tracks: &[TrackId]) {
     }
 }
 
-fn folder_bus(s: &Session, folder: TrackId) -> Option<Route> {
+pub(super) fn folder_bus(s: &Session, folder: TrackId) -> Option<Route> {
     s.track(folder).map(|folder| folder.mixer.input.clone()).filter(|route| matches!(route, Route::Bus(_)))
 }
 

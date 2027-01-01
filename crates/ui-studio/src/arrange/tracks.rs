@@ -601,6 +601,8 @@ pub(super) fn track_menu(app: &mut StudioApp, ui: &mut Ui, id: TrackId, kind: Tr
             ui.close();
         }
     }
+    crate::track_copy::menu_items(app, ui, Some(id));
+    ui.separator();
     if kind != TrackKind::Master {
         crate::groups::menu_items(app, ui, Some(id));
         ui.separator();

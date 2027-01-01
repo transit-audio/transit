@@ -6,6 +6,8 @@
 //!   so the undo snapshot of that step holds the state the plug-in had at that moment, and Undo
 //!   (or Redo) makes the instance again with it. A capture that cannot run now refuses the change
 //!   with its reason, as a device copy does: the state is never dropped silently.
+//! - Before a whole track is copied, the live states are captured too, so the copy is made with the
+//!   settings the plug-ins have now, not the ones last stored (#956).
 //! - Before the unsaved-changes question (Quit, New, Open, closing the window), the live states
 //!   are captured too, so a change that no plug-in reported still counts as unsaved work. A
 //!   plug-in whose state bytes differ at a few fixed positions on every read does not make the
@@ -199,7 +201,8 @@ fn hosted_instrument(t: &Track) -> bool {
 }
 
 impl StudioApp {
-    /// Whether running `id` with `params` may drop a live hosted instance (see the module docs).
+    /// Whether running `id` with `params` may drop a live hosted instance, or copies one's stored
+    /// state to a new track (see the module docs).
     pub(crate) fn drops_live_state(&self, id: &str, params: &Value) -> bool {
         if self.state_guard.jump_captured {
             return false;
@@ -210,6 +213,8 @@ impl StudioApp {
             "edit.redo" => self.engine.redo_doc().is_some_and(|d| drops_hosted(s, d)),
             // A width change makes its hosted instances again at once, from the stored state
             // (the instance's identity includes its channel count).
+            // A group's members are copied with it.
+            "track.duplicate" | "track.copy" => named_tracks_host(s, params) || (named_tracks_where(s, params, Track::is_folder) && any_hosted(s)),
             "track.delete" | "track.change_width" | "track.load_preset" => named_tracks_host(s, params),
             "mix.instrument" | "mix.sampler_new_patch" => named_tracks_where(s, params, hosted_instrument),
             // An External Instrument also takes the track's hosted MIDI effect stages away (a stage

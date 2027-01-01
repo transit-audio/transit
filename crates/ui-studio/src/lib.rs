@@ -117,6 +117,7 @@ pub mod theme;
 pub mod time_stretcher_panel;
 pub mod title_bar;
 pub mod tokens;
+mod track_copy;
 pub mod transport;
 pub mod tuner_panel;
 mod unresponsive;
@@ -1152,6 +1153,8 @@ mod plugin_retry_tests;
 mod tests;
 #[cfg(test)]
 mod track_actions_tests;
+#[cfg(test)]
+mod track_copy_tests;
 #[cfg(test)]
 mod unresponsive_tests;
 #[cfg(test)]

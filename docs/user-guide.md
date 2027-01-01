@@ -151,6 +151,49 @@ beneath the clips and over them; the ruler keeps its ticks and bar numbers and s
 follows the grid, as when you hide the grid in Ableton Live or Logic Pro. It is saved in the
 session.
 
+## Duplicating tracks
+
+**Duplicate Track** (**Alt+Shift+D**) is in the **Track** menu and in a track header's right-click
+menu. It copies the selected tracks; on the header of a track that is not selected, that track alone.
+Each copy goes directly below its original, named "Keys.dup", and is selected. One Undo takes them all
+back.
+
+- **Everything comes along:** audio and MIDI clips with their fades, effects and hidden notes, all
+  playlists, the instrument and MIDI effects, inserts, sends, input and output, volume, pan and
+  automation. A plug-in's copy starts with the settings the original has at that moment; when a
+  plug-in does not answer, the status line says that its stored settings were used. The copy is not
+  armed or monitored, and MIDI Learn controllers stay with the original.
+- **A group** is copied with its tracks, and gets a bus of its own.
+- **Tracks duplicated together belong together:** a sidechain key, a MIDI input or an instrument
+  output taken from a track in the selection comes from that track's copy. Duplicated alone, a track
+  that takes an instrument's output has "No input", because an output feeds one track
+  ([Instruments with more than one output](#instruments-with-more-than-one-output)).
+- **A hardware insert** is copied switched off: a send path serves one insert.
+- **A rack** plays at most 16 instruments: duplicating a member of a full one is refused.
+- The Master can't be duplicated.
+
+**Ctrl+D** stays Duplicate for clips.
+
+### Copying tracks
+
+**Copy Track** and **Paste Track** are in a track header's right-click menu. Copy Track takes the
+selected tracks; on the header of a track that is not selected, that track alone. Paste Track places
+them, in their order, below the track you clicked, or above the Master when you clicked that, with the
+same content as Duplicate Track. One Undo takes them all back.
+
+- **The copy is a snapshot:** it has the tracks as they were when you copied them, also after you
+  changed or deleted them. You can paste it several times.
+- **Clips follow the tempo:** after a tempo change the pasted clips are on the same bars, except
+  time-locked clips and tracks that keep their sample positions.
+- **In a group,** the pasted track joins the group; one that went to Main, or to the bus of the
+  group it was in, now goes to this group's bus. Pasted outside, a track that went to its group's bus
+  goes to Main. Any other output stays. A copied group is placed below the whole group you clicked in.
+- **Sends and routing** keep their busses. A bus that was deleted is matched by its name, or made
+  again without the FX channel that played it. A deleted sidechain or MIDI source stays disconnected.
+- **A hardware insert** stays on when its send path is free, and is switched off when it is not.
+- Copying a track replaces copied clips, and copying clips replaces a copied track. Opening another
+  session drops the copied track.
+
 ## Locked clips
 
 Right-click a clip in the arrangement and choose **Lock Position** (a time lock) or **Lock

@@ -164,7 +164,6 @@ pub const UNDECIDED: &[(&str, &str)] = &[
     ("view.zoom_set", "undecided, found by the gate: Set Zoom; no menu path and no control [first pass: B control only; builder: D orphan]"),
     ("view.zoom_to_selection", "undecided, found by the gate: Zoom to Selection; no menu path and no control [first pass: B control only; builder: D orphan]"),
     ("view.zoom_fit", "undecided, found by the gate: Fill Window With Session; no menu path and no control [first pass: B control only; builder: D orphan]"),
-    ("track.duplicate", "undecided, found by the gate: Duplicate...; registered menu path Track that no menu draws [first pass: B control only; builder: D orphan]"),
     ("track.view", "undecided, found by the gate: Track View; no menu path and no control [first pass: B control only; builder: D orphan]"),
     ("track.clear_trim_automation", "undecided, found by the gate: Clear Trim Automation; registered menu path Track that no menu draws [first pass: B control only; builder: D orphan]"),
     ("track.playlist_new", "undecided, found by the gate: New Playlist; no menu path and no control [first pass: B control only; builder: D orphan]"),

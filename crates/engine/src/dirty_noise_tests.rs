@@ -162,7 +162,7 @@ fn a_new_session_forgets_learned_noise() {
     assert_eq!(e.state_noise_positions(t, uid), None);
 }
 
-/// A duplicated track's copy keeps the original's insert uid but not its learned noise: the
+/// A duplicated track's copy has devices of its own and none of the original's learned noise: the
 /// copy's noise is a modification until it is learned for the copy, and the original's state is
 /// compared with its own saved state, not the copy's.
 #[test]
@@ -172,11 +172,11 @@ fn a_duplicated_tracks_copy_does_not_share_learned_noise() {
     let r = e.execute("track.duplicate", &json!({"track": t.0})).unwrap();
     let copy = TrackId(r["tracks"][0].as_u64().unwrap());
     let copy_uid = e.session().track(copy).unwrap().mixer.inserts[0].as_ref().unwrap().uid.get();
-    assert_eq!(copy_uid, uid, "the copy's insert has the same uid (unique per track)");
+    assert_ne!(copy_uid, uid, "the copy's insert is another device");
     // The copy's saved state differs from the original's.
     store(&mut e, copy, &noisy(1024, 1, 9));
     e.mark_clean();
-    assert_eq!(e.state_noise_positions(copy, uid), None, "nothing learned for the copy");
+    assert_eq!(e.state_noise_positions(copy, copy_uid), None, "nothing learned for the copy");
     store(&mut e, copy, &noisy(1024, 5, 9));
     assert!(e.is_dirty(), "the copy's noise is not masked by the original's learning");
     store(&mut e, copy, &noisy(1024, 1, 9));
