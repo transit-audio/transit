@@ -111,8 +111,8 @@ transit-rt = { path = ".", features = ["test-bindings"] }
 # The private Xvfb the `editor_x11` runner re-runs itself on (#697, shared with clap-host).
 transit-test-support.workspace = true
 
-# Linux editor windows on a real X server (issue #147): its own runner, which starts a private Xvfb
-# when there is no DISPLAY (run it under `xvfb-run -a` in CI).
+# Linux editor windows on a real X server (issue #147): its own runner, which runs again on a private
+# Xvfb where Xvfb is installed, and on DISPLAY where it is not.
 [[test]]
 name = "editor_x11"
 harness = false

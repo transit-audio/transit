@@ -57,7 +57,8 @@ CI also runs these, which the list leaves out:
 
 The native-backend features need no SDK. The Linux job of `.github/workflows/ci.yml` is the Linux
 compile proof. It needs `libasound2-dev` and `pkg-config`, adds the native JACK clippy and tests, and
-runs the plug-in editor window tests under Xvfb (`xvfb-run`). CI runs a strided subset of the oracle
+runs the plug-in editor window tests under Xvfb (`xvfb-run`). The CLAP host's editor window tests
+start a private Xvfb of their own in every test run, and run nothing where Xvfb is not installed. CI runs a strided subset of the oracle
 nulls; `TRANSIT_FULL_ORACLE=1` runs the full ones ([where that happens](docs/contributing/evidence/gates.md#known-enforcement-gaps)). The job lists are in
 [`hardware-and-ci.md`](docs/contributing/evidence/hardware-and-ci.md#ci); details and the reasons are
 in [`gates.md`](docs/contributing/evidence/gates.md).

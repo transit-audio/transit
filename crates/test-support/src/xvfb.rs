@@ -11,7 +11,7 @@
 //! the socket file alone (`WSLg`'s), and drops them when its test ends. [`PrivateXvfb`] takes a
 //! number no other server of the machine answers to, in either kind of socket.
 //!
-//! Shared by transit-rt's `editor_x11` runner and transit-clap-host's XEmbed end-to-end test.
+//! Shared by transit-rt's `editor_x11` runner and transit-clap-host's editor window tests.
 
 use std::io::{BufRead, BufReader};
 use std::path::Path;
