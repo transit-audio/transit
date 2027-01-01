@@ -456,6 +456,11 @@ impl FollowSlot {
     /// pauses after an attempt that met a publication under way, and tries again at once after one
     /// overtaken by a whole publication: there is nothing to wait for then. The pause after the last
     /// attempt gains nothing and costs one pause in a read that is given up.
+    //
+    // Kept out of line for the realtime gate (`cargo xtask follow-read`), which judges the machine code of this one
+    // function in the shipped program and needs exactly one copy of it: compiled into a caller, the read could not
+    // be told from the code around it. The gate fails when this attribute is gone.
+    #[inline(never)]
     pub fn read(&self) -> Result<Option<FollowSnapshot>, ()> {
         Self::read_over(|| self.attempt(), || self.pause())
     }
