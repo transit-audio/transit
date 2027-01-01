@@ -62,12 +62,20 @@ fn span(shown: &[Shown], range: Range<u64>, what: &str, ok: &dyn Fn(&Shown) -> b
 /// The followed port is unplugged and its loss has gone all the way: the source is missing, the
 /// worker follows nothing (its own answer, whatever the host keeps showing), a host frame has
 /// read that, and transit is stopped.
+///
+/// Transit that was playing is stopped on the way by whichever comes first: the source's going
+/// away, or a beat without a Clock before the host has seen the port go (Clock Lost). Either way
+/// no lost clock is held once the worker follows nothing: the callback drops that mark with the
+/// source, in the block after the worker withdrew it, and the host frame of the same step reads
+/// that. So what the host then knows of the master is what it shows of it, and nothing else.
 fn unplug(r: &mut Rig, drum: &PortKey) {
     r.fake.remove_input(drum);
     r.until("the source is missing", |r| r.app.follow_view(&r.app.sync_world()).state == "missing");
     r.until("the worker follows nothing", |r| r.app.player.as_ref().unwrap().followed_clock() == FollowRead::NothingFollowed);
     r.step();
     r.until("transit is stopped", |r| !r.app.is_playing() && r.app.lifecycle.phase == TransportPhase::Stopped);
+    assert_eq!(r.app.player.as_ref().unwrap().follow_clock_lost(), None, "the callback holds a lost clock for a source that is gone");
+    assert!(!r.app.midi_sync.follow.lost, "the host holds a lost clock for a source that is gone");
 }
 
 /// The same device comes back on its port and is followed again, its port open.
@@ -109,10 +117,16 @@ fn a_play_with_the_running_masters_port_away(name: &str, stopped_locally: bool, 
     let stopped_at = r.app.engine.transport.position;
 
     unplug(&mut r, &drum);
+    // No lost clock is held (`unplug`), whatever stopped transit. A held one would make the Play
+    // wait as well, for another reason: the host then takes the master's position for unknown,
+    // whatever it still shows of the master. Without it the Play waits only because the host
+    // shows nothing of a master that is gone.
+    assert!(!r.app.master_known_running(), "the host still takes the master for running, its port away");
     let _ = crate::host::submissions::take();
     r.run("transport.play", json!({})).unwrap();
     let away = clocks(&mut r, &drum, 100..300, true, &mut |_, _| Vec::new());
     span(&away, 101..300, "Play with the running master's port away waits for its Start", &waits_for_the_masters_start);
+    assert!(!r.app.midi_sync.follow.lost, "a lost clock is held while the port is away");
     assert_eq!(crate::host::submissions::take().0, 0, "the host submitted a start to the Player for the waiting Play");
 
     let back = plug_in_again(&mut r, &drum);
