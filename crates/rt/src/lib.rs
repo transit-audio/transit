@@ -69,6 +69,11 @@ pub use shell::{attach_parent_console, cursor_in_client, set_app_user_model_id, 
 mod process;
 pub use process::terminate_process;
 
+/// Whether a nested run loop (a plug-in's popup menu or modal panel) is on the calling thread's
+/// stack (macOS), when host work that calls into plug-ins must wait.
+mod nested_loop;
+pub use nested_loop::in_nested_run_loop;
+
 /// Containing a helper child process and everything it starts, tied to the parent's lifetime
 /// (ADR 0064: the plug-in scan's listing and probe children).
 pub mod child_tree;

@@ -39,12 +39,47 @@ impl Host {
     /// offline servicing entries, then the jobs and drops, oldest first. The UI calls it every
     /// frame. On a thread other than the designated main thread it runs nothing. Does nothing for
     /// a host with its own thread (Windows, Linux). Returns how many entries and jobs it ran.
+    ///
+    /// It runs nothing either while a host call into plug-in code is on this thread's stack (issue
+    /// #205) or a nested run loop is ([`in_nested_loop`]): the jobs create, destroy and reactivate
+    /// instances and open editors, which must not happen inside a plug-in's own event handler. They
+    /// stay queued for the next frame, and the deferral is counted (`transit_dsp::host_call::deferred`).
     pub fn run_main_thread_jobs(&self) -> usize {
         if self.inner.main_worker.get().is_none() || !may_run_here(&self.inner) {
             return 0;
         }
+        if transit_dsp::host_call::active() || in_nested_loop() {
+            transit_dsp::host_call::defer();
+            return 0;
+        }
         drain(&self.inner)
     }
+}
+
+#[cfg(feature = "testing")]
+std::thread_local! {
+    static FORCED_NESTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the calling thread is inside a nested run loop that someone else started: on macOS,
+/// where the plug-in main thread is the UI thread, a hosted plug-in's popup menu, modal panel or
+/// mouse-tracking loop runs the app's frames inside it, with the plug-in's own event handler still
+/// on the stack (`transit_rt::in_nested_run_loop`). The frame defers what calls into plug-ins
+/// until the loop returns: the queued jobs here, and (through a host-call scope) the formats'
+/// servicing of restart requests and the editors' idle. False elsewhere.
+#[must_use]
+pub fn in_nested_loop() -> bool {
+    #[cfg(feature = "testing")]
+    if FORCED_NESTED.with(std::cell::Cell::get) {
+        return true;
+    }
+    transit_rt::in_nested_run_loop()
+}
+
+/// Test support: makes [`in_nested_loop`] answer true on the calling thread while `on`.
+#[cfg(feature = "testing")]
+pub fn force_nested_loop(on: bool) {
+    FORCED_NESTED.with(|f| f.set(on));
 }
 
 /// What [`Host::set_main_thread_wake`] installs: asks the plug-in main thread (the UI thread) for a

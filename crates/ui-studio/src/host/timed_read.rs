@@ -7,7 +7,8 @@
 //! - **Deferred, not dropped:** the read waits while the transport plays (a slow state read would
 //!   stall the playing UI) and while a gesture is open (the automation write pass, a held control,
 //!   a plug-in parameter being moved): storing a state ends the gesture's merge and would split its
-//!   undo step in two. It runs on the first frame after Stop or after the gesture closes. While
+//!   undo step in two. It waits as well while a hosted plug-in's own nested loop (its popup menu,
+//!   macOS) runs the frame. It runs on the first frame after Stop or after the gesture closes. While
 //!   recording nothing runs.
 //! - **Clean** here means: nothing changed the session since the last timed read except that read
 //!   (no edit, no undo or redo, no plug-in notice), or it is saved and unmodified.
@@ -63,7 +64,13 @@ impl StudioApp {
             self.state_guard.write_due = true;
         }
         if self.state_guard.read_due {
-            if self.is_playing() || self.gesture_open() || self.state_guard.retry_at.is_some_and(|at| now < at) {
+            // Not inside a plug-in's own nested loop (its popup menu, macOS) either: that reads
+            // every plug-in's state while one of them is in its own event handler.
+            if self.is_playing()
+                || self.gesture_open()
+                || self.state_guard.retry_at.is_some_and(|at| now < at)
+                || transit_playback::plugin_main_thread_nested()
+            {
                 return;
             }
             if self.read_states_timed().is_err() {

@@ -1,0 +1,6 @@
+<!-- transit-index
+status: Open, macOS, stated limits
+follow-up: Defer only when the nested loop began inside a plug-in's event handler, which needs a reliable way to tell that from the app's own menus and a live window resize.
+-->
+
+On macOS, while the main thread's run loop runs in any mode other than the default one (a hosted plug-in's popup menu or modal panel, and also a live resize of a window or the tracking of a native menu the app itself shows), the frame defers what calls into plug-ins: restart servicing, the editors' housekeeping, queued plug-in main-thread jobs, the timed state read and the next step of an offline export, bounce or freeze (`transit_rt::in_nested_run_loop`, `transit_dsp::host_call`). The parameter values the editors report still reach the session at every frame. Two limits follow. First, a nested loop that runs in the default mode (a JUCE modal loop, or code that calls `-[NSRunLoop runMode:NSDefaultRunLoopMode beforeDate:]`) is not detected, so the frame still services plug-ins inside it, as before this deferral. Second, an export, bounce or freeze stands still for as long as such a loop runs, and goes on when it ends. The log names each such run of frames ("frames run inside a nested run loop", then the number of steps deferred).

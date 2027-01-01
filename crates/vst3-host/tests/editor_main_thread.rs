@@ -18,7 +18,15 @@ fn main() {
     }
     let mut ed = transit_dsp::Plugin::editor(&mut p).expect("editor handle");
     assert!(!ed.is_open());
-    assert_eq!(ed.idle().len(), 1, "the fixture's setup edit");
+    {
+        let _call = transit_dsp::host_call::enter();
+        assert!(ed.idle().is_empty(), "inside a host call what the controller reported waits");
+    }
+    {
+        // Negative control: the editor's idle returning nothing in the loop.
+        let _menu = transit_dsp::host_call::enter_nested_loop();
+        assert_eq!(ed.idle().len(), 1, "in a nested run loop of the plug-in's own the fixture's setup edit goes on");
+    }
     // Session → editor: the controller follows (seen through the component handler round trip
     // below and through the editor's own value).
     ed.set_param("7", 1.5);

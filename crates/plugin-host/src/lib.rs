@@ -75,7 +75,9 @@ use transit_dsp::{OfflineService, Plugin, PluginEditor, PluginStateReader};
 use transit_rt::gui_thread::{MessageQueue, QueueWaker};
 
 use hosted::EditorShared;
-pub use main_thread::{MainWake, adopt_main_thread, run_main_thread_jobs, set_main_thread_wake};
+#[cfg(feature = "testing")]
+pub use main_thread::force_nested_loop;
+pub use main_thread::{MainWake, adopt_main_thread, in_nested_loop, run_main_thread_jobs, set_main_thread_wake};
 pub use offline::{OfflineInstance, OfflineServicing, RenderId};
 pub use phases::{Clock, LoadPhase, PhaseLog, loading_text, log_lines, open_log_line, report_phase, scope as phase_scope, seconds_text};
 #[cfg(feature = "testing")]

@@ -2,6 +2,26 @@
 
 use super::*;
 
+impl Vst3Editor {
+    /// The controller's queued `performEdit` values as the session takes them.
+    fn report(&self, shared: Option<&Arc<Shared>>) -> Vec<(String, f32)> {
+        let mut out = Vec::new();
+        for (vid, n) in self.host.take_edits() {
+            let Some(i) = self.conv.ids.iter().position(|&x| x == vid) else { continue };
+            if let (Some(p), Some(v)) = (self.conv.info.params.get(i), self.conv.plain(i, n)) {
+                // #651: the session sends `v` back; the audio side then recognizes it as this value.
+                if let Some(s) = shared {
+                    s.note_report(i, v, n);
+                }
+                trace::record(self.host.trace_id, Call::Report, vid, n, u64::from(v.to_bits()));
+                out.push((p.id.to_string(), v));
+            }
+        }
+        trace::drain();
+        out
+    }
+}
+
 impl PluginEditor for Vst3Editor {
     fn has_gui(&self) -> bool {
         self.conv.link.has_view()
@@ -38,10 +58,22 @@ impl PluginEditor for Vst3Editor {
     fn idle(&mut self) -> Vec<(String, f32)> {
         // Issue #205: inside a host call into plug-in code on this thread nothing here may call
         // the plug-in (the service, the view's housekeeping, the curve sampling); the edits stay
-        // queued for the next idle.
+        // queued for the next idle. In a nested run loop of the plug-in's own (a control it tracks
+        // the mouse for) the values it reports go on at every frame, as outside one: the queue keeps
+        // only the latest of each parameter. The one call that can reach the plug-in for it is the
+        // controller's conversion of a value to its plain unit, for a parameter whose range is not
+        // linear.
         if transit_dsp::host_call::active() {
             transit_dsp::host_call::defer();
-            return Vec::new();
+            if !transit_dsp::host_call::edits_only() {
+                return Vec::new();
+            }
+            let _t = trace::scope(Thread::Ui);
+            let shared = self.shared.upgrade();
+            if shared.as_ref().is_some_and(|s| s.offline.load(Ordering::Acquire)) {
+                return Vec::new();
+            }
+            return self.report(shared.as_ref());
         }
         let _t = trace::scope(Thread::Ui);
         let shared = self.shared.upgrade();
@@ -55,20 +87,7 @@ impl PluginEditor for Vst3Editor {
         }
         self.conv.link.idle();
         self.curves.step(CURVE_BUDGET_TABLES, CURVE_BUDGET_TIME, |id, n| self.conv.link.to_plain(id, n));
-        let mut out = Vec::new();
-        for (vid, n) in self.host.take_edits() {
-            let Some(i) = self.conv.ids.iter().position(|&x| x == vid) else { continue };
-            if let (Some(p), Some(v)) = (self.conv.info.params.get(i), self.conv.plain(i, n)) {
-                // #651: the session sends `v` back; the audio side then recognizes it as this value.
-                if let Some(s) = &shared {
-                    s.note_report(i, v, n);
-                }
-                trace::record(self.host.trace_id, Call::Report, vid, n, u64::from(v.to_bits()));
-                out.push((p.id.to_string(), v));
-            }
-        }
-        trace::drain();
-        out
+        self.report(shared.as_ref())
     }
 
     fn set_param(&mut self, id: &str, value: f32) {
