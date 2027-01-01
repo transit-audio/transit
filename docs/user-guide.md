@@ -30,6 +30,10 @@ press **Ctrl+F** or **Ctrl+K**, and type. Results are grouped by kind, with a co
 shortcut, or a clip's track and bar, beside the name. **Up** and **Down** choose, **Enter** or a
 click takes the result, **Escape** closes the list.
 
+Before you type, the box lists the commands you last ran from it, the latest first, so **Ctrl+F** and
+**Enter** runs the last one again. One that cannot run now keeps its place, in gray, and Enter runs the
+next. The list is kept on this computer, not in the session.
+
 - **A command** runs as its menu entry does. One that cannot run now comes last, in gray.
 - **A track or a clip** is selected and scrolled into view; collapsed groups around it open. The
   cursor and the playhead stay where they are. A hidden track opens **Track > Show Hidden Tracks…**.

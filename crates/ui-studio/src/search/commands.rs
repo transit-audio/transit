@@ -49,6 +49,12 @@ impl Command {
         self
     }
 
+    /// Its name in the saved list of recent commands: a place in [`COMMANDS`] changes with every
+    /// entry added before it.
+    pub fn saved_name(&self) -> String {
+        format!("{}/{}", self.menu, self.label)
+    }
+
     pub fn available(&self, app: &StudioApp) -> bool {
         self.enabled.is_none_or(|f| f(app))
     }

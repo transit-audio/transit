@@ -1,8 +1,9 @@
 //! Search: the box at the right of the transport bar that finds commands, tracks and clips by
 //! name (#972). The box is in the bar, so it is there with the full mixer window open too.
 //!
-//! - **Open:** a click in the box, Ctrl+F or Ctrl+K. Results show under it once something is
-//!   typed, in groups, the group with the best match first ([`results`]).
+//! - **Open:** a click in the box, Ctrl+F or Ctrl+K. The commands last run from it show under it,
+//!   and once something is typed the results, in groups, the group with the best match first
+//!   ([`results`]).
 //! - **Take a result:** Up and Down choose, Enter or a click takes it: a command runs as its menu
 //!   entry does ([`commands`]), a track or a clip is selected as a click on it does and scrolled
 //!   into view. Escape or a click elsewhere closes the list.
@@ -34,6 +35,8 @@ const LIST_W: f32 = 440.0;
 const GLYPH: f32 = 14.0;
 /// The left margin of the field's text: the glyph's room.
 const TEXT_INSET: i8 = 26;
+/// The commands remembered for the list that shows before anything is typed.
+pub(crate) const RECENT_MAX: usize = results::GROUP_MAX;
 pub(crate) const HINT: &str = "Search everything…";
 
 /// The search box's state: view state, not saved.
@@ -55,6 +58,8 @@ pub struct SearchState {
     /// Keys read this frame, applied once the results are known.
     step: i32,
     take: bool,
+    /// An input method has text in the field that is not confirmed yet.
+    composing: bool,
     /// The box's left edge ([`held_left`]).
     left: f32,
     pub(crate) layout: SearchLayout,
@@ -133,9 +138,25 @@ pub(crate) fn keys(app: &mut StudioApp, ctx: &egui::Context) {
     }
     let s = &mut app.search;
     s.step += i32::from(pressed(ctx, A::SearchNext)) - i32::from(pressed(ctx, A::SearchPrevious));
-    // An Enter that comes with an input method's text confirms that text.
-    let composing = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))));
-    s.take |= pressed(ctx, A::SearchTake) && !composing;
+    // An Enter that comes while an input method has text confirms that text. Only text counts: on
+    // Wayland an empty preedit comes with nearly every key, also when nothing is composed.
+    let mut confirms = s.composing;
+    ctx.input(|i| {
+        for e in &i.events {
+            match e {
+                egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
+                    s.composing = !text.is_empty();
+                    confirms |= s.composing;
+                }
+                egui::Event::Ime(egui::ImeEvent::Commit(text)) => {
+                    s.composing = false;
+                    confirms |= !text.is_empty();
+                }
+                _ => {}
+            }
+        }
+    });
+    s.take |= pressed(ctx, A::SearchTake) && !confirms;
 }
 
 /// Whether the mouse was pressed on the box in this frame, with nothing over it.
@@ -190,7 +211,8 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui) {
         close(app, &ctx);
     }
     let mut taken = None;
-    if app.search.open && (compact || !blank(app)) {
+    let listed = |app: &StudioApp| !blank(app) || !results::find(app, "").is_empty();
+    if app.search.open && (compact || listed(app)) {
         let popup = egui::Popup::from_response(&anchor)
             .id(egui::Id::new("global_search_popup"))
             .open(true)
@@ -203,7 +225,7 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui) {
                     field(app, ui);
                 }
                 // After the field, so Enter takes from what this frame's typing finds.
-                if !blank(app) {
+                if listed(app) {
                     let groups = results::find(app, &app.search.query);
                     taken = choose(app, &groups);
                     taken = list(app, ui, &groups, &mut layout).or(taken);
@@ -383,12 +405,23 @@ fn row(ui: &mut Ui, h: &Hit, chosen: bool) -> egui::Response {
     if h.enabled { resp } else { resp.on_hover_text("Not available now") }
 }
 
+impl crate::UiState {
+    /// Makes the command `name` the most recent one: once in the list, newest first, at most
+    /// [`RECENT_MAX`].
+    fn remember_command(&mut self, name: String) {
+        self.recent_commands.retain(|n| *n != name);
+        self.recent_commands.insert(0, name);
+        self.recent_commands.truncate(RECENT_MAX);
+    }
+}
+
 impl StudioApp {
     fn take_search_result(&mut self, target: Target, ctx: &egui::Context) {
         match target {
             Target::Command(i) => {
                 // The list was drawn from this frame's state, but a command can refuse at any time.
                 if let Some(c) = commands::COMMANDS.get(i).filter(|c| c.available(self)) {
+                    self.ui.remember_command(c.saved_name());
                     (c.run)(self, ctx);
                 }
             }

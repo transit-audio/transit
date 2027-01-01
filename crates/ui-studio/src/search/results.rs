@@ -75,11 +75,12 @@ fn group<T>(title: &'static str, mut found: Vec<(u8, T)>, row: impl Fn(T) -> Hit
     Some(Group { title, hits: found.into_iter().take(GROUP_MAX).map(|(_, t)| row(t)).collect(), more, best })
 }
 
-/// What `query` finds, the group with the best match first; nothing for a blank query.
+/// What `query` finds, the group with the best match first; for a blank query the commands last run
+/// from the box.
 pub(crate) fn find(app: &StudioApp, query: &str) -> Vec<Group> {
     let whole = query.trim().to_lowercase();
     if whole.is_empty() {
-        return Vec::new();
+        return recent(app).into_iter().collect();
     }
     let q = Query { words: whole.split_whitespace().map(String::from).collect(), whole };
     let s = app.engine.session();
@@ -106,6 +107,14 @@ pub(crate) fn find(app: &StudioApp, query: &str) -> Vec<Group> {
     .collect();
     groups.sort_by_key(|g| g.best);
     groups
+}
+
+/// The commands last run from the box, most recent first. They keep that order when one cannot run
+/// now, so a command is found where it was.
+fn recent(app: &StudioApp) -> Option<Group> {
+    let place = |name: &String| COMMANDS.iter().position(|c| c.saved_name() == *name);
+    let hits: Vec<Hit> = app.ui.recent_commands.iter().filter_map(place).take(GROUP_MAX).map(|i| command(app, i)).collect();
+    (!hits.is_empty()).then_some(Group { title: "Recent", hits, more: 0, best: 0 })
 }
 
 fn hidden(t: &Track) -> &'static str {

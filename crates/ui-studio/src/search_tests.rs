@@ -478,6 +478,95 @@ fn enter_that_confirms_composed_text_takes_nothing() {
     assert!(!t.app.search.layout.open, "the next Enter takes the result");
 }
 
+/// On Wayland an empty preedit comes with nearly every key while a field has the keyboard.
+#[test]
+fn enter_runs_the_command_when_an_empty_preedit_comes_with_it() {
+    let empty = || Event::Ime(egui::ImeEvent::Preedit { text: String::new(), active_range_chars: None });
+    let mut t = T::new();
+    let shown = t.app.ui.show_mixer;
+    t.search("mixer");
+    assert_eq!(t.chosen().as_deref(), Some("Mixer"));
+    t.frame(vec![empty(), press(Key::Enter), empty()], Modifiers::NONE);
+    t.frames(3);
+    assert!(!t.app.search.layout.open);
+    assert_eq!(t.app.ui.show_mixer, !shown);
+}
+
+#[test]
+fn enter_while_text_is_composed_takes_nothing_until_it_is_confirmed() {
+    let mut t = T::new();
+    t.search("mixer");
+    t.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "x".into(), active_range_chars: None })], Modifiers::NONE);
+    t.key(Key::Enter, Modifiers::NONE);
+    assert!(t.app.search.layout.open, "the text is still composed, with the Enter in a frame of its own");
+    t.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: String::new(), active_range_chars: None })], Modifiers::NONE);
+    t.key(Key::Enter, Modifiers::NONE);
+    assert!(!t.app.search.layout.open);
+}
+
+#[test]
+fn the_empty_box_lists_the_commands_last_run_from_it() {
+    for width in [1600.0, 900.0] {
+        let mut t = T::sized(vec2(width, 800.0));
+        t.track("Mixer bus");
+        t.key(Key::F, Modifiers::COMMAND);
+        assert!(t.rows().is_empty(), "nothing was run yet, at {width}");
+        t.key(Key::Escape, Modifiers::NONE);
+        for name in ["Cycle", "Devices", "Cycle"] {
+            t.search(name);
+            assert_eq!(t.chosen().as_deref(), Some(name));
+            t.key(Key::Enter, Modifiers::NONE);
+        }
+        // A track is not a command: taking one leaves the list as it is.
+        t.search("mixer bus");
+        t.key(Key::Enter, Modifiers::NONE);
+        let recent = [("Recent", "Cycle".to_string()), ("Recent", "Devices".to_string())];
+        let rect = t.app.search.layout.rect;
+        t.click(rect);
+        assert_eq!(t.rows(), recent, "a click on the box, at {width}");
+        t.key(Key::Escape, Modifiers::NONE);
+        let shown = t.app.ui.show_devices;
+        t.key(Key::F, Modifiers::COMMAND);
+        assert_eq!(t.rows(), recent, "the key, at {width}");
+        t.key(Key::ArrowDown, Modifiers::NONE);
+        t.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(t.app.ui.show_devices, !shown, "Enter runs the chosen one");
+        t.key(Key::F, Modifiers::COMMAND);
+        assert_eq!(t.chosen().as_deref(), Some("Devices"), "and it is the most recent now");
+        t.type_text("mixer bus");
+        assert!(t.rows().iter().all(|(group, _)| *group != "Recent"), "typing replaces the list");
+    }
+}
+
+#[test]
+fn recent_commands_are_bounded_and_an_unknown_one_is_kept_and_not_shown() {
+    let mut t = T::new();
+    t.app.ui.recent_commands = vec!["View/Of a later version".into(), "Transport/Clear Loop".into()];
+    t.key(Key::F, Modifiers::COMMAND);
+    let rows: Vec<_> = t.app.search.layout.rows.iter().map(|r| (r.name.as_str(), r.enabled)).collect();
+    assert_eq!(rows, [("Clear Loop", false)], "one that cannot run now is listed, in gray");
+    t.key(Key::Enter, Modifiers::NONE);
+    assert!(t.app.search.layout.open, "and not taken");
+    t.key(Key::Escape, Modifiers::NONE);
+    t.search("devices");
+    t.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(t.app.ui.recent_commands, ["View/Devices", "View/Of a later version", "Transport/Clear Loop"]);
+    for c in COMMANDS.iter().filter(|c| c.label.starts_with("Interface Zoom") || c.label.starts_with("Middle C")) {
+        t.search(c.label);
+        t.key(Key::Enter, Modifiers::NONE);
+    }
+    t.search("count-in");
+    t.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(t.app.ui.recent_commands.len(), crate::search::RECENT_MAX);
+    assert_eq!(t.app.ui.recent_commands[0], "Transport/Count-in");
+}
+
+#[test]
+fn every_command_has_a_saved_name_of_its_own() {
+    let names: std::collections::BTreeSet<String> = COMMANDS.iter().map(|c| c.saved_name()).collect();
+    assert_eq!(names.len(), COMMANDS.len());
+}
+
 #[test]
 fn a_pane_that_was_not_shown_does_not_scroll_to_an_old_result() {
     let mut t = T::new();

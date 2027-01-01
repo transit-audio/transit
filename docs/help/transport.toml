@@ -137,4 +137,4 @@ text = "Temporarily bypasses selected audio inserts on live routes and the maste
 id = "transport.search"
 name = "Search"
 key = "Ctrl+F"
-text = "Finds commands, tracks and clips by name. Up and Down choose a result and Enter takes it: a command runs, a track or a clip is selected and scrolled into view."
+text = "Finds commands, tracks and clips by name. Up and Down choose a result and Enter takes it: a command runs, a track or a clip is selected and scrolled into view. The empty box lists the commands last run from it."
