@@ -288,6 +288,10 @@ impl Readout {
     }
 }
 
+#[cfg(all(test, feature = "publish-test-hooks"))]
+#[path = "publish_stop_tests.rs"]
+mod stop_tests;
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
