@@ -9,7 +9,8 @@
 //!
 //! The writer is a second thread and both sides meet at barriers: nothing depends on scheduling, a
 //! sleep or a clock. The reader runs the loop of [`FollowSlot::read`] itself, over an attempt the test
-//! can act in, or [`FollowSlot::read`] as it is where only the writer has to stop.
+//! can act in, or [`FollowSlot::read`] as it is. In that one the library calls a plain function, which
+//! finds what to do in its own thread's [`shipped::OVERTAKING`].
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use super::follow::Step;
 use super::follow_blocks::{Blocks, block_ns};
@@ -18,6 +19,7 @@ use super::follow_slot::{ClockDomain, FollowSlot, FollowSnapshot, FollowWriter, 
 use super::follow_slot_gate::Gate;
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::rc::Rc;
 use std::sync::{Arc, Barrier};
 use transit_realtime_publish::{Observation, ReadPoint, WritePoint};
 
@@ -67,13 +69,13 @@ struct Meetings {
 }
 
 /// The reader's hand on the writer's thread.
-struct Publications<'a> {
-    meet: &'a Meetings,
+struct Publications {
+    meet: Arc<Meetings>,
     left: Cell<usize>,
     inside: Cell<bool>,
 }
 
-impl Publications<'_> {
+impl Publications {
     /// The writer begins its next publication and stands at its stop.
     fn stop(&self) {
         assert!(self.left.get() > 0 && !self.inside.replace(true), "no publication to begin");
@@ -99,8 +101,8 @@ impl Publications<'_> {
 /// Runs `reads` on this thread beside a writer that makes `publications`, each when `reads` says so,
 /// stopping at `at` inside each one. Those `reads` leaves are completed after it, so a failed
 /// assertion in it is reported and no thread is left waiting.
-fn beside<R>(writer: &mut FollowWriter, at: WritePoint, publications: &[Option<FollowSnapshot>], reads: impl FnOnce(&Publications<'_>) -> R) -> R {
-    let meet = Meetings { begin: Barrier::new(2), stopped: Barrier::new(2), resume: Barrier::new(2), finished: Barrier::new(2) };
+fn beside<R>(writer: &mut FollowWriter, at: WritePoint, publications: &[Option<FollowSnapshot>], reads: impl FnOnce(&Rc<Publications>) -> R) -> R {
+    let meet = Arc::new(Meetings { begin: Barrier::new(2), stopped: Barrier::new(2), resume: Barrier::new(2), finished: Barrier::new(2) });
     std::thread::scope(|scope| {
         let meet = &meet;
         let writing = scope.spawn(move || {
@@ -124,7 +126,7 @@ fn beside<R>(writer: &mut FollowWriter, at: WritePoint, publications: &[Option<F
             };
             publications.iter().map(publish).collect::<Vec<_>>()
         });
-        let control = Publications { meet, left: Cell::new(publications.len()), inside: Cell::new(false) };
+        let control = Rc::new(Publications { meet: Arc::clone(meet), left: Cell::new(publications.len()), inside: Cell::new(false) });
         let result = catch_unwind(AssertUnwindSafe(|| reads(&control)));
         let left = control.left.get();
         while control.left.get() > 0 {
@@ -278,10 +280,7 @@ fn sixteen_busy_attempts_give_the_read_up() {
 
 /// The shipped read, its own attempt included, over the library's own busy answer: the gate here answers
 /// nothing, it only counts. Sixteen pauses, then none for the read that finds the publication complete.
-///
-/// A publication completed during the shipped attempt has no such test. That attempt is one library call
-/// (`observe`) without a stop: a publication made before or after it is not during it, and one on a free
-/// thread would be there by chance.
+/// The opposite of [`shipped::the_shipped_read_does_not_pause_after_it_was_overtaken`].
 #[cfg(debug_assertions)]
 #[test]
 fn the_shipped_read_pauses_after_each_busy_answer_of_the_library() {
@@ -339,5 +338,150 @@ fn the_callback_counts_one_missed_read_and_keeps_the_source_it_had() {
         });
         assert_eq!(blocks.block(3 * block_ns()), Step::Off, "{stop:?}: the next block");
         assert_eq!((blocks.follow.missed, blocks.follow.active()), (1, false), "{stop:?}");
+    }
+}
+
+/// [`FollowSlot::read`] as it is, its own attempt included, overtaken inside the library's `observe`.
+/// The gate on these slots only counts, and an optimized test build has none.
+#[cfg(debug_assertions)]
+mod shipped {
+    use super::*;
+
+    /// The library's stops in the order an attempt visits them.
+    const READER_STOPS: [ReadPoint; 2] = [ReadPoint::AfterEven, ReadPoint::BeforeValidation];
+
+    /// What the shipped attempts on this thread meet at the library's stops.
+    struct Overtaking {
+        writer: Rc<Publications>,
+        at: ReadPoint,
+        /// Whole publications still to make, one at each visit of `at`.
+        times: usize,
+        visits: Vec<ReadPoint>,
+    }
+
+    thread_local! {
+        /// The reader's own, so that nothing another test does is met here.
+        static OVERTAKING: RefCell<Option<Overtaking>> = const { RefCell::new(None) };
+    }
+
+    /// What the library calls at its stops inside the shipped attempt ([`FollowSlot::calling`]).
+    fn overtaken(point: ReadPoint) {
+        let due = OVERTAKING.with_borrow_mut(|overtaking| {
+            let overtaking = overtaking.as_mut()?;
+            overtaking.visits.push(point);
+            if point != overtaking.at || overtaking.times == 0 {
+                return None;
+            }
+            overtaking.times -= 1;
+            Some(Rc::clone(&overtaking.writer))
+        });
+        if let Some(writer) = due {
+            writer.whole();
+        }
+    }
+
+    /// Runs `reads` with one whole publication of `writer` at `at` inside each of the first `times` shipped
+    /// attempts, and returns what it returned and the stops those attempts visited. Nothing is left for a
+    /// later read on this thread, whichever way `reads` ends.
+    fn overtaking<R>(writer: &Rc<Publications>, at: ReadPoint, times: usize, reads: impl FnOnce() -> R) -> (R, Vec<ReadPoint>) {
+        struct Scope;
+        impl Drop for Scope {
+            fn drop(&mut self) {
+                OVERTAKING.take();
+            }
+        }
+        let before = OVERTAKING.replace(Some(Overtaking { writer: Rc::clone(writer), at, times, visits: Vec::new() }));
+        let scope = Scope;
+        assert!(before.is_none(), "one overtaking at a time");
+        let result = reads();
+        let visits = OVERTAKING.take().map(|overtaking| overtaking.visits).unwrap_or_default();
+        drop(scope);
+        (result, visits)
+    }
+
+    /// A slot that calls [`overtaken`], holding `first`, or never published to (`None`).
+    fn called(first: Option<Option<FollowSnapshot>>) -> (Arc<FollowSlot>, FollowWriter) {
+        let slot = Arc::new(FollowSlot::calling(overtaken).expect("a new slot is not shared"));
+        let mut writer = FollowSlot::writer(&slot).unwrap();
+        match first {
+            Some(Some(first)) => writer.publish(&first),
+            Some(None) => writer.clear(),
+            None => {}
+        }
+        (slot, writer)
+    }
+
+    /// The shipped read, its own attempt included, overtaken by one whole publication inside the library's
+    /// attempt: the second attempt has the new state, and there was no pause. The gate here only counts.
+    #[test]
+    fn the_shipped_read_does_not_pause_after_it_was_overtaken() {
+        let (old, new) = (Some(snapshot(1)), Some(snapshot(2)));
+        for (first, next) in [(Some(old), new), (Some(old), None), (Some(None), new), (Some(None), None), (None, new), (None, None)] {
+            for point in READER_STOPS {
+                let (slot, mut writer) = called(first);
+                let gate = slot.gate.get_or_init(Gate::new);
+                let (read, visits) = beside(&mut writer, WritePoint::BeforeEven, &[next], |writer| overtaking(writer, point, 1, || slot.read()));
+                assert_eq!((read, gate.attempts(), gate.pauses()), (Ok(next), 2, 0), "{first:?} at {point:?}");
+                assert_eq!(visits, READER_STOPS.repeat(2), "{first:?} at {point:?}");
+            }
+        }
+    }
+
+    /// The shipped read overtaken fifteen times has the newest publication at its last attempt; sixteen
+    /// times, it is given up. No pause in either, and the next read has the newest.
+    #[test]
+    fn the_shipped_read_is_given_up_after_sixteen_overtakings_without_a_pause() {
+        for first in [Some(Some(snapshot(1))), None] {
+            for point in READER_STOPS {
+                for times in [BUDGET - 1, BUDGET] {
+                    let (slot, mut writer) = called(first);
+                    let gate = slot.gate.get_or_init(Gate::new);
+                    let publications: Vec<_> = (0..times as u64).map(|n| Some(snapshot(n + 2))).collect();
+                    let newest = Some(snapshot(times as u64 + 1));
+                    let (read, visits) =
+                        beside(&mut writer, WritePoint::BeforeEven, &publications, |writer| overtaking(writer, point, times, || slot.read()));
+                    let expected = if times < BUDGET { Ok(newest) } else { Err(()) };
+                    assert_eq!((read, gate.attempts(), gate.pauses()), (expected, BUDGET, 0), "{times} times at {point:?}");
+                    assert_eq!(visits, READER_STOPS.repeat(BUDGET), "{times} times at {point:?}");
+                    assert_eq!((slot.read(), gate.pauses()), (Ok(newest), 0), "{times} times at {point:?}: the next read");
+                }
+            }
+        }
+    }
+
+    /// A shipped attempt that begins in a publication under way ends at its first look: the library calls
+    /// at neither stop, in any of the sixteen. Completed, the next read visits both.
+    #[test]
+    fn a_shipped_attempt_that_begins_in_a_publication_visits_no_stop() {
+        for first in [Some(Some(snapshot(1))), Some(None), None] {
+            for stop in WRITER_STOPS {
+                let (slot, mut writer) = called(first);
+                let gate = slot.gate.get_or_init(Gate::new);
+                let next = Some(snapshot(2));
+                beside(&mut writer, stop, &[next], |writer| {
+                    writer.stop();
+                    let (read, visits) = overtaking(writer, ReadPoint::AfterEven, 0, || slot.read());
+                    assert_eq!((read, gate.attempts(), gate.pauses(), visits), (Err(()), BUDGET, BUDGET, vec![]), "{first:?}, {stop:?}");
+                    writer.finish();
+                    let (read, visits) = overtaking(writer, ReadPoint::AfterEven, 0, || slot.read());
+                    assert_eq!((read, visits), (Ok(next), READER_STOPS.to_vec()), "{first:?}, {stop:?}: the next read");
+                });
+            }
+        }
+    }
+
+    /// Reads that fail while an overtaking is armed leave none behind: the next read is undisturbed.
+    #[test]
+    fn a_failed_reading_leaves_no_overtaking_armed() {
+        let (slot, mut writer) = called(Some(Some(snapshot(1))));
+        let gate = slot.gate.get_or_init(Gate::new);
+        let next = Some(snapshot(2));
+        beside(&mut writer, WritePoint::BeforeEven, &[next], |writer| {
+            let failed = catch_unwind(AssertUnwindSafe(|| overtaking::<()>(writer, ReadPoint::AfterEven, 1, || resume_unwind(Box::new("failed")))));
+            assert!(failed.is_err());
+            assert_eq!((slot.read(), gate.attempts()), (Ok(Some(snapshot(1))), 1), "the undisturbed read");
+            writer.whole();
+        });
+        assert_eq!(slot.read(), Ok(next));
     }
 }

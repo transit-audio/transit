@@ -100,6 +100,12 @@ impl Gate {
         self.pauses.fetch_add(1, Ordering::AcqRel);
     }
 
+    /// The attempts since the last collision began.
+    #[cfg(feature = "publish-test-hooks")]
+    pub(super) fn attempts(&self) -> usize {
+        self.attempts.load(Ordering::Acquire)
+    }
+
     /// The pauses since the last collision began.
     pub(super) fn pauses(&self) -> usize {
         self.pauses.load(Ordering::Acquire)

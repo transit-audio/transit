@@ -241,6 +241,17 @@ impl Default for FollowSlot {
     }
 }
 
+#[cfg(all(test, debug_assertions, feature = "publish-test-hooks"))]
+impl FollowSlot {
+    /// Tests only: a slot whose shipped attempt calls `hook` at the library's stops. Set here because
+    /// the library takes it only while nothing else holds the snapshot.
+    pub(super) fn calling(hook: fn(transit_realtime_publish::ReadPoint)) -> Option<Self> {
+        let mut slot = Self::default();
+        Arc::get_mut(&mut slot.published)?.set_observe_hook(Some(hook));
+        Some(slot)
+    }
+}
+
 /// The one writer of a [`FollowSlot`]. The ingress worker owns it and lends it to the follower of the
 /// source followed now. Dropping it gives the right back and leaves what was published last.
 pub struct FollowWriter {
