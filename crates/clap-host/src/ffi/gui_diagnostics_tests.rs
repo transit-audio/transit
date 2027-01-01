@@ -73,7 +73,7 @@ fn opens_a_window(test: &str) -> bool {
 /// do. The display the tests were started on is never used: it is the machine's, and whether it
 /// answers is not the test's to decide. True in the run on the private server and on Windows;
 /// false with a message where there is no `Xvfb`.
-fn on_its_own_display(name: &str) -> bool {
+pub(super) fn on_its_own_display(name: &str) -> bool {
     #[cfg(target_os = "linux")]
     {
         if std::env::var_os(ON_PRIVATE_XVFB).is_some() {

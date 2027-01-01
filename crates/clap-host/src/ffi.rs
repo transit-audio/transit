@@ -512,12 +512,11 @@ mod tests {
 
     /// Linux (issue #147): an embedded GUI is parented in an X11 window of ours on this thread
     /// (`CLAP_WINDOW_API_X11`), takes the size it reports, and goes with the window on close.
-    /// Needs an X server (CI runs these tests under `xvfb-run -a`); skipped without one.
+    /// Runs on an X server of its own, as the editor diagnostics tests do; not run without `Xvfb`.
     #[cfg(target_os = "linux")]
     #[test]
     fn an_embedded_gui_opens_in_an_x11_window() {
-        if std::env::var_os("DISPLAY").is_none() {
-            eprintln!("an_embedded_gui_opens_in_an_x11_window: skipped: no DISPLAY (run under `xvfb-run -a`)");
+        if !gui_diagnostics_tests::on_its_own_display("ffi::tests::an_embedded_gui_opens_in_an_x11_window") {
             return;
         }
         let inst = embedded_gain(&[]);
