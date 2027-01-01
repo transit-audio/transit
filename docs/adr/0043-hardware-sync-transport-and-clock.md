@@ -684,11 +684,14 @@ produce a misleading success outcome.
 Publish a coherent Copy snapshot `(tempo, phase anchor, source generation, clock key/revision,
 lock/quality, last arrival, valid-until)` from the worker for adoption once per audio block.
 The tempo/anchor pair is atomic as a **whole publication**, not two independent relaxed
-atomics: use a preallocated SPSC snapshot queue with release/acquire publication, at most eight
-slots drained per block, retaining the newest applicable generation. A full queue coalesces
-on the producer; the callback keeps its previous complete snapshot and checks expiry from
-device frames if the worker stalls. No seqlock spin/retry loop, lock, allocation, destructor,
-sort, estimator or OS send on the callback. Control retires owned storage. Any necessary new
+atomics: the worker publishes each snapshot whole into one slot with one writer. At a block
+boundary the callback makes at most sixteen attempts to read it, each a fixed number of loads;
+if a publication overlaps every one, it keeps its previous complete snapshot, counts the miss,
+and checks expiry from device frames, as it does if the worker stalls. No unbounded retry,
+lock, allocation, destructor, sort, estimator or OS send on the callback. (Corrected
+2027-01-01: this paragraph prescribed a snapshot queue and no retry loop, which the
+implementation never had. A CI job inspects the compiled read on each native platform and
+fails if its loop is not bounded by that count.) Control retires owned storage. Any necessary new
 unsafe stays within [ADR 0013](0013-unsafe-only-in-transit-rt.md)'s allowlist and review rules.
 
 ## Implementation
