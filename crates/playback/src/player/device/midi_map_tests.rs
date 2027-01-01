@@ -120,6 +120,23 @@ fn the_players_guard_update_is_pending_while_busy_and_acknowledged_when_held() {
     assert!(matches!(player.update_midi_guard(vec![sending]), MidiGuardUpdate::Acknowledged { revision: 1, .. }), "the first acknowledgment");
 }
 
+/// The Player's read of the followed clock keeps "not readable now" apart from "nothing followed":
+/// while the MIDI side is in use nothing can be read, which says nothing about what is followed;
+/// a free MIDI side whose worker follows no source, and a Player without MIDI, follow nothing.
+#[test]
+fn the_players_followed_clock_is_not_readable_while_busy_and_nothing_followed_without_a_source() {
+    use crate::player::FollowRead;
+    let player = player(&Fake::default());
+    {
+        let _in_use = player.midi.borrow_mut();
+        assert_eq!(player.followed_clock(), FollowRead::NotReadableNow);
+    }
+    assert_eq!(player.followed_clock(), FollowRead::NothingFollowed, "a worker that was handed no source");
+    let (mut without, _access, _clock) = Player::prepare(Arc::new(Session::default()), 48_000, transit_model::IoMap::default()).unwrap();
+    without.midi.get_mut().take();
+    assert_eq!(without.followed_clock(), FollowRead::NothingFollowed, "no MIDI side");
+}
+
 #[test]
 fn a_guard_update_without_midi_is_pending() {
     let (mut player, _access, _clock) = Player::prepare(Arc::new(Session::default()), 48_000, transit_model::IoMap::default()).unwrap();
