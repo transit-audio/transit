@@ -95,7 +95,7 @@ transit-audio-pcm = { version = "0.1.0", git = "https://github.com/transit-audio
 # Gated integrated loudness of the live loudness meter (#869).
 transit-audio-loudness = { version = "0.1.0", git = "https://github.com/transit-audio/transit-libs", rev = "ed3c2700ff359412a702fc784b9d644257e4ee4b" }
 # The followed clock's snapshot, read on the audio callback.
-transit-realtime-publish = { version = "0.1.0", git = "https://github.com/transit-audio/transit-libs", rev = "ed3c2700ff359412a702fc784b9d644257e4ee4b", features = ["arc"] }
+transit-realtime-publish = { version = "0.1.0", git = "https://github.com/transit-audio/transit-libs", rev = "2063838e6922b772e420f2321cc0f856bdf7fabc", features = ["arc"] }
 
 # Windows SDK versions are shared; each consumer selects only the APIs it uses. The 0.54 and 0.56
 # `windows` copies in Cargo.lock come from dependencies and stay.
