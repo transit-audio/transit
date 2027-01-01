@@ -474,34 +474,45 @@ fn loop_corner_rect(rect: Rect, strip: Rect) -> Option<Rect> {
 }
 
 /// Points in the loop glyph's arc path (the shape signature the render tests look for).
-const LOOP_ARC_POINTS: usize = 13;
+const LOOP_ARC_POINTS: usize = 25;
+/// The loop glyph's ring, outer radius over the glyph's size.
+const LOOP_RING: f32 = 5.0 / 14.0;
+/// The loop glyph's arrowhead over the glyph's size: its length, and half its base.
+const LOOP_HEAD: (f32, f32) = (0.27, 0.2);
 
-/// The loop glyph: a three-quarter arc (gap at the upper right) ending in a small open arrowhead
-/// (two short strokes), in `r`. The stroke is 1.25 px at 11 px and scales with the glyph; `extra`
-/// widens it (the cursor badge's dark outline is the same shape drawn 2 px wider).
-fn loop_glyph(r: Rect, color: Color32, extra: f32) -> Vec<Shape> {
+/// The loop glyph in `r`, for a screen of `ppp` pixels per point: a three-quarter ring (gap at the
+/// upper right) ending at 12 o'clock in a solid arrowhead. The ring's center and outer radius are
+/// whole pixels, so its left, right and bottom edges, its two ends and the arrowhead's base lie on
+/// pixel boundaries at any scale. The ring stops where the arrowhead starts: the two never overlap,
+/// so a dim color stays one even tone. The stroke is 1.25 px at 11 px and scales with the glyph;
+/// `extra` widens the whole shape (the cursor badge's dark outline is the same shape 2 px wider).
+fn loop_glyph(r: Rect, color: Color32, extra: f32, ppp: f32) -> Vec<Shape> {
     let size = r.width().min(r.height());
-    let c = r.center();
-    let rad = size * 0.34;
-    let at = |a: f32| pos2(c.x + rad * a.cos(), c.y + rad * a.sin());
-    // Screen angles run clockwise (y down): start at 3 o'clock, sweep 270 degrees, end at 12 o'clock.
-    let (a0, a1) = (0.0_f32, std::f32::consts::PI * 1.5);
-    let n = LOOP_ARC_POINTS - 1;
-    let pts: Vec<Pos2> = (0..=n).map(|i| at(a0 + (a1 - a0) * i as f32 / n as f32)).collect();
-    let end = at(a1);
-    // Unit tangent (direction of travel) and outward normal at the end of the arc.
-    let (tx, ty) = (-a1.sin(), a1.cos());
-    let (nx, ny) = (a1.cos(), a1.sin());
-    let h = size * 0.27;
-    let tip = pos2(end.x + tx * h * 0.7, end.y + ty * h * 0.7);
-    let barb = |s: f32| pos2(tip.x - tx * h + nx * h * s, tip.y - ty * h + ny * h * s);
-    let stroke = Stroke::new(size * 1.25 / 11.0 + extra, color);
-    vec![Shape::line(pts, stroke), Shape::line(vec![barb(-1.0), tip, barb(1.0)], stroke)]
+    let px = |v: f32| (v * ppp).round() / ppp;
+    let width = size * 1.25 / 11.0;
+    let outer = px(size * LOOP_RING);
+    let rad = outer - width / 2.0;
+    let (len, half) = (size * LOOP_HEAD.0, size * LOOP_HEAD.1);
+    // The arrowhead rises above the ring, so the ring sits lower by half of that.
+    let c = pos2(px(r.center().x), px(r.center().y + (rad + half - outer) / 2.0));
+    // A line's end fades over the pixel after it: half a pixel short puts the edge where it is meant.
+    let short = 0.5 / ppp;
+    let y = c.y - rad;
+    // Screen angles run clockwise (y down): from 3 o'clock, 270 degrees, to 12 o'clock. The first and
+    // last segments are straight, so the ring's ends are cut level and plumb with the pixels.
+    let straight = short + rad * 0.1;
+    let (a0, a1) = (straight / rad, std::f32::consts::PI * 1.5 - straight / rad);
+    let n = LOOP_ARC_POINTS - 3;
+    let mut arc = vec![pos2(c.x + rad, c.y + short - extra / 2.0), pos2(c.x + rad, c.y + straight)];
+    arc.extend((1..n).map(|i| c + rad * egui::Vec2::angled(a0 + (a1 - a0) * i as f32 / n as f32)));
+    arc.extend([pos2(c.x - straight, y), pos2(c.x - short, y)]);
+    let head = vec![pos2(c.x, y - half), pos2(c.x + len, y), pos2(c.x, y + half)];
+    vec![Shape::line(arc, Stroke::new(width + extra, color)), Shape::convex_polygon(head, color, Stroke::new(extra, color))]
 }
 
 /// Paint the loop corner glyph in `r`.
 fn draw_loop_corner(p: &egui::Painter, r: Rect, color: Color32) {
-    p.extend(loop_glyph(r, color, 0.0));
+    p.extend(loop_glyph(r, color, 0.0, p.ctx().pixels_per_point()));
 }
 
 /// The loop cursor: the OS arrow stays, and a small loop badge with a 1 px dark outline is painted
@@ -511,9 +522,14 @@ pub(super) fn loop_cursor(ctx: &egui::Context, pos: Pos2) {
     ctx.set_cursor_icon(CursorIcon::Default);
     let p = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("loop_cursor")));
     let r = Rect::from_center_size(pos + vec2(LOOP_BADGE_OFFSET, LOOP_BADGE_OFFSET), vec2(LOOP_BADGE, LOOP_BADGE));
-    p.extend(loop_glyph(r, TOKENS.ink_dark, 2.0));
-    p.extend(loop_glyph(r, TOKENS.ink_light, 0.0));
+    let ppp = ctx.pixels_per_point();
+    p.extend(loop_glyph(r, TOKENS.ink_dark, 2.0, ppp));
+    p.extend(loop_glyph(r, TOKENS.ink_light, 0.0, ppp));
 }
+
+#[cfg(test)]
+#[path = "loop_glyph_tests.rs"]
+mod loop_glyph_tests;
 
 #[cfg(test)]
 mod loop_corner_tests {
