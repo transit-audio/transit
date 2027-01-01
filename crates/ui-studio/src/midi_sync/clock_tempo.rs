@@ -50,16 +50,15 @@ pub(crate) fn shown_after(read: FollowRead, kept: Option<FollowState>, generatio
     }
 }
 
-/// What a frame read of the followed clock: `player` is the Player's answer, `None` when there is
-/// no Player. While no clock is to be followed, nothing is followed, whatever a worker still
-/// shows. While one is and there is no Player, nothing could be read: that is not a worker
-/// saying that nothing is followed, so what was shown stays.
-pub(crate) fn frame_read(following: bool, player: Option<FollowRead>) -> FollowRead {
-    match (following, player) {
-        (false, _) => FollowRead::NothingFollowed,
-        (true, None) => FollowRead::NotReadableNow,
-        (true, Some(read)) => read,
+/// What a frame read of the followed clock: `player` asks the Player, and gives `None` when there
+/// is no Player. While no clock is to be followed, nothing is followed, whatever a worker still
+/// shows, and the Player is not asked. While one is and there is no Player, nothing could be
+/// read: that is not a worker saying that nothing is followed, so what was shown stays.
+pub(crate) fn frame_read(following: bool, player: impl FnOnce() -> Option<FollowRead>) -> FollowRead {
+    if !following {
+        return FollowRead::NothingFollowed;
     }
+    player().unwrap_or(FollowRead::NotReadableNow)
 }
 
 /// Inserts the Tempo row after Mode (or before State when there is no Mode row).
@@ -113,16 +112,14 @@ impl StudioApp {
         // The master owns transport whenever a local Play would wait for it (follow_wait), its
         // source present or missing: a Record from stopped then waits for the master's Start too.
         let owned = self.master_owns_transport(self.followed_source().is_some());
-        // The Player is asked only while a clock is to be followed.
-        let read = self.player.as_ref().and_then(|player| {
+        if let Some(player) = &self.player {
             player.set_follow_cycle(cycle);
             player.set_followed_session_position(resume);
             player.set_master_owns_transport(owned);
             player.set_follows_clock(wanted.is_some());
             player.configure_clock_follow(wanted);
-            wanted.is_some().then(|| player.followed_clock())
-        });
-        let read = frame_read(wanted.is_some(), read);
+        }
+        let read = frame_read(wanted.is_some(), || self.player.as_ref().map(transit_playback::Player::followed_clock));
         // Clock Lost (slice 6): the callback stopped followed playback of this generation for lack
         // of clock; said once on the status line as it happens (the EXT pane keeps saying it).
         {

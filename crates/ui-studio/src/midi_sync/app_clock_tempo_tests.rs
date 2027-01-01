@@ -176,15 +176,21 @@ fn a_frame_without_a_player_keeps_what_was_shown_and_a_frame_that_follows_no_clo
     use super::clock_tempo::{frame_read, shown_after};
     use transit_playback::player::FollowRead;
     let shown = FollowState::opened(4, 1);
-    assert_eq!(frame_read(true, None), FollowRead::NotReadableNow, "following, no Player");
-    assert_eq!(shown_after(frame_read(true, None), Some(shown), 4), Some(shown));
+    assert_eq!(frame_read(true, || None), FollowRead::NotReadableNow, "following, no Player");
+    assert_eq!(shown_after(frame_read(true, || None), Some(shown), 4), Some(shown));
     for player in [None, Some(FollowRead::State(shown)), Some(FollowRead::NotReadableNow), Some(FollowRead::NothingFollowed)] {
-        assert_eq!(frame_read(false, player), FollowRead::NothingFollowed, "no clock to follow: {player:?}");
-        assert_eq!(shown_after(frame_read(false, player), Some(shown), 4), None);
+        assert_eq!(frame_read(false, || player), FollowRead::NothingFollowed, "no clock to follow: {player:?}");
+        assert_eq!(shown_after(frame_read(false, || player), Some(shown), 4), None);
     }
     for read in [FollowRead::State(shown), FollowRead::NotReadableNow, FollowRead::NothingFollowed] {
-        assert_eq!(frame_read(true, Some(read)), read, "the Player's answer is passed on as it is");
+        assert_eq!(frame_read(true, || Some(read)), read, "the Player's answer is passed on as it is");
     }
+    let asked = std::cell::Cell::new(false);
+    frame_read(false, || {
+        asked.set(true);
+        None
+    });
+    assert!(!asked.get(), "the Player is not asked while no clock is to be followed");
 }
 
 /// Only the current source generation's state is shown or kept: another generation's state is not
