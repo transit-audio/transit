@@ -281,6 +281,25 @@ fn after_a_reopen_the_input_is_attached_with_its_composed_table() {
     assert!(!app.io_adopt, "adopted with the input");
 }
 
+/// #1007: an input closed on its own is out of the plan, and the insert's card says so; opening it
+/// again brings the return back.
+#[test]
+fn a_hardware_insert_reports_no_input_once_a_separate_input_closes() {
+    use transit_mix::HardwareState;
+    let (mut app, _driver) = separate_input_app(8);
+    let t = app.engine.session_mut().add_track(transit_model::TrackKind::Audio, ChannelFormat::Mono, Some("Gtr"));
+    app.engine.session_mut().track_mut(t).unwrap().mixer.inserts[0] = Some(transit_model::Insert::hardware("Out 1-2", "Guitar"));
+    let state = |app: &StudioApp| app.hardware_reports().first().map(|r| r.state.clone());
+    for _ in 0..2 {
+        app.ensure_input();
+        assert!(app.recorder.is_some());
+        assert_eq!(state(&app), Some(HardwareState::Unmeasured), "input open");
+        app.close_input();
+        assert!(app.recorder.is_none() && !app.player.as_ref().unwrap().duplex());
+        assert_eq!(state(&app), Some(HardwareState::NoInput), "input closed");
+    }
+}
+
 /// First-record admission for a separate input: its first open makes its record (keyed by its own
 /// identity) with the defaults for its width; the output record keeps no input half.
 #[test]
