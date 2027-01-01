@@ -75,15 +75,15 @@ impl Player {
     }
 
     /// The followed source's state as the ingress worker last published it (clock follow slice
-    /// 1). Nothing is followed without MIDI or when the worker follows no source. While the MIDI
-    /// side is busy, or a publication kept overlapping the read, the answer is that it could not
-    /// be read now: the caller keeps what it had.
+    /// 1). Nothing is followed when the worker follows no source. Without a MIDI side, while it is
+    /// busy, or when a publication kept overlapping the read, the answer is that it could not be
+    /// read now: no worker said that nothing is followed, so the caller keeps what it had.
     #[must_use]
     pub fn followed_clock(&self) -> crate::player::FollowRead {
         use crate::player::FollowRead;
         match self.midi.try_borrow() {
+            Ok(midi) => midi.as_ref().map_or(FollowRead::NotReadableNow, crate::player::native::Native::followed_clock),
             Err(_) => FollowRead::NotReadableNow,
-            Ok(midi) => midi.as_ref().map_or(FollowRead::NothingFollowed, crate::player::native::Native::followed_clock),
         }
     }
 

@@ -169,6 +169,24 @@ fn a_read_that_could_not_be_made_keeps_what_was_shown_and_nothing_followed_empti
     assert_eq!(shown_after(FollowRead::NothingFollowed, None, 4), None);
 }
 
+/// A frame without a Player could not read the followed clock, so what was shown stays; only a
+/// frame in which no clock is to be followed, or a worker that follows nothing, empties it.
+#[test]
+fn a_frame_without_a_player_keeps_what_was_shown_and_a_frame_that_follows_no_clock_empties_it() {
+    use super::clock_tempo::{frame_read, shown_after};
+    use transit_playback::player::FollowRead;
+    let shown = FollowState::opened(4, 1);
+    assert_eq!(frame_read(true, None), FollowRead::NotReadableNow, "following, no Player");
+    assert_eq!(shown_after(frame_read(true, None), Some(shown), 4), Some(shown));
+    for player in [None, Some(FollowRead::State(shown)), Some(FollowRead::NotReadableNow), Some(FollowRead::NothingFollowed)] {
+        assert_eq!(frame_read(false, player), FollowRead::NothingFollowed, "no clock to follow: {player:?}");
+        assert_eq!(shown_after(frame_read(false, player), Some(shown), 4), None);
+    }
+    for read in [FollowRead::State(shown), FollowRead::NotReadableNow, FollowRead::NothingFollowed] {
+        assert_eq!(frame_read(true, Some(read)), read, "the Player's answer is passed on as it is");
+    }
+}
+
 /// Only the current source generation's state is shown or kept: another generation's state is not
 /// shown and does not empty what this generation shows, and a state kept from an earlier
 /// generation does not outlive it.
