@@ -30,6 +30,13 @@ fn unnamed_displays(socket_dir: &Path) -> impl Iterator<Item = u32> + '_ {
     NUMBERS.filter(move |n| socket_dir.join(format!("X{n}")).symlink_metadata().is_err())
 }
 
+/// Whether a failure to start `Xvfb` means that it is not installed: the program was not found.
+/// Any other failure (no permission, no process or descriptor left) is the machine's, and a test
+/// that took it for a missing `Xvfb` would run nothing and pass.
+fn not_installed(failure: std::io::ErrorKind) -> bool {
+    failure == std::io::ErrorKind::NotFound
+}
+
 /// A running private `Xvfb`, killed and reaped on drop.
 #[derive(Debug)]
 pub struct PrivateXvfb {
@@ -44,17 +51,22 @@ impl PrivateXvfb {
     /// that arrive meanwhile). Its display number is the first that no other server answers to:
     /// none has a socket file for it, and its abstract socket was free (this server got it). Left
     /// to choose (`-displayfd` without a number), a server that makes no socket file takes the
-    /// number of a server that has nothing else. Panics when no number gives a server.
+    /// number of a server that has nothing else. Panics when `Xvfb` is there and does not start,
+    /// and when no number gives a server.
     pub fn start() -> Option<PrivateXvfb> {
         for number in unnamed_displays(Path::new(SOCKET_DIR)) {
             let display = format!(":{number}");
-            let mut child = Command::new("Xvfb")
+            let started = Command::new("Xvfb")
                 .arg(&display)
                 .args(["-displayfd", "1", "-nolisten", "tcp", "-nolisten", "unix", "-noreset", "-screen", "0", "1280x1024x24"])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
-                .spawn()
-                .ok()?;
+                .spawn();
+            let mut child = match started {
+                Ok(child) => child,
+                Err(e) if not_installed(e.kind()) => return None,
+                Err(e) => panic!("Xvfb did not start: {e}"),
+            };
             // The server writes its number once it listens. One that cannot listen (another server
             // has the abstract socket) writes nothing and exits.
             let mut line = String::new();
@@ -109,5 +121,20 @@ mod tests {
         }
         assert_eq!(unnamed_displays(&dir).take(4).collect::<Vec<_>>(), [1, 4, 5, 6]);
         assert_eq!(unnamed_displays(&dir.join("absent")).next(), Some(0), "without socket files no number is another's");
+    }
+
+    /// Only a program that was not found is a missing `Xvfb`; every other failure to start it
+    /// fails the test that asked for the server.
+    #[test]
+    fn only_a_program_that_was_not_found_is_a_missing_xvfb() {
+        use std::io::ErrorKind;
+        assert!(not_installed(ErrorKind::NotFound));
+        for other in [ErrorKind::PermissionDenied, ErrorKind::WouldBlock, ErrorKind::OutOfMemory, ErrorKind::Other] {
+            assert!(!not_installed(other), "{other:?}");
+        }
+        // What the system reports for a process limit (EAGAIN) and a full descriptor table (EMFILE).
+        for errno in [11, 24] {
+            assert!(!not_installed(std::io::Error::from_raw_os_error(errno).kind()), "errno {errno}");
+        }
     }
 }
