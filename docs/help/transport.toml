@@ -132,3 +132,9 @@ text = "Lights when MIDI arrives on an input port. Click to open the MIDI Monito
 id = "transport.low_latency"
 name = "Low Latency"
 text = "Temporarily bypasses selected audio inserts on live routes and the master. The tooltip shows shared/Main path latency; pending means the prepared plan has not applied. It can't change during a take."
+
+[[entry]]
+id = "transport.search"
+name = "Search"
+key = "Ctrl+F"
+text = "Finds commands, tracks and clips by name. Up and Down choose a result and Enter takes it: a command runs, a track or a clip is selected and scrolled into view. The empty box lists the commands last run from it."

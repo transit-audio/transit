@@ -30,6 +30,10 @@ pub struct UiState {
     /// File > Open Recent: sessions last opened or saved here, most recent first (at most 10).
     /// A per-machine preference; never part of the document or its undo history.
     pub recent_files: Vec<recent::RecentFile>,
+    /// The commands last run from Search, most recent first (at most `search::RECENT_MAX`), as
+    /// `Menu/Label`: what the box lists before anything is typed. Per machine. A name this version
+    /// does not know is not shown and stays in the list.
+    pub recent_commands: Vec<String>,
     /// The folder a session was last saved to or opened from here (#385): where Save As, Open and
     /// Bounce start for a session that has no file yet. Per machine; `null` until the first save
     /// or open, and older files without it load as `None`. Written even when `None`: the app's
@@ -206,6 +210,7 @@ impl Default for UiState {
             io_maps: Vec::new(),
             input_maps: Vec::new(),
             recent_files: Vec::new(),
+            recent_commands: Vec::new(),
             last_session_dir: None,
             plugin_dirs: plugin_scan::PluginDirs::default(),
             editors_follow: true,
@@ -385,6 +390,7 @@ mod round_trip_tests {
         let (_, input) = transit_model::adopt_input(&ui.io_maps[0], &[], &[], "{capture}", 2);
         ui.input_maps.push(input);
         ui.recent_files.push(super::recent::RecentFile { path: "C:/a/b.transit".into(), opened_at: 7 });
+        ui.recent_commands.push("View/Mixer".into());
         ui.last_session_dir = Some("C:/a".into());
         ui.window_position = Some([10.0, 20.0]);
         let mut v = save(&ui);

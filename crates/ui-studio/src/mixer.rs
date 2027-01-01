@@ -470,6 +470,8 @@ pub struct MixerState {
     pub short_list: Option<(TrackId, ShortList)>,
     /// Horizontal scroll of the strips (points).
     pub hscroll: f32,
+    /// A track whose strip the next frame scrolls into view (Search, #972).
+    pub reveal: Option<TrackId>,
     pub layout: MixerLayout,
     pub devices: DevicesLayout,
     /// How far the Devices row of each track is scrolled sideways (view state in memory, ADR 0057

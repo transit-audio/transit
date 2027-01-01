@@ -221,10 +221,16 @@ impl StudioApp {
     }
 
     /// The tracks Group and the arrow keys act on: the selected tracks, else the focused one.
-    fn chosen_tracks(&self) -> Vec<TrackId> {
+    pub(crate) fn chosen_tracks(&self) -> Vec<TrackId> {
         let s = self.engine.session();
         let sel: Vec<TrackId> = s.edit.selected_tracks.iter().copied().filter(|t| s.track(*t).is_some()).collect();
         if sel.is_empty() { self.focus_track().into_iter().collect() } else { sel }
+    }
+
+    /// Whether Group into Rack takes `tracks`: at least one plays MIDI and none is a group.
+    pub(crate) fn rackable(&self, tracks: &[TrackId]) -> bool {
+        let s = self.engine.session();
+        tracks.iter().any(|t| s.track(*t).is_some_and(|x| x.kind.is_midi())) && !tracks.iter().any(|t| s.track(*t).is_some_and(|x| x.is_folder()))
     }
 
     /// Ctrl+G: group the selected tracks.
@@ -623,11 +629,7 @@ pub fn menu_items(app: &mut StudioApp, ui: &mut egui::Ui, on: Option<TrackId>) {
         crate::chrome::MenuRow::new("Group Tracks").shortcut(crate::shortcuts::label(crate::shortcuts::Action::Group)),
     );
     // A rack (ADR 0034): a group that also plays its instruments from one MIDI input.
-    let rackable = {
-        let s = app.engine.session();
-        tracks.iter().any(|t| s.track(*t).is_some_and(|x| x.kind.is_midi())) && !tracks.iter().any(|t| s.track(*t).is_some_and(|x| x.is_folder()))
-    };
-    let rack = ui.add_enabled(rackable, crate::chrome::MenuRow::new("Group into Rack"));
+    let rack = ui.add_enabled(app.rackable(&tracks), crate::chrome::MenuRow::new("Group into Rack"));
     let ungroup = ui
         .add_enabled(!groups.is_empty(), crate::chrome::MenuRow::new("Ungroup").shortcut(crate::shortcuts::label(crate::shortcuts::Action::Ungroup)));
     let edit = ui.add_enabled(!tracks.is_empty(), crate::chrome::MenuRow::new("Edit Group…"));

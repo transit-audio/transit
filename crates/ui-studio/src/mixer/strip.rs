@@ -132,6 +132,10 @@ fn strips(app: &mut StudioApp, ui: &mut Ui) {
     // them (the lane ends at the last strip, so nothing scrolls), or the strips and the button
     // after the last of them while the main bus is pinned right.
     let content_w = if unpinned { strips_w } else { channels.len() as f32 * (STRIP_W + GAP) + block_gap + ADD_FX_TAIL };
+    if let Some(i) = app.mixer.reveal.take().and_then(|t| channels.iter().position(|c| c.id == t)) {
+        let x = i as f32 * (STRIP_W + GAP) + if i >= track_count { block_gap } else { 0.0 };
+        app.mixer.hscroll = crate::devices_row::reveal_offset(app.mixer.hscroll, x, STRIP_W, lane.width());
+    }
     app.mixer.hscroll = app.mixer.hscroll.clamp(0.0, (content_w - lane.width()).max(0.0));
     let mut layout = MixerLayout { visible: true, area: r4(area), short, menu: std::mem::take(&mut app.mixer.layout.menu), ..MixerLayout::default() };
     // Empty mixer space deselects, like empty space in the arranger. Registered first so every

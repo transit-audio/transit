@@ -23,6 +23,24 @@ Plug-in editor windows follow the display scale, not this zoom (each one has its
 
 See the [shortcuts reference](shortcuts.md) and **Help > Keyboard Shortcuts** for key bindings.
 
+## Search
+
+The box at the right of the transport bar finds commands, tracks and clips by name. Click it, or
+press **Ctrl+F** or **Ctrl+K**, and type. Results are grouped by kind, with a command's menu and
+shortcut, or a clip's track and bar, beside the name. **Up** and **Down** choose, **Enter** or a
+click takes the result, **Escape** closes the list.
+
+Before you type, the box lists the commands you last ran from it, the latest first, so **Ctrl+F** and
+**Enter** runs the last one again. One that cannot run now keeps its place, in gray, and Enter runs the
+next. The list is kept on this computer, not in the session.
+
+- **A command** runs as its menu entry does. One that cannot run now comes last, in gray.
+- **A track or a clip** is selected and scrolled into view; collapsed groups around it open. The
+  cursor and the playhead stay where they are. A hidden track opens **Track > Show Hidden Tracks…**.
+
+In a narrow window the box is an icon; the field then opens under it. When the bar has no room for
+the icon either, the keys still open it.
+
 ## The window between runs
 
 The main window opens the way you left it: its size, where it was, and maximized or full screen.

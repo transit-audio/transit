@@ -293,6 +293,8 @@ pub fn bar(app: &mut StudioApp, ui: &mut Ui) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     crate::midi_monitor::led(app, ui);
                     crate::midi_sync::wait_chip::chip(app, ui);
+                    // The search box takes what is left between the readout and these (#972).
+                    crate::search::show(app, ui);
                 });
             });
         });

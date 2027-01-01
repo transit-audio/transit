@@ -62,10 +62,12 @@ pub enum Icon {
     Unlink,
     /// Lucide scan: the audio editor's Zoom to Clip (ADR 0067 decision 4.2).
     Scan,
+    /// Lucide search: the search box on the transport (#972).
+    Search,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 33] = [
+    pub const ALL: [Icon; 34] = [
         Icon::Rewind,
         Icon::Stop,
         Icon::Play,
@@ -99,6 +101,7 @@ impl Icon {
         Icon::Link,
         Icon::Unlink,
         Icon::Scan,
+        Icon::Search,
     ];
 
     /// The Lucide name (the file under `assets/icons/`), plus `-filled` for filled variants.
@@ -137,6 +140,7 @@ impl Icon {
             Icon::Link => "link",
             Icon::Unlink => "unlink",
             Icon::Scan => "scan",
+            Icon::Search => "search",
         }
     }
 
@@ -174,6 +178,7 @@ impl Icon {
             Icon::Link => include_bytes!("../assets/icons/link.svg"),
             Icon::Unlink => include_bytes!("../assets/icons/unlink.svg"),
             Icon::Scan => include_bytes!("../assets/icons/scan.svg"),
+            Icon::Search => include_bytes!("../assets/icons/search.svg"),
         }
     }
 

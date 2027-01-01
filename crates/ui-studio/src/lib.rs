@@ -103,6 +103,7 @@ pub mod render_measurement;
 pub mod resonator_panel;
 pub mod sampler_panel;
 pub mod scope_strip;
+pub mod search;
 pub mod session_folder;
 pub mod shortcuts;
 pub mod splash;
@@ -518,6 +519,8 @@ pub struct StudioApp {
     pub imports: import::ImportQueue,
     /// Help > Keyboard Shortcuts as last drawn (slice 5).
     pub shortcuts_window: menus::ShortcutsLayout,
+    /// The search box in the transport bar (#972).
+    pub search: search::SearchState,
     /// Help > About transit: open flag and last frame's layout.
     pub about: about::AboutState,
     /// The new-version notice and the check behind it.
@@ -711,6 +714,7 @@ impl StudioApp {
             browser: browser::BrowserState::default(),
             imports: import::ImportQueue::default(),
             shortcuts_window: menus::ShortcutsLayout::default(),
+            search: search::SearchState::default(),
             about: about::AboutState::default(),
             update: update::UpdateState::default(),
             run_counts: None,
@@ -915,6 +919,7 @@ impl StudioApp {
         v["monitor"] = self.monitor_state();
         v["middle_c"] = json!(self.ui.middle_c);
         v["clip_editor"] = json!(self.clip_editor.layout);
+        v["search"] = json!(self.search.layout);
         v
     }
 }
@@ -1059,6 +1064,8 @@ mod retention_failure_tests;
 #[cfg(test)]
 #[cfg(test)]
 mod save_notes_tests;
+#[cfg(test)]
+mod search_tests;
 #[cfg(test)]
 mod session_folder_tests;
 #[cfg(test)]
