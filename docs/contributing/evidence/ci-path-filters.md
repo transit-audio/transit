@@ -317,5 +317,7 @@ The `follow-read` job of `rt.yml` builds the release program on five runners and
 audio callback's read of the follow slot to the rules of `cargo xtask follow-read` (`xtask/src/follow_read/rules.rs`).
 The program is linked from more crates than the lists name, and the lists stay as they are: what decides the code of
 that read is the playback crate, the pinned library in `Cargo.lock`, the profiles in `Cargo.toml` and the toolchain, and
-each of those is in them. A change elsewhere that moved the read into its callers would be found at the next run the
-lists start, and at a release tag at the latest. The gate does not check this paragraph.
+each of those is in them. A change elsewhere cannot move the read into its callers: the source marks it never to be
+inlined, and the gate fails when that attribute is gone. One that left the program with no direct call of the read
+would be found at the next run the lists start, and at a release tag at the latest. The gate does not check this
+paragraph.
