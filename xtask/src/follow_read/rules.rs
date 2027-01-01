@@ -223,14 +223,3 @@ pub fn judge(arch: Arch, code: &[Instruction], name_of: &dyn Fn(u64) -> Option<S
     }
     if problems.is_empty() { Ok(Shape { reached: count(&reached), in_loop: count(&in_loop), pauses, step: step_text }) } else { Err(problems) }
 }
-
-/// The addresses of `code`'s direct calls and jumps that `code` does not hold, and whether it holds a pause hint:
-/// what shows whether a function calls the read or carries a copy of it.
-pub fn leaving(arch: Arch, code: &[Instruction]) -> (Vec<u64>, bool) {
-    let inside = |address: &u64| code.binary_search_by_key(address, |i| i.address).is_ok();
-    let targets = code.iter().filter_map(|i| match flow(arch, i) {
-        Ok(Flow::Call(Some(address)) | Flow::Jump(address) | Flow::Branch(address)) => Some(address),
-        _ => None,
-    });
-    (targets.filter(|address| !inside(address)).collect(), code.iter().any(|i| is_pause(arch, i)))
-}

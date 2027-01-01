@@ -5,8 +5,8 @@
 //! object file: they show how the disassembler prints each target, not what those programs hold.
 
 use super::listing::{Arch, Instruction, arch_of, instructions};
-use super::rules::{Shape, judge, leaving};
-use super::{CALLBACK, Options, READ, Symbols, callback_calls, options};
+use super::rules::{Shape, judge};
+use super::{Options, READ, SOURCE, Symbols, call_of, kept_out_of_line, options, used};
 
 const WINDOWS: &str = include_str!("../../tests/fixtures/follow_read/windows-x86_64.txt");
 const LINUX_X86_64: &str = include_str!("../../tests/fixtures/follow_read/probe-x86_64-unknown-linux-gnu.txt");
@@ -297,11 +297,6 @@ fn the_read_is_found_by_its_symbol() {
     ] {
         assert!(!READ.is(symbol), "{symbol}");
     }
-    // The callback's side: an instance of the generic `step`, and `adopt` should it have a function of its own.
-    let step = "_RINvMs1_NtNtNtCshOnipcXAQi1_16transit_playback6player5audio6followNtB6_6Follow4stepNCNvMs3_B6_NtB8_5Audio15follow_boundarys0_0EBc_";
-    let adopt = "_RNvMs1_NtNtNtCshOnipcXAQi1_16transit_playback6player5audio6followNtB5_6Follow5adopt";
-    let rate = "_RNvMs1_NtNtNtCshOnipcXAQi1_16transit_playback6player5audio6followNtB5_6Follow4rate";
-    assert!(CALLBACK.within(step) && CALLBACK.within(adopt) && !CALLBACK.within(rate) && !CALLBACK.within(v0));
 }
 
 #[test]
@@ -325,23 +320,69 @@ fn symbols_are_read_from_a_symbol_listing_and_from_a_linker_map() {
     assert_eq!(symbols.end(0x1_415b_e7c0, 0x1000), 0x1_415b_e900);
 }
 
+/// The program has to call the read, and a function that does may hold no pause hint of its own. A call in no
+/// function the symbols bound counts as a call and brings no function to search.
 #[test]
-fn the_callbacks_side_must_call_the_read_and_hold_no_copy() {
-    let read = [0x1_415b_e7c0];
-    assert_eq!(callback_calls(&read, &[("step", vec![0x10, 0x1_415b_e7c0], false)]), Ok(()));
-    assert_eq!(callback_calls(&read, &[("adopt", vec![0x1_415b_e7c0], false), ("step", vec![0x10], false)]), Ok(()));
-    let no_call = callback_calls(&read, &[("step", vec![0x10], false)]).unwrap_err();
-    assert!(no_call.starts_with("no call of the read in step"), "{no_call}");
-    let copy = callback_calls(&read, &[("step", vec![0x1_415b_e7c0], true)]).unwrap_err();
-    assert!(copy.starts_with("step holds a pause hint of its own"), "{copy}");
-    let none = callback_calls(&read, &[]).unwrap_err();
-    assert!(none.starts_with("no symbol of Follow::adopt or Follow::step"), "{none}");
+fn the_program_must_call_the_read_and_no_caller_may_pause() {
+    assert_eq!(used(1, &[("step", false)]), Ok(()));
+    assert_eq!(used(2, &[("step", false), ("service", false)]), Ok(()));
+    assert_eq!(used(1, &[]), Ok(()));
+    assert!(used(0, &[]).unwrap_err().starts_with("no instruction of the program calls the read directly"));
+    let pausing = used(2, &[("step", false), ("service", true)]).unwrap_err();
+    assert!(pausing.starts_with("service calls the read and holds a pause hint of its own"), "{pausing}");
+}
 
-    // What a function's listing gives for that: the read of these files leaves for nowhere and pauses.
-    let code = instructions(Arch::X86_64, WINDOWS).unwrap();
-    assert_eq!(leaving(Arch::X86_64, &code), (vec![], true));
-    let calling = with(WINDOWS, "pause", "callq\t0x1415b39c0 <.text+0x15b29c0>");
-    assert_eq!(leaving(Arch::X86_64, &instructions(Arch::X86_64, &calling).unwrap()), (vec![0x1_415b_39c0], false));
+/// A call of the read in a line of the program's listing: a call, a jump in place of one, on both processors, and
+/// what only names the address.
+#[test]
+fn a_call_of_the_read_is_found_in_a_line_of_the_program() {
+    let read = [0x1_415b_e7c0];
+    for (arch, line, site) in [
+        (Arch::X86_64, "1415b39c0:     \tcallq\t0x1415be7c0 <.text+0x15bd7c0>", Some(0x1_415b_39c0)),
+        (Arch::X86_64, "1415b39c0:     \tjmp\t0x1415be7c0 <.text+0x15bd7c0>", Some(0x1_415b_39c0)),
+        (Arch::X86_64, "1415b39c0:     \tjne\t0x1415be7c0 <.text+0x15bd7c0>", Some(0x1_415b_39c0)),
+        (Arch::X86_64, "1415b39c0:     \tcallq\t0x1415be7c00 <.text+0x15bd7c00>", None),
+        (Arch::X86_64, "1415b39c0:     \tcallq\t0x1415be7c4 <.text+0x15bd7c4>", None),
+        (Arch::X86_64, "1415b39c0:     \tcallq\t*0x1415be7c0", None),
+        (Arch::X86_64, "1415b39c0:     \tleaq\t0x1234(%rip), %rax       # 0x1415be7c0 <.text+0x15bd7c0>", None),
+        (Arch::X86_64, "1415b39c0:     \tmovabsq\t$0x1415be7c0, %rax", None),
+        (Arch::X86_64, "00000001415be7c0 <.text+0x15bd7c0>:", None),
+        (Arch::Arm64, "  4039c0:      \tbl\t0x1415be7c0 <_read>", Some(0x40_39c0)),
+        (Arch::Arm64, "  4039c0:      \tb\t0x1415be7c0 <_read>", Some(0x40_39c0)),
+        (Arch::Arm64, "  4039c0:      \tadr\tx0, 0x1415be7c0 <_read>", None),
+        (Arch::Arm64, "  4039c0:      \tblr\tx16", None),
+    ] {
+        assert_eq!(call_of(arch, line, &read), site, "{line}");
+    }
+}
+
+/// The function a call is in is the one whose symbol is the last before it, when that is near enough.
+#[test]
+fn a_call_is_in_the_function_whose_symbol_is_before_it() {
+    let symbols = Symbols::from_nm("0000000000401000 T main\n0000000000401040 t step\n0000000000500000 t far\n");
+    assert_eq!(symbols.holding(0x40_1040, 0x1_0000), Some((0x40_1040, "step")));
+    assert_eq!(symbols.holding(0x40_2000, 0x1_0000), Some((0x40_1040, "step")));
+    assert_eq!(symbols.holding(0x41_1040, 0x1_0000), None);
+    assert_eq!(symbols.holding(0x40_0fff, 0x1_0000), None);
+}
+
+/// The attribute has to be on the read, and the read of this repository has it.
+#[test]
+fn the_source_must_keep_the_read_out_of_line() {
+    let marked = "impl S {\n    /// The read.\n    //\n    // Why.\n    #[inline(never)]\n    pub fn read(&self) -> u8 {\n        0\n    }\n}\n";
+    assert_eq!(kept_out_of_line(marked), Ok(()));
+    assert_eq!(kept_out_of_line(&marked.replace("    #[inline(never)]\n    pub fn", "    #[inline(never)]\n    #[must_use]\n    pub fn")), Ok(()));
+    let unmarked = kept_out_of_line(&marked.replace("    #[inline(never)]\n", "")).unwrap_err();
+    assert!(unmarked.contains("the read is not marked #[inline(never)]"), "{unmarked}");
+    // The attribute of another function above it is not the read's.
+    let another = "    #[inline(never)]\n    fn other(&self) {}\n\n    /// The read.\n    pub fn read(&self) -> u8 {\n        0\n    }\n";
+    assert!(kept_out_of_line(another).is_err());
+    assert!(kept_out_of_line(&marked.replace("#[inline(never)]", "#[inline]")).is_err());
+    assert!(kept_out_of_line("fn other() {}\n").unwrap_err().contains("0 times"));
+    assert!(kept_out_of_line(&format!("{marked}{marked}")).unwrap_err().contains("2 times"));
+
+    let source = std::fs::read_to_string(crate::root().join(SOURCE)).unwrap();
+    assert_eq!(kept_out_of_line(&source), Ok(()));
 }
 
 #[test]
