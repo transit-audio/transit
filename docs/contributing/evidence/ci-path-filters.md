@@ -312,3 +312,10 @@ tested on the four runners, the Intel Mac included, in that feature set. Its pat
 target builds it: the gate reads the manifests, not one target's build. A new path dependency, or a
 test that reads a file elsewhere, needs its path added in both lists; the gate fails for a new
 path dependency, and cannot see the test that reads elsewhere.
+
+The `follow-read` job of `rt.yml` builds the release program on five runners and holds the machine code of the
+audio callback's read of the follow slot to the rules of `cargo xtask follow-read` (`xtask/src/follow_read/rules.rs`).
+The program is linked from more crates than the lists name, and the lists stay as they are: what decides the code of
+that read is the playback crate, the pinned library in `Cargo.lock`, the profiles in `Cargo.toml` and the toolchain, and
+each of those is in them. A change elsewhere that moved the read into its callers would be found at the next run the
+lists start, and at a release tag at the latest. The gate does not check this paragraph.

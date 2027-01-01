@@ -39,6 +39,7 @@ cargo xtask indexes --validate   # the known-issue and escape entry files are we
 cargo xtask indexes --check      # the generated tables match the entry files; a pull request that only adds an entry file skips this (main regenerates); CI runs it only on main, in indexes.yml
 cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-instrument-core   # Tier B bare-metal check (ADR 0037), shown for one crate as the example: run every command of the step "Bare-metal library check" in ci.yml; `rustup target add thumbv7em-none-eabihf` once
 cargo xtask rt-targets   # only when crates/rt or crates/mix changed; run by rt.yml, not ci.yml
+cargo xtask follow-read  # the audio callback's read of the follow slot in the linked release program: sixteen counted attempts of plain loads, no call, no locked instruction; builds the release program and needs `rustup component add llvm-tools`; run by rt.yml, not ci.yml
 ```
 
 CI also runs these, which the list leaves out:
@@ -50,7 +51,9 @@ CI also runs these, which the list leaves out:
 - the license check (`cargo deny check licenses`);
 - in `rt.yml`, for a change its path list covers, on four runners: clippy with all targets and the tests for
   `transit-rt`, `transit-mix` and `transit-playback`, and both again for `transit-rt` with `force-fallback`;
-  and on Linux the `transit-rt` tests under SCHED_FIFO.
+  and on Linux the `transit-rt` tests under SCHED_FIFO; and in its `follow-read` job, on five runners (Linux on ARM64 among them):
+  `cargo xtask follow-read` on a release build of the program, and the follow slot's stop-point tests, which need the
+  playback crate's `publish-test-hooks` feature and so run as a Cargo call of their own with a target directory of their own.
 
 The native-backend features need no SDK. The Linux job of `.github/workflows/ci.yml` is the Linux
 compile proof. It needs `libasound2-dev` and `pkg-config`, adds the native JACK clippy and tests, and
