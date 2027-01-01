@@ -174,6 +174,8 @@ pub fn forbidden(arch: Arch, i: &Instruction) -> Option<&'static str> {
         Arch::X86_64 => {
             if i.prefixes.iter().any(|p| p == "lock") {
                 Some("a locked instruction")
+            } else if i.prefixes.iter().any(|p| p.starts_with("rep")) {
+                Some("a repeated string instruction, a loop of its own")
             } else if m.starts_with("cmpxchg") {
                 Some("a compare and exchange")
             } else if m.starts_with("xadd") {
