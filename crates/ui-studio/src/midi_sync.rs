@@ -581,6 +581,8 @@ mod app_follow_cycle_tests;
 #[cfg(test)]
 mod app_follow_ingress_tests;
 #[cfg(test)]
+mod app_follow_port_away_tests;
+#[cfg(test)]
 mod app_follow_record_tests;
 #[cfg(test)]
 mod app_follow_recovery_tests;
