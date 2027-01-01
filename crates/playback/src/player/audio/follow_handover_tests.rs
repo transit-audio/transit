@@ -155,6 +155,30 @@ fn a_writer_a_full_queue_refuses_is_handed_over_by_a_later_try() {
     it.plays_on_the_replacement_only();
 }
 
+/// Without a reopen the slot's writer stays with the worker: another source takes it over from the one
+/// followed before, and following switched off keeps it for the source followed next. The callback is
+/// followed again each time.
+#[test]
+fn the_writer_passes_from_source_to_source_and_outlasts_following_switched_off() {
+    let mut it = Reopen::playing();
+    it.follow(2).unwrap();
+    it.plays_on_the_replacement_only();
+    for (generation, off_first) in [(3, false), (4, true)] {
+        if off_first {
+            it.worker.set_follow(None).unwrap();
+            until(|| it.replacement.read() == Ok(None));
+            assert!(FollowSlot::writer(&it.replacement).is_none(), "the worker keeps the writer");
+        }
+        it.follow(generation).unwrap();
+        it.followed(generation);
+        until(|| it.replacement.read().is_ok_and(|s| s.is_some_and(|s| s.generation == generation)));
+        assert!(matches!(it.new.block(it.newest() + block_ns()), Step::Stop | Step::Idle), "source {generation} before its Start");
+        it.start_and_two_clocks();
+        until(|| ticks(&it.replacement) == Some(2));
+        assert!(matches!(it.new.block(it.newest()), Step::Start(_)), "source {generation}");
+    }
+}
+
 /// The slot's writer is still held by someone else (a fresh worker that has not ended yet): no
 /// follower goes over without it, and once it is given back the next try succeeds.
 #[test]
