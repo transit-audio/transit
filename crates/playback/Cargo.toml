@@ -59,6 +59,11 @@ test-hooks = ["transit-rt/testing", "transit-resample/default", "transit-audio-w
 # the JACK system is not listed and `Backend::NativeJack` opens cpal. The build needs no JACK
 # package: transit-audio-jack declares and loads libjack itself (#430).
 native-jack = ["dep:transit-audio-jack", "transit-audio-jack/libjack"]
+# Places to stop inside the library's publication and its reader's attempt, for the collision tests of
+# the clock follow slot. Only for a test run of this crate by itself: with it the library's `publish` is
+# not quite the shipped one. Not in `test-hooks` and not a dev-dependency, because a workspace test run
+# would then link every program, the app included, with it. `cargo xtask layers` refuses it in the app.
+publish-test-hooks = ["transit-realtime-publish/test-hooks"]
 
 [dev-dependencies]
 # This crate's own `test-hooks` stay off here, unlike its dependencies' test features: this crate's test
