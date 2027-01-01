@@ -5,10 +5,30 @@
 //! test window that was given the same id (E74). [`PrivateXvfb`] starts an `Xvfb` that only the
 //! test talks to: no window manager and no other client, so every configure is the test's own.
 //!
+//! The server's display name is its own too. A client asks for a display by name and tries the
+//! abstract socket of that name before the socket file, so a private server on the abstract socket
+//! of display 0 takes every client that asks for `:0` away from a desktop's server that listens on
+//! the socket file alone (`WSLg`'s), and drops them when its test ends. [`PrivateXvfb`] takes a
+//! number no other server of the machine answers to, in either kind of socket.
+//!
 //! Shared by transit-rt's `editor_x11` runner and transit-clap-host's XEmbed end-to-end test.
 
 use std::io::{BufRead, BufReader};
+use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
+
+/// Where the X servers of a machine keep their socket files, `X<display number>` each.
+const SOCKET_DIR: &str = "/tmp/.X11-unix";
+
+/// The display numbers a private server tries, in order.
+const NUMBERS: std::ops::Range<u32> = 0..256;
+
+/// The display numbers no server has a socket file for in `socket_dir`, in order. A server that
+/// listens on an abstract socket only (another private one) is found by starting on its number:
+/// the new server cannot listen there and leaves.
+fn unnamed_displays(socket_dir: &Path) -> impl Iterator<Item = u32> + '_ {
+    NUMBERS.filter(move |n| socket_dir.join(format!("X{n}")).symlink_metadata().is_err())
+}
 
 /// A running private `Xvfb`, killed and reaped on drop.
 #[derive(Debug)]
@@ -21,23 +41,31 @@ impl PrivateXvfb {
     /// Starts a private `Xvfb`; `None` when `Xvfb` is not installed. It listens on the abstract
     /// socket only (`-nolisten unix`: `WSLg` mounts `/tmp/.X11-unix` read-only) and runs with
     /// `-noreset` (E68: by default it resets when its last client leaves, dropping the connections
-    /// that arrive meanwhile). Panics when it starts but reports no display.
+    /// that arrive meanwhile). Its display number is the first that no other server answers to:
+    /// none has a socket file for it, and its abstract socket was free (this server got it). Left
+    /// to choose (`-displayfd` without a number), a server that makes no socket file takes the
+    /// number of a server that has nothing else. Panics when no number gives a server.
     pub fn start() -> Option<PrivateXvfb> {
-        let mut child = Command::new("Xvfb")
-            .args(["-displayfd", "1", "-nolisten", "tcp", "-nolisten", "unix", "-noreset", "-screen", "0", "1280x1024x24"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        let mut line = String::new();
-        let read = child.stdout.take().map(|out| BufReader::new(out).read_line(&mut line));
-        let number = line.trim().to_owned();
-        if !matches!(read, Some(Ok(_))) || number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        for number in unnamed_displays(Path::new(SOCKET_DIR)) {
+            let display = format!(":{number}");
+            let mut child = Command::new("Xvfb")
+                .arg(&display)
+                .args(["-displayfd", "1", "-nolisten", "tcp", "-nolisten", "unix", "-noreset", "-screen", "0", "1280x1024x24"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()?;
+            // The server writes its number once it listens. One that cannot listen (another server
+            // has the abstract socket) writes nothing and exits.
+            let mut line = String::new();
+            let read = child.stdout.take().map(|out| BufReader::new(out).read_line(&mut line));
+            if matches!(read, Some(Ok(_))) && line.trim() == number.to_string() {
+                return Some(PrivateXvfb { child, display });
+            }
             let _ = child.kill();
             let _ = child.wait();
-            panic!("Xvfb did not report its display");
         }
-        Some(PrivateXvfb { child, display: format!(":{number}") })
+        panic!("Xvfb took none of the displays {NUMBERS:?}");
     }
 
     /// The display name for `DISPLAY`, for example `:99`.
@@ -64,5 +92,22 @@ impl Drop for PrivateXvfb {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A display that has a socket file is another server's, whatever listens on the abstract
+    /// socket of its number: the private server starts on none of them.
+    #[test]
+    fn a_display_with_a_socket_file_is_never_the_private_one() {
+        let dir = crate::TestDir::created("xvfb-names");
+        for taken in ["X0", "X2", "X3"] {
+            std::fs::write(dir.join(taken), b"").expect("a file in the scratch folder");
+        }
+        assert_eq!(unnamed_displays(&dir).take(4).collect::<Vec<_>>(), [1, 4, 5, 6]);
+        assert_eq!(unnamed_displays(&dir.join("absent")).next(), Some(0), "without socket files no number is another's");
     }
 }
