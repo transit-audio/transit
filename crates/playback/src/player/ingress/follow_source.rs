@@ -17,7 +17,8 @@
 //! The same publication also goes to the audio
 //! callback's slot (`FollowSlot`) as a [`FollowSnapshot`]: one follower, one `Received`, read by
 //! both the display and playback. The slot has one writer ([`FollowWriter`]); the worker owns it and
-//! lends it to the follower of the source followed now.
+//! lends it to the follower of the source followed now. The readout has one writer too
+//! ([`ReadoutWriter`]); the worker keeps it and the follower publishes through it at each pass.
 //!
 //! Nothing here allocates, locks or waits: the list's storage is reserved when control makes the
 //! follower, and the unit does constant work per input.
@@ -25,9 +26,10 @@
 use crate::player::audio::follow::{FollowSnapshot, FollowWriter, Run};
 #[cfg(test)]
 use crate::player::follow::publish::MasterPosition;
-use crate::player::follow::publish::{FollowState, Readout};
+use crate::player::follow::publish::{FollowState, ReadoutWriter};
 use crate::player::follow::received::{Input, Observed, Received};
 use crate::player::follow::shown::ShownTempo;
+#[cfg(test)]
 use std::sync::Arc;
 use transit_midi_io::{ClockPulse, SYNC_CAPACITY, TRANSPORT_CAPACITY, TransportEnvelope};
 
@@ -87,7 +89,6 @@ pub(crate) struct FollowSource {
     state: FollowState,
     /// The shown tempo's window (display only).
     shown: ShownTempo,
-    readout: Arc<Readout>,
     /// The writer of this Player's callback slot, while the worker lends it to this follower (none:
     /// the follower feeds the display only).
     writer: Option<FollowWriter>,
@@ -97,7 +98,7 @@ pub(crate) struct FollowSource {
 
 impl FollowSource {
     /// Made on control (it allocates its list here); the worker only moves it in.
-    pub(in crate::player) fn new(config: FollowConfig, readout: Arc<Readout>) -> Self {
+    pub(in crate::player) fn new(config: FollowConfig) -> Self {
         Self {
             config,
             received: Received::open(config.provisional_ns_per_tick),
@@ -110,7 +111,6 @@ impl FollowSource {
             continue_seq: None,
             state: FollowState::opened(config.generation, config.input),
             shown: ShownTempo::default(),
-            readout,
             writer: None,
             dirty: true,
         }
@@ -173,8 +173,10 @@ impl FollowSource {
     }
 
     /// Applies, in `seq` order, every kept message below the horizon, then publishes when anything
-    /// changed. Allocation-free (an unstable sort and a drain of the front).
-    pub(in crate::player) fn apply(&mut self) {
+    /// changed: to the display's readout through `display`, the worker's one writer of it, and to the
+    /// callback slot when its writer is lent. Allocation-free (an unstable sort and a drain of the
+    /// front).
+    pub(in crate::player) fn apply(&mut self, display: &mut ReadoutWriter) {
         self.waiting.sort_unstable_by_key(|(seq, _)| *seq);
         let ready = self.waiting.iter().take_while(|(seq, _)| *seq < self.horizon).count();
         for i in 0..ready {
@@ -184,7 +186,7 @@ impl FollowSource {
         self.waiting.drain(..ready);
         if self.dirty {
             self.dirty = false;
-            self.readout.publish(&self.state);
+            display.publish(&self.state);
             let snapshot = FollowSnapshot::of(&self.state, self.received.phase(), self.run(), self.song_position);
             if let Some(writer) = &mut self.writer {
                 writer.publish(&snapshot);
@@ -279,11 +281,14 @@ impl FollowSource {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use crate::player::follow::publish::Readout;
 
-    fn source() -> (FollowSource, Arc<Readout>) {
-        let readout = Arc::new(Readout::default());
+    /// A follower, the display's readout and the readout's writer (the worker's).
+    fn source() -> (FollowSource, Readout, ReadoutWriter) {
+        let readout = Readout::default();
+        let display = readout.writer().unwrap();
         let config = FollowConfig { input: 3, generation: 9, provisional_ns_per_tick: None };
-        (FollowSource::new(config, Arc::clone(&readout)), readout)
+        (FollowSource::new(config), readout, display)
     }
 
     fn clock(seq: u64, ordinal: u64, host_ns: u64) -> ClockPulse {
@@ -301,12 +306,12 @@ mod tests {
     /// pass's horizon covers it.
     #[test]
     fn the_lanes_are_applied_in_seq_order_below_the_horizon_only() {
-        let (mut f, readout) = source();
+        let (mut f, readout, mut display) = source();
         f.begin(6);
         f.clock(clock(5, 1, 20_000_000));
         f.clock(clock(6, 2, 40_000_000));
         f.transport(&byte(4, 0xfa));
-        f.apply();
+        f.apply(&mut display);
         let s = readout.read().state().unwrap();
         assert_eq!((s.generation, s.input), (9, 3));
         assert_eq!(s.transport, Observed::Running, "the Start (seq 4) first, then its first Clock (seq 5): {s:?}");
@@ -314,7 +319,7 @@ mod tests {
         assert_eq!(s.master_position.origin.map(|o| o.tick), Some(0));
         assert_eq!(s.master_position.newest_tick(&s.clock), Some(0), "the first Clock after the Start is offset zero");
         f.begin(7);
-        f.apply();
+        f.apply(&mut display);
         let s = readout.read().state().unwrap();
         assert_eq!((s.clock.received, s.clock.ticks), (2, Some(2)));
         assert_eq!(s.tracked_bpm().map(f64::round), Some(125.0), "two distinct stamps 20 ms apart: 125 BPM tracked: {s:?}");
@@ -324,16 +329,16 @@ mod tests {
     /// Stop with no later Clock is published at once.
     #[test]
     fn an_ordinal_gap_is_counted_and_a_stop_is_published_without_a_later_clock() {
-        let (mut f, readout) = source();
+        let (mut f, readout, mut display) = source();
         f.begin(10);
         f.transport(&byte(0, 0xfa));
         f.clock(clock(1, 1, 1_000_000));
         f.clock(clock(3, 3, 41_000_000));
-        f.apply();
+        f.apply(&mut display);
         let s = readout.read().state().unwrap();
         assert_eq!((s.clock.gaps, s.clock.received, s.transport), (1, 2, Observed::Running), "{s:?}");
         f.transport(&byte(4, 0xfc));
-        f.apply();
+        f.apply(&mut display);
         let s = readout.read().state().unwrap();
         assert_eq!((s.transport, s.master_position, s.clock.ticks), (Observed::Stopped, MasterPosition::default(), None), "{s:?}");
         assert!(s.clock.tracked_ns.is_some(), "the clock domain keeps its tempo through the master's Stop: {s:?}");
@@ -347,7 +352,8 @@ mod tests {
         use crate::player::audio::follow::FollowSlot;
         let slot = Arc::new(FollowSlot::default());
         let config = FollowConfig { input: 3, generation: 9, provisional_ns_per_tick: None };
-        let mut f = FollowSource::new(config, Arc::new(Readout::default()));
+        let mut f = FollowSource::new(config);
+        let mut display = Readout::default().writer().unwrap();
         f.lend(FollowSlot::writer(&slot));
         let read = |slot: &FollowSlot| {
             let s = slot.read().unwrap().unwrap();
@@ -358,28 +364,28 @@ mod tests {
         f.clock(clock(2, 1, 1_000_000_000));
         f.clock(clock(3, 2, 1_020_000_000));
         f.begin(4);
-        f.apply();
+        f.apply(&mut display);
         assert_eq!(read(&slot), (Some(2), Some(1_020_000_000), Some(1_000_000_000)));
         f.clock(clock(4, 3, 1_041_000_000));
         f.begin(5);
-        f.apply();
+        f.apply(&mut display);
         assert_eq!(read(&slot), (Some(3), Some(1_041_000_000), Some(1_000_000_000)), "the count runs on from its first Clock");
         // Stop, then a second Start: none until its first Clock, then that Clock's arrival.
         f.transport(&byte(5, 0xfc));
         f.transport(&byte(6, 0xfa));
         f.begin(7);
-        f.apply();
+        f.apply(&mut display);
         assert_eq!(read(&slot).2, None, "a new Start waiting for its first Clock has no start time");
         f.clock(clock(7, 4, 2_000_000_000));
         f.clock(clock(8, 5, 2_020_000_000));
         f.begin(9);
-        f.apply();
+        f.apply(&mut display);
         assert_eq!(read(&slot), (Some(2), Some(2_020_000_000), Some(2_000_000_000)));
         // A Start while running: from its first Clock on, that Clock's arrival.
         f.transport(&byte(9, 0xfa));
         f.clock(clock(10, 6, 2_040_000_000));
         f.begin(11);
-        f.apply();
+        f.apply(&mut display);
         assert_eq!(read(&slot), (Some(1), Some(2_040_000_000), Some(2_040_000_000)), "a Start while running renews it");
     }
 }

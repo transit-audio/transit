@@ -335,7 +335,7 @@ pub(super) fn pump(lane: action_lane::Control<Packet, ActionResult>) -> (SyncSen
             resumed: 0,
             follow: None,
             follow_writer: None,
-            follow_readout: Arc::default(),
+            follow_display: Readout::default().writer().expect("a new readout has no writer yet"),
             between_check_and_push: None,
             after_routes_applied: None,
         },
@@ -1201,4 +1201,42 @@ fn the_step_tap_stamps_each_event_when_the_worker_saw_it_not_when_the_ui_drains(
     let (message, at) = received.pop().unwrap();
     assert_eq!(message, PlayedMidi::Control { cc: 64, value: 127 });
     assert!(at >= before && at <= after, "stamped at the push, 50 ms before this drain");
+}
+
+/// The display's readout has one writer and it stays with the worker's pass: a follower handed
+/// over publishes its state through it, the follower that replaces it does too, and with no
+/// follower the worker empties the readout. Nobody else can take the writer meanwhile.
+#[test]
+fn every_follower_publishes_through_the_workers_one_writer_and_none_empties_the_readout() {
+    let (control, _plans) = bridge();
+    let (lane, _audio) = action_lane::pair_with_result(&control);
+    let (send, mut worker) = pump(lane);
+    let readout = Readout::default();
+    worker.follow_display = readout.writer().unwrap();
+    let follower = |generation| {
+        let config = FollowConfig { input: 3, generation, provisional_ns_per_tick: None };
+        Update::Follow(Some(Box::new(FollowSource::new(config))))
+    };
+    let generation = |readout: &Readout| readout.read().state().map(|s| s.generation);
+    assert_eq!(readout.read(), FollowRead::NothingFollowed, "before any follower");
+    send.send(follower(1)).ok().unwrap();
+    worker.step();
+    assert_eq!(generation(&readout), Some(1), "a new follower's first pass publishes its opened state");
+    send.send(follower(2)).ok().unwrap();
+    worker.step();
+    assert_eq!(generation(&readout), Some(2), "the follower that replaced it publishes through the same writer");
+    assert!(readout.writer().is_none(), "the writer is still the worker's");
+    send.send(Update::Follow(None)).ok().unwrap();
+    worker.step();
+    assert_eq!(readout.read(), FollowRead::NothingFollowed, "no follower: the worker emptied the readout");
+    assert!(readout.writer().is_none(), "the writer is still the worker's");
+}
+
+/// A started worker's thread has the readout's writer before control can ask for it, and control
+/// reads that nothing is followed until a source is handed over.
+#[test]
+fn a_started_worker_has_its_readouts_only_writer() {
+    let worker = Worker::start_unbound(Duration::from_millis(1)).unwrap();
+    assert!(worker.follow.writer().is_none(), "control could take a second writer");
+    assert_eq!(worker.followed(), FollowRead::NothingFollowed);
 }

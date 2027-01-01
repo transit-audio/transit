@@ -11,6 +11,7 @@ use super::follow_tests::{BASE, BLOCK, Ev};
 use super::start::{EndCause, PassEnd};
 use super::tests::make;
 use super::*;
+use crate::player::follow::publish::ReadoutWriter;
 use crate::player::ingress::follow_source::FollowSource;
 
 /// The attempts of one read.
@@ -19,7 +20,7 @@ const BUDGET: usize = 16;
 /// Records up to the first callback that has a message from `at` (ns after `BASE`) in it, holds what
 /// `write` publishes in the callbacks after that until the read's attempt `let_go` (none: until the
 /// recording has ended or `held` callbacks ran), and says where the recording ended.
-fn ends(script: Vec<(u64, Ev)>, at: u64, collision: Option<(Option<usize>, usize)>, write: fn(&mut FollowSource)) -> PassEnd {
+fn ends(script: Vec<(u64, Ev)>, at: u64, collision: Option<(Option<usize>, usize)>, write: fn(&mut FollowSource, &mut ReadoutWriter)) -> PassEnd {
     let mut it = Recorded::new(Presentation::Map, 48_000, script);
     while !it.run.arrives(BASE + at) {
         it.run.block(&it.script, false);
@@ -28,7 +29,7 @@ fn ends(script: Vec<(u64, Ev)>, at: u64, collision: Option<(Option<usize>, usize
     if let Some((let_go, held)) = collision {
         let before = it.run.slot.rendered().missed;
         let (run, reader) = (&mut it.run, &it.reader);
-        let (source, audio, control) = (&mut run.source, &mut run.audio, &mut run.control);
+        let (source, display, audio, control) = (&mut run.source, &mut run.display, &mut run.audio, &mut run.control);
         let reads = || {
             let mut out = [0.0; BLOCK * 2];
             for _ in 0..held {
@@ -39,14 +40,14 @@ fn ends(script: Vec<(u64, Ev)>, at: u64, collision: Option<(Option<usize>, usize
                 }
             }
         };
-        let ((), attempts) = hold(&run.slot, let_go, || write(source), reads);
+        let ((), attempts) = hold(&run.slot, let_go, || write(source, display), reads);
         let missed = run.slot.rendered().missed - before;
         match let_go {
             Some(_) => assert_eq!(missed, 0, "let go within the read"),
             None => assert_eq!((missed > 0, missed as usize * BUDGET), (true, attempts), "every read held was given up, and counted"),
         }
     } else {
-        write(&mut it.run.source);
+        write(&mut it.run.source, &mut it.run.display);
     }
     for _ in 0..400 {
         if let Some(end) = it.reader.ended() {
@@ -80,7 +81,7 @@ fn a_recording_ended_by_a_stop_ends_at_the_block_that_reads_it() {
 #[test]
 fn a_recording_whose_source_goes_away_ends_at_the_block_that_reads_it() {
     let script = || master(120.0, EVENT - 10_000_000, &[]);
-    let gone = |source: &mut FollowSource| drop(source.withdraw());
+    let gone = |source: &mut FollowSource, _: &mut ReadoutWriter| drop(source.withdraw());
     let alone = ends(script(), EVENT, None, gone);
     assert_eq!(alone.cause, EndCause::SourceGone);
     for at in [2, BUDGET] {
@@ -103,7 +104,7 @@ fn a_recording_ended_by_clock_lost_ends_a_beat_after_the_last_clock_read() {
     }
     let mut without = script();
     without.pop();
-    let before = ends(without, last, None, |_| {});
+    let before = ends(without, last, None, |_, _| {});
     assert_eq!(before.cause, EndCause::ClockLost);
     assert!(before.output_frame < alone.output_frame, "{before:?} {alone:?}");
     assert_eq!(ends(script(), last, Some((None, 400)), FollowSource::apply), before, "held for good");

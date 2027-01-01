@@ -5,7 +5,7 @@
 //! The facts are the unit's own read, and each is compared with what the follower publishes to the
 //! display and to the audio callback, so a pinned line is what playback was given.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use super::publish::Readout;
+use super::publish::{Readout, ReadoutWriter};
 use super::received::{COLD_EXPIRY_PERIOD_NS, EXPIRY_TICKS, Input, Observed, Outcome, Received, StallEnd};
 use crate::player::audio::follow::{FollowSlot, MasterTransport};
 use crate::player::ingress::follow_source::{FollowConfig, FollowSource};
@@ -42,7 +42,8 @@ pub(super) struct Unit {
     pub(super) unit: Received,
     provisional: Option<f64>,
     source: FollowSource,
-    readout: Arc<Readout>,
+    readout: Readout,
+    display: ReadoutWriter,
     slot: Arc<FollowSlot>,
     seq: u64,
     ordinal: u64,
@@ -54,15 +55,17 @@ impl Unit {
     /// saved tempo.
     pub(super) fn open(provisional_ms: Option<f64>) -> Self {
         let provisional = provisional_ms.map(|ms| (ms * 1e6).round() as u64);
-        let (readout, slot) = (Arc::new(Readout::default()), Arc::new(FollowSlot::default()));
+        let (readout, slot) = (Readout::default(), Arc::new(FollowSlot::default()));
+        let display = readout.writer().expect("a new readout has no writer yet");
         let config = FollowConfig { input: 1, generation: 1, provisional_ns_per_tick: provisional };
-        let mut source = FollowSource::new(config, Arc::clone(&readout));
+        let mut source = FollowSource::new(config);
         source.lend(FollowSlot::writer(&slot));
         Self {
             unit: Received::open(provisional),
             provisional: provisional.map(|p| p as f64),
             source,
             readout,
+            display,
             slot,
             seq: 0,
             ordinal: 0,
@@ -103,7 +106,7 @@ impl Unit {
             }
         };
         self.source.begin(seq + 1);
-        self.source.apply();
+        self.source.apply(&mut self.display);
         self.published(input);
         Facts { tempo: self.tempo(), transport: self.transport(&outcome) }
     }

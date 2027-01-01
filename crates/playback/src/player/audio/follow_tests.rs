@@ -8,7 +8,7 @@
 use super::follow::{Arrangement, FollowSlot, Presentation, Why};
 use super::tests::{fixture_session, make};
 use super::*;
-use crate::player::follow::publish::{FollowState, Readout};
+use crate::player::follow::publish::{FollowState, Readout, ReadoutWriter};
 use crate::player::follow::received::{Observed, WINDOW_INTERVALS};
 use crate::player::ingress::follow_source::{FollowConfig, FollowSource};
 use transit_midi_io::{ClockPulse, TransportEnvelope};
@@ -76,7 +76,9 @@ pub(super) struct Run {
     pub(super) control: Control<Command, ActionResult>,
     /// The ingress worker's follower: it publishes to the readout (the display's) and the slot.
     pub(super) source: FollowSource,
-    readout: Arc<Readout>,
+    readout: Readout,
+    /// The worker's writer of the readout.
+    pub(super) display: ReadoutWriter,
     pub(super) slot: Arc<FollowSlot>,
     pub(super) left: Vec<f32>,
     seq: u64,
@@ -119,15 +121,30 @@ impl Run {
         control.service(&mut make);
         let slot = Arc::new(FollowSlot::default());
         audio.set_follow(Some(Arc::clone(&slot)));
-        let readout = Arc::new(Readout::default());
+        let readout = Readout::default();
+        let display = readout.writer().expect("a new readout has no writer yet");
         let config = FollowConfig { input: 1, generation: 1, provisional_ns_per_tick: None };
-        let mut source = FollowSource::new(config, Arc::clone(&readout));
+        let mut source = FollowSource::new(config);
         source.lend(FollowSlot::writer(&slot));
         // The map: the frame-derived presentation line. The entry: no map, the callback's entry
         // host time on the same line (the device path's fallback when its clock never fits).
         external::FRAME_PRESENTATION.set((clock == Presentation::Map).then_some(BASE));
         external::FRAME_CLOCK_BASE.set((clock == Presentation::Entry).then_some(BASE));
-        Self { audio, control, source, readout, slot, left: Vec::new(), seq: 0, ordinal: 0, next: 0, heap: Vec::new(), device_rate, callback: BLOCK }
+        Self {
+            audio,
+            control,
+            source,
+            readout,
+            display,
+            slot,
+            left: Vec::new(),
+            seq: 0,
+            ordinal: 0,
+            next: 0,
+            heap: Vec::new(),
+            device_rate,
+            callback: BLOCK,
+        }
     }
 
     fn push(&mut self, ev: Ev, at: u64) {
@@ -186,7 +203,7 @@ impl Run {
     /// under the allocation counter).
     pub(super) fn block(&mut self, script: &[(u64, Ev)], measure: bool) {
         self.offer(script);
-        self.source.apply();
+        self.source.apply(&mut self.display);
         // A driver's reused buffer: the block starts dirty and the callback must overwrite all of it.
         let mut out = vec![0.0f32; self.callback * 2];
         super::tests::dirty(&mut out);
@@ -483,7 +500,7 @@ fn reconfigured(clock: Presentation, input: u64, while_playing: bool) {
     // The reconfiguration, as the worker applies it: the old follower withdrawn, the new one installed.
     let writer = run.source.withdraw();
     let config = FollowConfig { input, generation: 2, provisional_ns_per_tick: None };
-    run.source = FollowSource::new(config, Arc::clone(&run.readout));
+    run.source = FollowSource::new(config);
     run.source.lend(writer);
     run.next = 0;
     let quiet = presented(run.next_frame()) + 200_000_000;

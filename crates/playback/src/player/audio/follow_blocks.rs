@@ -6,6 +6,7 @@
 #![allow(clippy::expect_used)]
 
 use super::follow::{Follow, FollowSlot, Step};
+use crate::player::follow::publish::{Readout, ReadoutWriter};
 use crate::player::follow::received::TICKS_PER_SIXTEENTH;
 use crate::player::ingress::follow_source::{FollowConfig, FollowSource};
 use std::sync::Arc;
@@ -24,6 +25,8 @@ pub(super) fn block_ns() -> u64 {
 /// The followed source on the ingress worker: what a port's driver offers, and one pass at a time.
 pub(super) struct Worker {
     source: FollowSource,
+    /// The writer of the display's readout, which nothing here reads.
+    display: ReadoutWriter,
     seq: u64,
     ordinal: u64,
 }
@@ -33,9 +36,10 @@ impl Worker {
     /// the source generation, `provisional_ns` the saved tempo's period.
     pub(super) fn open(slot: &Arc<FollowSlot>, input: u64, generation: u64, provisional_ns: Option<u64>) -> Self {
         let config = FollowConfig { input, generation, provisional_ns_per_tick: provisional_ns };
-        let mut source = FollowSource::new(config, Arc::default());
+        let mut source = FollowSource::new(config);
         source.lend(Some(FollowSlot::writer(slot).expect("the follower before it was let go")));
-        Self { source, seq: 0, ordinal: 0 }
+        let display = Readout::default().writer().expect("a new readout has no writer yet");
+        Self { source, display, seq: 0, ordinal: 0 }
     }
 
     pub(super) fn clock(&mut self, at: u64) -> &mut Self {
@@ -84,7 +88,7 @@ impl Worker {
     /// One worker pass over everything offered so far: applied in order, then published once.
     pub(super) fn pass(&mut self) {
         self.source.begin(self.seq + 1);
-        self.source.apply();
+        self.source.apply(&mut self.display);
     }
 
     /// The worker lets this follower go (another source, or none).

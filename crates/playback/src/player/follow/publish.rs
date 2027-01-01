@@ -1,9 +1,9 @@
 //! The received unit's state published for readers (clock follow slice 1, checkpoint 1a; the plan's
 //! `follow/publish.rs`): a `Copy` snapshot of what the ingress worker's [`Received`] keeps for the
 //! followed source, and a single-slot readout to control in the readout's form (the ingress worker
-//! is the only writer and never waits; a reader retries a bounded number of times and otherwise
-//! says that it could not read this frame, which is not the same as nothing being followed).
-//! Every word is an atomic: safe Rust, lock-free, no allocation.
+//! is the only writer and never waits; a reader makes a bounded number of attempts and otherwise
+//! says that it could not read this frame, which is not the same as nothing being followed). The
+//! publication is the library's bounded snapshot: safe Rust, lock-free, no allocation.
 //!
 //! The snapshot keeps the maintainer's three authority domains apart (2026-12-16): [`Clock`] (the
 //! tempo and the phase: ticks since the origin and the newest pulse's time), the master's
@@ -22,7 +22,8 @@
 //! [`Received`]: super::received::Received
 
 use super::received::{Base, Observed, Position, Reference, bpm_of_period};
-use std::sync::atomic::{AtomicU64, Ordering, fence};
+use std::sync::Arc;
+use transit_realtime_publish::{Observation, Snapshot, Writer};
 
 /// CLOCK: what the master's pulses say about time (the maintainer's three authority domains,
 /// 2026-12-16: clock, transport and arrangement position are kept apart).
@@ -108,9 +109,8 @@ impl FollowState {
 }
 
 const WORDS: usize = 14;
-/// Reads a control thread tries before it gives up for this frame.
+/// The single attempts a control thread's read makes before it gives up for this frame.
 const TRIES: usize = 16;
-const PRESENT: u64 = 1 << 63;
 
 fn observed_bits(o: Observed) -> u64 {
     match o {
@@ -124,8 +124,7 @@ fn observed_bits(o: Observed) -> u64 {
 fn encode(s: &FollowState) -> [u64; WORDS] {
     let (c, m) = (&s.clock, &s.master_position);
     let origin = m.origin.unwrap_or(Position { base: Base::Source, tick: 0, marked: false });
-    let flags = PRESENT
-        | observed_bits(s.transport)
+    let flags = observed_bits(s.transport)
         | u64::from(m.anchor.is_some()) << 2
         | u64::from(m.origin.is_some()) << 3
         | u64::from(origin.base == Base::Transit) << 4
@@ -156,11 +155,8 @@ fn encode(s: &FollowState) -> [u64; WORDS] {
     ]
 }
 
-fn decode(w: [u64; WORDS]) -> Option<FollowState> {
+fn decode(w: &[u64; WORDS]) -> FollowState {
     let flags = w[0];
-    if flags & PRESENT == 0 {
-        return None;
-    }
     let bit = |n: u32| flags >> n & 1 == 1;
     let transport = match flags & 3 {
         1 => Observed::StartPending,
@@ -169,7 +165,7 @@ fn decode(w: [u64; WORDS]) -> Option<FollowState> {
         _ => Observed::Stopped,
     };
     let origin = Position { base: if bit(4) { Base::Transit } else { Base::Source }, tick: w[4], marked: bit(5) };
-    Some(FollowState {
+    FollowState {
         generation: w[1],
         input: w[2],
         clock: Clock {
@@ -189,7 +185,7 @@ fn decode(w: [u64; WORDS]) -> Option<FollowState> {
             continue_seq: bit(12).then_some(w[12]),
             anchor: bit(2).then_some(w[3]),
         },
-    })
+    }
 }
 
 /// What one read of the followed source's published state gave. "Nothing is followed" and "not
@@ -217,49 +213,71 @@ impl FollowRead {
     }
 }
 
-/// The single-slot readout of the followed source's state.
-#[derive(Default)]
+/// The single-slot readout of the followed source's state: one writer ([`ReadoutWriter`], the
+/// ingress worker's) and control's reads. The library's bounded publication: a whole state, no
+/// source, or a publication that overlaps the attempt. The audio callback has no handle to it.
 pub struct Readout {
-    /// Even when stable, odd while the writer is in the middle of a publication.
-    seq: AtomicU64,
-    words: [AtomicU64; WORDS],
+    published: Arc<Snapshot<WORDS>>,
+}
+
+impl Default for Readout {
+    fn default() -> Self {
+        let published = const {
+            match Snapshot::new() {
+                Some(empty) => empty,
+                None => panic!("the readout's words are within the library's limit"),
+            }
+        };
+        Self { published: Arc::new(published) }
+    }
+}
+
+/// The one writer of a [`Readout`]. The ingress worker owns it from its start to its end: every
+/// follower it is handed publishes through it, and the worker empties the readout when none
+/// follows. Dropping it gives the right back and leaves what was published last.
+pub struct ReadoutWriter {
+    published: Writer<WORDS, Arc<Snapshot<WORDS>>>,
+}
+
+impl ReadoutWriter {
+    /// Publishes `state`. Wait-free and allocation-free.
+    pub fn publish(&mut self, state: &FollowState) {
+        // Refused only after 2^63 - 1 publications, and then what was published last stays.
+        let _ = self.published.publish(&encode(state));
+    }
+
+    /// Empties the readout (no source is followed).
+    pub fn clear(&mut self) {
+        let _ = self.published.publish_empty();
+    }
 }
 
 impl Readout {
-    fn write(&self, words: [u64; WORDS]) {
-        let seq = self.seq.load(Ordering::Relaxed);
-        self.seq.store(seq.wrapping_add(1), Ordering::Relaxed);
-        fence(Ordering::Release);
-        for (slot, word) in self.words.iter().zip(words) {
-            slot.store(word, Ordering::Relaxed);
-        }
-        self.seq.store(seq.wrapping_add(2), Ordering::Release);
-    }
-
-    /// Publishes `state`. Wait-free and allocation-free; only the ingress worker calls it.
-    pub fn publish(&self, state: &FollowState) {
-        self.write(encode(state));
-    }
-
-    /// Empties the readout (no source is followed). Only the ingress worker calls it.
-    pub fn clear(&self) {
-        self.write([0; WORDS]);
+    /// The right to publish to this readout, which one holder has at a time: `None` while another
+    /// one has it.
+    #[must_use]
+    pub fn writer(&self) -> Option<ReadoutWriter> {
+        Some(ReadoutWriter { published: Snapshot::writer(Arc::clone(&self.published))? })
     }
 
     /// The latest state, that nothing is followed, or that neither could be read because a
-    /// publication kept overlapping the read (then the next frame reads it).
+    /// publication kept overlapping the read (then the next frame reads it). It pauses after an
+    /// attempt that met a publication under way, and tries again at once after one overtaken by a
+    /// whole publication: there is nothing to wait for then.
     #[must_use]
     pub fn read(&self) -> FollowRead {
+        Self::read_over(|| self.published.observe(), std::hint::spin_loop)
+    }
+
+    /// The bounded loop of [`Self::read`], over any single attempt and pause.
+    #[inline]
+    fn read_over(mut attempt: impl FnMut() -> Observation<WORDS>, mut pause: impl FnMut()) -> FollowRead {
         for _ in 0..TRIES {
-            let before = self.seq.load(Ordering::Acquire);
-            if before % 2 == 1 {
-                std::hint::spin_loop();
-                continue;
-            }
-            let words: [u64; WORDS] = std::array::from_fn(|i| self.words.get(i).map_or(0, |w| w.load(Ordering::Relaxed)));
-            fence(Ordering::Acquire);
-            if self.seq.load(Ordering::Relaxed) == before {
-                return decode(words).map_or(FollowRead::NothingFollowed, FollowRead::State);
+            match attempt() {
+                Observation::Value(words, _) => return FollowRead::State(decode(&words)),
+                Observation::Empty(_) => return FollowRead::NothingFollowed,
+                Observation::Busy => pause(),
+                Observation::Changed => {}
             }
         }
         FollowRead::NotReadableNow
@@ -276,6 +294,7 @@ mod tests {
     #[test]
     fn a_state_reads_back_as_published_and_a_cleared_readout_reads_nothing() {
         let readout = Readout::default();
+        let mut writer = readout.writer().unwrap();
         assert_eq!(readout.read(), FollowRead::NothingFollowed, "nothing before the first publication");
         let mut state = FollowState::opened(7, 3);
         state.transport = Observed::Running;
@@ -295,28 +314,63 @@ mod tests {
             continue_seq: None,
             anchor: Some(2),
         };
-        readout.publish(&state);
+        writer.publish(&state);
         assert_eq!(readout.read(), FollowRead::State(state));
         assert_eq!(state.master_position.newest_tick(&state.clock), Some(100), "origin 96 plus the fifth Clock");
-        readout.clear();
+        writer.clear();
         assert_eq!(readout.read(), FollowRead::NothingFollowed);
     }
 
-    /// A read that only ever meets a publication under way says so. It does not say that nothing is
-    /// followed, whatever the readout held before: a state or no source.
+    /// A read over scripted single attempts: the answers given, then the same last one again. It
+    /// returns the read's answer with the attempts made and the pauses taken.
+    fn read_of(script: &[Observation<WORDS>]) -> (FollowRead, usize, usize) {
+        let (mut attempts, mut pauses) = (0, 0);
+        let answer = Readout::read_over(
+            || {
+                let answer = script.get(attempts).or(script.last()).copied().unwrap();
+                attempts += 1;
+                answer
+            },
+            || pauses += 1,
+        );
+        (answer, attempts, pauses)
+    }
+
+    /// A read that only ever meets a publication says so. It does not say that nothing is
+    /// followed. Under way: a pause after every attempt. Overtaken: no pause at all.
     #[test]
-    fn a_read_that_meets_only_a_publication_under_way_is_not_readable_and_is_not_nothing_followed() {
-        for followed in [false, true] {
-            let readout = Readout::default();
-            if followed {
-                readout.publish(&FollowState::opened(7, 3));
-            }
-            let settled = readout.seq.load(Ordering::Relaxed);
-            readout.seq.store(settled + 1, Ordering::Relaxed);
-            assert_eq!(readout.read(), FollowRead::NotReadableNow, "followed before: {followed}");
-            readout.seq.store(settled + 2, Ordering::Relaxed);
-            let after = if followed { FollowRead::State(FollowState::opened(7, 3)) } else { FollowRead::NothingFollowed };
-            assert_eq!(readout.read(), after, "followed before: {followed}");
-        }
+    fn a_read_that_meets_only_publications_is_not_readable_and_is_not_nothing_followed() {
+        assert_eq!(read_of(&[Observation::Busy]), (FollowRead::NotReadableNow, TRIES, TRIES));
+        assert_eq!(read_of(&[Observation::Changed]), (FollowRead::NotReadableNow, TRIES, 0));
+    }
+
+    /// The first whole answer ends the read, after attempts that met a publication: a state, or
+    /// that nothing is followed. Neither becomes the other, and neither is "not readable".
+    #[test]
+    fn a_read_ends_at_the_first_whole_answer_a_state_or_nothing_followed() {
+        let state = FollowState::opened(7, 3);
+        let (value, empty) = (Observation::Value(encode(&state), 2), Observation::Empty(2));
+        assert_eq!(read_of(&[value]), (FollowRead::State(state), 1, 0));
+        assert_eq!(read_of(&[empty]), (FollowRead::NothingFollowed, 1, 0));
+        assert_eq!(read_of(&[Observation::Busy, value]), (FollowRead::State(state), 2, 1), "one pause, then the state");
+        assert_eq!(read_of(&[Observation::Busy, empty]), (FollowRead::NothingFollowed, 2, 1));
+        assert_eq!(read_of(&[Observation::Changed, value]), (FollowRead::State(state), 2, 0), "overtaken: no pause");
+        assert_eq!(read_of(&[Observation::Changed, Observation::Busy, empty]), (FollowRead::NothingFollowed, 3, 1));
+    }
+
+    /// One holder has the right to publish at a time, and gives it back when it is dropped. What
+    /// was published last stays readable then.
+    #[test]
+    fn a_readout_has_one_writer_at_a_time_and_keeps_what_the_last_one_published() {
+        let readout = Readout::default();
+        let mut writer = readout.writer().unwrap();
+        assert!(readout.writer().is_none(), "a second writer while the first is held");
+        let state = FollowState::opened(7, 3);
+        writer.publish(&state);
+        drop(writer);
+        assert_eq!(readout.read(), FollowRead::State(state), "the state outlives its writer");
+        let mut next = readout.writer().expect("the right came back with the drop");
+        next.clear();
+        assert_eq!(readout.read(), FollowRead::NothingFollowed);
     }
 }

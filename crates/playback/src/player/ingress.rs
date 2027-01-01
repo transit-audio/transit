@@ -3,7 +3,7 @@
 //! Main retains the input handles; closing one invalidates its source first.
 use super::audio::follow::{FollowSlot, FollowWriter};
 use super::follow::PortFollow;
-use super::follow::publish::{FollowRead, Readout};
+use super::follow::publish::{FollowRead, Readout, ReadoutWriter};
 use super::midi_map::{self, MapEvent, Snapshot};
 use super::monitor::{self, Dir, MonitorEvent, Tap};
 use super::{ActionResult, PlayedMidi, PlayedNote, RuntimeControl, midi_out, sources};
@@ -395,8 +395,9 @@ pub struct Worker {
     tap: RefCell<rtrb::Consumer<Stamped>>,
     /// MIDI Learn events for Main (ADR 0028).
     maps: RefCell<rtrb::Consumer<MapEvent>>,
-    /// The followed source's state as the worker publishes it (clock follow slice 1).
-    follow: Arc<Readout>,
+    /// The followed source's state as the worker publishes it (clock follow slice 1). Its one
+    /// writer is the worker thread's, from start to end.
+    follow: Readout,
     /// the callback slot of this worker's Player; every follower handed over publishes
     /// to it (none: followers feed the display only).
     follow_slot: Option<Arc<FollowSlot>>,
@@ -427,7 +428,8 @@ impl Worker {
         let (tap, tap_receive) = rtrb::RingBuffer::new(TAP_CAPACITY);
         let (map_out, map_receive) = rtrb::RingBuffer::new(MAP_CAPACITY);
         let (transport_out, transport) = transport::pair();
-        let follow = Arc::new(Readout::default());
+        let follow = Readout::default();
+        let follow_display = follow.writer().ok_or_else(|| std::io::Error::other("the followed clock readout already has a writer"))?;
         let mut pump = Pump {
             transport_out,
             lane,
@@ -443,7 +445,7 @@ impl Worker {
             resumed: 0,
             follow: None,
             follow_writer: None,
-            follow_readout: Arc::clone(&follow),
+            follow_display,
             #[cfg(test)]
             between_check_and_push: None,
             #[cfg(test)]
@@ -515,7 +517,7 @@ impl Worker {
     /// again.
     pub(super) fn set_follow(&mut self, config: Option<FollowConfig>) -> Result<(), &'static str> {
         self.hand_follow_writer()?;
-        let source = config.map(|config| Box::new(FollowSource::new(config, Arc::clone(&self.follow))));
+        let source = config.map(|config| Box::new(FollowSource::new(config)));
         self.attach.try_send(Update::Follow(source)).map_err(|_| "clock follow queue unavailable")
     }
 
@@ -866,11 +868,13 @@ struct Pump {
     map_out: rtrb::Producer<MapEvent>,
     /// The last handover whose boundary the worker applied ([`Update::Resume`]).
     resumed: u64,
-    /// The followed source (clock follow slice 1) and the readout it publishes to.
+    /// The followed source (clock follow slice 1).
     follow: Option<Box<FollowSource>>,
     /// The writer of the callback slot while no follower has it.
     follow_writer: Option<FollowWriter>,
-    follow_readout: Arc<Readout>,
+    /// The one writer of the display's readout. It stays here: the follower publishes through it
+    /// at each pass, and the worker empties the readout with it when no source is followed.
+    follow_display: ReadoutWriter,
     /// Tests: runs after the route check and before the echo push, where a preemption can land.
     #[cfg(test)]
     between_check_and_push: Option<Box<dyn FnMut() + Send>>,

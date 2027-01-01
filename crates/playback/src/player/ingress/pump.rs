@@ -105,7 +105,7 @@ impl Pump {
                     }
                     match &mut source {
                         Some(source) => source.lend(self.follow_writer.take()),
-                        None => self.follow_readout.clear(),
+                        None => self.follow_display.clear(),
                     }
                     self.follow = source;
                 }
@@ -324,7 +324,7 @@ impl Pump {
             });
         }
         if let Some(follow) = self.follow.as_deref_mut() {
-            follow.apply();
+            follow.apply(&mut self.follow_display);
         }
         let pass_on = !suspended
             && (learning
