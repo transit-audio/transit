@@ -566,6 +566,14 @@ A pattern for a region that cannot take input right now: hatch means "can't take
 - **Never:** a disabled-but-editable section (it dims to 40 percent), a muted track, a single small control (ghost it instead). Track headers and lanes hatch at every height down to ADR 0044's 24 px floor (a 24 px row still shows three stripes at the 8 px pitch); `minSize` (16 px on the short side) only keeps slivers from being hatched.
 - In code `widgets/hatch.rs` (`hatch::paint`, a `HatchLayout` with the lines it drew). Its first uses are the inactive track and the device card of a plug-in that does not answer; frozen lanes, unavailable insert slots and the editor's space past a clip's end move to it in their migrations (today a frozen lane is tinted `signal` at 12 percent, and the piano roll dims past the clip's end with `overlay`).
 
+### Loop corner
+A looped clip shows a loop arrow at the right end of its name strip; the same glyph is the badge beside the pointer while it is over the loop zone or drags a loop (ADR 0019 decision 8).
+
+- **Look:** a three-quarter ring, open at the upper right, ending at 12 o'clock in a solid arrowhead that points right. It is drawn from geometry, not from the icon set, in a box 14 square in the strip (11 for the badge); the ring is 10 across in the 14 box, its stroke 1.25 at 11 and scaled with the box.
+- **Crisp:** the ring's center and outer radius are whole pixels at every display scale. The ring stops where the arrowhead starts, so the two never overlap and a dim glyph is one even tone.
+- **Color:** the clip name's ink, at half strength on a looped clip and full strength under the pointer or during a loop drag. The badge is `ink.light` with a 1 px `ink.dark` outline.
+- In code: `arrange/clips.rs` (`loop_glyph`, `draw_loop_corner`, `loop_cursor`).
+
 ### Locked clip mark
 A clip that holds a time lock, an edit lock or both (#819) shows the Lucide `lock` glyph in its name strip in the arrangement (#841).
 
