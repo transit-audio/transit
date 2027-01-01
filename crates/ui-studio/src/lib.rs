@@ -104,6 +104,7 @@ pub mod resonator_panel;
 pub mod sampler_panel;
 pub mod scope_strip;
 pub mod session_folder;
+pub mod settings_window;
 pub mod shortcuts;
 pub mod splash;
 mod status;
@@ -520,6 +521,8 @@ pub struct StudioApp {
     pub shortcuts_window: menus::ShortcutsLayout,
     /// Help > About transit: open flag and last frame's layout.
     pub about: about::AboutState,
+    /// Options > Settings… (#973).
+    pub settings_window: settings_window::State,
     /// The new-version notice and the check behind it.
     pub update: update::UpdateState,
     /// The overload counters when the transport last started (see [`debug_log::stop_line`]).
@@ -712,6 +715,7 @@ impl StudioApp {
             imports: import::ImportQueue::default(),
             shortcuts_window: menus::ShortcutsLayout::default(),
             about: about::AboutState::default(),
+            settings_window: settings_window::State::default(),
             update: update::UpdateState::default(),
             run_counts: None,
             midi_out_connected: Vec::new(),
@@ -910,6 +914,7 @@ impl StudioApp {
         // Added apart from the literal: it is at the macro's recursion limit.
         v["midi_learn"] = midi_learn::inspect(self);
         v["help"] = json!(self.help.layout);
+        v["settings_window"] = json!(self.settings_window.layout);
         v["editor_windows"] = editor_group::inspect(self);
         v["recording_pass"] = self.recording_pass_inspect();
         v["monitor"] = self.monitor_state();

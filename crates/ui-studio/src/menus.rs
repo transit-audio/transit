@@ -4,7 +4,7 @@
 //! Shortcuts come from one table, [`crate::shortcuts`] (Ableton where Ableton and Cubase differ).
 
 #[path = "session_settings.rs"]
-mod session_settings;
+pub(crate) mod session_settings;
 
 use crate::shortcuts::{Action as A, label, pressed};
 use crate::theme::{STATUS_H, TOKENS};
@@ -344,6 +344,13 @@ pub fn menu_bar(app: &mut StudioApp, ui: &mut egui::Ui) {
                             let _ = app.run("options.middle_c", json!({"value": mc.label()}));
                             ui.close();
                         }
+                    }
+                    ui.separator();
+                    let b = ui.add(crate::chrome::MenuRow::new("Settings…").shortcut(label(A::Settings)));
+                    app.arrange.bar_menu.push(crate::mixer::MenuItem::at(ui, "Settings…".into(), "window.settings".into(), b.rect));
+                    if b.clicked() {
+                        let _ = app.run("window.settings", json!({"value": true}));
+                        ui.close();
                     }
                 });
                 app.arrange.bar_menu.push(crate::mixer::MenuItem::at(ui, "Options".into(), String::new(), options.response.rect));
@@ -761,6 +768,9 @@ pub fn shortcuts(app: &mut StudioApp, ctx: &egui::Context) {
     }
     if pressed(ctx, A::ResetInterfaceZoom) {
         app.set_interface_zoom(ctx, 1.0);
+    }
+    if pressed(ctx, A::Settings) {
+        let _ = app.run("window.settings", json!({"value": true}));
     }
     // The arrangement grid (view state): Ableton's Ctrl+1 narrow, Ctrl+2 widen, Ctrl+3 triplet, Ctrl+4 snap.
     let (finer, wider) = (pressed(ctx, A::GridNarrow), pressed(ctx, A::GridWiden));

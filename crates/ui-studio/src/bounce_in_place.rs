@@ -257,7 +257,7 @@ pub fn dialog(app: &mut StudioApp, ctx: &egui::Context) {
 const BODY_W: f32 = 388.0;
 
 /// A section label (`label.section`: Sans 600 11, uppercase, tracked, `text.muted`).
-fn section_label(ui: &mut egui::Ui, text: &str) {
+pub(crate) fn section_label(ui: &mut egui::Ui, text: &str) {
     ui.label(crate::tokens::LABEL_SECTION.job(ui.ctx(), text, crate::theme::TOKENS.text_muted));
 }
 
@@ -268,7 +268,7 @@ fn group_divider(ui: &mut egui::Ui) {
 }
 
 /// A line of explanation under a control: Sans 11 in `text.faint`, wrapped to the body.
-fn hint_line(ui: &mut egui::Ui, text: &str) -> egui::Response {
+pub(crate) fn hint_line(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.label(egui::RichText::new(text).size(11.0).color(crate::theme::TOKENS.text_faint))
 }
 

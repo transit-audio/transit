@@ -136,6 +136,9 @@ impl StudioApp {
         if id == "window.midi_monitor" {
             return Ok(self.toggle_midi_monitor(params.get("value").and_then(Value::as_bool)));
         }
+        if id == "window.settings" {
+            return Ok(self.toggle_settings(params.get("value").and_then(Value::as_bool)));
+        }
         if id == "help.debug_logging" {
             return self.set_debug_logging(params.get("on").and_then(Value::as_bool));
         }
@@ -744,6 +747,7 @@ impl StudioApp {
         host_hang::window(self, &ctx);
         menus::shortcuts_window(self, &ctx);
         about::window(self, &ctx);
+        settings_window::window(self, &ctx);
         telemetry::window(self, &ctx);
         audio_devices::window(self, &ctx);
         midi_monitor::window(self, &ctx);
