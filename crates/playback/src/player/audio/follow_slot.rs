@@ -272,6 +272,16 @@ impl FollowWriter {
             None => self.published.publish_empty(),
         };
     }
+
+    /// Tests only: a publication (`None`: no source) the test can stop inside the library's own.
+    #[cfg(all(test, feature = "publish-test-hooks"))]
+    pub(super) fn publish_stopping(
+        &mut self,
+        snapshot: Option<&FollowSnapshot>,
+        at: impl FnMut(transit_realtime_publish::WritePoint),
+    ) -> Result<u64, transit_realtime_publish::Exhausted> {
+        self.published.publish_with(snapshot.map(encode).as_ref(), at)
+    }
 }
 
 const RENDERED: usize = 12;
@@ -451,6 +461,21 @@ impl FollowSlot {
             }
         }
         Err(())
+    }
+
+    /// Tests only: [`Self::read`] with the attempt the test makes of the library's, where it can stop
+    /// inside one, and told of each pause. The loop and the pause are [`Self::read`]'s own.
+    #[cfg(all(test, feature = "publish-test-hooks"))]
+    pub(super) fn read_stopping(
+        &self,
+        mut attempt: impl FnMut(&Snapshot<WORDS>) -> Observation<WORDS>,
+        mut pausing: impl FnMut(),
+    ) -> Result<Option<FollowSnapshot>, ()> {
+        let pause = || {
+            pausing();
+            self.pause();
+        };
+        Self::read_over(|| attempt(&self.published), pause)
     }
 
     fn attempt(&self) -> Observation<WORDS> {

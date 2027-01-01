@@ -9,8 +9,9 @@
 //! - [`overtake`]: a publication was completed during the attempt. The writer makes a whole one after
 //!   the reader's look and before the attempt is over.
 //!
-//! The library has no place to stop inside a publication or inside an attempt, so both are made
-//! around its calls, in the slot. A held writer stands just before the library's publication, and the
+//! The library as it ships has no place to stop inside a publication or inside an attempt, so both are
+//! made around its calls, in the slot (`follow_slot_stop_tests` stops inside them, with a feature of
+//! its own). A held writer stands just before the library's publication, and the
 //! gate itself answers the reader's attempts as the library answers them while its sequence is odd.
 //! An overtaken attempt is a real one: the library reads before and after the publication, and the
 //! attempt is rejected when its two sequences differ, which is the library's own rule. What these

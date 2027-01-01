@@ -1155,6 +1155,8 @@ mod follow_replay_tests;
 mod follow_session_tests;
 #[cfg(all(test, debug_assertions))]
 mod follow_slot_gate;
+#[cfg(all(test, feature = "publish-test-hooks"))]
+mod follow_slot_stop_tests;
 #[cfg(all(test, debug_assertions))]
 mod follow_slot_tests;
 #[cfg(test)]

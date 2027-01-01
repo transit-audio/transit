@@ -149,8 +149,8 @@ fn a_slot_has_one_writer_at_a_time() {
 /// Only what holds in every schedule is asserted: whole, never older, never empty. The writer goes on
 /// until a read was given up (sixteen overlapped attempts in a row), so the two sides meet in
 /// practically every run, but no run has to: that is up to the system's scheduler. An overlap inside a
-/// real publication in every run needs a place to stop in the library's publication, which its tests
-/// do not offer yet.
+/// real publication in every run needs a place to stop in the library's publication:
+/// `follow_slot_stop_tests`.
 #[test]
 fn reads_beside_a_free_writer_are_whole_and_never_go_back_or_find_the_slot_empty() {
     /// The publications the reader follows at least.
