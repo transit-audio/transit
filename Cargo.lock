@@ -4590,7 +4590,7 @@ dependencies = [
 [[package]]
 name = "transit-realtime-publish"
 version = "0.1.0"
-source = "git+https://github.com/transit-audio/transit-libs?rev=2063838e6922b772e420f2321cc0f856bdf7fabc#2063838e6922b772e420f2321cc0f856bdf7fabc"
+source = "git+https://github.com/transit-audio/transit-libs?rev=12480b3da67cc77a99df990b018d05242a25c08e#12480b3da67cc77a99df990b018d05242a25c08e"
 
 [[package]]
 name = "transit-resample"
