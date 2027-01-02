@@ -253,6 +253,29 @@ fn a_later_tempo_replaces_the_one_kept_for_priming() {
     assert_eq!((primed(&r), kept_tempo(&r)), (Some((CYCLE.0, 900)), Some(("Drum".into(), 900))), "the port away");
 }
 
+/// The master's Start comes before its tempo is measured, so the tempo is first known while
+/// transit plays, when nothing is primed. It is kept then too: the port is pulled in mid-play,
+/// transit stops for lack of clock, and the take is primed at that tempo for a cycle set
+/// meanwhile.
+#[test]
+fn a_tempo_first_measured_while_playing_is_kept_for_priming() {
+    let (mut r, drum, _other, disk) = rig("follow-disk-away-playing");
+    clocks(&mut r, &disk, &drum, 180.0, 96, &mut |n, r| {
+        if n != 1 {
+            return Vec::new();
+        }
+        assert_eq!(kept_tempo(r), None, "no tempo is measured before the Start");
+        vec![START]
+    });
+    assert!(r.app.is_playing(), "the master's Start started transit");
+    assert_eq!((primed(&r), kept_tempo(&r)), (None, Some(("Drum".into(), 1800))), "kept while playing, and nothing primed");
+
+    unplug(&mut r, &disk, &drum);
+    r.until("transit stopped for lack of clock", |r| !r.app.is_playing());
+    set_the_cycle(&mut r, &disk);
+    assert_eq!((primed(&r), kept_tempo(&r)), (Some((CYCLE.0, 1800)), Some(("Drum".into(), 1800))), "stopped, the port away");
+}
+
 /// Another port becomes the source while the first one's is away. The first source's tempo (180)
 /// primes nothing for the new one: nothing is primed and no tempo is kept until the new source's
 /// own Clocks are measured (90), and then the take is primed at that tempo.
