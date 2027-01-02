@@ -290,7 +290,7 @@ fn a_destination_change_releases_on_the_old_port_only_on_the_tracks_channels() {
     rig.out.configure(vec![destination(1, &other, MidiOutChannel::Channel(0), 0), destination(2, &rig.key, MidiOutChannel::Channel(1), 0)]);
     let sends = rig.wait_sent(5);
     assert_eq!(sends.iter().skip(2).map(|s| s.message.clone()).collect::<Vec<_>>(), [vec![0x80, 60, 64], vec![0xB0, 64, 0], vec![0xB0, 123, 0]]);
-    until("the new port opens", || rig.out.status().tracks.iter().all(|t| t.state == DestinationState::Connected));
+    rig.settle_connected(2);
     assert!(rig.playback.push(message(1, 0, [0x90, 67, 100])));
     until("the new port receives", || rig.fake.sent(&other).contains(&vec![0x90, 67, 100]));
     assert!(!rig.sent().iter().any(|m| m[0] & 0x0F == 1 && m[0] & 0xF0 != 0x90), "track 2 on the old port kept its note");
