@@ -98,3 +98,86 @@ fn plugins_are_told_the_followed_tempo_and_position_with_no_jump_between_blocks(
         }
     }
 }
+
+/// An insert that reports `latency` samples of processing latency and passes audio through.
+struct Latent(usize);
+
+impl Plugin for Latent {
+    fn info(&self) -> &'static transit_dsp::PluginInfo {
+        &transit_dsp::plugins::utility::GAIN_INFO
+    }
+    fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+    fn reset(&mut self) {}
+    fn set_param(&mut self, _: &str, _: f32) -> bool {
+        true
+    }
+    fn param(&self, _: &str) -> Option<f32> {
+        Some(0.0)
+    }
+    fn process(&mut self, _: &mut [Vec<f32>], _: usize) {}
+    fn latency(&self) -> usize {
+        self.0
+    }
+    fn process_status(&self) -> ProcessStatus {
+        ProcessStatus::Continue
+    }
+}
+
+/// A tempo-synced insert after a latent one (#866) is told the transport of the audio it receives:
+/// the block's position less the latency upstream, not the block's position. The audio after a
+/// 480-sample latent insert is 480 samples behind the block, so a tempo-synced effect there must
+/// not run ahead by that much. Not following: the saved tempo, so only the position is shifted.
+#[test]
+fn an_insert_after_a_latent_insert_is_told_the_transport_of_the_audio_it_gets() {
+    const LATENCY: usize = 480;
+    let mut s = Session { tempo: TempoMap::new(120.0, 4, 4).unwrap(), ..Session::default() };
+    let t = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+    s.track_mut(t).unwrap().instrument = Some(Insert::new("macro_oscillator"));
+    s.track_mut(t).unwrap().mixer.inserts[0] = Some(Insert::new("compressor"));
+    s.track_mut(t).unwrap().mixer.inserts[1] = Some(Insert::new("compressor"));
+    let seen = Arc::new(Mutex::new(Vec::with_capacity(64)));
+    let mut rig = PlanRig::new(BLOCK).fake(t, 0, Latent(LATENCY)).fake(t, 1, Recorder(Arc::clone(&seen)));
+    rig.publish(&s);
+    let mut pos: i64 = 2 * 96_000;
+    for _ in 0..40 {
+        rig.render(pos);
+        pos += BLOCK as i64;
+    }
+    let seen = seen.lock().unwrap().clone();
+    let last = seen.last().copied().expect("the insert after the latent one was never told a transport");
+    let block = pos - BLOCK as i64;
+    assert_eq!(
+        last.samples,
+        block - LATENCY as i64,
+        "the insert after the latent one is told sample {}, the audio it gets is at {}",
+        last.samples,
+        block - LATENCY as i64
+    );
+    assert!((last.quarters - (block - LATENCY as i64) as f64 / 24_000.0).abs() < 1e-9, "quarters {}", last.quarters);
+}
+
+/// A bypassed latent insert passes its audio through undelayed (its latency is not counted), so the
+/// insert after it is told the block's own transport: bypassing the latent insert removes the shift (#866).
+#[test]
+fn a_bypassed_latent_insert_adds_no_shift_to_the_transport_after_it() {
+    const LATENCY: usize = 480;
+    let mut s = Session { tempo: TempoMap::new(120.0, 4, 4).unwrap(), ..Session::default() };
+    let t = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+    s.track_mut(t).unwrap().instrument = Some(Insert::new("macro_oscillator"));
+    let mut latent = Insert::new("compressor");
+    latent.bypass = true;
+    s.track_mut(t).unwrap().mixer.inserts[0] = Some(latent);
+    s.track_mut(t).unwrap().mixer.inserts[1] = Some(Insert::new("compressor"));
+    let seen = Arc::new(Mutex::new(Vec::with_capacity(64)));
+    let mut rig = PlanRig::new(BLOCK).fake(t, 0, Latent(LATENCY)).fake(t, 1, Recorder(Arc::clone(&seen)));
+    rig.publish(&s);
+    let mut pos: i64 = 2 * 96_000;
+    for _ in 0..40 {
+        rig.render(pos);
+        pos += BLOCK as i64;
+    }
+    let seen = seen.lock().unwrap().clone();
+    let last = seen.last().copied().expect("the insert after the bypassed one was never told a transport");
+    let block = pos - BLOCK as i64;
+    assert_eq!(last.samples, block, "a bypassed latent insert shifted the transport: told sample {}", last.samples);
+}
