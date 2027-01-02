@@ -166,10 +166,11 @@ impl StudioApp {
     /// The tempo streamed clips are primed for while transit follows a clock: the followed
     /// source's tracked tempo, and while it has none, the last one it was tracked at. It has none
     /// while its port is away and, once the port is back, until the new opening's Clocks are
-    /// measured; a master that returns as it left then finds its Start place ready. Forgotten
-    /// when no clock is followed and when another port becomes the source. For priming only: no
-    /// surface shows it (they show no tempo of a source that is away), and playback never reads
-    /// it.
+    /// measured. This only keeps a tempo that was measured: on a first connection, before any
+    /// was, there is none and nothing is primed, and a master that returns at another tempo is
+    /// primed for at the old one until the new one is measured. Forgotten when no clock is
+    /// followed and when another port becomes the source. For priming only: no surface shows it
+    /// (they show no tempo of a source that is away), and playback never reads it.
     fn priming_tempo(&mut self) -> Option<f64> {
         let follow = &mut self.midi_sync.follow;
         let Some(port) = self.ui.midi_sync.effective_source().filter(|i| i.mode == SyncMode::TransportAndClock).map(|i| &i.port) else {
