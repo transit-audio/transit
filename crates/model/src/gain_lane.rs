@@ -16,9 +16,10 @@
 //!   [`gain_value_at`] needs none and returns the same value.
 //!
 //! **Precondition:** breakpoints sorted by time ([`is_sorted_by_time`]). Lanes are (`Session::sanitize`
-//! sorts them stably); clip envelopes are kept as written, so the plan compiler builds no index for an
-//! unsorted one ([`fill_group_index`] refuses it) and a debug build asserts the order where the
-//! evaluator interpolates.
+//! sorts them stably), and so are clip envelopes read from a file (`Clip::sanitize`, ADR 0056 decision
+//! 9.2); an envelope built unsorted in code gets no index from the plan compiler ([`fill_group_index`]
+//! refuses it), the clip gain path does not read it (`crate::ClipGain`), and a debug build asserts the
+//! order where the evaluator interpolates.
 //!
 //! Device-parameter lanes keep today's evaluator, [`crate::AutomationLane::device_value_at`];
 //! [`crate::AutomationLane::value_at`] dispatches by the lane's kind. The mixer reads its gain lanes
@@ -68,8 +69,8 @@ pub fn group_index_bytes(points: usize) -> Option<usize> {
 }
 
 /// True when `points` are sorted by time (equal times allowed): the precondition of every function in
-/// this module. Lanes are sorted by `Session::sanitize`; clip envelopes are kept as written, so a file
-/// can hold an unsorted one.
+/// this module. Lanes are sorted by `Session::sanitize` and clip envelopes by `Clip::sanitize`; an
+/// envelope built in code can still be unsorted.
 #[must_use]
 pub fn is_sorted_by_time<P: GainPoint>(points: &[P]) -> bool {
     points.iter().zip(points.iter().skip(1)).all(|(p, q)| p.at() <= q.at())

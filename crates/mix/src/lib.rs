@@ -82,6 +82,9 @@ mod click;
 mod click_latency_tests;
 #[cfg(test)]
 mod clip_direct_tests;
+/// The clip gain path per sample (ADR 0058, slice G3).
+#[cfg(test)]
+mod clip_gain_tests;
 #[cfg(test)]
 mod clip_loop_tests;
 mod clips;

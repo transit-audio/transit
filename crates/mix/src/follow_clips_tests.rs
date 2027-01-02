@@ -204,3 +204,23 @@ fn a_streamed_clip_primed_at_the_followed_entry_plays_from_the_entering_block() 
     });
     assert!(got[..BLOCK].iter().all(|x| *x == 0.0) && underruns >= 1, "the saved map's prime covered the followed entry ({underruns} underruns)");
 }
+
+/// A clip with a gain envelope (G3, #517) while following at 180 against 120: the envelope, a group
+/// of three breakpoints sharing 20,000 included (ADR 0058 decision 13), is read at the clip's own
+/// time, so the followed clip sounds as the same clip, envelope and all, placed at the frame its bar
+/// is reached. The plan's group index only bounds the cost of crossing that group, never a value.
+#[test]
+fn a_followed_clips_gain_envelope_is_read_at_its_own_clip_time() {
+    let env = vec![(0, -12.0), (20_000, 0.0), (20_000, -30.0), (20_000, 6.0), (60_000, -24.0)];
+    let mut s = session(&[(BAR, 0, BAR)]);
+    let mut heard = session(&[(64_000, 0, BAR)]);
+    for x in [&mut s, &mut heard] {
+        let t = x.tracks[0].id;
+        x.track_mut(t).unwrap().playlist_mut().unwrap().clips[0].gain_env = env.clone();
+    }
+    let fast = render(&s, 0, 200_000, Some(BLOCK as i64 * 3 / 2));
+    let want = render(&heard, 0, 200_000, None);
+    let unit = render(&session(&[(64_000, 0, BAR)]), 0, 200_000, None);
+    assert!(first_difference(&want, &unit).is_some(), "the envelope does not change the reference");
+    assert_eq!(first_difference(&fast, &want), None, "followed at 180 against 120: (frame, heard, expected)");
+}

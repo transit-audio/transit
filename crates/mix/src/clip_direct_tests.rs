@@ -11,7 +11,9 @@ use transit_audio_io::AudioBuffer;
 use transit_model::{ClipId, Fade, FadeShape, SourceAudio, SourceId};
 
 /// The in-memory clip render from before #604 (`render_clip`'s memory branch, `mix_clip` and
-/// `StreamMap::sample` at the base commit), for a stretch of exactly 1.
+/// `StreamMap::sample` at the base commit), for a stretch of exactly 1, with its gain read per sample
+/// (ADR 0058 slice G3 replaced the 32-sample interpolated segments; the gain itself is pinned by
+/// `clip_gain_tests`, this pins the sample path around it).
 fn old_render_clip(clip: &Clip, pos: Samples, frames: usize, buf: &mut [Vec<f32>], src: &[Vec<f32>]) {
     let ClipContent::Audio { offset, .. } = clip.content else { return };
     let block = Range { start: pos, end: pos.saturating_add(frames as i64) };
@@ -26,31 +28,16 @@ fn old_render_clip(clip: &Clip, pos: Samples, frames: usize, buf: &mut [Vec<f32>
         let rel = clip.content_pos(k);
         usize::try_from(offset.saturating_add(rel)).ok().and_then(|x| src.get(c).and_then(|ch| ch.get(x)).copied()).unwrap_or(0.0)
     };
-    const STEP: usize = 32;
     let ndst = buf.len();
     for (ch, dst) in buf.iter_mut().enumerate() {
         let contributors = if nsrc > ndst { (nsrc - 1 - ch) / ndst + 1 } else { 1 };
-        let mut i = i0;
-        while i < i1 {
-            let seg_end = (i + STEP).min(i1);
-            let rel0 = pos.saturating_add(i as i64).saturating_sub(clip.start);
-            let rel1 = pos.saturating_add(seg_end.saturating_sub(1) as i64).saturating_sub(clip.start);
-            let g0 = clip.gain_at(rel0);
-            let g1 = clip.gain_at(rel1.min(clip.length));
-            let n = (seg_end - i).saturating_sub(1).max(1) as f32;
-            for k in i..seg_end {
-                let rel = pos.saturating_add(k as i64).saturating_sub(clip.start);
-                let v = if nsrc > ndst {
-                    (ch..nsrc).step_by(ndst).map(|c| fetch(c, rel)).sum::<f32>() / contributors as f32
-                } else {
-                    fetch(ch % nsrc, rel)
-                };
-                let t = (k - i) as f32 / n;
-                if let Some(d) = dst.get_mut(k) {
-                    *d += v * (g0 + (g1 - g0) * t);
-                }
+        for k in i0..i1 {
+            let rel = pos.saturating_add(k as i64).saturating_sub(clip.start);
+            let v =
+                if nsrc > ndst { (ch..nsrc).step_by(ndst).map(|c| fetch(c, rel)).sum::<f32>() / contributors as f32 } else { fetch(ch % nsrc, rel) };
+            if let Some(d) = dst.get_mut(k) {
+                *d += v * clip.gain_at(rel);
             }
-            i = seg_end;
         }
     }
 }

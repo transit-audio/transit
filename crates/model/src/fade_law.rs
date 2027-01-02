@@ -18,8 +18,9 @@
 //!   starts at exactly 0 and reaches exactly 1 on its last sample; a fade-out is the fade-in of the same
 //!   length reversed sample for sample.
 //!
-//! Not used by rendering or drawing before ADR 0058 slice G3, which makes [`fade_factors`] the one
-//! evaluator for the render, the waveform, the fade overlay and drag previews. Allocation-free.
+//! From ADR 0058 slice G3 this is the one fade evaluator: [`crate::Clip::gain_at_with_fades`] (the
+//! render, the waveform and drag previews) and the fade overlay read it through [`ClipFades`], and
+//! nothing else evaluates a clip fade. Allocation-free.
 
 use crate::{Fade, FadeShape};
 use core::f64::consts::FRAC_PI_2;
@@ -72,30 +73,78 @@ impl FadeKernel {
     }
 }
 
+/// A clip's two fades prepared for many samples (ADR 0058, decision 13): each kernel's curvature
+/// weight computed once, the lengths clamped once. [`ClipFades::at`] gives exactly what
+/// [`fade_factors`] gives (that function is this one at one sample). Allocation-free; the renderer
+/// builds one per clip per block.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipFades {
+    length: Samples,
+    m_in: Samples,
+    m_out: Samples,
+    fade_in: FadeKernel,
+    fade_out: FadeKernel,
+}
+
+impl ClipFades {
+    /// The fades of a clip of `length` samples (below 1 counts as 1), each fade's length clamped to
+    /// `0..=length`.
+    #[must_use]
+    pub fn new(length: Samples, fade_in: Fade, fade_out: Fade) -> Self {
+        let length = length.max(1);
+        ClipFades {
+            length,
+            m_in: fade_in.len.clamp(0, length),
+            m_out: fade_out.len.clamp(0, length),
+            fade_in: FadeKernel::new(fade_in),
+            fade_out: FadeKernel::new(fade_out),
+        }
+    }
+
+    /// The first clip sample past the fade-in (its clamped length): every earlier sample has a
+    /// fade-in factor below or at 1, every sample from here on exactly 1.
+    #[must_use]
+    pub fn in_end(&self) -> Samples {
+        self.m_in
+    }
+
+    /// The fade-out's first clip sample (`length - m_out`): every earlier sample has a fade-out
+    /// factor of exactly 1.
+    #[must_use]
+    pub fn out_start(&self) -> Samples {
+        self.length - self.m_out
+    }
+
+    /// `(Fin(k), Fout(k))` of clip sample `k` under the closed law; `k` outside `0..length` is moved
+    /// to the nearest end.
+    #[must_use]
+    pub fn at(&self, k: Samples) -> (f64, f64) {
+        let (length, m_in, m_out) = (self.length, self.m_in, self.m_out);
+        let k = k.clamp(0, length - 1);
+        let fin = if m_in == 0 || k >= m_in {
+            1.0
+        } else if m_in == 1 {
+            self.fade_in.factor(0.5)
+        } else {
+            self.fade_in.factor(k as f64 / (m_in - 1) as f64)
+        };
+        let fout = if m_out == 0 || k < length - m_out {
+            1.0
+        } else if m_out == 1 {
+            self.fade_out.factor(0.5)
+        } else {
+            self.fade_out.factor((length - 1 - k) as f64 / (m_out - 1) as f64)
+        };
+        (fin, fout)
+    }
+}
+
 /// The fade-in and fade-out factors `(Fin(k), Fout(k))` of clip sample `k` in a clip of `length`
 /// samples under the closed law (ADR 0058, decision 13). `length` below 1 counts as 1; `k` outside
 /// `0..length` is moved to the nearest end; each fade's length is clamped to `0..=length`.
 #[must_use]
 pub fn fade_factors(length: Samples, fade_in: Fade, fade_out: Fade, k: Samples) -> (f64, f64) {
-    let length = length.max(1);
-    let k = k.clamp(0, length - 1);
-    let m_in = fade_in.len.clamp(0, length);
-    let m_out = fade_out.len.clamp(0, length);
-    let fin = if m_in == 0 || k >= m_in {
-        1.0
-    } else if m_in == 1 {
-        FadeKernel::new(fade_in).factor(0.5)
-    } else {
-        FadeKernel::new(fade_in).factor(k as f64 / (m_in - 1) as f64)
-    };
-    let fout = if m_out == 0 || k < length - m_out {
-        1.0
-    } else if m_out == 1 {
-        FadeKernel::new(fade_out).factor(0.5)
-    } else {
-        FadeKernel::new(fade_out).factor((length - 1 - k) as f64 / (m_out - 1) as f64)
-    };
-    (fin, fout)
+    ClipFades::new(length, fade_in, fade_out).at(k)
 }
 
 #[cfg(test)]
