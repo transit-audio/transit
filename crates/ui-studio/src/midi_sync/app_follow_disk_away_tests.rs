@@ -120,6 +120,11 @@ fn played_stopped_and_unplugged(r: &mut Rig, disk: &DiskSource, drum: &PortKey) 
     });
     assert!(!r.app.is_playing());
     assert!(r.app.engine.transport.position < TAKE_AT - 96_000, "transit is stopped well before the take: {}", r.app.engine.transport.position);
+    unplug(r, disk, drum);
+}
+
+/// The port is pulled: the source is missing, its port closed, and the host shows no tempo.
+fn unplug(r: &mut Rig, disk: &DiskSource, drum: &PortKey) {
     r.fake.remove_input(drum);
     r.until("the source is missing", |r| r.app.follow_view(&r.app.sync_world()).state == "missing");
     r.until("the followed port has no opening", |r| r.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|g| g.source_opening.is_none()));
@@ -204,6 +209,22 @@ fn following_turned_off_while_the_port_is_away_forgets_the_tempo_priming_went_by
         assert!(r.app.following_clock(), "following is on again, its port still away");
         assert_eq!((primed(&r), kept_tempo(&r)), (None, None), "on again: nothing is known of this source's tempo");
     }
+}
+
+/// The master changes tempo with transit stopped, from 180 to 90, and its port goes away after
+/// that. The later tempo is the one kept: the take is primed at 90 for a cycle set meanwhile.
+#[test]
+fn a_later_tempo_replaces_the_one_kept_for_priming() {
+    let (mut r, drum, _other, disk) = rig("follow-disk-away-later-tempo");
+    clocks(&mut r, &disk, &drum, 180.0, 96, &mut |_, _| Vec::new());
+    assert_eq!((primed(&r), kept_tempo(&r)), (Some((0, 1800)), Some(("Drum".into(), 1800))), "the first tempo");
+    clocks(&mut r, &disk, &drum, 90.0, 192, &mut |_, _| Vec::new());
+    assert!(!r.app.is_playing(), "Clocks without a Start play nothing");
+    assert_eq!((primed(&r), kept_tempo(&r)), (Some((0, 900)), Some(("Drum".into(), 900))), "the later tempo");
+
+    unplug(&mut r, &disk, &drum);
+    set_the_cycle(&mut r, &disk);
+    assert_eq!((primed(&r), kept_tempo(&r)), (Some((CYCLE.0, 900)), Some(("Drum".into(), 900))), "the port away");
 }
 
 /// Another port becomes the source while the first one's is away. The first source's tempo (180)
