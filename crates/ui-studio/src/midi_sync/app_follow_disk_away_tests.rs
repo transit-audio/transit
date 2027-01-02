@@ -15,7 +15,7 @@ use std::sync::Arc;
 use transit_midi_io::PortKey;
 use transit_midi_io::fake::Fake;
 use transit_model::disk::{DiskFile, DiskSource, Opener};
-use transit_model::midi_sync::SyncPort;
+use transit_model::midi_sync::{SyncMode, SyncPort};
 
 /// Forty seconds of a take at 48 kHz.
 const TAKE: u64 = 1_920_000;
@@ -208,6 +208,32 @@ fn following_turned_off_while_the_port_is_away_forgets_the_tempo_priming_went_by
         step(&mut r, &disk);
         assert!(r.app.following_clock(), "following is on again, its port still away");
         assert_eq!((primed(&r), kept_tempo(&r)), (None, None), "on again: nothing is known of this source's tempo");
+    }
+}
+
+/// The input's mode is changed to Transport while its port is away: it is still the source, and
+/// transit no longer follows its clock. The tempo it was tracked at (180) primes nothing in that
+/// mode and is not kept, and the change back to Transport and Clock, the port still away, does
+/// not bring it back.
+#[test]
+fn a_source_in_transport_mode_is_not_primed_at_the_tempo_its_clock_had() {
+    let (mut r, drum, _other, disk) = rig("follow-disk-away-mode");
+    played_stopped_and_unplugged(&mut r, &disk, &drum);
+    set_the_cycle(&mut r, &disk);
+    assert_eq!((primed(&r), kept_tempo(&r)), (Some((CYCLE.0, 1800)), Some(("Drum".into(), 1800))), "the port away");
+
+    r.run("midi.sync_input", json!({"port": port_json_of(&drum), "mode": "transport"})).unwrap();
+    for _ in 0..8 {
+        step(&mut r, &disk);
+        let source = r.app.ui.midi_sync.effective_source().map(|i| (i.port.name.as_str(), i.mode));
+        assert_eq!(source, Some(("Drum", SyncMode::Transport)), "the input is still the source");
+        assert_eq!((primed(&r), kept_tempo(&r)), (None, None), "its clock is not followed");
+    }
+    r.run("midi.sync_input", json!({"port": port_json_of(&drum), "mode": "transport_and_clock"})).unwrap();
+    for _ in 0..8 {
+        step(&mut r, &disk);
+        assert!(r.app.following_clock(), "its clock is followed again, its port still away");
+        assert_eq!((primed(&r), kept_tempo(&r)), (None, None), "followed again: nothing is known of its tempo");
     }
 }
 
