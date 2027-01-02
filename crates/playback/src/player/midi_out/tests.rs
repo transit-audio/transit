@@ -46,10 +46,22 @@ impl Rig {
             let _stepped = install(&clock);
             out.start(fake.io(), HostOrigin::default()).unwrap();
         }
-        out.configure(destinations(&key));
+        let destinations = destinations(&key);
+        let count = destinations.len();
+        out.configure(destinations);
         let rig = Self { fake, key, clock, out, playback, echo };
-        until("the destination opens", || rig.out.status().tracks.iter().all(|t| t.state == DestinationState::Connected));
+        rig.settle_connected(count);
         rig
+    }
+
+    /// Waits until the thread serves the `count` destinations configured last, each on an open port.
+    /// A pass takes the control queue before the rings, so an event pushed while the pass that
+    /// missed the table still runs is of a track the thread does not know, and is not sent. The
+    /// status cannot tell that: before the table is taken it lists no track, or the old ones.
+    fn settle_connected(&self, count: usize) {
+        self.clock.settle();
+        let states: Vec<_> = self.out.status().tracks.into_iter().map(|t| t.state).collect();
+        assert_eq!(states, vec![DestinationState::Connected; count], "every destination is served and its port is open");
     }
 
     fn now(&self) -> u64 {
