@@ -377,6 +377,52 @@ fn reverb_has_tail_and_decays() {
     }
 }
 
+/// The wet output of an impulse at frame `at` at 32 kHz, where 1 ms is 32 samples.
+fn reverb_impulse(id: &str, pre_delay_samples: f32, at: usize) -> Vec<Vec<f32>> {
+    let mut p = create(id).unwrap();
+    p.prepare(32_000.0, BLOCK, 2);
+    p.set_param("mix", 100.0);
+    p.set_param("pre_delay", pre_delay_samples / 32.0);
+    p.reset();
+    let mut x = vec![vec![0.0; 16_000]; 2];
+    x[0][at] = 1.0;
+    x[1][at] = 1.0;
+    run(p.as_mut(), &x)
+}
+
+/// A pre-delay of N samples sounds like an impulse that came N samples later (#953). The modulation
+/// runs on its own clock, so both renders meet it in the same phase. The tolerance is for the
+/// conversion from milliseconds, which can miss a whole sample by a rounding error.
+#[test]
+fn reverb_pre_delay_is_as_long_as_set() {
+    for id in ["room_reverb", "plate_reverb"] {
+        for n in [0, 1, 2, 32, 640, 8000] {
+            let delayed = reverb_impulse(id, n as f32, 0);
+            assert!(peak(&delayed[0]) > 1e-3, "{id} at {n} samples is silent");
+            let later = reverb_impulse(id, 0.0, n);
+            for (c, (got, want)) in delayed.iter().zip(&later).enumerate() {
+                let error = got.iter().zip(want).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+                assert!(error < 1e-5, "{id} at {n} samples, channel {c}: off by {error}");
+            }
+        }
+    }
+}
+
+/// Between two whole samples the pre-delay is the line between them, also below one sample.
+#[test]
+fn reverb_pre_delay_interpolates_between_samples() {
+    for id in ["room_reverb", "plate_reverb"] {
+        for n in [0, 1, 32] {
+            let (a, b) = (reverb_impulse(id, 0.0, n), reverb_impulse(id, 0.0, n + 1));
+            let half = reverb_impulse(id, n as f32 + 0.5, 0);
+            for (i, v) in half[0].iter().enumerate() {
+                let expected = 0.5 * (a[0][i] + b[0][i]);
+                assert!((v - expected).abs() < 1e-5, "{id} at {n}.5 samples, frame {i}: {v} for {expected}");
+            }
+        }
+    }
+}
+
 #[test]
 fn trim_and_invert() {
     let mut p = prepared("invert");

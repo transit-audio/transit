@@ -288,7 +288,8 @@ impl Plugin for Reverb {
             for (side, x) in ins.iter_mut().enumerate() {
                 let d = &mut self.pre[side];
                 d.push(*x);
-                let mut v = if pre < 1.0 { *x } else { d.read(pre) };
+                // A read counts from the sample just pushed, so `d = 1` is a delay of zero.
+                let mut v = d.read(pre + 1.0);
                 for ap in &mut self.diff[side] {
                     v = ap.process(v, g_diff);
                 }
