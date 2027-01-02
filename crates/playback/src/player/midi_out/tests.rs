@@ -370,6 +370,8 @@ fn exit_releases_every_held_note_and_the_panic_releases_now() {
         out.start(fake.io(), HostOrigin::default()).unwrap();
     }
     out.configure(vec![destination(1, &key, MidiOutChannel::AsRecorded, 0)]);
+    // The thread has the destination before the note is pushed (`Rig::settle_connected`).
+    clock.settle();
     assert!(playback.push(message(1, 0, [0x92, 60, 100])));
     clock.settle();
     assert_eq!(fake.sent(&key), [vec![0x92, 60, 100]]);
